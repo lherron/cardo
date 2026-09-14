@@ -666,6 +666,69 @@ fn steering_change_during_rule_is_caught_by_predispatch_recheck() {
 }
 
 #[test]
+fn replacement_resident_captures_the_current_generation_from_the_host_handle() {
+    let path = root("replacement-steering-capture");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let descriptor = descriptor();
+    let old_instance = ActorInstanceId::parse("actor-instance:old").unwrap();
+    let new_instance = ActorInstanceId::parse("actor-instance:new").unwrap();
+    let turn_id = TurnId::parse("turn:resident").unwrap();
+    let mut host = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: Some(old_instance.clone()),
+            turn_id: Some(turn_id.clone()),
+            provider: descriptor.provider.clone(),
+        },
+        Arc::new(Catalog { descriptor }),
+        Arc::new(PassingAdmission),
+        Box::new(Provider {
+            calls: calls.clone(),
+        }),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    let handle = host.handle();
+
+    let mut old = proposal();
+    old.caller = CallerContext {
+        workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+        caller_id: CallerId::parse("caller:resident").unwrap(),
+        actor_id: Some(ActorId::parse("actor:resident").unwrap()),
+        actor_instance_id: Some(old_instance),
+        assignment_id: Some(AssignmentId::parse("assignment:resident").unwrap()),
+        turn_id: Some(turn_id.clone()),
+        call_id: Some(CallId::parse("call:old").unwrap()),
+        steering_generation: SteeringGeneration(0),
+    };
+
+    handle.stop().unwrap();
+    handle.retire_instance(Some(new_instance.clone()));
+    handle.resume_admission();
+    let current = handle.current_steering_generation();
+    assert_eq!(current, SteeringGeneration(2));
+
+    let stale = host
+        .invoke(old.clone(), DeliveryDirective::Deliver)
+        .unwrap();
+    assert_eq!(stale.status, ActionStatus::Refused);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    let mut replacement = old;
+    replacement.caller.actor_instance_id = Some(new_instance);
+    replacement.caller.call_id = Some(CallId::parse("call:new").unwrap());
+    replacement.caller.turn_id = Some(turn_id);
+    replacement.caller.steering_generation = current;
+    let delivered = host
+        .invoke(replacement, DeliveryDirective::Deliver)
+        .unwrap();
+    assert_eq!(delivered.status, ActionStatus::Delivered);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn turns_are_fifo_with_only_the_head_running() {
     let path = root("turn-fifo");
     let calls = Arc::new(AtomicUsize::new(0));

@@ -116,6 +116,12 @@ impl HostHandle {
     pub fn accepted_control_count(&self) -> u64 {
         self.state.accepted_controls.load(Ordering::Relaxed)
     }
+
+    /// Snapshot the generation a newly-starting caller must capture. Existing
+    /// proposals retain their older value and remain fenced after stop/steer.
+    pub fn current_steering_generation(&self) -> SteeringGeneration {
+        SteeringGeneration(self.state.steering.load(Ordering::Acquire))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
