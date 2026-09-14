@@ -453,3 +453,113 @@ pub trait RuntimeAdapter {
     fn compact(&mut self, turn_id: &TurnId) -> HostResult<CaptureId>;
     fn shutdown(&mut self) -> HostResult<()>;
 }
+
+// --- Configured-MCP delegated execution (contract section 8) ---
+//
+// Configured MCP is the single delegated execution route: the runtime adapter
+// keeps its own configured transport call while the host keeps durable
+// admission, the serial dispatch slot, completion acknowledgment, and recovery
+// authority. Nothing here names a runtime protocol identity; the adapter maps
+// its own thread/turn/call row onto the neutral `CallerContext`.
+
+/// One-use permission to perform exactly one delegated transport call.
+///
+/// `opaque_token` is correctness state, not a credential: it authorizes no
+/// second call and grants no authority the record does not already carry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchAuthorization {
+    pub action_id: ActionId,
+    pub opaque_token: String,
+    pub record_version: u64,
+    pub provider: ProviderBinding,
+}
+
+/// Result of section 8 step 1 (`admit`) and step 2 (`readmit`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AdmissionOutcome {
+    /// No transport call may occur. `action_id` is absent only when the
+    /// refusal happened before an action could be allocated.
+    Refused {
+        action_id: Option<ActionId>,
+        refusal: Refusal,
+    },
+    /// Host-owned deferral. It owns no dispatch slot and invokes no provider.
+    Deferred {
+        action_id: ActionId,
+        record_version: u64,
+    },
+    /// The action holds the single serial dispatch slot and `DispatchPrepared`
+    /// is durable.
+    Authorized {
+        authorization: DispatchAuthorization,
+    },
+}
+
+/// Result of section 8 step 3 (`consume`) at the final pre-call point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConsumeOutcome {
+    /// The transport call MUST NOT happen.
+    Refused { refusal: Refusal },
+    /// The exact arguments the transport call must send.
+    Ready { final_input: Value },
+}
+
+/// What the delegated transport call observed, unprojected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConfiguredCallOutcome {
+    Completed { value: Value, is_error: bool },
+    TransportFailed { code: String, message: String },
+}
+
+/// Durable completion acknowledgment. Section 8 step 5: only after this may the
+/// adapter expose the projection; the raw provider result never substitutes for
+/// a missing ack.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalAck {
+    pub action_id: ActionId,
+    pub outcome_sequence: u64,
+    pub projection: DeliveredProjection,
+}
+
+/// Section 8 step 6. `NotDispatched` is only for a call known not to have
+/// crossed `consume`; anything else is conservatively uncertain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbandonReason {
+    NotDispatched,
+    DispatchUncertain,
+}
+
+pub trait ConfiguredMcpDelegate: Send + Sync {
+    /// Step 1. Allocates and persists the action, runs the fixed rule order,
+    /// and either refuses, defers without a slot, or returns a one-use
+    /// authorization holding the serial dispatch slot.
+    fn admit(&self, proposal: Proposal) -> HostResult<AdmissionOutcome>;
+    /// Step 2. Re-enters admission for a deferred action after
+    /// `HostControl::resume_deferred` changed its durable decision; every final
+    /// check runs again against freshly captured fences.
+    fn readmit(
+        &self,
+        action_id: &ActionId,
+        expected_record_version: u64,
+    ) -> HostResult<AdmissionOutcome>;
+    /// Step 3. Atomically spends the one-use token, repeats the pre-dispatch
+    /// fences, marks `Running`, and returns the final arguments.
+    fn consume(&self, authorization: &DispatchAuthorization) -> HostResult<ConsumeOutcome>;
+    /// Step 5. Persists the outcome and the bounded projection, then releases
+    /// the serial dispatch slot.
+    fn complete(
+        &self,
+        authorization: &DispatchAuthorization,
+        outcome: ConfiguredCallOutcome,
+    ) -> HostResult<JournalAck>;
+    /// Step 5. Records that the projection entered the model continuation.
+    fn delivered(&self, action_id: &ActionId, outcome_sequence: u64) -> HostResult<ActionRecord>;
+    /// Step 6. Conservative release for cancel, disconnect, or a dropped guard.
+    fn abandon(&self, action_id: &ActionId, reason: AbandonReason) -> HostResult<ActionRecord>;
+}

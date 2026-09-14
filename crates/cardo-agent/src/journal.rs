@@ -206,10 +206,15 @@ fn valid_transition(from: ActionStatus, to: ActionStatus) -> bool {
         (from, to),
         (Proposed, Proposed | Refused | Deferred | DispatchPrepared)
             | (Deferred, Deferred | Refused | DispatchPrepared)
-            | (DispatchPrepared, Running)
+            // A configured-MCP `consume` that refuses at the final pre-call
+            // point, or an abandon of a call known not to have crossed it,
+            // performs no provider work: the prepared dispatch ends refused.
+            | (DispatchPrepared, Running | Refused)
             | (Running, OutcomeKnown | OutcomeUncertain)
             | (OutcomeKnown, DeliveryPending)
-            | (OutcomeUncertain, OutcomeKnown)
+            // A reconciliation attempt that cannot confirm the effect is
+            // itself a durable fact; the action stays uncertain.
+            | (OutcomeUncertain, OutcomeKnown | OutcomeUncertain)
             | (DeliveryPending, DeliveryPending | Delivered)
     )
 }

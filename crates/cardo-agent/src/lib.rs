@@ -1,9 +1,12 @@
 //! Neutral capability admission, durable execution, delivery, and controls.
 
+mod configured_mcp;
 mod events;
 mod journal;
+mod rules;
 mod schema;
 
+pub use configured_mcp::ConfiguredMcpHost;
 pub use events::{EventBus, EventSubscription};
 pub use journal::SqliteActionStore;
 
@@ -366,7 +369,7 @@ impl HostExecutor {
             Some(decision) => {
                 record
                     .rule_observations
-                    .push(rule(5, "product_rule", "host_resume"));
+                    .push(rules::rule(5, "product_rule", "host_resume"));
                 decision
             }
             None => match self.admission.decide(
@@ -375,10 +378,10 @@ impl HostExecutor {
                 SteeringGeneration(self.state.steering.load(Ordering::Acquire)),
             ) {
                 Ok(decision) => {
-                    record.rule_observations.push(rule(
+                    record.rule_observations.push(rules::rule(
                         5,
                         "product_rule",
-                        decision_name(&decision),
+                        rules::decision_name(&decision),
                     ));
                     decision
                 }
@@ -402,7 +405,7 @@ impl HostExecutor {
                 intervention,
             } => {
                 if let Some(intervention) = intervention {
-                    record.rule_observations.push(rule(
+                    record.rule_observations.push(rules::rule(
                         5,
                         &intervention.source,
                         &intervention.reason,
@@ -417,9 +420,11 @@ impl HostExecutor {
                 ) {
                     return self.refuse(record, error);
                 }
-                record
-                    .rule_observations
-                    .push(rule(6, "transformed_closed_schema", "proceed"));
+                record.rule_observations.push(rules::rule(
+                    6,
+                    "transformed_closed_schema",
+                    "proceed",
+                ));
                 let final_proposal = Proposal {
                     input: final_input.clone(),
                     ..proposal.clone()
@@ -521,129 +526,13 @@ impl HostExecutor {
         record: &mut ActionRecord,
         redispatch: bool,
     ) -> HostResult<CapabilityDescriptor> {
-        let suffix = if redispatch { "_redispatch" } else { "" };
-        self.check_fence(&proposal.caller)?;
-        record.rule_observations.push(rule(
-            if redispatch { 7 } else { 1 },
-            &format!("fence{suffix}"),
-            "proceed",
-        ));
-        if !redispatch {
-            self.check_caller(&proposal.caller)?;
-            record
-                .rule_observations
-                .push(rule(2, "caller_workspace_scope", "proceed"));
-        }
-        let descriptor = self
-            .catalog
-            .get(&proposal.capability)?
-            .ok_or_else(|| HostError::new("unknown_capability", &proposal.capability.name))?;
-        let current_provider = self.state.provider.lock().expect("provider mutex").clone();
-        if descriptor.provider != current_provider {
-            return Err(HostError::new(
-                "stale_provider_binding",
-                "descriptor provider generation is not current",
-            ));
-        }
-        schema::validate_closed(
-            &descriptor.input_schema,
-            &proposal.input,
-            descriptor.max_input_bytes,
-        )?;
-        record.rule_observations.push(rule(
-            if redispatch { 7 } else { 3 },
-            &format!("descriptor_schema_provider{suffix}"),
-            "proceed",
-        ));
-        self.check_target(&proposal.target, &descriptor)?;
-        record.rule_observations.push(rule(
-            if redispatch { 7 } else { 4 },
-            &format!("target_preconditions{suffix}"),
-            "proceed",
-        ));
-        Ok(descriptor)
-    }
-
-    fn check_fence(&self, caller: &CallerContext) -> HostResult<()> {
-        if caller.has_complete_resident_context() && self.state.stopped.load(Ordering::Acquire) {
-            return Err(HostError::new("stopped", "host stop fence is active"));
-        }
-        if caller.has_complete_resident_context() {
-            let current = SteeringGeneration(self.state.steering.load(Ordering::Acquire));
-            if caller.steering_generation != current {
-                return Err(HostError::new(
-                    "stale_steering",
-                    "captured steering generation is not current",
-                ));
-            }
-            if caller.actor_instance_id.as_ref()
-                != self
-                    .state
-                    .actor_instance_id
-                    .lock()
-                    .expect("actor instance mutex")
-                    .as_ref()
-            {
-                return Err(HostError::new(
-                    "retired_actor_instance",
-                    "actor instance is not current",
-                ));
-            }
-            if caller.turn_id.as_ref() != self.state.turn_id.lock().expect("turn mutex").as_ref() {
-                return Err(HostError::new("stale_turn", "turn is not active"));
-            }
-        }
-        Ok(())
-    }
-
-    fn check_caller(&self, caller: &CallerContext) -> HostResult<()> {
-        if caller.workspace_id != self.state.workspace_id {
-            return Err(HostError::new(
-                "wrong_workspace",
-                "caller workspace is outside host scope",
-            ));
-        }
-        if !caller.is_direct() && !caller.has_complete_resident_context() {
-            return Err(HostError::new(
-                "partial_actor_context",
-                "resident caller requires actor, instance, assignment, and turn",
-            ));
-        }
-        Ok(())
-    }
-
-    fn check_target(
-        &self,
-        target: &CommandTarget,
-        descriptor: &CapabilityDescriptor,
-    ) -> HostResult<()> {
-        match (target, descriptor.target_kind) {
-            (
-                CommandTarget::Application {
-                    resource_id,
-                    instance_token,
-                    ..
-                },
-                TargetKind::Application,
-            ) if !resource_id.is_empty() && !instance_token.is_empty() => Ok(()),
-            (
-                CommandTarget::External {
-                    provider_id,
-                    locator,
-                    ..
-                },
-                TargetKind::External,
-            ) if provider_id == &descriptor.provider.provider_id && !locator.is_empty() => Ok(()),
-            (CommandTarget::Workspace { workspace_id }, TargetKind::Workspace)
-                if workspace_id == &self.state.workspace_id =>
-            {
-                Ok(())
-            }
-            _ => Err(HostError::new(
-                "invalid_target",
-                "target kind, identity, or provider does not match descriptor",
-            )),
-        }
+        rules::resolve_checks(
+            self.catalog.as_ref(),
+            &self.state,
+            proposal,
+            record,
+            redispatch,
+        )
     }
 
     fn refuse(&mut self, mut record: ActionRecord, error: HostError) -> HostResult<ActionRecord> {
@@ -962,7 +851,7 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn fresh_action_id() -> HostResult<ActionId> {
+pub(crate) fn fresh_action_id() -> HostResult<ActionId> {
     ActionId::parse(format!("action:{}", Uuid::new_v4().simple()))
         .map_err(|error| HostError::new("identity", error.to_string()))
 }
@@ -970,20 +859,5 @@ fn fresh_turn_id() -> HostResult<TurnId> {
     TurnId::parse(format!("turn:{}", Uuid::new_v4().simple()))
         .map_err(|error| HostError::new("identity", error.to_string()))
 }
-fn rule(order: u8, name: &str, disposition: &str) -> RuleObservation {
-    RuleObservation {
-        order,
-        rule: name.into(),
-        disposition: disposition.into(),
-    }
-}
-fn decision_name(decision: &Decision) -> &'static str {
-    match decision {
-        Decision::Proceed { .. } => "proceed",
-        Decision::Refuse { .. } => "refuse",
-        Decision::Defer { .. } => "defer",
-    }
-}
-
 #[cfg(test)]
 mod tests;
