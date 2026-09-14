@@ -57,6 +57,7 @@ struct ControlState {
     actor_instance_id: Mutex<Option<ActorInstanceId>>,
     turn_id: Mutex<Option<TurnId>>,
     turn_queue: Mutex<VecDeque<TurnReceipt>>,
+    terminal_turns: Mutex<Vec<TurnReceipt>>,
     provider: Mutex<ProviderBinding>,
     steering: AtomicU64,
     stopped: AtomicBool,
@@ -157,6 +158,7 @@ impl HostExecutor {
                     })
                     .unwrap_or_default(),
             ),
+            terminal_turns: Mutex::new(Vec::new()),
             provider: Mutex::new(configuration.provider),
             steering: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
@@ -564,7 +566,7 @@ impl HostExecutor {
     }
 
     fn check_fence(&self, caller: &CallerContext) -> HostResult<()> {
-        if self.state.stopped.load(Ordering::Acquire) {
+        if caller.has_complete_resident_context() && self.state.stopped.load(Ordering::Acquire) {
             return Err(HostError::new("stopped", "host stop fence is active"));
         }
         let current = SteeringGeneration(self.state.steering.load(Ordering::Acquire));
@@ -756,6 +758,62 @@ impl HostControl for HostExecutor {
         queue.push_back(receipt.clone());
         Ok(receipt)
     }
+    fn transition_turn(&mut self, turn_id: &TurnId, state: TurnState) -> HostResult<TurnReceipt> {
+        let mut queue = self.state.turn_queue.lock().expect("turn queue mutex");
+        let current = queue
+            .front()
+            .ok_or_else(|| HostError::new("stale_turn", "turn is not active"))?;
+        if &current.turn_id != turn_id {
+            return Err(HostError::new(
+                "turn_not_active",
+                "only the active FIFO head may transition",
+            ));
+        }
+
+        let allowed = matches!(
+            (current.state, state),
+            (TurnState::Running, TurnState::Waiting)
+                | (TurnState::Waiting, TurnState::Running)
+                | (
+                    TurnState::Running | TurnState::Waiting | TurnState::Interrupted,
+                    TurnState::Interrupted | TurnState::Finished | TurnState::Failed
+                )
+        );
+        if !allowed {
+            return Err(HostError::new(
+                "invalid_turn_transition",
+                format!(
+                    "cannot transition turn from {:?} to {state:?}",
+                    current.state
+                ),
+            ));
+        }
+
+        let receipt = TurnReceipt {
+            turn_id: turn_id.clone(),
+            state,
+        };
+        if matches!(
+            state,
+            TurnState::Interrupted | TurnState::Finished | TurnState::Failed
+        ) {
+            queue.pop_front();
+            if let Some(next) = queue.front_mut() {
+                next.state = TurnState::Running;
+                *self.state.turn_id.lock().expect("turn mutex") = Some(next.turn_id.clone());
+            } else {
+                *self.state.turn_id.lock().expect("turn mutex") = None;
+            }
+            self.state
+                .terminal_turns
+                .lock()
+                .expect("terminal turn mutex")
+                .push(receipt.clone());
+        } else if let Some(active) = queue.front_mut() {
+            *active = receipt.clone();
+        }
+        Ok(receipt)
+    }
     fn steer(&mut self, turn_id: &TurnId, _input: Value) -> HostResult<SteeringGeneration> {
         self.require_turn(turn_id)?;
         Ok(self.handle().steer())
@@ -779,14 +837,25 @@ impl HostControl for HostExecutor {
     }
     fn inspect(&self, turn_id: &TurnId) -> HostResult<TurnReceipt> {
         self.state.accepted_controls.fetch_add(1, Ordering::Relaxed);
-        self.state
+        if let Some(receipt) = self
+            .state
             .turn_queue
             .lock()
             .expect("turn queue mutex")
             .iter()
             .find(|receipt| &receipt.turn_id == turn_id)
             .cloned()
-            .ok_or_else(|| HostError::new("stale_turn", "turn is not active or queued"))
+        {
+            return Ok(receipt);
+        }
+        self.state
+            .terminal_turns
+            .lock()
+            .expect("terminal turn mutex")
+            .iter()
+            .find(|receipt| &receipt.turn_id == turn_id)
+            .cloned()
+            .ok_or_else(|| HostError::new("stale_turn", "turn is unknown"))
     }
     fn resume_deferred(
         &mut self,

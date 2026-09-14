@@ -490,6 +490,161 @@ fn turns_are_fifo_with_only_the_head_running() {
 }
 
 #[test]
+fn active_turn_transitions_preserve_terminal_inspection_and_promote_one_successor() {
+    let path = root("turn-transition");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut host = executor(&path, Arc::new(PassingAdmission), calls);
+    let request = TurnRequest {
+        workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+        assignment_id: AssignmentId::parse("assignment:test").unwrap(),
+        input: json!({}),
+    };
+    let first = host.submit_turn(request.clone()).unwrap();
+    let second = host.submit_turn(request.clone()).unwrap();
+    let third = host.submit_turn(request).unwrap();
+
+    assert_eq!(
+        host.transition_turn(&first.turn_id, TurnState::Waiting)
+            .unwrap()
+            .state,
+        TurnState::Waiting
+    );
+    assert_eq!(
+        host.inspect(&first.turn_id).unwrap().state,
+        TurnState::Waiting
+    );
+    host.transition_turn(&first.turn_id, TurnState::Running)
+        .unwrap();
+    host.transition_turn(&first.turn_id, TurnState::Finished)
+        .unwrap();
+
+    assert_eq!(
+        host.inspect(&first.turn_id).unwrap().state,
+        TurnState::Finished
+    );
+    assert_eq!(
+        host.inspect(&second.turn_id).unwrap().state,
+        TurnState::Running
+    );
+    assert_eq!(
+        host.inspect(&third.turn_id).unwrap().state,
+        TurnState::Queued
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn queued_and_invalid_turn_transitions_do_not_advance_the_fifo() {
+    let path = root("turn-transition-refusal");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut host = executor(&path, Arc::new(PassingAdmission), calls);
+    let request = TurnRequest {
+        workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+        assignment_id: AssignmentId::parse("assignment:test").unwrap(),
+        input: json!({}),
+    };
+    let first = host.submit_turn(request.clone()).unwrap();
+    let second = host.submit_turn(request).unwrap();
+
+    assert_eq!(
+        host.transition_turn(&second.turn_id, TurnState::Finished)
+            .unwrap_err()
+            .code,
+        "turn_not_active"
+    );
+    assert_eq!(
+        host.transition_turn(&first.turn_id, TurnState::Queued)
+            .unwrap_err()
+            .code,
+        "invalid_turn_transition"
+    );
+    assert_eq!(
+        host.inspect(&first.turn_id).unwrap().state,
+        TurnState::Running
+    );
+    assert_eq!(
+        host.inspect(&second.turn_id).unwrap().state,
+        TurnState::Queued
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn stopped_turn_is_terminalized_before_the_successor_runs() {
+    let path = root("turn-stop-transition");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut host = executor(&path, Arc::new(PassingAdmission), calls);
+    let request = TurnRequest {
+        workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+        assignment_id: AssignmentId::parse("assignment:test").unwrap(),
+        input: json!({}),
+    };
+    let first = host.submit_turn(request.clone()).unwrap();
+    let second = host.submit_turn(request).unwrap();
+
+    host.stop(&first.turn_id).unwrap();
+    host.transition_turn(&first.turn_id, TurnState::Interrupted)
+        .unwrap();
+    assert_eq!(
+        host.inspect(&first.turn_id).unwrap().state,
+        TurnState::Interrupted
+    );
+    assert_eq!(
+        host.inspect(&second.turn_id).unwrap().state,
+        TurnState::Running
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn stop_fences_resident_dispatch_but_not_a_direct_caller() {
+    let path = root("direct-after-stop");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let descriptor = descriptor();
+    let actor_instance_id = ActorInstanceId::parse("actor-instance:resident").unwrap();
+    let turn_id = TurnId::parse("turn:resident").unwrap();
+    let mut host = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: Some(actor_instance_id.clone()),
+            turn_id: Some(turn_id.clone()),
+            provider: descriptor.provider.clone(),
+        },
+        Arc::new(Catalog { descriptor }),
+        Arc::new(PassingAdmission),
+        Box::new(Provider {
+            calls: calls.clone(),
+        }),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    let mut resident = proposal();
+    resident.caller = CallerContext {
+        workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+        caller_id: CallerId::parse("caller:resident").unwrap(),
+        actor_id: Some(ActorId::parse("actor:resident").unwrap()),
+        actor_instance_id: Some(actor_instance_id),
+        assignment_id: Some(AssignmentId::parse("assignment:resident").unwrap()),
+        turn_id: Some(turn_id.clone()),
+        call_id: Some(CallId::parse("call:resident").unwrap()),
+        steering_generation: SteeringGeneration(0),
+    };
+
+    host.stop(&turn_id).unwrap();
+    let refused = host.invoke(resident, DeliveryDirective::Deliver).unwrap();
+    assert_eq!(refused.status, ActionStatus::Refused);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    let mut direct = proposal();
+    direct.caller.steering_generation = SteeringGeneration(1);
+    let delivered = host.invoke(direct, DeliveryDirective::Deliver).unwrap();
+    assert_eq!(delivered.status, ActionStatus::Delivered);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn array_fields_validate_each_item_against_the_declared_item_schema() {
     let schema = json!({
         "type":"object",

@@ -435,6 +435,7 @@ pub trait ActionStore {
 }
 pub trait HostControl {
     fn submit_turn(&mut self, request: TurnRequest) -> HostResult<TurnReceipt>;
+    fn transition_turn(&mut self, turn_id: &TurnId, state: TurnState) -> HostResult<TurnReceipt>;
     fn steer(&mut self, turn_id: &TurnId, input: Value) -> HostResult<SteeringGeneration>;
     fn stop(&mut self, turn_id: &TurnId) -> HostResult<TurnReceipt>;
     fn inspect(&self, turn_id: &TurnId) -> HostResult<TurnReceipt>;
