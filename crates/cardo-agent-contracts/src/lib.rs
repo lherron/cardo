@@ -7,6 +7,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
+pub const INLINE_PAYLOAD_LIMIT: u64 = 64 * 1024;
+pub const ACTION_RETENTION_LIMIT: u64 = 10_000;
+pub const HOST_COMMAND_CAPACITY: usize = 64;
+pub const SUBSCRIBER_EVENT_CAPACITY: usize = 1024;
+pub const DELIVERY_RETRY_DELAYS_MS: [u64; 8] = [100, 200, 400, 800, 1600, 3200, 5000, 5000];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidIdentity {
     expected_prefix: &'static str,
@@ -32,7 +38,6 @@ macro_rules! identity {
 
         impl $name {
             pub const PREFIX: &'static str = $prefix;
-
             pub fn parse(value: impl Into<String>) -> Result<Self, InvalidIdentity> {
                 let value = value.into();
                 if value.len() > Self::PREFIX.len() && value.starts_with(Self::PREFIX) {
@@ -43,7 +48,6 @@ macro_rules! identity {
                     })
                 }
             }
-
             pub fn as_str(&self) -> &str {
                 &self.0
             }
@@ -158,6 +162,22 @@ pub struct CallerContext {
     pub steering_generation: SteeringGeneration,
 }
 
+impl CallerContext {
+    pub fn is_direct(&self) -> bool {
+        self.actor_id.is_none()
+            && self.actor_instance_id.is_none()
+            && self.assignment_id.is_none()
+            && self.turn_id.is_none()
+            && self.call_id.is_none()
+    }
+    pub fn has_complete_resident_context(&self) -> bool {
+        self.actor_id.is_some()
+            && self.actor_instance_id.is_some()
+            && self.assignment_id.is_some()
+            && self.turn_id.is_some()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
@@ -176,12 +196,26 @@ pub struct BoundRequest {
     pub provider: ProviderBinding,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Intervention {
+    pub source: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Decision {
-    Proceed { final_input: Value },
-    Refuse { refusal: Refusal },
-    Defer { reason: String },
+    Proceed {
+        final_input: Value,
+        intervention: Option<Intervention>,
+    },
+    Refuse {
+        refusal: Refusal,
+    },
+    Defer {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,16 +264,53 @@ pub struct Reconciliation {
     pub evidence: Option<Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleObservation {
+    pub order: u8,
+    pub rule: String,
+    pub disposition: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeliveryAttempt {
+    pub attempt: u8,
+    pub timestamp_ms: u64,
+    pub scheduled_delay_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ActionFacts {
+    pub accepted: bool,
+    pub committed: bool,
+    pub saved: bool,
+    pub externally_effected: bool,
+    pub delivered: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecord {
     pub action_id: ActionId,
     pub record_version: u64,
+    pub sequence: u64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
     pub status: ActionStatus,
     pub original_proposal: Proposal,
+    pub decision: Option<Decision>,
+    pub rule_observations: Vec<RuleObservation>,
     pub final_request: Option<BoundRequest>,
     pub provider_outcome: Option<ProviderOutcome>,
+    pub reconciliation: Option<Reconciliation>,
     pub delivered_projection: Option<DeliveredProjection>,
+    pub delivery_attempts: Vec<DeliveryAttempt>,
+    pub cancellation_observations: Vec<CancelReceipt>,
+    pub deferred_owner: Option<String>,
+    pub facts: ActionFacts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +325,12 @@ pub enum ActionStatus {
     OutcomeUncertain,
     DeliveryPending,
     Delivered,
+}
+
+impl ActionStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Refused | Self::Delivered)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -283,24 +360,54 @@ pub enum TurnState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event_kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostEvent {
+    Action {
+        sequence: u64,
+        action_id: ActionId,
+        status: ActionStatus,
+    },
+    Terminal {
+        sequence: u64,
+        name: String,
+    },
+    Progress {
+        sequence: u64,
+        value: String,
+    },
+    Gap {
+        first_sequence: u64,
+        last_sequence: u64,
+        class: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostError {
     pub code: String,
     pub message: String,
 }
 
+impl HostError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
 pub type HostResult<T> = Result<T, HostError>;
 
-pub trait CapabilityCatalog {
+pub trait CapabilityCatalog: Send + Sync {
     fn list(&self) -> HostResult<Vec<CapabilityDescriptor>>;
     fn get(&self, id: &CapabilityId) -> HostResult<Option<CapabilityDescriptor>>;
 }
-
-pub trait DomainContext {
+pub trait DomainContext: Send + Sync {
     fn capture(&self, caller: &CallerContext, limit: u64) -> HostResult<Observation>;
 }
-
-pub trait Admission {
+pub trait Admission: Send + Sync {
     fn decide(
         &self,
         proposal: &Proposal,
@@ -308,8 +415,7 @@ pub trait Admission {
         steering: SteeringGeneration,
     ) -> HostResult<Decision>;
 }
-
-pub trait CapabilityProvider {
+pub trait CapabilityProvider: Send {
     fn execute(&mut self, request: BoundRequest) -> HostResult<ProviderOutcome>;
     fn cancel(&mut self, action_id: &ActionId) -> HostResult<CancelReceipt>;
     fn reconcile(
@@ -318,18 +424,15 @@ pub trait CapabilityProvider {
         receipt: Option<Value>,
     ) -> HostResult<Reconciliation>;
 }
-
-pub trait ResultProjector {
+pub trait ResultProjector: Send + Sync {
     fn project(&self, outcome: ProviderOutcome, limit: u64) -> HostResult<DeliveredProjection>;
 }
-
 pub trait ActionStore {
     fn append(&mut self, record: ActionRecord) -> HostResult<ActionRecord>;
     fn inspect(&self, action_id: &ActionId) -> HostResult<Option<ActionRecord>>;
     fn list_pending(&self) -> HostResult<Vec<ActionRecord>>;
     fn reopen(&mut self) -> HostResult<Vec<ActionRecord>>;
 }
-
 pub trait HostControl {
     fn submit_turn(&mut self, request: TurnRequest) -> HostResult<TurnReceipt>;
     fn steer(&mut self, turn_id: &TurnId, input: Value) -> HostResult<SteeringGeneration>;
@@ -342,7 +445,6 @@ pub trait HostControl {
     ) -> HostResult<ActionRecord>;
     fn retry_delivery(&mut self, action_id: &ActionId) -> HostResult<ActionRecord>;
 }
-
 pub trait RuntimeAdapter {
     fn start(&mut self) -> HostResult<ActorInstanceId>;
     fn start_or_resume_turn(&mut self, request: TurnRequest) -> HostResult<TurnReceipt>;

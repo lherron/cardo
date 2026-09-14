@@ -1,0 +1,490 @@
+use super::*;
+use serde_json::json;
+use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone)]
+struct Catalog {
+    descriptor: CapabilityDescriptor,
+}
+impl CapabilityCatalog for Catalog {
+    fn list(&self) -> HostResult<Vec<CapabilityDescriptor>> {
+        Ok(vec![self.descriptor.clone()])
+    }
+    fn get(&self, id: &CapabilityId) -> HostResult<Option<CapabilityDescriptor>> {
+        Ok((&self.descriptor.id == id).then(|| self.descriptor.clone()))
+    }
+}
+
+struct PassingAdmission;
+impl Admission for PassingAdmission {
+    fn decide(
+        &self,
+        proposal: &Proposal,
+        _: &CapabilityDescriptor,
+        _: SteeringGeneration,
+    ) -> HostResult<Decision> {
+        Ok(Decision::Proceed {
+            final_input: proposal.input.clone(),
+            intervention: None,
+        })
+    }
+}
+
+struct InvalidTransform;
+impl Admission for InvalidTransform {
+    fn decide(
+        &self,
+        _: &Proposal,
+        _: &CapabilityDescriptor,
+        _: SteeringGeneration,
+    ) -> HostResult<Decision> {
+        Ok(Decision::Proceed {
+            final_input: json!({"name":"note", "unknown":true}),
+            intervention: Some(Intervention {
+                source: "test".into(),
+                reason: "negative transform".into(),
+            }),
+        })
+    }
+}
+
+struct DeferringAdmission;
+impl Admission for DeferringAdmission {
+    fn decide(
+        &self,
+        _: &Proposal,
+        _: &CapabilityDescriptor,
+        _: SteeringGeneration,
+    ) -> HostResult<Decision> {
+        Ok(Decision::Defer {
+            reason: "review".into(),
+        })
+    }
+}
+
+struct BlockingAdmission {
+    entered: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+}
+impl Admission for BlockingAdmission {
+    fn decide(
+        &self,
+        proposal: &Proposal,
+        _: &CapabilityDescriptor,
+        _: SteeringGeneration,
+    ) -> HostResult<Decision> {
+        if let Some(entered) = self.entered.lock().unwrap().take() {
+            entered.send(()).unwrap();
+        }
+        let (lock, condition) = &*self.release;
+        let mut released = lock.lock().unwrap();
+        while !*released {
+            released = condition.wait(released).unwrap();
+        }
+        Ok(Decision::Proceed {
+            final_input: proposal.input.clone(),
+            intervention: None,
+        })
+    }
+}
+
+struct Provider {
+    calls: Arc<AtomicUsize>,
+}
+impl CapabilityProvider for Provider {
+    fn execute(&mut self, request: BoundRequest) -> HostResult<ProviderOutcome> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok(ProviderOutcome {
+            value: json!({"name":request.final_input["name"]}),
+            receipt: Some(json!({"ok":true})),
+            effect_observed: true,
+        })
+    }
+    fn cancel(&mut self, _: &ActionId) -> HostResult<CancelReceipt> {
+        Ok(CancelReceipt {
+            requested: true,
+            cleanup_proven: false,
+        })
+    }
+    fn reconcile(&mut self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+        Ok(Reconciliation {
+            disposition: "uncertain_no_receipt".into(),
+            evidence: None,
+        })
+    }
+}
+
+struct Projector;
+impl ResultProjector for Projector {
+    fn project(&self, outcome: ProviderOutcome, _: u64) -> HostResult<DeliveredProjection> {
+        Ok(DeliveredProjection {
+            value: outcome.value,
+            capture_id: None,
+            truncated: false,
+        })
+    }
+}
+
+fn root(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("arris-host-{name}-{}", Uuid::new_v4()));
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn descriptor() -> CapabilityDescriptor {
+    CapabilityDescriptor {
+        id: CapabilityId {
+            name: "test.write".into(),
+            version: 1,
+        },
+        title: "test".into(),
+        input_schema: json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}),
+        output_schema: json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}),
+        target_kind: TargetKind::External,
+        effect_kind: EffectKind::ExternalEffect,
+        provider: ProviderBinding {
+            provider_id: "test".into(),
+            generation: 1,
+        },
+        cancellation: Cancellation::Unsupported,
+        reconciliation: ReconciliationKind::ReceiptLookup,
+        max_input_bytes: INLINE_PAYLOAD_LIMIT,
+        max_output_bytes: INLINE_PAYLOAD_LIMIT,
+    }
+}
+
+fn proposal() -> Proposal {
+    Proposal {
+        caller: CallerContext {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            caller_id: CallerId::parse("caller:direct").unwrap(),
+            actor_id: None,
+            actor_instance_id: None,
+            assignment_id: None,
+            turn_id: None,
+            call_id: None,
+            steering_generation: SteeringGeneration(0),
+        },
+        capability: descriptor().id,
+        target: CommandTarget::External {
+            provider_id: "test".into(),
+            locator: "note".into(),
+            observed_generation: None,
+        },
+        input: json!({"name":"note"}),
+    }
+}
+
+fn executor(path: &Path, admission: Arc<dyn Admission>, calls: Arc<AtomicUsize>) -> HostExecutor {
+    let descriptor = descriptor();
+    HostExecutor::open(
+        path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: None,
+            turn_id: None,
+            provider: descriptor.provider.clone(),
+        },
+        Arc::new(Catalog { descriptor }),
+        admission,
+        Box::new(Provider { calls }),
+        Arc::new(Projector),
+    )
+    .unwrap()
+}
+
+#[test]
+fn transformed_unknown_field_is_refused_before_provider() {
+    let path = root("transform-red");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut host = executor(&path, Arc::new(InvalidTransform), calls.clone());
+    let record = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    assert_eq!(record.status, ActionStatus::Refused);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        host.journal()
+            .history(&record.action_id)
+            .unwrap()
+            .iter()
+            .map(|r| r.status)
+            .collect::<Vec<_>>(),
+        vec![
+            ActionStatus::Proposed,
+            ActionStatus::Proposed,
+            ActionStatus::Refused
+        ]
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn defer_reopens_and_only_host_resume_dispatches() {
+    let path = root("defer");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut host = executor(&path, Arc::new(DeferringAdmission), calls.clone());
+    let deferred = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    assert_eq!(deferred.status, ActionStatus::Deferred);
+    assert_eq!(deferred.deferred_owner.as_deref(), Some("host"));
+    drop(host);
+    let mut reopened = SqliteActionStore::open(&path).unwrap();
+    assert_eq!(reopened.reopen().unwrap()[0].status, ActionStatus::Deferred);
+    drop(reopened);
+    let mut host = executor(&path, Arc::new(PassingAdmission), calls.clone());
+    let delivered = host
+        .resume_deferred_with(
+            &deferred.action_id,
+            deferred.record_version,
+            Decision::Proceed {
+                final_input: deferred.original_proposal.input.clone(),
+                intervention: Some(Intervention {
+                    source: "host".into(),
+                    reason: "approved".into(),
+                }),
+            },
+            DeliveryDirective::Deliver,
+        )
+        .unwrap();
+    assert_eq!(delivered.status, ActionStatus::Delivered);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn delivery_retry_never_reinvokes_provider() {
+    let path = root("delivery");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut host = executor(&path, Arc::new(PassingAdmission), calls.clone());
+    let pending = host
+        .invoke(proposal(), DeliveryDirective::Fail("lost".into()))
+        .unwrap();
+    assert_eq!(pending.status, ActionStatus::DeliveryPending);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    drop(host);
+    let mut reopened = SqliteActionStore::open(&path).unwrap();
+    assert_eq!(
+        reopened.reopen().unwrap()[0].status,
+        ActionStatus::DeliveryPending
+    );
+    drop(reopened);
+    let mut host = executor(&path, Arc::new(PassingAdmission), calls.clone());
+    let delivered = host
+        .retry_delivery_with(&pending.action_id, DeliveryDirective::Deliver)
+        .unwrap();
+    assert_eq!(delivered.status, ActionStatus::Delivered);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(delivered.delivery_attempts[1].scheduled_delay_ms, Some(100));
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn running_reopens_as_uncertain_without_replay() {
+    let path = root("uncertain");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut host = executor(&path, Arc::new(PassingAdmission), calls.clone());
+    let error = host
+        .invoke(proposal(), DeliveryDirective::CrashAfterProvider)
+        .unwrap_err();
+    assert_eq!(error.code, "injected_crash_window");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    drop(host);
+    let mut reopened = SqliteActionStore::open(&path).unwrap();
+    let records = reopened.reopen().unwrap();
+    assert_eq!(records[0].status, ActionStatus::OutcomeUncertain);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn event_pressure_coalesces_with_durable_gap_and_terminal() {
+    let path = root("events");
+    let mut store = SqliteActionStore::open(&path).unwrap();
+    let mut bus = EventBus::default();
+    let subscriber = bus.subscribe();
+    for index in 0..10_000 {
+        bus.publish_progress(index.to_string());
+    }
+    let terminal = bus.next_terminal_event("provider_finished");
+    bus.publish_durable(&mut store, terminal).unwrap();
+    let mut initial = Vec::new();
+    while let Some(event) = subscriber.try_recv() {
+        initial.push(event);
+    }
+    assert_eq!(initial.len(), SUBSCRIBER_EVENT_CAPACITY);
+    assert_eq!(bus.flush_coalesced(&mut store).unwrap(), 1);
+    let coalesced: Vec<_> = std::iter::from_fn(|| subscriber.try_recv()).collect();
+    assert!(coalesced.iter().any(|event| matches!(
+        event,
+        HostEvent::Gap {
+            first_sequence: 1025,
+            last_sequence: 10_000,
+            ..
+        }
+    )));
+    assert!(coalesced.iter().any(|event| matches!(
+        event,
+        HostEvent::Progress {
+            sequence: 10_000,
+            ..
+        }
+    )));
+    let replay = store.replay_host_events().unwrap();
+    assert!(replay.iter().any(
+        |event| matches!(event, HostEvent::Terminal { name, .. } if name == "provider_finished")
+    ));
+    assert!(
+        replay
+            .iter()
+            .any(|event| matches!(event, HostEvent::Gap { .. }))
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+struct BlockingProvider {
+    calls: Arc<AtomicUsize>,
+    entered: Option<std::sync::mpsc::SyncSender<()>>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl CapabilityProvider for BlockingProvider {
+    fn execute(&mut self, request: BoundRequest) -> HostResult<ProviderOutcome> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if let Some(entered) = self.entered.take() {
+            entered.send(()).unwrap();
+        }
+        let (lock, condition) = &*self.release;
+        let mut released = lock.lock().unwrap();
+        while !*released {
+            released = condition.wait(released).unwrap();
+        }
+        Ok(ProviderOutcome {
+            value: json!({"name":request.final_input["name"]}),
+            receipt: None,
+            effect_observed: false,
+        })
+    }
+    fn cancel(&mut self, _: &ActionId) -> HostResult<CancelReceipt> {
+        Ok(CancelReceipt {
+            requested: true,
+            cleanup_proven: false,
+        })
+    }
+    fn reconcile(&mut self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+        Ok(Reconciliation {
+            disposition: "uncertain_no_receipt".into(),
+            evidence: None,
+        })
+    }
+}
+
+#[test]
+fn stalled_provider_keeps_controls_under_one_second_and_queue_bounded() {
+    let path = root("stalled");
+    let descriptor = descriptor();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let executor = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: None,
+            turn_id: None,
+            provider: descriptor.provider.clone(),
+        },
+        Arc::new(Catalog { descriptor }),
+        Arc::new(PassingAdmission),
+        Box::new(BlockingProvider {
+            calls: calls.clone(),
+            entered: Some(entered_tx),
+            release: release.clone(),
+        }),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    let client = start_host_service(executor);
+    let first = client
+        .try_invoke(proposal(), DeliveryDirective::Deliver)
+        .unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    let queued: Vec<_> = (0..HOST_COMMAND_CAPACITY)
+        .map(|_| {
+            client
+                .try_invoke(proposal(), DeliveryDirective::Deliver)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        client
+            .try_invoke(proposal(), DeliveryDirective::Deliver)
+            .unwrap_err()
+            .code,
+        "command_capacity"
+    );
+    let handle = client.handle();
+    for _ in 0..20 {
+        let started = Instant::now();
+        assert_eq!(handle.inspect_pending().unwrap().len(), 1);
+        handle.stop().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+    assert_eq!(handle.accepted_control_count(), 40);
+    let (lock, condition) = &*release;
+    *lock.lock().unwrap() = true;
+    condition.notify_all();
+    assert_eq!(first.wait().unwrap().status, ActionStatus::Delivered);
+    drop(queued);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn steering_change_during_rule_is_caught_by_predispatch_recheck() {
+    let path = root("predispatch-steering");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let admission = Arc::new(BlockingAdmission {
+        entered: Mutex::new(Some(entered_tx)),
+        release: release.clone(),
+    });
+    let mut host = executor(&path, admission, calls.clone());
+    let handle = host.handle();
+    let invocation =
+        std::thread::spawn(move || host.invoke(proposal(), DeliveryDirective::Deliver).unwrap());
+    entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(handle.steer(), SteeringGeneration(1));
+    let (lock, condition) = &*release;
+    *lock.lock().unwrap() = true;
+    condition.notify_all();
+    let record = invocation.join().unwrap();
+    assert_eq!(record.status, ActionStatus::Refused);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn turns_are_fifo_with_only_the_head_running() {
+    let path = root("turn-fifo");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut host = executor(&path, Arc::new(PassingAdmission), calls);
+    let request = TurnRequest {
+        workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+        assignment_id: AssignmentId::parse("assignment:test").unwrap(),
+        input: json!({}),
+    };
+    let first = host.submit_turn(request.clone()).unwrap();
+    let second = host.submit_turn(request).unwrap();
+    assert_eq!(first.state, TurnState::Running);
+    assert_eq!(second.state, TurnState::Queued);
+    assert_eq!(
+        host.inspect(&first.turn_id).unwrap().state,
+        TurnState::Running
+    );
+    assert_eq!(
+        host.inspect(&second.turn_id).unwrap().state,
+        TurnState::Queued
+    );
+    fs::remove_dir_all(path).unwrap();
+}
