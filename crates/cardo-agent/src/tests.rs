@@ -488,3 +488,115 @@ fn turns_are_fifo_with_only_the_head_running() {
     );
     fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn array_fields_validate_each_item_against_the_declared_item_schema() {
+    let schema = json!({
+        "type":"object",
+        "properties":{"edits":{"type":"array","items":{"type":"object","properties":{"object_id":{"type":"string"}},"required":["object_id"],"additionalProperties":false},"maxItems":2}},
+        "required":["edits"],
+        "additionalProperties":false
+    });
+    schema::validate_closed(&schema, &json!({"edits":[{"object_id":"draft"}]}), 4096).unwrap();
+    assert_eq!(
+        schema::validate_closed(&schema, &json!({"edits":[{"object_id":1}]}), 4096)
+            .unwrap_err()
+            .code,
+        "input_type"
+    );
+    assert_eq!(
+        schema::validate_closed(&schema, &json!({"edits":[{"nope":"draft"}]}), 4096)
+            .unwrap_err()
+            .code,
+        "unknown_input_field"
+    );
+    assert_eq!(
+        schema::validate_closed(&schema, &json!({"edits":{"object_id":"draft"}}), 4096)
+            .unwrap_err()
+            .code,
+        "input_type"
+    );
+    assert_eq!(
+        schema::validate_closed(
+            &schema,
+            &json!({"edits":[{"object_id":"a"},{"object_id":"b"},{"object_id":"c"}]}),
+            4096
+        )
+        .unwrap_err()
+        .code,
+        "array_too_long"
+    );
+}
+
+#[test]
+fn only_a_named_map_field_admits_keys_the_schema_does_not_name() {
+    let open = json!({
+        "type":"object",
+        "properties":{"payload":{"type":"object","properties":{},"additionalProperties":true}},
+        "required":["payload"],
+        "additionalProperties":false
+    });
+    schema::validate_closed(&open, &json!({"payload":{"anything":[1,2,3]}}), 4096).unwrap();
+    assert_eq!(
+        schema::validate_closed(&open, &json!({"payload":{}, "extra":1}), 4096)
+            .unwrap_err()
+            .code,
+        "unknown_input_field"
+    );
+    let typed = json!({
+        "type":"object",
+        "properties":{},
+        "additionalProperties":{"type":"string"}
+    });
+    schema::validate_closed(&typed, &json!({"any":"text"}), 4096).unwrap();
+    assert_eq!(
+        schema::validate_closed(&typed, &json!({"any":7}), 4096)
+            .unwrap_err()
+            .code,
+        "input_type"
+    );
+    let undeclared = json!({"type":"object","properties":{}});
+    assert_eq!(
+        schema::validate_closed(&undeclared, &json!({}), 4096)
+            .unwrap_err()
+            .code,
+        "invalid_schema"
+    );
+}
+
+#[test]
+fn an_observed_effect_sets_only_the_fact_its_effect_kind_declares() {
+    fn facts_for(effect_kind: EffectKind) -> ActionFacts {
+        let path = root("effect-kind-facts");
+        let mut descriptor = descriptor();
+        descriptor.effect_kind = effect_kind;
+        let mut host = HostExecutor::open(
+            &path,
+            HostConfiguration {
+                workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+                actor_instance_id: None,
+                turn_id: None,
+                provider: descriptor.provider.clone(),
+            },
+            Arc::new(Catalog { descriptor }),
+            Arc::new(PassingAdmission),
+            Box::new(Provider {
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(Projector),
+        )
+        .unwrap();
+        let record = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+        assert!(record.provider_outcome.as_ref().unwrap().effect_observed);
+        fs::remove_dir_all(path).unwrap();
+        record.facts
+    }
+    let external = facts_for(EffectKind::ExternalEffect);
+    assert!(external.externally_effected && !external.committed && !external.saved);
+    let mutation = facts_for(EffectKind::NativeMutation);
+    assert!(mutation.committed && !mutation.saved && !mutation.externally_effected);
+    let save = facts_for(EffectKind::NativeSave);
+    assert!(save.saved && !save.committed && !save.externally_effected);
+    let read = facts_for(EffectKind::Read);
+    assert!(!read.committed && !read.saved && !read.externally_effected);
+}

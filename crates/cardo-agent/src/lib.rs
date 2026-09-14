@@ -449,7 +449,18 @@ impl HostExecutor {
                         record.action_id.as_str(),
                     ));
                 }
-                record.facts.externally_effected = outcome.effect_observed;
+                // Contract 6.1 keeps committed, saved, and externally effected
+                // as separate facts. The descriptor already declares which one
+                // an observed effect establishes, so the host reads it there
+                // rather than assuming every effect is external.
+                if outcome.effect_observed {
+                    match descriptor.effect_kind {
+                        EffectKind::NativeMutation => record.facts.committed = true,
+                        EffectKind::NativeSave => record.facts.saved = true,
+                        EffectKind::ExternalEffect => record.facts.externally_effected = true,
+                        EffectKind::Read => {}
+                    }
+                }
                 record.provider_outcome = Some(outcome.clone());
                 record = self.transition(record, ActionStatus::OutcomeKnown)?;
                 let binding_still_current =
