@@ -34,9 +34,134 @@ struct SerialSlot {
 }
 
 #[derive(Default)]
-struct SlotGate {
+pub(crate) struct SlotGate {
     held: Mutex<Option<SerialSlot>>,
     released: Condvar,
+}
+
+impl SlotGate {
+    /// Takes the workspace's one dispatch slot for a host-performed call. The
+    /// lease releases it on drop, so every early return out of the ordinary
+    /// dispatch path frees it exactly once.
+    pub(crate) fn lease(self: &Arc<Self>, action_id: &ActionId) -> HostResult<SlotLease> {
+        let mut held = self.held.lock().expect("slot mutex");
+        let deadline = std::time::Instant::now() + SLOT_WAIT;
+        while held.is_some() {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(HostError::new(
+                    "serial_dispatch_busy",
+                    "the single capability dispatch slot did not free in time",
+                ));
+            }
+            let (next, _) = self
+                .released
+                .wait_timeout(held, remaining)
+                .expect("slot condvar");
+            held = next;
+        }
+        *held = Some(SerialSlot {
+            action_id: action_id.clone(),
+            // An ordinary dispatch is performed by the host itself, so there is
+            // no one-use token to hand anyone and nothing can `consume` it.
+            opaque_token: format!("dispatch:{}", Uuid::new_v4().simple()),
+            consumed: true,
+        });
+        drop(held);
+        Ok(SlotLease {
+            gate: self.clone(),
+            action_id: action_id.clone(),
+        })
+    }
+
+    pub(crate) fn holder(&self) -> Option<ActionId> {
+        self.held
+            .lock()
+            .expect("slot mutex")
+            .as_ref()
+            .map(|slot| slot.action_id.clone())
+    }
+
+    fn release(&self) {
+        *self.held.lock().expect("slot mutex") = None;
+        self.released.notify_one();
+    }
+}
+
+/// Holds the workspace dispatch slot for the duration of one host-performed
+/// call.
+pub(crate) struct SlotLease {
+    gate: Arc<SlotGate>,
+    action_id: ActionId,
+}
+
+impl Drop for SlotLease {
+    fn drop(&mut self) {
+        let mut held = self.gate.held.lock().expect("slot mutex");
+        if held
+            .as_ref()
+            .is_some_and(|slot| slot.action_id == self.action_id)
+        {
+            *held = None;
+            drop(held);
+            self.gate.released.notify_one();
+        }
+    }
+}
+
+/// Everything one workspace shares across every dispatch route: the run
+/// directory whose journal is authoritative for it, its fences, its active turn
+/// and actor instance, its single serial dispatch slot, and its single host
+/// event sequence.
+///
+/// Contract section 7 scopes "at most one active turn and one serial capability
+/// dispatch" to the workspace, not to a route, and orders proposals, provider
+/// results and model events by one host sequence. Both hosts are therefore
+/// built from one of these rather than each constructing its own. The run root
+/// lives here too, so a route joined to a workspace cannot address a different
+/// action journal: there is no parameter with which to say so.
+#[derive(Clone)]
+pub struct WorkspaceControl {
+    pub(crate) run_root: PathBuf,
+    pub(crate) state: Arc<ControlState>,
+    pub(crate) slot: Arc<SlotGate>,
+    pub(crate) events: Arc<Mutex<EventBus>>,
+}
+
+impl WorkspaceControl {
+    pub fn new(run_root: impl AsRef<Path>, configuration: HostConfiguration) -> Self {
+        let initial_turn = configuration.turn_id.clone();
+        Self {
+            run_root: run_root.as_ref().to_path_buf(),
+            events: Arc::new(Mutex::new(EventBus::default())),
+            state: Arc::new(ControlState {
+                workspace_id: configuration.workspace_id,
+                actor_instance_id: Mutex::new(configuration.actor_instance_id),
+                turn_id: Mutex::new(configuration.turn_id),
+                turn_queue: Mutex::new(
+                    initial_turn
+                        .map(|turn_id| {
+                            VecDeque::from([TurnReceipt {
+                                turn_id,
+                                state: TurnState::Running,
+                            }])
+                        })
+                        .unwrap_or_default(),
+                ),
+                provider: Mutex::new(configuration.provider),
+                steering: AtomicU64::new(0),
+                stopped: AtomicBool::new(false),
+                accepted_controls: AtomicU64::new(0),
+                terminal_turns: Mutex::new(Vec::new()),
+            }),
+            slot: Arc::new(SlotGate::default()),
+        }
+    }
+
+    /// The one action journal this workspace's routes append to.
+    pub fn run_root(&self) -> &Path {
+        &self.run_root
+    }
 }
 
 pub struct ConfiguredMcpHost {
@@ -46,12 +171,14 @@ pub struct ConfiguredMcpHost {
     projector: Arc<dyn ResultProjector>,
     reconciler: Mutex<Option<Box<dyn CapabilityProvider + Send>>>,
     journal: Mutex<SqliteActionStore>,
-    events: Mutex<EventBus>,
+    events: Arc<Mutex<EventBus>>,
     state: Arc<ControlState>,
-    slot: SlotGate,
+    slot: Arc<SlotGate>,
 }
 
 impl ConfiguredMcpHost {
+    /// A configured-MCP host that owns a fresh workspace. Used by the
+    /// configured-only driver, where no ordinary executor exists.
     pub fn open(
         run_root: impl AsRef<Path>,
         configuration: HostConfiguration,
@@ -60,39 +187,37 @@ impl ConfiguredMcpHost {
         projector: Arc<dyn ResultProjector>,
         reconciler: Option<Box<dyn CapabilityProvider + Send>>,
     ) -> HostResult<Self> {
-        let run_root = run_root.as_ref().to_path_buf();
-        let journal = SqliteActionStore::open(&run_root)?;
-        let initial_turn = configuration.turn_id.clone();
-        let state = Arc::new(ControlState {
-            workspace_id: configuration.workspace_id,
-            actor_instance_id: Mutex::new(configuration.actor_instance_id),
-            turn_id: Mutex::new(configuration.turn_id),
-            turn_queue: Mutex::new(
-                initial_turn
-                    .map(|turn_id| {
-                        VecDeque::from([TurnReceipt {
-                            turn_id,
-                            state: TurnState::Running,
-                        }])
-                    })
-                    .unwrap_or_default(),
-            ),
-            terminal_turns: Mutex::new(Vec::new()),
-            provider: Mutex::new(configuration.provider),
-            steering: AtomicU64::new(0),
-            stopped: AtomicBool::new(false),
-            accepted_controls: AtomicU64::new(0),
-        });
+        Self::open_in(
+            WorkspaceControl::new(run_root, configuration),
+            catalog,
+            admission,
+            projector,
+            reconciler,
+        )
+    }
+
+    /// A configured-MCP host joined to an existing workspace, so its fences,
+    /// active turn, actor instance and dispatch slot are the same ones the
+    /// ordinary executor observes. Both constructors share this body, so the
+    /// two cannot drift apart.
+    pub fn open_in(
+        workspace: WorkspaceControl,
+        catalog: Arc<dyn CapabilityCatalog>,
+        admission: Arc<dyn Admission>,
+        projector: Arc<dyn ResultProjector>,
+        reconciler: Option<Box<dyn CapabilityProvider + Send>>,
+    ) -> HostResult<Self> {
+        let journal = SqliteActionStore::open(&workspace.run_root)?;
         Ok(Self {
-            run_root,
+            run_root: workspace.run_root,
             catalog,
             admission,
             projector,
             reconciler: Mutex::new(reconciler),
             journal: Mutex::new(journal),
-            events: Mutex::new(EventBus::default()),
-            state,
-            slot: SlotGate::default(),
+            events: workspace.events,
+            state: workspace.state,
+            slot: workspace.slot,
         })
     }
 
@@ -110,12 +235,7 @@ impl ConfiguredMcpHost {
     /// True while an admitted action owns the single dispatch slot. A deferred
     /// action never appears here.
     pub fn slot_holder(&self) -> Option<ActionId> {
-        self.slot
-            .held
-            .lock()
-            .expect("slot mutex")
-            .as_ref()
-            .map(|slot| slot.action_id.clone())
+        self.slot.holder()
     }
 
     pub fn inspect(&self, action_id: &ActionId) -> HostResult<Option<ActionRecord>> {
@@ -413,8 +533,7 @@ impl ConfiguredMcpHost {
     }
 
     fn release_slot(&self) {
-        *self.slot.held.lock().expect("slot mutex") = None;
-        self.slot.released.notify_one();
+        self.slot.release();
     }
 
     /// Checks that the caller still owns the slot with the exact one-use token.
@@ -832,7 +951,7 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::atomic::Ordering;
 
-    struct Catalog(CapabilityDescriptor);
+    pub(super) struct Catalog(pub(super) CapabilityDescriptor);
     impl CapabilityCatalog for Catalog {
         fn list(&self) -> HostResult<Vec<CapabilityDescriptor>> {
             Ok(vec![self.0.clone()])
@@ -842,13 +961,13 @@ mod tests {
         }
     }
 
-    enum Rule {
+    pub(super) enum Rule {
         Proceed,
         Transform,
         Refuse,
         Defer,
     }
-    struct Policy(Rule);
+    pub(super) struct Policy(pub(super) Rule);
     impl Admission for Policy {
         fn decide(
             &self,
@@ -886,7 +1005,7 @@ mod tests {
         }
     }
 
-    struct Projector;
+    pub(super) struct Projector;
     impl ResultProjector for Projector {
         fn project(&self, outcome: ProviderOutcome, _: u64) -> HostResult<DeliveredProjection> {
             Ok(DeliveredProjection {
@@ -899,8 +1018,8 @@ mod tests {
 
     /// Stands in for the provider's own durable receipt store during
     /// reconciliation. It never executes on this route.
-    struct ReceiptLookup {
-        confirmed: bool,
+    pub(super) struct ReceiptLookup {
+        pub(super) confirmed: bool,
     }
     impl CapabilityProvider for ReceiptLookup {
         fn execute(&mut self, _: BoundRequest) -> HostResult<ProviderOutcome> {
@@ -929,7 +1048,7 @@ mod tests {
         }
     }
 
-    fn descriptor() -> CapabilityDescriptor {
+    pub(super) fn descriptor() -> CapabilityDescriptor {
         CapabilityDescriptor {
             id: CapabilityId {
                 name: "scratch.write_note".into(),
@@ -953,7 +1072,7 @@ mod tests {
         }
     }
 
-    fn proposal() -> Proposal {
+    pub(super) fn proposal() -> Proposal {
         Proposal {
             caller: CallerContext {
                 workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
@@ -975,10 +1094,15 @@ mod tests {
         }
     }
 
-    fn host(label: &str, rule: Rule, confirmed: bool) -> (ConfiguredMcpHost, PathBuf) {
+    pub(super) fn workspace_root(label: &str) -> PathBuf {
         let path =
             std::env::temp_dir().join(format!("arris-configured-{label}-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn host(label: &str, rule: Rule, confirmed: bool) -> (ConfiguredMcpHost, PathBuf) {
+        let path = workspace_root(label);
         let descriptor = descriptor();
         let host = ConfiguredMcpHost::open(
             &path,
@@ -1417,5 +1541,501 @@ mod tests {
         assert_ne!(next.action_id, authorization.action_id);
         assert_eq!(host.slot_holder(), Some(next.action_id));
         std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+/// One workspace, two routes. Contract section 7 scopes the single active turn
+/// and the single serial capability dispatch to the workspace, so these prove
+/// the two routes observe one set of fences and one slot rather than each being
+/// correct alone.
+#[cfg(test)]
+mod shared_workspace_tests {
+    use super::tests::{
+        Catalog, Policy, Projector, ReceiptLookup, Rule, descriptor, proposal, workspace_root,
+    };
+    use super::*;
+    use crate::{
+        DeliveryDirective, HostConfiguration, HostControl, HostExecutor, SqliteActionStore,
+    };
+    use arris_agent_contracts::HostEvent;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{SyncSender, sync_channel};
+
+    /// A provider that parks inside `execute` until released, so a test can
+    /// observe the slot while an ordinary dispatch is genuinely in flight.
+    struct StallingProvider {
+        entered: Mutex<Option<SyncSender<()>>>,
+        release: Arc<(Mutex<bool>, Condvar)>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl CapabilityProvider for StallingProvider {
+        fn execute(&mut self, request: BoundRequest) -> HostResult<ProviderOutcome> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if let Some(entered) = self.entered.lock().expect("entered").take() {
+                entered.send(()).expect("entered signal");
+            }
+            let (lock, condition) = &*self.release;
+            let mut released = lock.lock().expect("release");
+            while !*released {
+                released = condition.wait(released).expect("release wait");
+            }
+            Ok(ProviderOutcome {
+                value: json!({"name": request.final_input["name"]}),
+                receipt: None,
+                effect_observed: true,
+            })
+        }
+        fn cancel(&mut self, _: &ActionId) -> HostResult<CancelReceipt> {
+            Ok(CancelReceipt {
+                requested: true,
+                cleanup_proven: false,
+            })
+        }
+        fn reconcile(
+            &mut self,
+            _: &ActionId,
+            _: Option<serde_json::Value>,
+        ) -> HostResult<Reconciliation> {
+            Ok(Reconciliation {
+                disposition: "uncertain_no_receipt".into(),
+                evidence: None,
+            })
+        }
+    }
+
+    struct Pair {
+        executor: HostExecutor,
+        configured: ConfiguredMcpHost,
+        root: PathBuf,
+        release: Arc<(Mutex<bool>, Condvar)>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    fn pair(label: &str, rule: Rule) -> (Pair, std::sync::mpsc::Receiver<()>) {
+        pair_with_turn(label, rule, Some(TurnId::parse("turn:test").unwrap()))
+    }
+
+    /// `seed_turn` is the turn the workspace starts with. Tests that submit a
+    /// turn through the executor pass `None`, because `submit_turn` promotes a
+    /// turn to current only when the queue is empty.
+    fn pair_with_turn(
+        label: &str,
+        rule: Rule,
+        seed_turn: Option<TurnId>,
+    ) -> (Pair, std::sync::mpsc::Receiver<()>) {
+        let root = workspace_root(label);
+        let descriptor = descriptor();
+        let (entered, entered_rx) = sync_channel(1);
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let workspace = WorkspaceControl::new(
+            &root,
+            HostConfiguration {
+                workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+                actor_instance_id: Some(ActorInstanceId::parse("actor-instance:test").unwrap()),
+                turn_id: seed_turn,
+                provider: descriptor.provider.clone(),
+            },
+        );
+        let executor = HostExecutor::open_in(
+            workspace,
+            Arc::new(Catalog(descriptor.clone())),
+            Arc::new(Policy(Rule::Proceed)),
+            Box::new(StallingProvider {
+                entered: Mutex::new(Some(entered)),
+                release: release.clone(),
+                calls: calls.clone(),
+            }),
+            Arc::new(Projector),
+        )
+        .unwrap();
+        let configured = executor
+            .configured_mcp_host(
+                Arc::new(Catalog(descriptor)),
+                Arc::new(Policy(rule)),
+                Arc::new(Projector),
+                Some(Box::new(ReceiptLookup { confirmed: false })),
+            )
+            .unwrap();
+        (
+            Pair {
+                executor,
+                configured,
+                root,
+                release,
+                calls,
+            },
+            entered_rx,
+        )
+    }
+
+    fn release(pair: &Pair) {
+        let (lock, condition) = &*pair.release;
+        *lock.lock().expect("release") = true;
+        condition.notify_all();
+    }
+
+    /// The shared fixture caller is a complete resident context; this is the
+    /// same request with every actor field removed, which is what section 4
+    /// means by a direct caller.
+    fn direct() -> Proposal {
+        let mut proposal = proposal();
+        proposal.caller.caller_id = CallerId::parse("caller:direct").unwrap();
+        proposal.caller.actor_id = None;
+        proposal.caller.actor_instance_id = None;
+        proposal.caller.assignment_id = None;
+        proposal.caller.turn_id = None;
+        proposal.caller.call_id = None;
+        proposal
+    }
+
+    /// The fixture caller rebound to a turn the executor allocated.
+    fn resident_on(turn_id: TurnId) -> Proposal {
+        let mut proposal = proposal();
+        proposal.caller.turn_id = Some(turn_id);
+        proposal
+    }
+
+    #[test]
+    fn a_turn_submitted_through_the_executor_is_current_for_the_configured_host() {
+        let (mut pair, _entered) = pair_with_turn("shared-turn", Rule::Proceed, None);
+        let receipt = pair
+            .executor
+            .submit_turn(TurnRequest {
+                workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+                assignment_id: AssignmentId::parse("assignment:one").unwrap(),
+                input: json!({}),
+            })
+            .unwrap();
+        let mut proposal = resident_on(receipt.turn_id.clone());
+        proposal.caller.steering_generation = pair.configured.steering();
+        match pair.configured.admit(proposal).unwrap() {
+            AdmissionOutcome::Authorized { authorization } => {
+                assert_eq!(pair.configured.slot_holder(), Some(authorization.action_id));
+            }
+            other => {
+                panic!("the executor's turn must be current for the configured host: {other:?}")
+            }
+        }
+        std::fs::remove_dir_all(pair.root).unwrap();
+    }
+
+    #[test]
+    fn stop_and_steer_through_either_handle_fence_both_routes() {
+        let (mut pair, _entered) = pair("shared-fence", Rule::Proceed);
+        // Steering through the configured host is observed by the executor.
+        pair.configured.handle().steer();
+        let stale = pair
+            .executor
+            .invoke(proposal(), DeliveryDirective::Deliver)
+            .unwrap();
+        // `proposal()` captured generation 0, which the steer above superseded.
+        assert_eq!(stale.status, ActionStatus::Refused);
+        assert!(
+            matches!(
+                stale.decision,
+                Some(Decision::Refuse { ref refusal }) if refusal.code == "stale_steering"
+            ),
+            "expected a stale-steering refusal, got {:?}",
+            stale.decision
+        );
+
+        // A stop through the executor is observed by the configured host.
+        let mut current = proposal();
+        current.caller.steering_generation = pair.configured.steering();
+        let _ = &current;
+        pair.executor.handle().stop().unwrap();
+        match pair.configured.admit(current).unwrap() {
+            AdmissionOutcome::Refused { refusal, .. } => assert_eq!(refusal.code, "stopped"),
+            other => {
+                panic!("a stop through the executor must fence the configured route: {other:?}")
+            }
+        }
+        assert_eq!(pair.configured.slot_holder(), None);
+        std::fs::remove_dir_all(pair.root).unwrap();
+    }
+
+    #[test]
+    fn an_ordinary_call_waits_while_configured_mcp_holds_the_slot() {
+        let (pair, _entered) = pair("shared-configured-first", Rule::Proceed);
+        let AdmissionOutcome::Authorized { authorization } =
+            pair.configured.admit(proposal()).unwrap()
+        else {
+            panic!("expected an authorization");
+        };
+        pair.configured.consume(&authorization).unwrap();
+
+        let Pair {
+            mut executor,
+            configured,
+            root,
+            calls,
+            release,
+            ..
+        } = pair;
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let ordinary = {
+            let waiting = waiting.clone();
+            std::thread::spawn(move || {
+                waiting.store(1, Ordering::Release);
+                let record = executor.invoke(proposal(), DeliveryDirective::Deliver);
+                (executor, record)
+            })
+        };
+        while waiting.load(Ordering::Acquire) == 0 {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            !ordinary.is_finished(),
+            "an ordinary dispatch must wait for the workspace slot"
+        );
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            0,
+            "the ordinary provider must not be invoked while the slot is held"
+        );
+        assert_eq!(
+            configured.slot_holder(),
+            Some(authorization.action_id.clone())
+        );
+
+        // Durable completion releases the slot; exactly one waiter proceeds.
+        configured
+            .complete(
+                &authorization,
+                ConfiguredCallOutcome::Completed {
+                    value: json!({"name":"note"}),
+                    is_error: false,
+                },
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "exactly one waiter proceeds once the slot frees"
+        );
+        // The waiter is now parked inside the provider; let it finish so the
+        // join cannot deadlock.
+        let (lock, condition) = &*release;
+        *lock.lock().expect("release") = true;
+        condition.notify_all();
+        let (_executor, record) = ordinary.join().unwrap();
+        assert_eq!(record.unwrap().status, ActionStatus::Delivered);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn configured_admission_cannot_dispatch_while_an_ordinary_provider_is_in_flight() {
+        let (pair, entered) = pair("shared-ordinary-first", Rule::Proceed);
+        let Pair {
+            mut executor,
+            configured,
+            root,
+            release,
+            ..
+        } = pair;
+        let ordinary = std::thread::spawn(move || {
+            let record = executor.invoke(proposal(), DeliveryDirective::Deliver);
+            (executor, record)
+        });
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the ordinary provider must start");
+        let held = configured.slot_holder();
+        assert!(
+            held.is_some(),
+            "an in-flight ordinary dispatch must hold the workspace slot"
+        );
+
+        let admitting = std::thread::spawn({
+            let configured = Arc::new(configured);
+            let handle = configured.clone();
+            move || (handle.admit(proposal()), configured)
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            !admitting.is_finished(),
+            "configured admission must wait for the in-flight ordinary dispatch"
+        );
+
+        let (lock, condition) = &*release;
+        *lock.lock().expect("release") = true;
+        condition.notify_all();
+        let (_executor, ordinary_record) = ordinary.join().unwrap();
+        assert_eq!(ordinary_record.unwrap().status, ActionStatus::Delivered);
+        let (outcome, configured) = admitting.join().unwrap();
+        match outcome.unwrap() {
+            AdmissionOutcome::Authorized { authorization } => {
+                assert_eq!(configured.slot_holder(), Some(authorization.action_id));
+            }
+            other => panic!("the waiting configured call must authorize once free: {other:?}"),
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Contract section 7 orders proposals, provider results and model events by
+    /// one host sequence. Two routes over one journal must therefore share one
+    /// allocator: `append_host_event` writes by sequence with INSERT OR REPLACE,
+    /// so a second sequence starting at 1 silently overwrites the first route's
+    /// events rather than failing.
+    #[test]
+    fn both_routes_publish_into_one_durable_event_sequence() {
+        let (pair, _entered) = pair("shared-events", Rule::Proceed);
+        let Pair {
+            mut executor,
+            configured,
+            root,
+            release,
+            ..
+        } = pair;
+
+        // Interleave the two routes so a per-route allocator would hand out the
+        // same low sequences twice.
+        let AdmissionOutcome::Authorized { authorization } = configured.admit(proposal()).unwrap()
+        else {
+            panic!("expected an authorization");
+        };
+        configured.consume(&authorization).unwrap();
+        configured
+            .complete(
+                &authorization,
+                ConfiguredCallOutcome::Completed {
+                    value: json!({"name":"note"}),
+                    is_error: false,
+                },
+            )
+            .unwrap();
+        let (lock, condition) = &*release;
+        *lock.lock().expect("release") = true;
+        condition.notify_all();
+        let ordinary = executor
+            .invoke(proposal(), DeliveryDirective::Deliver)
+            .unwrap();
+        assert_eq!(ordinary.status, ActionStatus::Delivered);
+        let AdmissionOutcome::Authorized {
+            authorization: second,
+        } = configured.admit(proposal()).unwrap()
+        else {
+            panic!("expected a second authorization");
+        };
+        configured.consume(&second).unwrap();
+        configured
+            .complete(
+                &second,
+                ConfiguredCallOutcome::Completed {
+                    value: json!({"name":"note"}),
+                    is_error: false,
+                },
+            )
+            .unwrap();
+
+        // Every transition each route appended is an event it published, so the
+        // durable event count must equal the durable transition count.
+        let appended: usize = [
+            authorization.action_id.clone(),
+            ordinary.action_id.clone(),
+            second.action_id.clone(),
+        ]
+        .iter()
+        .map(|action_id| configured.history(action_id).unwrap().len())
+        .sum();
+
+        // Reopen the journal independently of either host.
+        let store = SqliteActionStore::open(&root).unwrap();
+        let events = store.replay_host_events().unwrap();
+        let sequences: Vec<u64> = events
+            .iter()
+            .map(|event| match event {
+                HostEvent::Action { sequence, .. }
+                | HostEvent::Terminal { sequence, .. }
+                | HostEvent::Progress { sequence, .. }
+                | HostEvent::Gap {
+                    first_sequence: sequence,
+                    ..
+                } => *sequence,
+            })
+            .collect();
+        let mut unique = sequences.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            sequences.len(),
+            "two routes collided on a host event sequence: {sequences:?}"
+        );
+        assert!(
+            sequences.windows(2).all(|pair| pair[0] < pair[1]),
+            "host event sequences must increase monotonically: {sequences:?}"
+        );
+        assert_eq!(
+            sequences.len(),
+            appended,
+            "a durable event was replaced: {appended} transitions produced {} surviving events",
+            sequences.len()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The derived constructor takes no run root, so "a joined host on another
+    /// journal" is unrepresentable rather than merely rejected. This asserts the
+    /// consequence the API now guarantees.
+    #[test]
+    fn a_derived_host_cannot_address_another_journal() {
+        let (pair, _entered) = pair("shared-journal", Rule::Proceed);
+        assert_eq!(
+            pair.configured.run_root(),
+            pair.executor.run_root(),
+            "a derived configured host must append to its workspace's journal"
+        );
+        assert_eq!(pair.executor.workspace().run_root(), pair.root);
+        // A second derived host lands on the same journal too.
+        let another = pair
+            .executor
+            .configured_mcp_host(
+                Arc::new(Catalog(descriptor())),
+                Arc::new(Policy(Rule::Proceed)),
+                Arc::new(Projector),
+                None,
+            )
+            .unwrap();
+        assert_eq!(another.run_root(), pair.executor.run_root());
+        release(&pair);
+        std::fs::remove_dir_all(pair.root).unwrap();
+    }
+
+    #[test]
+    fn a_direct_caller_after_a_resident_stop_is_unchanged() {
+        let (mut pair, _entered) = pair_with_turn("shared-direct-after-stop", Rule::Proceed, None);
+        let receipt = pair
+            .executor
+            .submit_turn(TurnRequest {
+                workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+                assignment_id: AssignmentId::parse("assignment:one").unwrap(),
+                input: json!({}),
+            })
+            .unwrap();
+        pair.executor.stop(&receipt.turn_id).unwrap();
+
+        // Section 11: a turnless direct caller is not fenced by a resident stop.
+        match pair.configured.admit(direct()).unwrap() {
+            AdmissionOutcome::Authorized { .. } => {}
+            other => panic!("a direct caller must survive a resident stop: {other:?}"),
+        }
+
+        // The resident caller for that stopped turn is fenced.
+        let mut resident = resident_on(receipt.turn_id);
+        resident.caller.steering_generation = pair.configured.steering();
+        match pair.configured.admit(resident).unwrap() {
+            AdmissionOutcome::Refused { refusal, .. } => {
+                assert_eq!(refusal.code, "stopped");
+            }
+            other => panic!("a resident caller must be fenced by the stop: {other:?}"),
+        }
+        release(&pair);
+        std::fs::remove_dir_all(pair.root).unwrap();
     }
 }

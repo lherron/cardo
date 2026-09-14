@@ -6,7 +6,7 @@ mod journal;
 mod rules;
 mod schema;
 
-pub use configured_mcp::ConfiguredMcpHost;
+pub use configured_mcp::{ConfiguredMcpHost, WorkspaceControl};
 pub use events::{EventBus, EventSubscription};
 pub use journal::SqliteActionStore;
 
@@ -132,10 +132,12 @@ pub struct HostExecutor {
     projector: Arc<dyn ResultProjector>,
     journal: SqliteActionStore,
     state: Arc<ControlState>,
-    events: EventBus,
+    slot: Arc<configured_mcp::SlotGate>,
+    events: Arc<Mutex<EventBus>>,
 }
 
 impl HostExecutor {
+    /// An executor that owns a fresh workspace.
     pub fn open(
         run_root: impl AsRef<Path>,
         configuration: HostConfiguration,
@@ -144,38 +146,69 @@ impl HostExecutor {
         provider: Box<dyn CapabilityProvider>,
         projector: Arc<dyn ResultProjector>,
     ) -> HostResult<Self> {
-        let run_root = run_root.as_ref().to_path_buf();
-        let journal = SqliteActionStore::open(&run_root)?;
-        let initial_turn = configuration.turn_id.clone();
-        let state = Arc::new(ControlState {
-            workspace_id: configuration.workspace_id,
-            actor_instance_id: Mutex::new(configuration.actor_instance_id),
-            turn_id: Mutex::new(configuration.turn_id),
-            turn_queue: Mutex::new(
-                initial_turn
-                    .map(|turn_id| {
-                        VecDeque::from([TurnReceipt {
-                            turn_id,
-                            state: TurnState::Running,
-                        }])
-                    })
-                    .unwrap_or_default(),
-            ),
-            terminal_turns: Mutex::new(Vec::new()),
-            provider: Mutex::new(configuration.provider),
-            steering: AtomicU64::new(0),
-            stopped: AtomicBool::new(false),
-            accepted_controls: AtomicU64::new(0),
-        });
+        Self::open_in(
+            WorkspaceControl::new(run_root, configuration),
+            catalog,
+            admission,
+            provider,
+            projector,
+        )
+    }
+
+    /// An executor joined to an existing workspace. Shares the same body as
+    /// `open`, so the two constructions cannot drift.
+    pub fn open_in(
+        workspace: WorkspaceControl,
+        catalog: Arc<dyn CapabilityCatalog>,
+        admission: Arc<dyn Admission>,
+        provider: Box<dyn CapabilityProvider>,
+        projector: Arc<dyn ResultProjector>,
+    ) -> HostResult<Self> {
+        let journal = SqliteActionStore::open(&workspace.run_root)?;
         Ok(Self {
             catalog,
             admission,
             provider,
             projector,
             journal,
-            state,
-            events: EventBus::default(),
+            state: workspace.state,
+            slot: workspace.slot,
+            events: workspace.events,
         })
+    }
+
+    /// The workspace this executor belongs to, for joining another route to it.
+    pub fn workspace(&self) -> WorkspaceControl {
+        WorkspaceControl {
+            run_root: self.run_root(),
+            state: self.state.clone(),
+            slot: self.slot.clone(),
+            events: self.events.clone(),
+        }
+    }
+
+    /// The run directory whose action journal this executor appends to.
+    pub fn run_root(&self) -> PathBuf {
+        self.journal
+            .path()
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(Path::new("."))
+            .to_path_buf()
+    }
+
+    /// A configured-MCP host on this executor's workspace: one set of fences,
+    /// one active turn, one serial dispatch slot across both routes.
+    /// There is deliberately no run-root parameter: a derived host appends to
+    /// this workspace's journal or it does not exist.
+    pub fn configured_mcp_host(
+        &self,
+        catalog: Arc<dyn CapabilityCatalog>,
+        admission: Arc<dyn Admission>,
+        projector: Arc<dyn ResultProjector>,
+        reconciler: Option<Box<dyn CapabilityProvider + Send>>,
+    ) -> HostResult<ConfiguredMcpHost> {
+        ConfiguredMcpHost::open_in(self.workspace(), catalog, admission, projector, reconciler)
     }
 
     pub fn handle(&self) -> HostHandle {
@@ -195,8 +228,11 @@ impl HostExecutor {
     pub fn journal(&self) -> &SqliteActionStore {
         &self.journal
     }
-    pub fn events_mut(&mut self) -> &mut EventBus {
-        &mut self.events
+    /// The workspace's single host-event sequence. Every route publishes
+    /// through this one bus, so durable sequences cannot collide in the shared
+    /// journal.
+    pub fn events(&self) -> Arc<Mutex<EventBus>> {
+        self.events.clone()
     }
 
     pub fn invoke(
@@ -441,6 +477,15 @@ impl HostExecutor {
                 record.final_request = Some(bound.clone());
                 record.facts.accepted = true;
                 record = self.transition(record, ActionStatus::DispatchPrepared)?;
+                // Contract section 7: one serial capability dispatch per
+                // workspace, whichever route the call arrived on. The lease is
+                // held across the provider call and every path out of it, and
+                // released when this scope ends — by which point the action is
+                // durably resolved.
+                let _lease = match self.slot.lease(&record.action_id) {
+                    Ok(lease) => lease,
+                    Err(error) => return self.refuse(record, error),
+                };
                 record = self.transition(record, ActionStatus::Running)?;
                 let outcome = match self.provider.execute(bound) {
                     Ok(outcome) => outcome,
@@ -604,10 +649,9 @@ impl HostExecutor {
 
     fn persist(&mut self, record: ActionRecord) -> HostResult<ActionRecord> {
         let record = self.journal.append(record)?;
-        let event = self
-            .events
-            .next_action_event(record.action_id.clone(), record.status);
-        self.events.publish_durable(&mut self.journal, event)?;
+        let mut events = self.events.lock().expect("events mutex");
+        let event = events.next_action_event(record.action_id.clone(), record.status);
+        events.publish_durable(&mut self.journal, event)?;
         Ok(record)
     }
 
