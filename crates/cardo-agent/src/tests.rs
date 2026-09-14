@@ -449,10 +449,39 @@ fn steering_change_during_rule_is_caught_by_predispatch_recheck() {
         entered: Mutex::new(Some(entered_tx)),
         release: release.clone(),
     });
-    let mut host = executor(&path, admission, calls.clone());
+    let descriptor = descriptor();
+    let actor_instance_id = ActorInstanceId::parse("actor-instance:resident").unwrap();
+    let turn_id = TurnId::parse("turn:resident").unwrap();
+    let mut host = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: Some(actor_instance_id.clone()),
+            turn_id: Some(turn_id.clone()),
+            provider: descriptor.provider.clone(),
+        },
+        Arc::new(Catalog { descriptor }),
+        admission,
+        Box::new(Provider {
+            calls: calls.clone(),
+        }),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    let mut resident = proposal();
+    resident.caller = CallerContext {
+        workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+        caller_id: CallerId::parse("caller:resident").unwrap(),
+        actor_id: Some(ActorId::parse("actor:resident").unwrap()),
+        actor_instance_id: Some(actor_instance_id),
+        assignment_id: Some(AssignmentId::parse("assignment:resident").unwrap()),
+        turn_id: Some(turn_id),
+        call_id: Some(CallId::parse("call:resident").unwrap()),
+        steering_generation: SteeringGeneration(0),
+    };
     let handle = host.handle();
     let invocation =
-        std::thread::spawn(move || host.invoke(proposal(), DeliveryDirective::Deliver).unwrap());
+        std::thread::spawn(move || host.invoke(resident, DeliveryDirective::Deliver).unwrap());
     entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(handle.steer(), SteeringGeneration(1));
     let (lock, condition) = &*release;
@@ -636,10 +665,12 @@ fn stop_fences_resident_dispatch_but_not_a_direct_caller() {
     assert_eq!(refused.status, ActionStatus::Refused);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 
-    let mut direct = proposal();
-    direct.caller.steering_generation = SteeringGeneration(1);
-    let delivered = host.invoke(direct, DeliveryDirective::Deliver).unwrap();
+    let delivered = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
     assert_eq!(delivered.status, ActionStatus::Delivered);
+    assert_eq!(
+        delivered.delivered_projection.unwrap().value,
+        json!({"name":"note"})
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     fs::remove_dir_all(path).unwrap();
 }

@@ -469,10 +469,9 @@ impl HostExecutor {
                     descriptor.provider == *self.state.provider.lock().expect("provider mutex");
                 let generation_still_current = proposal.caller.steering_generation
                     == SteeringGeneration(self.state.steering.load(Ordering::Acquire));
-                if self.state.stopped.load(Ordering::Acquire)
-                    || !binding_still_current
-                    || !generation_still_current
-                {
+                let resident_binding_retired = proposal.caller.has_complete_resident_context()
+                    && (self.state.stopped.load(Ordering::Acquire) || !generation_still_current);
+                if !binding_still_current || resident_binding_retired {
                     record.delivered_projection = Some(DeliveredProjection {
                         value: json!({"status":"suppressed", "code":"retired_binding_after_effect"}),
                         capture_id: None,
@@ -569,14 +568,14 @@ impl HostExecutor {
         if caller.has_complete_resident_context() && self.state.stopped.load(Ordering::Acquire) {
             return Err(HostError::new("stopped", "host stop fence is active"));
         }
-        let current = SteeringGeneration(self.state.steering.load(Ordering::Acquire));
-        if caller.steering_generation != current {
-            return Err(HostError::new(
-                "stale_steering",
-                "captured steering generation is not current",
-            ));
-        }
         if caller.has_complete_resident_context() {
+            let current = SteeringGeneration(self.state.steering.load(Ordering::Acquire));
+            if caller.steering_generation != current {
+                return Err(HostError::new(
+                    "stale_steering",
+                    "captured steering generation is not current",
+                ));
+            }
             if caller.actor_instance_id.as_ref()
                 != self
                     .state
