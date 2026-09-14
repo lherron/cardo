@@ -297,6 +297,178 @@ fn running_reopens_as_uncertain_without_replay() {
     fs::remove_dir_all(path).unwrap();
 }
 
+struct RecoveryProvider {
+    calls: Arc<AtomicUsize>,
+    disposition: &'static str,
+    evidence: Option<Value>,
+}
+
+impl CapabilityProvider for RecoveryProvider {
+    fn execute(&mut self, request: BoundRequest) -> HostResult<ProviderOutcome> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok(ProviderOutcome {
+            value: json!({"name":request.final_input["name"]}),
+            receipt: Some(json!({"operation":"existing"})),
+            effect_observed: true,
+        })
+    }
+
+    fn cancel(&mut self, _: &ActionId) -> HostResult<CancelReceipt> {
+        Ok(CancelReceipt {
+            requested: true,
+            cleanup_proven: false,
+        })
+    }
+
+    fn reconcile(&mut self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+        Ok(Reconciliation {
+            disposition: self.disposition.into(),
+            evidence: self.evidence.clone(),
+        })
+    }
+}
+
+fn recovery_executor(
+    path: &Path,
+    calls: Arc<AtomicUsize>,
+    disposition: &'static str,
+    evidence: Option<Value>,
+) -> HostExecutor {
+    let descriptor = descriptor();
+    HostExecutor::open(
+        path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: None,
+            turn_id: None,
+            provider: descriptor.provider.clone(),
+        },
+        Arc::new(Catalog { descriptor }),
+        Arc::new(PassingAdmission),
+        Box::new(RecoveryProvider {
+            calls,
+            disposition,
+            evidence,
+        }),
+        Arc::new(Projector),
+    )
+    .unwrap()
+}
+
+#[test]
+fn confirmed_reconciliation_enters_delivery_pending_and_redelivers_without_reinvocation() {
+    let path = root("confirmed-reconciliation-delivery");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let recovered_outcome = ProviderOutcome {
+        value: json!({"name":"note"}),
+        receipt: Some(json!({"operation":"existing"})),
+        effect_observed: true,
+    };
+    let evidence = Some(json!({
+        "outcome": serde_json::to_value(&recovered_outcome).unwrap()
+    }));
+    let mut host = recovery_executor(&path, calls.clone(), "effect_confirmed", evidence.clone());
+    assert_eq!(
+        host.invoke(proposal(), DeliveryDirective::CrashAfterProvider)
+            .unwrap_err()
+            .code,
+        "injected_crash_window"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    drop(host);
+
+    let mut store = SqliteActionStore::open(&path).unwrap();
+    let uncertain = store.reopen().unwrap().remove(0);
+    drop(store);
+
+    let mut host = recovery_executor(&path, calls.clone(), "effect_confirmed", evidence);
+    let pending = host.reconcile_uncertain(&uncertain.action_id).unwrap();
+    assert_eq!(pending.status, ActionStatus::DeliveryPending);
+    assert_eq!(
+        pending.delivered_projection.as_ref().unwrap().value,
+        recovered_outcome.value
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    let delivered = host.retry_delivery(&pending.action_id).unwrap();
+    assert_eq!(delivered.status, ActionStatus::Delivered);
+    assert!(delivered.facts.delivered);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        host.journal()
+            .history(&pending.action_id)
+            .unwrap()
+            .into_iter()
+            .map(|record| record.status)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>(),
+        vec![
+            ActionStatus::Delivered,
+            ActionStatus::DeliveryPending,
+            ActionStatus::OutcomeKnown,
+            ActionStatus::OutcomeUncertain,
+        ]
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn uncertain_reconciliation_appends_its_evidence_durably() {
+    let path = root("uncertain-reconciliation-evidence");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let evidence = Some(json!({"receipt":"missing", "checked":true}));
+    let mut host = recovery_executor(
+        &path,
+        calls.clone(),
+        "uncertain_no_receipt",
+        evidence.clone(),
+    );
+    assert_eq!(
+        host.invoke(proposal(), DeliveryDirective::CrashAfterProvider)
+            .unwrap_err()
+            .code,
+        "injected_crash_window"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    drop(host);
+
+    let mut store = SqliteActionStore::open(&path).unwrap();
+    let uncertain = store.reopen().unwrap().remove(0);
+    let history_before = store.history(&uncertain.action_id).unwrap().len();
+    drop(store);
+
+    let mut host = recovery_executor(
+        &path,
+        calls.clone(),
+        "uncertain_no_receipt",
+        evidence.clone(),
+    );
+    let reconciled = host.reconcile_uncertain(&uncertain.action_id).unwrap();
+    assert_eq!(reconciled.status, ActionStatus::OutcomeUncertain);
+    assert_eq!(reconciled.record_version, uncertain.record_version + 1);
+    assert_eq!(
+        reconciled.reconciliation.as_ref().unwrap().evidence,
+        evidence
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    drop(host);
+
+    let reopened = SqliteActionStore::open(&path).unwrap();
+    let durable = reopened.inspect(&uncertain.action_id).unwrap().unwrap();
+    assert_eq!(
+        reopened.history(&uncertain.action_id).unwrap().len(),
+        history_before + 1
+    );
+    assert_eq!(durable.status, ActionStatus::OutcomeUncertain);
+    assert_eq!(durable.record_version, reconciled.record_version);
+    assert_eq!(durable.reconciliation, reconciled.reconciliation);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    fs::remove_dir_all(path).unwrap();
+}
+
 #[test]
 fn event_pressure_coalesces_with_durable_gap_and_terminal() {
     let path = root("events");

@@ -386,6 +386,26 @@ impl HostExecutor {
                 })?);
             record.facts.externally_effected = true;
             record = self.transition(record, ActionStatus::OutcomeKnown)?;
+            let descriptor = self
+                .catalog
+                .get(&record.original_proposal.capability)?
+                .ok_or_else(|| HostError::new("capability_missing", "reconciled capability"))?;
+            let outcome = record.provider_outcome.clone().ok_or_else(|| {
+                HostError::new(
+                    "reconciliation_evidence",
+                    "confirmed effect omitted outcome",
+                )
+            })?;
+            record.delivered_projection = Some(
+                self.projector
+                    .project(outcome, descriptor.max_output_bytes)?,
+            );
+            record = self.transition(record, ActionStatus::DeliveryPending)?;
+        } else {
+            // The reconciliation attempt itself is durable evidence. Keep the
+            // action uncertain and require an explicit later retry/abandon
+            // decision; reopening must not erase that provider answer.
+            record = self.transition(record, ActionStatus::OutcomeUncertain)?;
         }
         Ok(record)
     }
