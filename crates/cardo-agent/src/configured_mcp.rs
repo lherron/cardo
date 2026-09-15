@@ -1054,6 +1054,7 @@ mod tests {
                 name: "scratch.write_note".into(),
                 version: 1,
             },
+            namespace: None,
             title: "configured scratch write".into(),
             input_schema: json!({"type":"object","properties":{"name":{"type":"string"}},
                                  "required":["name"],"additionalProperties":false}),

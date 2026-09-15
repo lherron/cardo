@@ -140,6 +140,7 @@ fn descriptor() -> CapabilityDescriptor {
             name: "test.write".into(),
             version: 1,
         },
+        namespace: None,
         title: "test".into(),
         input_schema: json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}),
         output_schema: json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}),

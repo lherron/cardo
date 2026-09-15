@@ -119,6 +119,8 @@ pub enum ReconciliationKind {
 #[serde(deny_unknown_fields)]
 pub struct CapabilityDescriptor {
     pub id: CapabilityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
     pub title: String,
     pub input_schema: Value,
     pub output_schema: Value,
