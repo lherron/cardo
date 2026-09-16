@@ -149,6 +149,7 @@ impl WorkspaceControl {
                         .unwrap_or_default(),
                 ),
                 provider: Mutex::new(configuration.provider),
+                co_providers: Mutex::new(Vec::new()),
                 steering: AtomicU64::new(0),
                 stopped: AtomicBool::new(false),
                 accepted_controls: AtomicU64::new(0),
@@ -667,7 +668,7 @@ impl ConfiguredMcpDelegate for ConfiguredMcpHost {
             return self.refuse_dispatch(record, refusal(error.code, error.message));
         }
         if bound.provider != authorization.provider
-            || bound.provider != *self.state.provider.lock().expect("provider mutex")
+            || !self.state.binding_is_current(&bound.provider)
         {
             return self.refuse_dispatch(
                 record,
@@ -780,7 +781,7 @@ impl ConfiguredMcpDelegate for ConfiguredMcpHost {
                 truncated: false,
             }
         } else if descriptor.provider != authorization.provider
-            || descriptor.provider != *self.state.provider.lock().expect("provider mutex")
+            || !self.state.binding_is_current(&descriptor.provider)
             || rules::check_fence(&self.state, &record.original_proposal.caller).is_err()
         {
             DeliveredProjection {

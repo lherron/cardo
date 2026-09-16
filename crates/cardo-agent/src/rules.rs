@@ -43,8 +43,7 @@ pub(crate) fn resolve_checks(
     let descriptor = catalog
         .get(&proposal.capability)?
         .ok_or_else(|| HostError::new("unknown_capability", &proposal.capability.name))?;
-    let current_provider = state.provider.lock().expect("provider mutex").clone();
-    if descriptor.provider != current_provider {
+    if !state.binding_is_current(&descriptor.provider) {
         return Err(HostError::new(
             "stale_provider_binding",
             "descriptor provider generation is not current",

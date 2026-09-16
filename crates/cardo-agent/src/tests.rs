@@ -1022,3 +1022,149 @@ fn an_observed_effect_sets_only_the_fact_its_effect_kind_declares() {
     let read = facts_for(EffectKind::Read);
     assert!(!read.committed && !read.saved && !read.externally_effected);
 }
+
+#[test]
+fn a_route_composed_beside_the_primary_provider_is_admitted_under_its_own_binding() {
+    // A second route joined to this workspace answers for its own generation.
+    // Before it is registered the host rightly calls it stale, which is what
+    // makes the registration meaningful rather than a formality.
+    let path = root("co-provider");
+    let mut beside = descriptor();
+    beside.id = CapabilityId {
+        name: "beside.write".into(),
+        version: 1,
+    };
+    beside.provider = ProviderBinding {
+        provider_id: "beside".into(),
+        generation: 1,
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let primary = descriptor();
+    let host = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: None,
+            turn_id: None,
+            provider: primary.provider.clone(),
+        },
+        Arc::new(TwoRouteCatalog {
+            descriptors: vec![primary, beside.clone()],
+        }),
+        Arc::new(PassingAdmission),
+        Box::new(Provider {
+            calls: calls.clone(),
+        }),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    let mut host = host;
+
+    let mut beside_proposal = proposal();
+    beside_proposal.capability = beside.id.clone();
+    beside_proposal.target = CommandTarget::External {
+        provider_id: "beside".into(),
+        locator: "note".into(),
+        observed_generation: None,
+    };
+
+    let record = host
+        .invoke(beside_proposal.clone(), DeliveryDirective::Deliver)
+        .expect("the refusal is recorded, not raised");
+    assert_eq!(record.status, ActionStatus::Refused);
+    assert_eq!(refusal_code(&record), "stale_provider_binding");
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    host.register_co_provider(beside.provider.clone());
+    let record = host
+        .invoke(beside_proposal, DeliveryDirective::Deliver)
+        .expect("a registered co-provider route is current");
+    assert_eq!(record.status, ActionStatus::Delivered);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    // The primary route is untouched by the registration.
+    let record = host
+        .invoke(proposal(), DeliveryDirective::Deliver)
+        .expect("the primary route still runs");
+    assert_eq!(record.status, ActionStatus::Delivered);
+}
+
+#[test]
+fn replacing_the_primary_binding_does_not_retire_a_co_composed_route() {
+    // The kernel epoch moving is exactly the case the separate binding exists
+    // for: the drawing route goes stale, the host-owned route does not.
+    let path = root("co-provider-epoch");
+    let mut beside = descriptor();
+    beside.id = CapabilityId {
+        name: "beside.write".into(),
+        version: 1,
+    };
+    beside.provider = ProviderBinding {
+        provider_id: "beside".into(),
+        generation: 1,
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let primary = descriptor();
+    let mut host = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: None,
+            turn_id: None,
+            provider: primary.provider.clone(),
+        },
+        Arc::new(TwoRouteCatalog {
+            descriptors: vec![primary, beside.clone()],
+        }),
+        Arc::new(PassingAdmission),
+        Box::new(Provider { calls }),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    host.register_co_provider(beside.provider.clone());
+    host.handle().replace_provider_binding(ProviderBinding {
+        provider_id: "test".into(),
+        generation: 2,
+    });
+
+    let record = host
+        .invoke(proposal(), DeliveryDirective::Deliver)
+        .expect("the refusal is recorded, not raised");
+    assert_eq!(record.status, ActionStatus::Refused);
+    assert_eq!(refusal_code(&record), "stale_provider_binding");
+
+    let mut beside_proposal = proposal();
+    beside_proposal.capability = beside.id;
+    beside_proposal.target = CommandTarget::External {
+        provider_id: "beside".into(),
+        locator: "note".into(),
+        observed_generation: None,
+    };
+    let record = host
+        .invoke(beside_proposal, DeliveryDirective::Deliver)
+        .expect("the co-composed route never depended on that generation");
+    assert_eq!(record.status, ActionStatus::Delivered);
+}
+
+struct TwoRouteCatalog {
+    descriptors: Vec<CapabilityDescriptor>,
+}
+impl CapabilityCatalog for TwoRouteCatalog {
+    fn list(&self) -> HostResult<Vec<CapabilityDescriptor>> {
+        Ok(self.descriptors.clone())
+    }
+    fn get(&self, id: &CapabilityId) -> HostResult<Option<CapabilityDescriptor>> {
+        Ok(self
+            .descriptors
+            .iter()
+            .find(|descriptor| &descriptor.id == id)
+            .cloned())
+    }
+}
+
+fn refusal_code(record: &ActionRecord) -> &str {
+    match record.decision.as_ref() {
+        Some(Decision::Refuse { refusal }) => &refusal.code,
+        other => panic!("expected a refusal decision, got {other:?}"),
+    }
+}

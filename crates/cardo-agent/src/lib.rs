@@ -62,9 +62,29 @@ struct ControlState {
     turn_queue: Mutex<VecDeque<TurnReceipt>>,
     terminal_turns: Mutex<Vec<TurnReceipt>>,
     provider: Mutex<ProviderBinding>,
+    /// Bindings of routes composed BESIDE the primary provider.
+    ///
+    /// The primary binding tracks the primary provider's generation -- for the
+    /// Arris route, the kernel epoch. A host-owned route composed next to it
+    /// never depended on that epoch, so letting the primary binding decide its
+    /// currency would retire a working route the moment the kernel restarted.
+    /// Each co-composed route answers for its own binding instead.
+    co_providers: Mutex<Vec<ProviderBinding>>,
     steering: AtomicU64,
     stopped: AtomicBool,
     accepted_controls: AtomicU64,
+}
+
+impl ControlState {
+    /// Whether a descriptor's binding is one this workspace currently executes.
+    pub(crate) fn binding_is_current(&self, binding: &ProviderBinding) -> bool {
+        *self.provider.lock().expect("provider mutex") == *binding
+            || self
+                .co_providers
+                .lock()
+                .expect("co-provider mutex")
+                .contains(binding)
+    }
 }
 
 #[derive(Clone)]
@@ -181,6 +201,19 @@ impl HostExecutor {
             slot: workspace.slot,
             events: workspace.events,
         })
+    }
+
+    /// Registers a route composed beside the primary provider, so its
+    /// descriptors are admitted and its results delivered under their own
+    /// binding rather than the primary one's generation.
+    ///
+    /// Composition-time only: it names what this workspace executes, and grants
+    /// no authority a descriptor does not already carry.
+    pub fn register_co_provider(&self, binding: ProviderBinding) {
+        let mut co_providers = self.state.co_providers.lock().expect("co-provider mutex");
+        if !co_providers.contains(&binding) {
+            co_providers.push(binding);
+        }
     }
 
     /// The workspace this executor belongs to, for joining another route to it.
@@ -541,8 +574,7 @@ impl HostExecutor {
                 }
                 record.provider_outcome = Some(outcome.clone());
                 record = self.transition(record, ActionStatus::OutcomeKnown)?;
-                let binding_still_current =
-                    descriptor.provider == *self.state.provider.lock().expect("provider mutex");
+                let binding_still_current = self.state.binding_is_current(&descriptor.provider);
                 let generation_still_current = proposal.caller.steering_generation
                     == SteeringGeneration(self.state.steering.load(Ordering::Acquire));
                 let resident_binding_retired = proposal.caller.has_complete_resident_context()
