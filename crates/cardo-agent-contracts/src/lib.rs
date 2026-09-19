@@ -417,14 +417,17 @@ pub trait Admission: Send + Sync {
         steering: SteeringGeneration,
     ) -> HostResult<Decision>;
 }
-pub trait CapabilityProvider: Send {
-    fn execute(&mut self, request: BoundRequest) -> HostResult<ProviderOutcome>;
-    fn cancel(&mut self, action_id: &ActionId) -> HostResult<CancelReceipt>;
-    fn reconcile(
-        &mut self,
-        action_id: &ActionId,
-        receipt: Option<Value>,
-    ) -> HostResult<Reconciliation>;
+/// A provider runs on the host's executor boundary: independent actions may
+/// execute on different worker threads while the dispatch thread stays free
+/// for admission, control, and completion. Every method therefore takes
+/// `&self`; a provider that needs mutable state keeps it behind its own
+/// interior synchronization. The host remains the single journal writer: it
+/// records admission and resolution around the provider call, never inside it.
+pub trait CapabilityProvider: Send + Sync {
+    fn execute(&self, request: BoundRequest) -> HostResult<ProviderOutcome>;
+    fn cancel(&self, action_id: &ActionId) -> HostResult<CancelReceipt>;
+    fn reconcile(&self, action_id: &ActionId, receipt: Option<Value>)
+    -> HostResult<Reconciliation>;
 }
 pub trait ResultProjector: Send + Sync {
     fn project(&self, outcome: ProviderOutcome, limit: u64) -> HostResult<DeliveredProjection>;
@@ -435,18 +438,21 @@ pub trait ActionStore {
     fn list_pending(&self) -> HostResult<Vec<ActionRecord>>;
     fn reopen(&mut self) -> HostResult<Vec<ActionRecord>>;
 }
+/// Control operations take `&self` for the same executor-boundary reason as
+/// the provider trait: a held provider must never block admission, steering,
+/// inspection, or redelivery behind an exclusive borrow.
 pub trait HostControl {
-    fn submit_turn(&mut self, request: TurnRequest) -> HostResult<TurnReceipt>;
-    fn transition_turn(&mut self, turn_id: &TurnId, state: TurnState) -> HostResult<TurnReceipt>;
-    fn steer(&mut self, turn_id: &TurnId, input: Value) -> HostResult<SteeringGeneration>;
-    fn stop(&mut self, turn_id: &TurnId) -> HostResult<TurnReceipt>;
+    fn submit_turn(&self, request: TurnRequest) -> HostResult<TurnReceipt>;
+    fn transition_turn(&self, turn_id: &TurnId, state: TurnState) -> HostResult<TurnReceipt>;
+    fn steer(&self, turn_id: &TurnId, input: Value) -> HostResult<SteeringGeneration>;
+    fn stop(&self, turn_id: &TurnId) -> HostResult<TurnReceipt>;
     fn inspect(&self, turn_id: &TurnId) -> HostResult<TurnReceipt>;
     fn resume_deferred(
-        &mut self,
+        &self,
         action_id: &ActionId,
         expected_record_version: u64,
     ) -> HostResult<ActionRecord>;
-    fn retry_delivery(&mut self, action_id: &ActionId) -> HostResult<ActionRecord>;
+    fn retry_delivery(&self, action_id: &ActionId) -> HostResult<ActionRecord>;
 }
 pub trait RuntimeAdapter {
     fn start(&mut self) -> HostResult<ActorInstanceId>;

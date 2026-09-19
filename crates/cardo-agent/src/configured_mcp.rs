@@ -40,40 +40,10 @@ pub(crate) struct SlotGate {
 }
 
 impl SlotGate {
-    /// Takes the workspace's one dispatch slot for a host-performed call. The
-    /// lease releases it on drop, so every early return out of the ordinary
-    /// dispatch path frees it exactly once.
-    pub(crate) fn lease(self: &Arc<Self>, action_id: &ActionId) -> HostResult<SlotLease> {
-        let mut held = self.held.lock().expect("slot mutex");
-        let deadline = std::time::Instant::now() + SLOT_WAIT;
-        while held.is_some() {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                return Err(HostError::new(
-                    "serial_dispatch_busy",
-                    "the single capability dispatch slot did not free in time",
-                ));
-            }
-            let (next, _) = self
-                .released
-                .wait_timeout(held, remaining)
-                .expect("slot condvar");
-            held = next;
-        }
-        *held = Some(SerialSlot {
-            action_id: action_id.clone(),
-            // An ordinary dispatch is performed by the host itself, so there is
-            // no one-use token to hand anyone and nothing can `consume` it.
-            opaque_token: format!("dispatch:{}", Uuid::new_v4().simple()),
-            consumed: true,
-        });
-        drop(held);
-        Ok(SlotLease {
-            gate: self.clone(),
-            action_id: action_id.clone(),
-        })
-    }
-
+    // R5 executor boundary: the ordinary dispatch path no longer takes a
+    // slot lease across provider execution (that lease was the dispatch
+    // stall). The gate remains the configured-MCP one-use authorization
+    // mechanism below; its holder/release discipline is unchanged.
     pub(crate) fn holder(&self) -> Option<ActionId> {
         self.held
             .lock()
@@ -85,27 +55,6 @@ impl SlotGate {
     fn release(&self) {
         *self.held.lock().expect("slot mutex") = None;
         self.released.notify_one();
-    }
-}
-
-/// Holds the workspace dispatch slot for the duration of one host-performed
-/// call.
-pub(crate) struct SlotLease {
-    gate: Arc<SlotGate>,
-    action_id: ActionId,
-}
-
-impl Drop for SlotLease {
-    fn drop(&mut self) {
-        let mut held = self.gate.held.lock().expect("slot mutex");
-        if held
-            .as_ref()
-            .is_some_and(|slot| slot.action_id == self.action_id)
-        {
-            *held = None;
-            drop(held);
-            self.gate.released.notify_one();
-        }
     }
 }
 
@@ -1023,16 +972,16 @@ mod tests {
         pub(super) confirmed: bool,
     }
     impl CapabilityProvider for ReceiptLookup {
-        fn execute(&mut self, _: BoundRequest) -> HostResult<ProviderOutcome> {
+        fn execute(&self, _: BoundRequest) -> HostResult<ProviderOutcome> {
             panic!("the configured route never calls execute on the host provider");
         }
-        fn cancel(&mut self, _: &ActionId) -> HostResult<CancelReceipt> {
+        fn cancel(&self, _: &ActionId) -> HostResult<CancelReceipt> {
             Ok(CancelReceipt {
                 requested: true,
                 cleanup_proven: false,
             })
         }
-        fn reconcile(&mut self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+        fn reconcile(&self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
             Ok(if self.confirmed {
                 Reconciliation {
                     disposition: "effect_confirmed".into(),
@@ -1573,7 +1522,7 @@ mod shared_workspace_tests {
     }
 
     impl CapabilityProvider for StallingProvider {
-        fn execute(&mut self, request: BoundRequest) -> HostResult<ProviderOutcome> {
+        fn execute(&self, request: BoundRequest) -> HostResult<ProviderOutcome> {
             self.calls.fetch_add(1, Ordering::Relaxed);
             if let Some(entered) = self.entered.lock().expect("entered").take() {
                 entered.send(()).expect("entered signal");
@@ -1589,14 +1538,14 @@ mod shared_workspace_tests {
                 effect_observed: true,
             })
         }
-        fn cancel(&mut self, _: &ActionId) -> HostResult<CancelReceipt> {
+        fn cancel(&self, _: &ActionId) -> HostResult<CancelReceipt> {
             Ok(CancelReceipt {
                 requested: true,
                 cleanup_proven: false,
             })
         }
         fn reconcile(
-            &mut self,
+            &self,
             _: &ActionId,
             _: Option<serde_json::Value>,
         ) -> HostResult<Reconciliation> {
@@ -1702,7 +1651,7 @@ mod shared_workspace_tests {
 
     #[test]
     fn a_turn_submitted_through_the_executor_is_current_for_the_configured_host() {
-        let (mut pair, _entered) = pair_with_turn("shared-turn", Rule::Proceed, None);
+        let (pair, _entered) = pair_with_turn("shared-turn", Rule::Proceed, None);
         let receipt = pair
             .executor
             .submit_turn(TurnRequest {
@@ -1726,7 +1675,7 @@ mod shared_workspace_tests {
 
     #[test]
     fn stop_and_steer_through_either_handle_fence_both_routes() {
-        let (mut pair, _entered) = pair("shared-fence", Rule::Proceed);
+        let (pair, _entered) = pair("shared-fence", Rule::Proceed);
         // Steering through the configured host is observed by the executor.
         pair.configured.handle().steer();
         let stale = pair
@@ -1760,8 +1709,8 @@ mod shared_workspace_tests {
     }
 
     #[test]
-    fn an_ordinary_call_waits_while_configured_mcp_holds_the_slot() {
-        let (pair, _entered) = pair("shared-configured-first", Rule::Proceed);
+    fn ordinary_call_proceeds_while_configured_mcp_holds_its_authorization() {
+        let (pair, entered) = pair("shared-configured-first", Rule::Proceed);
         let AdmissionOutcome::Authorized { authorization } =
             pair.configured.admit(proposal()).unwrap()
         else {
@@ -1770,41 +1719,36 @@ mod shared_workspace_tests {
         pair.configured.consume(&authorization).unwrap();
 
         let Pair {
-            mut executor,
+            executor,
             configured,
             root,
             calls,
             release,
             ..
         } = pair;
-        let waiting = Arc::new(AtomicUsize::new(0));
-        let ordinary = {
-            let waiting = waiting.clone();
-            std::thread::spawn(move || {
-                waiting.store(1, Ordering::Release);
-                let record = executor.invoke(proposal(), DeliveryDirective::Deliver);
-                (executor, record)
-            })
-        };
-        while waiting.load(Ordering::Acquire) == 0 {
-            std::thread::yield_now();
-        }
-        std::thread::sleep(Duration::from_millis(80));
-        assert!(
-            !ordinary.is_finished(),
-            "an ordinary dispatch must wait for the workspace slot"
-        );
+        let ordinary = std::thread::spawn(move || {
+            let record = executor.invoke(proposal(), DeliveryDirective::Deliver);
+            (executor, record)
+        });
+        // R5 executor boundary: the ordinary route takes no dispatch-slot
+        // lease, so the provider is entered while the configured authorization
+        // still holds its own one-use slot.
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the ordinary provider must start while the slot is held");
         assert_eq!(
             calls.load(Ordering::Relaxed),
-            0,
-            "the ordinary provider must not be invoked while the slot is held"
+            1,
+            "the ordinary provider is invoked without waiting for the configured authorization"
         );
         assert_eq!(
             configured.slot_holder(),
-            Some(authorization.action_id.clone())
+            Some(authorization.action_id.clone()),
+            "the configured authorization still holds its own slot meanwhile"
         );
 
-        // Durable completion releases the slot; exactly one waiter proceeds.
+        // Completing the configured call and releasing the provider lets the
+        // ordinary dispatch finish exactly once.
         configured
             .complete(
                 &authorization,
@@ -1814,14 +1758,6 @@ mod shared_workspace_tests {
                 },
             )
             .unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(
-            calls.load(Ordering::Relaxed),
-            1,
-            "exactly one waiter proceeds once the slot frees"
-        );
-        // The waiter is now parked inside the provider; let it finish so the
-        // join cannot deadlock.
         let (lock, condition) = &*release;
         *lock.lock().expect("release") = true;
         condition.notify_all();
@@ -1831,10 +1767,10 @@ mod shared_workspace_tests {
     }
 
     #[test]
-    fn configured_admission_cannot_dispatch_while_an_ordinary_provider_is_in_flight() {
+    fn configured_admission_authorizes_while_ordinary_provider_is_in_flight() {
         let (pair, entered) = pair("shared-ordinary-first", Rule::Proceed);
         let Pair {
-            mut executor,
+            executor,
             configured,
             root,
             release,
@@ -1847,35 +1783,41 @@ mod shared_workspace_tests {
         entered
             .recv_timeout(Duration::from_secs(5))
             .expect("the ordinary provider must start");
-        let held = configured.slot_holder();
-        assert!(
-            held.is_some(),
-            "an in-flight ordinary dispatch must hold the workspace slot"
+        // R5 executor boundary: an in-flight ordinary dispatch holds no
+        // workspace slot; serialization lives in the journal, not in the
+        // dispatch thread.
+        assert_eq!(
+            configured.slot_holder(),
+            None,
+            "an in-flight ordinary dispatch holds no slot"
         );
 
-        let admitting = std::thread::spawn({
-            let configured = Arc::new(configured);
-            let handle = configured.clone();
-            move || (handle.admit(proposal()), configured)
-        });
-        std::thread::sleep(Duration::from_millis(80));
-        assert!(
-            !admitting.is_finished(),
-            "configured admission must wait for the in-flight ordinary dispatch"
+        // The configured route authorizes promptly instead of waiting for the
+        // ordinary provider, and its authorization holds the one-use slot.
+        let AdmissionOutcome::Authorized { authorization } = configured.admit(proposal()).unwrap()
+        else {
+            panic!("the configured call must authorize while ordinary work is in flight");
+        };
+        assert_eq!(
+            configured.slot_holder(),
+            Some(authorization.action_id.clone())
         );
+        configured.consume(&authorization).unwrap();
+        configured
+            .complete(
+                &authorization,
+                ConfiguredCallOutcome::Completed {
+                    value: json!({"name":"note"}),
+                    is_error: false,
+                },
+            )
+            .unwrap();
 
         let (lock, condition) = &*release;
         *lock.lock().expect("release") = true;
         condition.notify_all();
         let (_executor, ordinary_record) = ordinary.join().unwrap();
         assert_eq!(ordinary_record.unwrap().status, ActionStatus::Delivered);
-        let (outcome, configured) = admitting.join().unwrap();
-        match outcome.unwrap() {
-            AdmissionOutcome::Authorized { authorization } => {
-                assert_eq!(configured.slot_holder(), Some(authorization.action_id));
-            }
-            other => panic!("the waiting configured call must authorize once free: {other:?}"),
-        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1888,7 +1830,7 @@ mod shared_workspace_tests {
     fn both_routes_publish_into_one_durable_event_sequence() {
         let (pair, _entered) = pair("shared-events", Rule::Proceed);
         let Pair {
-            mut executor,
+            executor,
             configured,
             root,
             release,
@@ -2011,7 +1953,7 @@ mod shared_workspace_tests {
 
     #[test]
     fn a_direct_caller_after_a_resident_stop_is_unchanged() {
-        let (mut pair, _entered) = pair_with_turn("shared-direct-after-stop", Rule::Proceed, None);
+        let (pair, _entered) = pair_with_turn("shared-direct-after-stop", Rule::Proceed, None);
         let receipt = pair
             .executor
             .submit_turn(TurnRequest {

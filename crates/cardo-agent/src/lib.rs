@@ -13,10 +13,10 @@ pub use journal::SqliteActionStore;
 use arris_agent_contracts::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -151,12 +151,20 @@ pub enum DeliveryDirective {
     CrashAfterProvider,
 }
 
+/// The executor boundary (R5): provider execution never occupies the dispatch
+/// thread. `invoke` runs the full admission-to-resolution pipeline on its
+/// calling thread, while `start_host_service` runs each queued command on its
+/// own worker thread. Independent providers therefore execute concurrently;
+/// the journal mutex serializes every durable append, the per-action version
+/// chain keeps each lifecycle ordered, and control paths (stop/steer/inspect)
+/// never wait for a provider. Every method takes `&self` so no caller holds
+/// an exclusive borrow across provider work.
 pub struct HostExecutor {
     catalog: Arc<dyn CapabilityCatalog>,
     admission: Arc<dyn Admission>,
-    provider: Box<dyn CapabilityProvider>,
+    provider: Arc<dyn CapabilityProvider>,
     projector: Arc<dyn ResultProjector>,
-    journal: SqliteActionStore,
+    journal: Mutex<SqliteActionStore>,
     state: Arc<ControlState>,
     slot: Arc<configured_mcp::SlotGate>,
     events: Arc<Mutex<EventBus>>,
@@ -194,9 +202,9 @@ impl HostExecutor {
         Ok(Self {
             catalog,
             admission,
-            provider,
+            provider: provider.into(),
             projector,
-            journal,
+            journal: Mutex::new(journal),
             state: workspace.state,
             slot: workspace.slot,
             events: workspace.events,
@@ -229,6 +237,8 @@ impl HostExecutor {
     /// The run directory whose action journal this executor appends to.
     pub fn run_root(&self) -> PathBuf {
         self.journal
+            .lock()
+            .expect("journal mutex")
             .path()
             .parent()
             .and_then(Path::parent)
@@ -253,6 +263,8 @@ impl HostExecutor {
     pub fn handle(&self) -> HostHandle {
         let run_root = self
             .journal
+            .lock()
+            .expect("journal mutex")
             .path()
             .parent()
             .and_then(Path::parent)
@@ -264,8 +276,27 @@ impl HostExecutor {
         }
     }
 
-    pub fn journal(&self) -> &SqliteActionStore {
-        &self.journal
+    /// Read the latest journal entry for one action. The journal mutex
+    /// serializes this with concurrent appends; it never blocks on a provider.
+    pub fn inspect_ledger(&self, action_id: &ActionId) -> HostResult<Option<ActionRecord>> {
+        self.journal
+            .lock()
+            .expect("journal mutex")
+            .inspect(action_id)
+    }
+
+    /// Read one action's durable history, oldest first.
+    pub fn ledger_history(&self, action_id: &ActionId) -> HostResult<Vec<ActionRecord>> {
+        self.journal
+            .lock()
+            .expect("journal mutex")
+            .history(action_id)
+    }
+
+    /// The journal's storage pragmas, for evidence that the installed surface
+    /// keeps WAL journaling and full synchronous durability.
+    pub fn ledger_pragmas(&self) -> HostResult<(String, u32)> {
+        self.journal.lock().expect("journal mutex").pragmas()
     }
     /// The workspace's single host-event sequence. Every route publishes
     /// through this one bus, so durable sequences cannot collide in the shared
@@ -275,7 +306,7 @@ impl HostExecutor {
     }
 
     pub fn invoke(
-        &mut self,
+        &self,
         proposal: Proposal,
         delivery: DeliveryDirective,
     ) -> HostResult<ActionRecord> {
@@ -305,7 +336,7 @@ impl HostExecutor {
     }
 
     pub fn resume_deferred_with(
-        &mut self,
+        &self,
         action_id: &ActionId,
         expected_record_version: u64,
         decision: Decision,
@@ -313,6 +344,8 @@ impl HostExecutor {
     ) -> HostResult<ActionRecord> {
         let record = self
             .journal
+            .lock()
+            .expect("journal mutex")
             .inspect(action_id)?
             .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))?;
         if record.status != ActionStatus::Deferred
@@ -327,7 +360,7 @@ impl HostExecutor {
     }
 
     pub fn retry_delivery_with(
-        &mut self,
+        &self,
         action_id: &ActionId,
         delivery: DeliveryDirective,
     ) -> HostResult<ActionRecord> {
@@ -344,7 +377,7 @@ impl HostExecutor {
     }
 
     pub fn retry_delivery_cycle<F>(
-        &mut self,
+        &self,
         action_id: &ActionId,
         mut deliver: F,
     ) -> HostResult<ActionRecord>
@@ -353,6 +386,8 @@ impl HostExecutor {
     {
         let mut record = self
             .journal
+            .lock()
+            .expect("journal mutex")
             .inspect(action_id)?
             .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))?;
         if record.status != ActionStatus::DeliveryPending {
@@ -388,9 +423,11 @@ impl HostExecutor {
         Ok(record)
     }
 
-    pub fn reconcile_uncertain(&mut self, action_id: &ActionId) -> HostResult<ActionRecord> {
+    pub fn reconcile_uncertain(&self, action_id: &ActionId) -> HostResult<ActionRecord> {
         let mut record = self
             .journal
+            .lock()
+            .expect("journal mutex")
             .inspect(action_id)?
             .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))?;
         if record.status != ActionStatus::OutcomeUncertain {
@@ -450,7 +487,7 @@ impl HostExecutor {
     }
 
     fn decide_and_dispatch(
-        &mut self,
+        &self,
         mut record: ActionRecord,
         resumed_decision: Option<Decision>,
         delivery: DeliveryDirective,
@@ -536,23 +573,34 @@ impl HostExecutor {
                 record.final_request = Some(bound.clone());
                 record.facts.accepted = true;
                 record = self.transition(record, ActionStatus::DispatchPrepared)?;
-                // Contract section 7: one serial capability dispatch per
-                // workspace, whichever route the call arrived on. The lease is
-                // held across the provider call and every path out of it, and
-                // released when this scope ends — by which point the action is
-                // durably resolved.
-                let _lease = match self.slot.lease(&record.action_id) {
-                    Ok(lease) => lease,
-                    Err(error) => return self.refuse(record, error),
-                };
+                // R5 executor boundary: no dispatch-slot lease is held across
+                // the provider call. Serialization lives in the durable
+                // per-action version chain and the journal mutex, not in
+                // occupying the dispatch thread: independent providers run on
+                // their own worker while this pipeline records Running before
+                // the call and the outcome after it. The configured-MCP
+                // one-use authorization discipline keeps its own slot checks.
                 record = self.transition(record, ActionStatus::Running)?;
-                let outcome = match self.provider.execute(bound) {
-                    Ok(outcome) => outcome,
-                    Err(error) => ProviderOutcome {
+                // A provider panic is caught inside the pipeline, where the
+                // ActionId and record exist: after durable Running the action
+                // is terminalized live as OutcomeUncertain and the terminal
+                // record resolves the waiter. Failed is never claimed when an
+                // effect may have occurred, and reconcile_uncertain stays
+                // eligible. The worker survives; anything outside provider
+                // execution is caught per command by the worker loop instead.
+                let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.provider.execute(bound)
+                })) {
+                    Ok(Ok(outcome)) => outcome,
+                    Ok(Err(error)) => ProviderOutcome {
                         value: json!({"status":"failed", "code":error.code, "message":error.message}),
                         receipt: None,
                         effect_observed: false,
                     },
+                    Err(_) => {
+                        record = self.transition(record, ActionStatus::OutcomeUncertain)?;
+                        return Ok(record);
+                    }
                 };
                 if delivery == DeliveryDirective::CrashAfterProvider {
                     return Err(HostError::new(
@@ -638,7 +686,7 @@ impl HostExecutor {
         )
     }
 
-    fn refuse(&mut self, mut record: ActionRecord, error: HostError) -> HostResult<ActionRecord> {
+    fn refuse(&self, mut record: ActionRecord, error: HostError) -> HostResult<ActionRecord> {
         record.decision = Some(Decision::Refuse {
             refusal: Refusal {
                 code: error.code,
@@ -650,7 +698,7 @@ impl HostExecutor {
     }
 
     fn attempt_delivery(
-        &mut self,
+        &self,
         mut record: ActionRecord,
         delivery: DeliveryDirective,
         retry: bool,
@@ -695,7 +743,7 @@ impl HostExecutor {
     }
 
     fn transition(
-        &mut self,
+        &self,
         mut record: ActionRecord,
         status: ActionStatus,
     ) -> HostResult<ActionRecord> {
@@ -705,11 +753,14 @@ impl HostExecutor {
         self.persist(record)
     }
 
-    fn persist(&mut self, record: ActionRecord) -> HostResult<ActionRecord> {
-        let record = self.journal.append(record)?;
+    fn persist(&self, record: ActionRecord) -> HostResult<ActionRecord> {
+        // Lock order is journal-then-events everywhere; no path locks
+        // events-then-journal, so concurrent pipelines cannot deadlock.
+        let mut journal = self.journal.lock().expect("journal mutex");
+        let record = journal.append(record)?;
         let mut events = self.events.lock().expect("events mutex");
         let event = events.next_action_event(record.action_id.clone(), record.status);
-        events.publish_durable(&mut self.journal, event)?;
+        events.publish_durable(&mut journal, event)?;
         Ok(record)
     }
 
@@ -723,7 +774,7 @@ impl HostExecutor {
 }
 
 impl HostControl for HostExecutor {
-    fn submit_turn(&mut self, request: TurnRequest) -> HostResult<TurnReceipt> {
+    fn submit_turn(&self, request: TurnRequest) -> HostResult<TurnReceipt> {
         if request.workspace_id != self.state.workspace_id {
             return Err(HostError::new(
                 "wrong_workspace",
@@ -748,7 +799,7 @@ impl HostControl for HostExecutor {
         queue.push_back(receipt.clone());
         Ok(receipt)
     }
-    fn transition_turn(&mut self, turn_id: &TurnId, state: TurnState) -> HostResult<TurnReceipt> {
+    fn transition_turn(&self, turn_id: &TurnId, state: TurnState) -> HostResult<TurnReceipt> {
         let mut queue = self.state.turn_queue.lock().expect("turn queue mutex");
         let current = queue
             .front()
@@ -804,11 +855,11 @@ impl HostControl for HostExecutor {
         }
         Ok(receipt)
     }
-    fn steer(&mut self, turn_id: &TurnId, _input: Value) -> HostResult<SteeringGeneration> {
+    fn steer(&self, turn_id: &TurnId, _input: Value) -> HostResult<SteeringGeneration> {
         self.require_turn(turn_id)?;
         Ok(self.handle().steer())
     }
-    fn stop(&mut self, turn_id: &TurnId) -> HostResult<TurnReceipt> {
+    fn stop(&self, turn_id: &TurnId) -> HostResult<TurnReceipt> {
         self.require_turn(turn_id)?;
         self.handle().stop()?;
         if let Some(front) = self
@@ -848,12 +899,14 @@ impl HostControl for HostExecutor {
             .ok_or_else(|| HostError::new("stale_turn", "turn is unknown"))
     }
     fn resume_deferred(
-        &mut self,
+        &self,
         action_id: &ActionId,
         expected_record_version: u64,
     ) -> HostResult<ActionRecord> {
         let record = self
             .journal
+            .lock()
+            .expect("journal mutex")
             .inspect(action_id)?
             .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))?;
         self.resume_deferred_with(
@@ -869,7 +922,7 @@ impl HostControl for HostExecutor {
             DeliveryDirective::Deliver,
         )
     }
-    fn retry_delivery(&mut self, action_id: &ActionId) -> HostResult<ActionRecord> {
+    fn retry_delivery(&self, action_id: &ActionId) -> HostResult<ActionRecord> {
         self.retry_delivery_with(action_id, DeliveryDirective::Deliver)
     }
 }
@@ -878,12 +931,136 @@ struct InvocationCommand {
     proposal: Proposal,
     delivery: DeliveryDirective,
     response: SyncSender<HostResult<ActionRecord>>,
+    /// Admission belongs to the accepted command, not the client receiver.
+    /// This permit moves from the queue to the in-flight worker record and is
+    /// dropped only after that command reaches a terminal service outcome.
+    permit: Permit,
 }
 
-#[derive(Clone)]
+/// Fixed worker-pool size for the staged dispatch service (Astra R5 ruling).
+/// The pool is a fixed nonzero set owned by the service: one held provider
+/// can occupy at most one worker while the rest keep independent work and
+/// controls moving. Provider-specific serialization stays inside providers;
+/// there is no global dispatch lock. W is documented against K below and
+/// enforced by the const assertion.
+pub const HOST_SERVICE_WORKERS: usize = 8;
+const _: () = assert!(
+    HOST_SERVICE_WORKERS >= 1 && HOST_SERVICE_WORKERS <= HOST_COMMAND_CAPACITY,
+    "the host worker pool must be a fixed nonzero set within command capacity"
+);
+
+/// Admission permits for the staged dispatch service (Astra R5 ruling).
+/// HOST_COMMAND_CAPACITY bounds total accepted nonterminal commands, queued
+/// plus active: `try_invoke` takes one permit without blocking and refuses
+/// `command_capacity` when none remain, even after workers drain the queue.
+/// The accepted command owns its permit until the service records or produces
+/// its terminal outcome, independently of whether any waiter remains. Exactly
+/// one release happens per terminal service outcome, so a later submit succeeds.
+#[derive(Debug)]
+struct PermitPool {
+    available: Mutex<usize>,
+}
+
+impl PermitPool {
+    fn new() -> Self {
+        Self {
+            available: Mutex::new(HOST_COMMAND_CAPACITY),
+        }
+    }
+
+    fn try_acquire(self: &Arc<Self>) -> Option<Permit> {
+        let mut available = self
+            .available
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if *available == 0 {
+            None
+        } else {
+            *available -= 1;
+            Some(Permit {
+                pool: Arc::clone(self),
+            })
+        }
+    }
+
+    fn release(&self) {
+        let mut available = self
+            .available
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *available = (*available + 1).min(HOST_COMMAND_CAPACITY);
+    }
+}
+
+/// One held admission permit; released back to the pool exactly once when its
+/// accepted command reaches a terminal service outcome.
+#[derive(Debug)]
+struct Permit {
+    pool: Arc<PermitPool>,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.pool.release();
+    }
+}
+
 pub struct HostClient {
-    sender: SyncSender<InvocationCommand>,
+    service: Arc<HostService>,
+}
+
+impl Clone for HostClient {
+    fn clone(&self) -> Self {
+        self.service.clients.fetch_add(1, Ordering::Relaxed);
+        Self {
+            service: Arc::clone(&self.service),
+        }
+    }
+}
+
+impl Drop for HostClient {
+    fn drop(&mut self) {
+        if self.service.clients.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.service.shutdown();
+        }
+    }
+}
+
+/// Service-owned state is deliberately separate from `HostClient`: the worker
+/// and supervisor closures clone only the fields they need, never this `Arc`,
+/// so last-client shutdown can join every owned thread without a cycle.
+struct HostService {
+    sender: Mutex<Option<SyncSender<InvocationCommand>>>,
     handle: HostHandle,
+    permits: Arc<PermitPool>,
+    shutting_down: Arc<AtomicBool>,
+    clients: AtomicUsize,
+    worker_spawns: Arc<AtomicUsize>,
+    supervisor: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl HostService {
+    fn shutdown(&self) {
+        if self.shutting_down.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        debug_assert!(
+            self.worker_spawns.load(Ordering::Relaxed) >= HOST_SERVICE_WORKERS,
+            "a running service owns its fixed worker set"
+        );
+        // Closing the sole service-owned sender makes queue receive failure an
+        // expected teardown signal. Workers drain already accepted commands
+        // first, then exit; the supervisor joins them instead of replacing.
+        self.sender.lock().expect("service sender mutex").take();
+        if let Some(supervisor) = self
+            .supervisor
+            .lock()
+            .expect("service supervisor mutex")
+            .take()
+        {
+            let _ = supervisor.join();
+        }
+    }
 }
 #[derive(Debug)]
 pub struct QueuedInvocation {
@@ -900,23 +1077,44 @@ impl QueuedInvocation {
 
 impl HostClient {
     pub fn handle(&self) -> HostHandle {
-        self.handle.clone()
+        self.service.handle.clone()
     }
     pub fn try_invoke(
         &self,
         proposal: Proposal,
         delivery: DeliveryDirective,
     ) -> HostResult<QueuedInvocation> {
+        let sender = self
+            .service
+            .sender
+            .lock()
+            .expect("service sender mutex")
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| HostError::new("host_closed", "executor stopped"))?;
+        let permit = self.service.permits.try_acquire().ok_or_else(|| {
+            HostError::new(
+                "command_capacity",
+                format!(
+                    "host command capacity {} reached (queued and active)",
+                    HOST_COMMAND_CAPACITY
+                ),
+            )
+        })?;
         let (response, receiver) = sync_channel(1);
-        match self.sender.try_send(InvocationCommand {
+        match sender.try_send(InvocationCommand {
             proposal,
             delivery,
             response,
+            permit,
         }) {
             Ok(()) => Ok(QueuedInvocation { receiver }),
             Err(TrySendError::Full(_)) => Err(HostError::new(
                 "command_capacity",
-                "host command queue capacity 64 reached",
+                format!(
+                    "host command capacity {} reached (queued and active)",
+                    HOST_COMMAND_CAPACITY
+                ),
             )),
             Err(TrySendError::Disconnected(_)) => {
                 Err(HostError::new("host_closed", "executor stopped"))
@@ -925,16 +1123,261 @@ impl HostClient {
     }
 }
 
-pub fn start_host_service(mut executor: HostExecutor) -> HostClient {
-    let handle = executor.handle();
-    let (sender, receiver) = sync_channel::<InvocationCommand>(HOST_COMMAND_CAPACITY);
-    thread::spawn(move || {
-        while let Ok(command) = receiver.recv() {
-            let result = executor.invoke(command.proposal, command.delivery);
-            let _ = command.response.send(result);
+/// In-flight waiter for one pool worker, so an unexpected worker loss still
+/// resolves its accepted waiter honestly. The worker registers its response
+/// sender before running the pipeline and clears it after; only the
+/// supervisor touches an entry whose worker has exited.
+struct InflightCommand {
+    response: SyncSender<HostResult<ActionRecord>>,
+    /// Kept with the accepted command through worker-loss resolution. The
+    /// supervisor dropping this record after an honest loss result is the
+    /// same single permit release as normal worker terminalization.
+    permit: Permit,
+}
+
+type InflightMap = HashMap<usize, InflightCommand>;
+
+struct WorkerSlot {
+    death: Option<Receiver<()>>,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+/// Run one pool worker: pull commands in shared-queue (FIFO) order and run
+/// the full `invoke` pipeline per command. The worker loop outlives any
+/// single command failure: provider panics are terminalized inside the
+/// pipeline, and anything outside provider execution resolves the waiter
+/// with an explicit worker error here. The `_death` sender is held for the
+/// thread's whole life so its disconnect proves worker exit to the
+/// supervisor. Poisoned locks are recovered rather than observed: a poisoned
+/// lock means a previous holder already resolved its waiter, so reusing the
+/// lock keeps later work moving instead of cascading the failure.
+/// Test-only fault injection for the worker-loss supervisor path. Never set
+/// outside tests; a panic here escapes the per-command catch and kills the
+/// worker thread outright, which is exactly the unexpected loss the
+/// supervisor must resolve honestly. Compiled out of non-test builds.
+#[cfg(test)]
+pub(crate) static ABANDON_ACCEPTED_COMMAND: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) static ABANDON_TEST_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+pub(crate) static ABANDON_READY: Mutex<Option<SyncSender<()>>> = Mutex::new(None);
+#[cfg(test)]
+pub(crate) static ABANDON_RELEASE: Mutex<Option<Receiver<()>>> = Mutex::new(None);
+
+fn spawn_service_worker(
+    id: usize,
+    queue: Arc<Mutex<Receiver<InvocationCommand>>>,
+    executor: Arc<HostExecutor>,
+    inflight: Arc<Mutex<InflightMap>>,
+    worker_spawns: Arc<AtomicUsize>,
+) -> WorkerSlot {
+    let (death_tx, death_rx) = mpsc::channel::<()>();
+    worker_spawns.fetch_add(1, Ordering::Relaxed);
+    let join = thread::Builder::new()
+        .name(format!("arris-host-worker-{id}"))
+        .spawn(move || {
+            let _death = death_tx;
+            loop {
+                let command = match queue
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .recv()
+                {
+                    Ok(command) => command,
+                    // Every client is gone: orderly teardown, not a loss.
+                    Err(_) => break,
+                };
+                let InvocationCommand {
+                    proposal,
+                    delivery,
+                    response,
+                    permit,
+                } = command;
+                inflight
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .insert(id, InflightCommand { response, permit });
+                #[cfg(test)]
+                if ABANDON_ACCEPTED_COMMAND.swap(false, Ordering::Relaxed) {
+                    if let Some(ready) = ABANDON_READY
+                        .lock()
+                        .expect("abandon ready mutex")
+                        .take()
+                    {
+                        let _ = ready.send(());
+                    }
+                    if let Some(release) = ABANDON_RELEASE
+                        .lock()
+                        .expect("abandon release mutex")
+                        .take()
+                    {
+                        let _ = release.recv();
+                    }
+                    panic!("injected worker loss with an accepted waiter");
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    executor.invoke(proposal, delivery)
+                }))
+                .unwrap_or_else(|_| {
+                    Err(HostError::new(
+                        "worker_failed",
+                        "the host worker failed outside provider execution; durable state is unchanged",
+                    ))
+                });
+                let completed = inflight
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .remove(&id);
+                if let Some(completed) = completed {
+                    let InflightCommand { response, permit } = completed;
+                    // A receiver may have disconnected, but that cannot
+                    // cancel accepted work or return its capacity early.
+                    // The command-owned permit drops after this
+                    // terminal result has been produced either way.
+                    let _ = response.send(result);
+                    drop(permit);
+                }
+            }
+        })
+        .expect("host service worker spawns");
+    WorkerSlot {
+        death: Some(death_rx),
+        join: Some(join),
+    }
+}
+
+fn supervise_workers(
+    mut workers: Vec<WorkerSlot>,
+    queue: Arc<Mutex<Receiver<InvocationCommand>>>,
+    executor: Arc<HostExecutor>,
+    inflight: Arc<Mutex<InflightMap>>,
+    worker_spawns: Arc<AtomicUsize>,
+    shutting_down: Arc<AtomicBool>,
+) {
+    loop {
+        let mut live_workers = 0;
+        for (id, worker) in workers.iter_mut().enumerate() {
+            let Some(death) = worker.death.as_ref() else {
+                continue;
+            };
+            match death.try_recv() {
+                Err(TryRecvError::Empty) => live_workers += 1,
+                Err(TryRecvError::Disconnected) => {
+                    let join = worker.join.take().expect("live worker join handle");
+                    worker.death.take();
+                    match join.join() {
+                        Ok(()) if shutting_down.load(Ordering::Acquire) => {
+                            // The last client deliberately closed the sole
+                            // sender. A clean worker exit after draining is
+                            // orderly teardown, never a replacement trigger.
+                        }
+                        outcome => {
+                            // A panic is loss even if shutdown began between
+                            // dequeue and join. A clean exit while live is
+                            // unreachable because the service still owns its
+                            // sender, but is treated equally honestly should
+                            // that invariant ever fail.
+                            let detail = if outcome.is_err() {
+                                "the host worker panicked before completing its command"
+                            } else {
+                                "the host worker exited while service admission remained live"
+                            };
+                            if let Some(lost) = inflight
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .remove(&id)
+                            {
+                                let InflightCommand { response, permit } = lost;
+                                let _ =
+                                    response.try_send(Err(HostError::new("worker_lost", detail)));
+                                drop(permit);
+                            }
+                            if !shutting_down.load(Ordering::Acquire) {
+                                *worker = spawn_service_worker(
+                                    id,
+                                    Arc::clone(&queue),
+                                    Arc::clone(&executor),
+                                    Arc::clone(&inflight),
+                                    Arc::clone(&worker_spawns),
+                                );
+                                live_workers += 1;
+                            }
+                        }
+                    }
+                }
+                Ok(()) => unreachable!("worker death channel carries no messages"),
+            }
         }
+        if live_workers == 0 {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Start the staged dispatch service: a fixed pool of HOST_SERVICE_WORKERS
+/// workers (W <= K, asserted at compile time) pulls commands from one shared
+/// bounded queue in FIFO admission order and runs the full `invoke` pipeline
+/// per command. No command creates a worker thread. Admission is bounded by
+/// permits, not by queue drain speed: HOST_COMMAND_CAPACITY covers queued
+/// plus active accepted commands, so a held provider occupies at most one
+/// worker while other workers keep independent dispatches and controls
+/// moving, and every durable transition still passes through the journal
+/// mutex in append order with its per-action version chain intact.
+///
+/// A service-owned supervisor joins every fixed worker. Unexpected live loss
+/// resolves the affected accepted command honestly and replaces that slot;
+/// orderly last-client shutdown closes admission, drains accepted work, then
+/// joins without replacement.
+pub fn start_host_service(executor: HostExecutor) -> HostClient {
+    let handle = executor.handle();
+    let shared = Arc::new(executor);
+    let permits = Arc::new(PermitPool::new());
+    let (sender, receiver) = sync_channel::<InvocationCommand>(HOST_COMMAND_CAPACITY);
+    let queue = Arc::new(Mutex::new(receiver));
+    let inflight = Arc::new(Mutex::new(HashMap::new()));
+    let shutting_down = Arc::new(AtomicBool::new(false));
+    let worker_spawns = Arc::new(AtomicUsize::new(0));
+    let mut workers = Vec::with_capacity(HOST_SERVICE_WORKERS);
+    for id in 0..HOST_SERVICE_WORKERS {
+        workers.push(spawn_service_worker(
+            id,
+            Arc::clone(&queue),
+            Arc::clone(&shared),
+            Arc::clone(&inflight),
+            Arc::clone(&worker_spawns),
+        ));
+    }
+    let supervisor = thread::Builder::new()
+        .name("arris-host-supervisor".into())
+        .spawn({
+            let queue = Arc::clone(&queue);
+            let shared = Arc::clone(&shared);
+            let inflight = Arc::clone(&inflight);
+            let worker_spawns = Arc::clone(&worker_spawns);
+            let shutting_down = Arc::clone(&shutting_down);
+            move || {
+                supervise_workers(
+                    workers,
+                    queue,
+                    shared,
+                    inflight,
+                    worker_spawns,
+                    shutting_down,
+                );
+            }
+        })
+        .expect("host service supervisor spawns");
+    let service = Arc::new(HostService {
+        sender: Mutex::new(Some(sender)),
+        handle,
+        permits,
+        shutting_down,
+        clients: AtomicUsize::new(1),
+        worker_spawns,
+        supervisor: Mutex::new(Some(supervisor)),
     });
-    HostClient { sender, handle }
+    HostClient { service }
 }
 
 pub fn validate_tool_arguments(descriptor: &CapabilityDescriptor, input: &Value) -> HostResult<()> {
