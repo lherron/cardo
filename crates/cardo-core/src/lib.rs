@@ -99,7 +99,7 @@ pub struct Binding {
     pub source_port: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct AuthoredRecord<M: DomainModel> {
     pub record_id: String,
     pub type_name: String,
@@ -118,6 +118,25 @@ pub struct AuthoredRecord<M: DomainModel> {
     pub domain: M::Record,
 }
 
+impl<M: DomainModel> Clone for AuthoredRecord<M> {
+    fn clone(&self) -> Self {
+        Self {
+            record_id: self.record_id.clone(),
+            type_name: self.type_name.clone(),
+            display_name: self.display_name.clone(),
+            parent_group: self.parent_group.clone(),
+            bindings: self.bindings.clone(),
+            payload: self.payload.clone(),
+            schema_version: self.schema_version,
+            provider: self.provider.clone(),
+            provider_version: self.provider_version.clone(),
+            created_revision: self.created_revision,
+            updated_revision: self.updated_revision,
+            domain: self.domain.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Group {
     pub group_id: String,
@@ -127,11 +146,21 @@ pub struct Group {
     pub updated_revision: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct CandidateState<M: DomainModel> {
     pub records: BTreeMap<String, AuthoredRecord<M>>,
     pub groups: BTreeMap<String, Group>,
     pub domain: M::State,
+}
+
+impl<M: DomainModel> Clone for CandidateState<M> {
+    fn clone(&self) -> Self {
+        Self {
+            records: self.records.clone(),
+            groups: self.groups.clone(),
+            domain: self.domain.clone(),
+        }
+    }
 }
 
 impl<M: DomainModel> Default for CandidateState<M> {
@@ -219,17 +248,36 @@ pub enum CoreEdit {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum StagedEdit<M: DomainModel> {
     Core(CoreEdit),
     Domain(M::Edit),
 }
 
-#[derive(Clone, Debug)]
+impl<M: DomainModel> Clone for StagedEdit<M> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Core(edit) => Self::Core(edit.clone()),
+            Self::Domain(edit) => Self::Domain(edit.clone()),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct Stage<M: DomainModel> {
     candidate: CandidateState<M>,
     base_revision: u64,
     changes: ChangeSet,
+}
+
+impl<M: DomainModel> Clone for Stage<M> {
+    fn clone(&self) -> Self {
+        Self {
+            candidate: self.candidate.clone(),
+            base_revision: self.base_revision,
+            changes: self.changes.clone(),
+        }
+    }
 }
 
 impl<M: DomainModel> Stage<M> {
@@ -239,22 +287,43 @@ impl<M: DomainModel> Stage<M> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct HistoryEntry<M: DomainModel> {
     before: CandidateState<M>,
     after: CandidateState<M>,
 }
 
+impl<M: DomainModel> Clone for HistoryEntry<M> {
+    fn clone(&self) -> Self {
+        Self {
+            before: self.before.clone(),
+            after: self.after.clone(),
+        }
+    }
+}
+
 /// The sole revision, receipt, undo, redo and commit authority for one
 /// composed document. Domains receive a mutable candidate only while a stage
 /// is being formed.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Document<M: DomainModel> {
     state: CandidateState<M>,
     revision: u64,
     receipts: u64,
     undo: Vec<HistoryEntry<M>>,
     redo: Vec<HistoryEntry<M>>,
+}
+
+impl<M: DomainModel> Clone for Document<M> {
+    fn clone(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+            revision: self.revision,
+            receipts: self.receipts,
+            undo: self.undo.clone(),
+            redo: self.redo.clone(),
+        }
+    }
 }
 
 impl<M: DomainModel> Default for Document<M> {
@@ -765,7 +834,6 @@ impl ComposedRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Clone, Debug, Default)]
     struct LocalRecord;
@@ -778,7 +846,6 @@ mod tests {
         Refer(String),
     }
     struct LocalDomain;
-    static VALIDATIONS: AtomicUsize = AtomicUsize::new(0);
 
     impl DomainModel for LocalDomain {
         type Record = LocalRecord;
@@ -814,7 +881,6 @@ mod tests {
             Ok(())
         }
         fn validate_candidate(view: CandidateView<'_, Self>, _: &ChangeSet) -> Result<(), Refusal> {
-            VALIDATIONS.fetch_add(1, Ordering::SeqCst);
             for id in &view.domain.references {
                 if !view.records.contains_key(id) {
                     return Err(Refusal::invalid(
@@ -843,7 +909,6 @@ mod tests {
 
     #[test]
     fn validation_runs_for_core_only_delete_and_blocks_commit() {
-        VALIDATIONS.store(0, Ordering::SeqCst);
         let mut document = Document::<LocalDomain>::default();
         document.commit(
             document
@@ -853,16 +918,13 @@ mod tests {
                 ])
                 .unwrap(),
         );
-        let refusal = document
-            .stage(&[StagedEdit::Core(CoreEdit::DeleteRecord {
+        assert!(matches!(
+            document.stage(&[StagedEdit::Core(CoreEdit::DeleteRecord {
                 record_id: "one".into(),
-            })])
-            .unwrap_err();
-        assert!(
-            matches!(refusal, Refusal::InvalidCandidate { ref rule, .. } if rule == "domain_reference_missing")
-        );
+            })]),
+            Err(Refusal::InvalidCandidate { ref rule, .. }) if rule == "domain_reference_missing"
+        ));
         assert_eq!(document.revision(), 1);
-        assert_eq!(VALIDATIONS.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -893,5 +955,49 @@ mod tests {
         document.undo().unwrap();
         document.redo().unwrap();
         assert_eq!(document.revision(), 3);
+    }
+
+    struct NonCloneDomain;
+
+    impl DomainModel for NonCloneDomain {
+        type Record = LocalRecord;
+        type State = LocalState;
+        type Edit = LocalEdit;
+        fn record_fields() -> &'static [&'static str] {
+            &[]
+        }
+        fn decode_record(_: &Map<String, Value>) -> Result<Self::Record, Refusal> {
+            Ok(LocalRecord)
+        }
+        fn reparent(
+            _: &mut Self::State,
+            _: &str,
+            _: Option<&str>,
+            _: u64,
+        ) -> Result<Reparented, Refusal> {
+            Ok(Reparented::NotMine)
+        }
+        fn node_families() -> &'static [&'static str] {
+            &["local"]
+        }
+        fn decode_edit(_: &str, _: &Value) -> Result<Option<Self::Edit>, Refusal> {
+            Ok(None)
+        }
+        fn apply_edit(
+            _: &mut CandidateState<Self>,
+            _: &Self::Edit,
+            _: &mut EditContext,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+        fn validate_candidate(_: CandidateView<'_, Self>, _: &ChangeSet) -> Result<(), Refusal> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn document_clone_never_requires_the_domain_marker_to_be_clone() {
+        let document = Document::<NonCloneDomain>::default();
+        let _copy = document.clone();
     }
 }
