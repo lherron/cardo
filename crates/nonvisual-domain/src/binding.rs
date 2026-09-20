@@ -574,11 +574,7 @@ fn evaluate_result_schema() -> Value {
         "additionalProperties": false,
     });
     let terminal = |disposition: &str| {
-        let mut properties = evaluate_base_properties(disposition);
-        if disposition == "failed" {
-            properties["code"] = json!({"type": "string"});
-            properties["message"] = json!({"type": "string"});
-        }
+        let properties = evaluate_base_properties(disposition);
         json!({
             "type": "object",
             "properties": properties,
@@ -1153,19 +1149,14 @@ fn handle_evaluate(
         ),
         EvaluationOutcome::Failed {
             job_id,
-            code,
-            message,
-        } => {
-            let mut value = base_evaluation_value(
-                &job_id,
-                "failed",
-                snapshot.revision,
-                snapshot.provider_generation,
-            );
-            value["code"] = json!(code);
-            value["message"] = json!(message);
-            value
-        }
+            code: _,
+            message: _,
+        } => base_evaluation_value(
+            &job_id,
+            "failed",
+            snapshot.revision,
+            snapshot.provider_generation,
+        ),
     };
     Ok(value)
 }
@@ -1649,8 +1640,19 @@ mod tests {
             .expect("failure is a success envelope");
         assert_eq!(result["disposition"], json!("failed"));
         assert!(result.get("result").is_none());
+        assert!(result.get("code").is_none());
+        assert!(result.get("message").is_none());
         validate_result_against_schema(&result, &evaluate.declaration.success_result_schema)
             .expect("failed envelope matches its schema");
+        let mut invalid = result.clone();
+        invalid["code"] = json!("nonvisual.provider_failed");
+        assert!(
+            validate_result_against_schema(
+                &invalid,
+                &evaluate.declaration.success_result_schema,
+            )
+            .is_err()
+        );
     }
 
     #[test]
