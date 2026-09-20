@@ -343,6 +343,17 @@ impl<M: DomainModel> Document<M> {
         self.revision
     }
 
+    /// Read-only history facts for a product-owned operation result.  The
+    /// document remains the sole history authority; consumers cannot inspect
+    /// or alter entries through this small reporting seam.
+    pub fn undo_depth(&self) -> u64 {
+        self.undo.len() as u64
+    }
+
+    pub fn redo_depth(&self) -> u64 {
+        self.redo.len() as u64
+    }
+
     pub fn view(&self) -> CandidateView<'_, M> {
         CandidateView {
             records: &self.state.records,
