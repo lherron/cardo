@@ -26,13 +26,13 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{mpsc, Arc};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use crate::error::{ExecutionError, codes};
+use crate::error::{codes, ExecutionError};
 
 /// How a batch crosses the boundary. `Native` is only meaningful for an
 /// in-process adapter.
@@ -537,121 +537,11 @@ impl WorkerRuntime {
         self.call_inner("worker.describe", json!({}))
     }
 
-    pub fn resources(&mut self) -> Result<Value, ExecutionError> {
-        self.call_inner("worker.resources", json!({}))
-    }
-
-    pub fn resolve_image_resources(
-        &mut self,
-        requests: &Value,
-    ) -> Result<Value, ExecutionError> {
-        self.call_inner(
-            "worker.resolve_image_resources",
-            json!({"requests":requests}),
-        )
-    }
-
-    pub fn resolve_image_resources_bounded(
-        &mut self,
-        requests: &Value,
-        deadline: Duration,
-    ) -> Result<Value, ExecutionError> {
-        // The public command loop may wait briefly for a currentness proof,
-        // but it must never inherit an unbounded provider callback. A worker
-        // is an owned process boundary, so the deadline can reclaim exactly
-        // that callback without inventing a second resolver or renderer.
-        self.call_bounded_inner(
-            "worker.resolve_image_resources",
-            json!({"requests":requests}),
-            deadline,
-        )
-    }
-
-    pub fn validate_payload(
-        &mut self,
-        type_name: &str,
-        payload: &Value,
-    ) -> Result<Value, ExecutionError> {
-        self.call_inner(
-            "worker.validate_payload",
-            json!({ "type": type_name, "payload": payload }),
-        )
-    }
-
-    pub fn evaluate_snapshot(&mut self, request: &Value) -> Result<Value, ExecutionError> {
-        self.call_inner("worker.evaluate_snapshot", request.clone())
-    }
-
-    pub fn detach_bindings(&mut self, request: &Value) -> Result<Value, ExecutionError> {
-        self.call_inner("worker.detach_bindings", request.clone())
-    }
-
-    pub fn edge_route(&mut self, args: &Value) -> Result<Value, ExecutionError> {
-        self.call_inner("worker.edge_route", args.clone())
-    }
-
-    pub fn edge_shaft_prepare(&mut self, args: &Value) -> Result<Value, ExecutionError> {
-        self.call_inner("worker.edge_shaft_prepare", args.clone())
-    }
-
-    pub fn edge_shaft_build(&mut self, args: &Value) -> Result<Value, ExecutionError> {
-        self.call_inner("worker.edge_shaft_build", args.clone())
-    }
-
-    pub fn edge_terminator_requirements(
-        &mut self,
-        args: &Value,
-    ) -> Result<Value, ExecutionError> {
-        self.call_inner("worker.edge_terminator_requirements", args.clone())
-    }
-
-    pub fn edge_terminator_build(&mut self, args: &Value) -> Result<Value, ExecutionError> {
-        self.call_inner("worker.edge_terminator_build", args.clone())
-    }
-
-    pub fn edge_label_build(&mut self, args: &Value) -> Result<Value, ExecutionError> {
-        self.call_inner("worker.edge_label_build", args.clone())
-    }
-
-    pub fn surface_treatment_build(
-        &mut self,
-        args: &Value,
-    ) -> Result<Value, ExecutionError> {
-        self.call_inner("worker.surface_treatment_build", args.clone())
-    }
-
-    pub fn validate_edge_parameters(
-        &mut self,
-        kind: &str,
-        name: &str,
-        schema_version: u64,
-        parameters: &Value,
-    ) -> Result<Value, ExecutionError> {
-        self.call_inner(
-            "worker.validate_edge_parameters",
-            json!({
-                "kind": kind,
-                "name": name,
-                "schema_version": schema_version,
-                "parameters": parameters,
-            }),
-        )
-    }
-
-    pub fn validate_treatment_parameters(
-        &mut self,
-        name: &str,
-        schema_version: u64,
-        parameters: &Value,
-    ) -> Result<Value, ExecutionError> {
-        self.call_inner(
-            "worker.validate_treatment_parameters",
-            json!({
-                "name": name,
-                "schema_version": schema_version,
-                "parameters": parameters,
-            }),
-        )
+    /// Execute an arbitrary product operation over this worker's one owned
+    /// transport and lifecycle. Product request construction belongs to the
+    /// product domain; this is the neutral shared seam it uses.
+    pub fn call(&mut self, op: &str, args: Value) -> Result<Value, ExecutionError> {
+        self.call_inner(op, args)
     }
 
     pub fn raise_probe(&mut self, mode: &str) -> Result<Value, ExecutionError> {
@@ -729,7 +619,7 @@ impl WorkerBackend for WorkerRuntime {
     }
 
     fn call(&mut self, op: &str, args: Value) -> Result<Value, ExecutionError> {
-        self.call_inner(op, args)
+        WorkerRuntime::call(self, op, args)
     }
 
     fn call_bounded(
@@ -803,8 +693,14 @@ mod tests {
             "details": {"field": "radius"},
         }));
         assert_eq!(error.code, codes::EXTENSION_CALLBACK_FAILED);
-        assert_eq!(error.details["extension_code"], json!("rectangle_corner_radius_out_of_range"));
-        assert_eq!(error.details["extension_details"], json!({"field": "radius"}));
+        assert_eq!(
+            error.details["extension_code"],
+            json!("rectangle_corner_radius_out_of_range")
+        );
+        assert_eq!(
+            error.details["extension_details"],
+            json!({"field": "radius"})
+        );
     }
 
     #[test]
