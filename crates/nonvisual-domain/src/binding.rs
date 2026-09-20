@@ -99,7 +99,21 @@ pub struct ClosedOperationDeclaration {
     pub mutability: Mutability,
 }
 
-/// Immutable product snapshot for one call.
+/// One derived-result projection: the latest evaluation as it stands now.
+/// The disposition is recomputed live at read time, so a later commit,
+/// provider replacement, cancellation or late completion is reflected
+/// truthfully and a noncurrent result is never published.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DerivedResult {
+    pub name: String,
+    pub source_revision: u64,
+    pub provider_generation: u64,
+    pub disposition: String,
+}
+
+/// Immutable product snapshot for one call: the full Observation contract.
+/// Sorted records plus family counts, resource root names and the live
+/// derived-result projection over the owner's provider generation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SnapshotView {
     pub document_id: String,
@@ -107,8 +121,10 @@ pub struct SnapshotView {
     pub revision: u64,
     pub profile_name: String,
     pub records: Vec<RecordView>,
+    pub record_counts_by_family: std::collections::BTreeMap<String, u64>,
+    pub resource_root_names: Vec<String>,
     pub provider_generation: u64,
-    pub resource_roots: Vec<String>,
+    pub derived_results: Vec<DerivedResult>,
     pub undo_depth: u64,
     pub redo_depth: u64,
 }
@@ -249,9 +265,11 @@ pub struct ProductOperationCall<'call> {
 }
 
 impl<'call> ProductOperationCall<'call> {
-    /// Mint one call scope. Only the product's owner turn can supply a live
-    /// `&mut` scope, so only it can mint.
-    pub fn mint(
+    /// Mint one call scope. Private to this crate (§3.2: the call scope has
+    /// no constructor): only [`OperationBinding::invoke`] builds one, and
+    /// only the product's owner turn can supply the live `&mut` scope it
+    /// needs. Handlers and external callers have no constructing path.
+    pub(crate) fn mint(
         scope: &'call mut dyn OwnerScope,
         allowed: FacetSet,
         trial: bool,
@@ -333,6 +351,23 @@ pub type OperationHandler =
 pub struct OperationBinding {
     pub declaration: ClosedOperationDeclaration,
     pub handler: OperationHandler,
+}
+
+impl OperationBinding {
+    /// Owner-dispatch entry: the product composition calls this after fence
+    /// validation with its live owner scope. The call scope is minted here,
+    /// inside domain-owned infrastructure, with exactly the declared facets;
+    /// it is dropped before the reply. The handler stays the sole
+    /// product-logic callable seam.
+    pub fn invoke(
+        &self,
+        scope: &mut dyn OwnerScope,
+        trial: bool,
+        request: ClosedJsonRequest,
+    ) -> ProductOperationResult {
+        let call = ProductOperationCall::mint(scope, self.declaration.required_facets, trial);
+        (self.handler)(call, request)
+    }
 }
 
 /// Refusal building a composed table: duplicates, missing schemas.
@@ -423,11 +458,141 @@ fn history_schema() -> Value {
     )
 }
 
+fn string_array_schema() -> Value {
+    json!({"type": "array", "items": {"type": "string"}})
+}
+
 fn changes_schema() -> Value {
     closed_object(
-        json!({"touched": {"type": "array"}, "deleted": {"type": "array"}}),
+        json!({"touched": string_array_schema(), "deleted": string_array_schema()}),
         &["touched", "deleted"],
     )
+}
+
+fn upsert_edit_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["nonvisual.upsert"]},
+            "id": {"type": "string", "minLength": 1},
+            "family": {"type": "string", "enum": ["metric", "ledger", "signal", "memo"]},
+            "value": {},
+        },
+        "required": ["kind", "id", "family", "value"],
+        "additionalProperties": false,
+    })
+}
+
+fn remove_edit_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["nonvisual.remove"]},
+            "id": {"type": "string", "minLength": 1},
+        },
+        "required": ["kind", "id"],
+        "additionalProperties": false,
+    })
+}
+
+fn edits_schema() -> Value {
+    json!({"type": "array", "items": {"oneOf": [upsert_edit_schema(), remove_edit_schema()]}})
+}
+
+fn ports_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {"type": "string", "enum": ["record_id", "family", "value"]},
+    })
+}
+
+fn derived_result_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "sourceRevision": {"type": "integer"},
+            "providerGeneration": {"type": "integer"},
+            "disposition": {"type": "string"},
+        },
+        "required": ["name", "sourceRevision", "providerGeneration", "disposition"],
+        "additionalProperties": false,
+    })
+}
+
+fn evaluate_base_properties(disposition: &str) -> Value {
+    json!({
+        "jobId": {"type": "string"},
+        "sourceRevision": {"type": "integer"},
+        "providerGeneration": {"type": "integer"},
+        "disposition": {"type": "string", "enum": [disposition]},
+    })
+}
+
+/// The evaluation success envelope: `current` requires exactly one typed
+/// result variant; every other disposition prohibits it.
+fn evaluate_result_schema() -> Value {
+    let summary = json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["summary"]},
+            "total": {"type": "integer"},
+            "byFamily": {"type": "object"},
+        },
+        "required": ["kind", "total", "byFamily"],
+        "additionalProperties": false,
+    });
+    let projection = json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["projection"]},
+            "records": {"type": "array"},
+        },
+        "required": ["kind", "records"],
+        "additionalProperties": false,
+    });
+    let validation = json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["validation"]},
+            "valid": {"type": "boolean"},
+            "violations": {"type": "array"},
+        },
+        "required": ["kind", "valid", "violations"],
+        "additionalProperties": false,
+    });
+    let current = json!({
+        "type": "object",
+        "properties": {
+            "jobId": {"type": "string"},
+            "sourceRevision": {"type": "integer"},
+            "providerGeneration": {"type": "integer"},
+            "disposition": {"type": "string", "enum": ["current"]},
+            "result": {"oneOf": [summary, projection, validation]},
+        },
+        "required": ["jobId", "sourceRevision", "providerGeneration", "disposition", "result"],
+        "additionalProperties": false,
+    });
+    let terminal = |disposition: &str| {
+        let mut properties = evaluate_base_properties(disposition);
+        if disposition == "failed" {
+            properties["code"] = json!({"type": "string"});
+            properties["message"] = json!({"type": "string"});
+        }
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": ["jobId", "sourceRevision", "providerGeneration", "disposition"],
+            "additionalProperties": false,
+        })
+    };
+    json!({"oneOf": [
+        current,
+        terminal("accepted"),
+        terminal("obsolete"),
+        terminal("cancelled"),
+        terminal("failed"),
+    ]})
 }
 
 /// The canonical seven domain-owned bindings (§3.1 closed vocabulary).
@@ -447,7 +612,7 @@ pub fn table() -> Vec<OperationBinding> {
                         "revision": {"type": "integer"},
                         "records": {"type": "array", "items": record_schema()},
                         "profileName": {"type": "string"},
-                        "derivedResults": {"type": "array"},
+                        "derivedResults": {"type": "array", "items": derived_result_schema()},
                     }),
                     &[
                         "documentId",
@@ -470,7 +635,7 @@ pub fn table() -> Vec<OperationBinding> {
                 request_schema: closed_object(
                     json!({
                         "target": target_schema(),
-                        "edits": {"type": "array"},
+                        "edits": edits_schema(),
                         "trial": {"type": "boolean"},
                     }),
                     &["target", "edits"],
@@ -508,20 +673,11 @@ pub fn table() -> Vec<OperationBinding> {
                     json!({
                         "target": target_schema(),
                         "operation": {"type": "string", "enum": ["nonvisual.summarize", "nonvisual.project", "nonvisual.validate"]},
-                        "ports": {"type": "array"},
+                        "ports": ports_schema(),
                     }),
                     &["target", "operation"],
                 ),
-                success_result_schema: closed_object(
-                    json!({
-                        "jobId": {"type": "string"},
-                        "sourceRevision": {"type": "integer"},
-                        "providerGeneration": {"type": "integer"},
-                        "disposition": {"type": "string", "enum": ["accepted", "current", "obsolete", "cancelled", "failed"]},
-                        "result": {},
-                    }),
-                    &["jobId", "sourceRevision", "providerGeneration", "disposition"],
-                ),
+                success_result_schema: evaluate_result_schema(),
                 refusal_envelope: "Refusal",
                 required_facets: FacetSet::of(&[Facet::Observation, Facet::Evaluation]),
                 mutability: Mutability::ReadOnly,
@@ -769,13 +925,25 @@ fn handle_inspect(
         check_wire_target(target)?;
     }
     let snapshot = call.observation().snapshot();
+    let derived: Vec<Value> = snapshot
+        .derived_results
+        .iter()
+        .map(|derived| {
+            json!({
+                "name": derived.name,
+                "sourceRevision": derived.source_revision,
+                "providerGeneration": derived.provider_generation,
+                "disposition": derived.disposition,
+            })
+        })
+        .collect();
     Ok(json!({
         "documentId": snapshot.document_id,
         "sessionId": snapshot.session_id,
         "revision": snapshot.revision,
         "records": snapshot_records(&snapshot),
         "profileName": snapshot.profile_name,
-        "derivedResults": [],
+        "derivedResults": derived,
     }))
 }
 
@@ -952,32 +1120,68 @@ fn handle_evaluate(
         },
         ResultContract { expected_ports },
     );
-    let (job_id, disposition, result) = match outcome {
-        EvaluationOutcome::Current { job_id, result } => (job_id, "current", Some(result)),
-        EvaluationOutcome::Accepted { job_id } => (job_id, "accepted", None),
-        EvaluationOutcome::Obsolete { job_id } => (job_id, "obsolete", None),
-        EvaluationOutcome::Cancelled { job_id } => (job_id, "cancelled", None),
+    // Provider failure is the declared `failed` disposition, never an
+    // unrelated refusal: the envelope stays a success and carries no result.
+    let value = match outcome {
+        EvaluationOutcome::Current { job_id, result } => {
+            let mut value = base_evaluation_value(
+                &job_id,
+                "current",
+                snapshot.revision,
+                snapshot.provider_generation,
+            );
+            value["result"] = result;
+            value
+        }
+        EvaluationOutcome::Accepted { job_id } => base_evaluation_value(
+            &job_id,
+            "accepted",
+            snapshot.revision,
+            snapshot.provider_generation,
+        ),
+        EvaluationOutcome::Obsolete { job_id } => base_evaluation_value(
+            &job_id,
+            "obsolete",
+            snapshot.revision,
+            snapshot.provider_generation,
+        ),
+        EvaluationOutcome::Cancelled { job_id } => base_evaluation_value(
+            &job_id,
+            "cancelled",
+            snapshot.revision,
+            snapshot.provider_generation,
+        ),
         EvaluationOutcome::Failed {
             job_id,
             code,
             message,
         } => {
-            return Err(Refusal::invalid(
-                "result_rejected",
-                format!("evaluation {job_id} failed with {code}: {message}"),
-            ));
+            let mut value = base_evaluation_value(
+                &job_id,
+                "failed",
+                snapshot.revision,
+                snapshot.provider_generation,
+            );
+            value["code"] = json!(code);
+            value["message"] = json!(message);
+            value
         }
     };
-    let mut value = json!({
-        "jobId": job_id,
-        "sourceRevision": snapshot.revision,
-        "providerGeneration": snapshot.provider_generation,
-        "disposition": disposition,
-    });
-    if let Some(result) = result {
-        value["result"] = result;
-    }
     Ok(value)
+}
+
+fn base_evaluation_value(
+    job_id: &str,
+    disposition: &str,
+    source_revision: u64,
+    provider_generation: u64,
+) -> Value {
+    json!({
+        "jobId": job_id,
+        "sourceRevision": source_revision,
+        "providerGeneration": provider_generation,
+        "disposition": disposition,
+    })
 }
 
 fn handle_undo(
@@ -1079,16 +1283,44 @@ fn snapshot_history(snapshot: &SnapshotView) -> Value {
 
 /// Minimal validator for the declared-schema subset above: object/array/
 /// string/integer/boolean types, properties, required, additionalProperties,
-/// enum, items. A handler result that violates its declared schema is a
-/// composition defect, refused before it reaches any caller.
+/// enum, items, oneOf and minLength. A handler result that violates its
+/// declared schema is a composition defect, refused before it reaches any
+/// caller.
 pub fn validate_result_against_schema(result: &Value, schema: &Value) -> Result<(), String> {
     check_node(result, schema, "$")
 }
 
 fn check_node(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
+    if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
+        let mut matched = 0;
+        let mut first_error = String::new();
+        for option in options {
+            match check_node(value, option, path) {
+                Ok(()) => matched += 1,
+                Err(error) => {
+                    if first_error.is_empty() {
+                        first_error = error;
+                    }
+                }
+            }
+        }
+        if matched == 1 {
+            return Ok(());
+        }
+        if matched > 1 {
+            return Err(format!("{path} matches more than one declared variant"));
+        }
+        return Err(format!("{path} matches no declared variant: {first_error}"));
+    }
     if let Some(expected) = schema.get("enum").and_then(Value::as_array) {
         if !expected.contains(value) {
             return Err(format!("{path} is not one of the declared values"));
+        }
+    }
+    if let Some(minimum) = schema.get("minLength").and_then(Value::as_u64) {
+        let length = value.as_str().map(str::len).unwrap_or(usize::MAX);
+        if (length as u64) < minimum {
+            return Err(format!("{path} is shorter than declared"));
         }
     }
     let Some(kind) = schema.get("type").and_then(Value::as_str) else {
@@ -1160,6 +1392,7 @@ fn check_node(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     struct EmptyScope {
         snapshot: SnapshotView,
@@ -1226,8 +1459,10 @@ mod tests {
             revision: 0,
             profile_name: "nonvisual-default".into(),
             records: vec![],
+            record_counts_by_family: BTreeMap::new(),
+            resource_root_names: vec![],
             provider_generation: 1,
-            resource_roots: vec![],
+            derived_results: vec![],
             undo_depth: 0,
             redo_depth: 0,
         }
@@ -1341,6 +1576,120 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn provider_failure_is_the_failed_disposition() {
+        struct FailedScope {
+            snapshot: SnapshotView,
+        }
+        impl ObservationFacet for FailedScope {
+            fn snapshot(&self) -> SnapshotView {
+                self.snapshot.clone()
+            }
+        }
+        impl TransactionFacet for FailedScope {
+            fn apply_atomic(
+                &mut self,
+                _edits: Vec<NonvisualEdit>,
+                _trial: bool,
+            ) -> Result<TransactionReceipt, Refusal> {
+                unreachable!()
+            }
+        }
+        impl HistoryFacet for FailedScope {
+            fn undo(&mut self) -> Result<HistoryReceipt, Refusal> {
+                unreachable!()
+            }
+            fn redo(&mut self) -> Result<HistoryReceipt, Refusal> {
+                unreachable!()
+            }
+        }
+        impl EvaluationFacet for FailedScope {
+            fn submit_current(
+                &mut self,
+                _snapshot: EvaluationSnapshot,
+                _contract: ResultContract,
+            ) -> EvaluationOutcome {
+                EvaluationOutcome::Failed {
+                    job_id: "job-9".into(),
+                    code: "nonvisual.provider_failed".into(),
+                    message: "the provider call failed".into(),
+                }
+            }
+        }
+        impl PersistenceFacet for FailedScope {
+            fn save(
+                &mut self,
+                _destination: Option<PathBuf>,
+            ) -> Result<PersistenceReceipt, Refusal> {
+                unreachable!()
+            }
+            fn load(
+                &mut self,
+                _source: PathBuf,
+            ) -> Result<(PersistenceReceipt, u64), Refusal> {
+                unreachable!()
+            }
+        }
+        let table = table();
+        let evaluate = table
+            .iter()
+            .find(|binding| binding.declaration.name == "nonvisual.evaluate")
+            .expect("declared");
+        let mut scope = FailedScope {
+            snapshot: empty_snapshot(),
+        };
+        let request = ClosedJsonRequest(json!({
+            "target": {"documentId": "d", "sessionId": "s", "revision": 0},
+            "operation": "nonvisual.summarize",
+        }));
+        let result = evaluate
+            .invoke(&mut scope, false, request)
+            .expect("failure is a success envelope");
+        assert_eq!(result["disposition"], json!("failed"));
+        assert!(result.get("result").is_none());
+        validate_result_against_schema(&result, &evaluate.declaration.success_result_schema)
+            .expect("failed envelope matches its schema");
+    }
+
+    #[test]
+    fn validator_covers_one_of_and_min_length() {
+        let schema = json!({"oneOf": [
+            {"type": "object", "properties": {"a": {"type": "string", "minLength": 1}},
+             "required": ["a"], "additionalProperties": false},
+            {"type": "object", "properties": {"b": {"type": "integer"}},
+             "required": ["b"], "additionalProperties": false},
+        ]});
+        assert!(validate_result_against_schema(&json!({"a": "x"}), &schema).is_ok());
+        assert!(validate_result_against_schema(&json!({"a": ""}), &schema).is_err());
+        assert!(validate_result_against_schema(&json!({"b": 1}), &schema).is_ok());
+        assert!(validate_result_against_schema(&json!({"c": 1}), &schema).is_err());
+    }
+
+    #[test]
+    fn inspect_projects_live_derived_results() {
+        let mut snapshot = empty_snapshot();
+        snapshot.derived_results = vec![DerivedResult {
+            name: "nonvisual.summarize".into(),
+            source_revision: 2,
+            provider_generation: 1,
+            disposition: "current".into(),
+        }];
+        let mut scope = EmptyScope { snapshot };
+        let call = ProductOperationCall::mint(
+            &mut scope,
+            FacetSet::of(&[Facet::Observation]),
+            false,
+        );
+        let result = handle_inspect(call, ClosedJsonRequest(json!({}))).expect("inspect reads");
+        assert_eq!(
+            result["derivedResults"],
+            json!([{"name": "nonvisual.summarize", "sourceRevision": 2,
+                    "providerGeneration": 1, "disposition": "current"}])
+        );
+        validate_result_against_schema(&result, &table()[0].declaration.success_result_schema)
+            .expect("inspect with derived results matches schema");
     }
 
     #[test]
