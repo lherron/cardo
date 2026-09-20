@@ -266,9 +266,15 @@ pub mod service {
         Pending(WorkRequest),
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum ShutdownPersistence {
+        NotSaved,
+        Saved { destination: String, revision: u64 },
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AdapterDispatchReport {
         pub disposition: AdapterDisposition,
         pub changes: Vec<AdapterChange>,
+        pub shutdown_persistence: Option<ShutdownPersistence>,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AdapterPollReport {
@@ -562,17 +568,50 @@ pub mod service {
         }
         pub fn join(self) -> Result<ShutdownReport, OwnerFailure> {
             let RuntimeOwner { client, join } = self;
-            if let Some(join) = join.into_inner().map_err(|_| OwnerFailure {
+            if let Some(handle) = join.into_inner().map_err(|_| OwnerFailure {
                 message: "join ownership poisoned".into(),
             })? {
-                if let Ok(receipt) = client.request(Request::Shutdown(ShutdownRequest {
-                    policy: ShutdownPolicy::Discard,
-                })) {
-                    // Ensure deliberate shutdown terminalizes before joining;
-                    // a dropped caller never becomes an owner-loss shortcut.
-                    let _ = receipt.reply.recv();
+                // Deliberate shutdown terminalizes before joining; a dropped
+                // caller never becomes an owner-loss shortcut. The admission
+                // wait below is bounded by thread completion: a Discard that
+                // queues behind an already-exiting owner is answered by the
+                // exit drain when it wins the race, and once the thread is
+                // observably finished any still unanswered admission is
+                // orphaned for good, so stop waiting and join the report
+                // instead of parking the admission ack forever.
+                if let Some(permit) = client.capacity.acquire() {
+                    let (response, received) = crossbeam_channel::bounded(1);
+                    if client
+                        .sender
+                        .try_send(OwnerMessage::Request {
+                            client: client.client_id,
+                            role: client.role,
+                            request: Request::Shutdown(ShutdownRequest {
+                                policy: ShutdownPolicy::Discard,
+                            }),
+                            permit,
+                            response,
+                        })
+                        .is_ok()
+                    {
+                        loop {
+                            match received.recv_timeout(Duration::from_millis(5)) {
+                                Ok(Ok(receipt)) => {
+                                    let _ = receipt.reply.recv();
+                                    break;
+                                }
+                                Ok(Err(_))
+                                | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                                    if handle.is_finished() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                join.join().map_err(|_| OwnerFailure {
+                handle.join().map_err(|_| OwnerFailure {
                     message: "runtime owner panicked".into(),
                 })?
             } else {
@@ -683,6 +722,7 @@ pub mod service {
         request: LifecycleRequest,
         settled: Vec<CommandId>,
         cancelled: Vec<CommandId>,
+        saved: bool,
     }
     struct PendingShutdownPolicy {
         command_id: CommandId,
@@ -739,6 +779,39 @@ pub mod service {
             }
         }
         fn run(mut self) -> Result<ShutdownReport, OwnerFailure> {
+            let result = self.run_inner();
+            // A request that queued behind a dying owner must not park its
+            // admission ack forever: after terminal shutdown (or owner loss)
+            // no owner remains to admit it, so answer owner-gone instead of
+            // leaving the waiter blocked. This runs before `self` drops the
+            // input receiver; anything arriving after the drop already fails
+            // fast with a disconnected queue.
+            while let Ok(message) = self.input.try_recv() {
+                match message {
+                    OwnerMessage::Request { response, .. } => {
+                        let _ = response
+                            .send(Err(refusal("owner_unavailable", "runtime owner stopped")));
+                    }
+                    OwnerMessage::Subscribe { response } => {
+                        let _ = response
+                            .send(Err(refusal("owner_unavailable", "runtime owner stopped")));
+                    }
+                    OwnerMessage::Snapshot { response, .. } => {
+                        let _ = response.send(Err(dispatch_failure(
+                            "owner_unavailable",
+                            "runtime owner stopped",
+                        )));
+                    }
+                    OwnerMessage::Unsubscribe { .. } => {}
+                    #[cfg(test)]
+                    OwnerMessage::TestSubscriberCount { response } => {
+                        let _ = response.send(usize::MAX);
+                    }
+                }
+            }
+            result
+        }
+        fn run_inner(&mut self) -> Result<ShutdownReport, OwnerFailure> {
             loop {
                 self.drain_work();
                 self.drain_lifecycle()?;
@@ -1028,6 +1101,7 @@ pub mod service {
                         request,
                         settled: vec![],
                         cancelled: vec![],
+                        saved: false,
                     })
                 }
                 Err(failure) => {
@@ -1042,7 +1116,7 @@ pub mod service {
                     self.capture_all(report.changes, Some(id));
                     match report.disposition {
                         AdapterDisposition::Complete(outcome) => {
-                            self.finish_shutdown_policy(id, outcome)
+                            self.finish_shutdown_policy(id, outcome, report.shutdown_persistence)
                         }
                         AdapterDisposition::Pending(work) => {
                             if let Some(live) = self.live.get_mut(&id) {
@@ -1068,9 +1142,26 @@ pub mod service {
                 ),
             }
         }
-        fn finish_shutdown_policy(&mut self, id: CommandId, outcome: CommandOutcome) {
+        fn finish_shutdown_policy(
+            &mut self,
+            id: CommandId,
+            outcome: CommandOutcome,
+            attestation: Option<ShutdownPersistence>,
+        ) {
             match outcome {
-                CommandOutcome::Succeeded { .. } => self.proceed_shutdown(id),
+                CommandOutcome::Succeeded { .. } => match attestation {
+                    Some(ShutdownPersistence::Saved { .. }) => self.proceed_shutdown(id, true),
+                    Some(ShutdownPersistence::NotSaved) => self.proceed_shutdown(id, false),
+                    None => self.terminalize(
+                        id,
+                        RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain {
+                            failure: dispatch_failure(
+                                "shutdown_unattested",
+                                "successful shutdown policy carried no persistence attestation",
+                            ),
+                        }),
+                    ),
+                },
                 CommandOutcome::Refused { failure } => self.terminalize(
                     id,
                     RequestOutcome::Lifecycle(LifecycleOutcome::Refused { failure }),
@@ -1085,7 +1176,7 @@ pub mod service {
                 ),
             }
         }
-        fn proceed_shutdown(&mut self, id: CommandId) {
+        fn proceed_shutdown(&mut self, id: CommandId, saved: bool) {
             self.availability = Availability::Closing;
             self.capture(
                 AdapterChange {
@@ -1186,6 +1277,7 @@ pub mod service {
                         },
                         settled,
                         cancelled,
+                        saved,
                     })
                 }
                 Err(failure) => {
@@ -1209,9 +1301,12 @@ pub mod service {
                         {
                             self.pending_shutdown_policy = None;
                             match report.disposition {
-                                AdapterDisposition::Complete(outcome) => {
-                                    self.finish_shutdown_policy(command_id, outcome)
-                                }
+                                AdapterDisposition::Complete(outcome) => self
+                                    .finish_shutdown_policy(
+                                        command_id,
+                                        outcome,
+                                        report.shutdown_persistence,
+                                    ),
                                 AdapterDisposition::Pending(_) => self.terminalize(
                                     command_id,
                                     RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain {
@@ -1291,7 +1386,7 @@ pub mod service {
                             settled,
                             cancelled,
                             uncertain: stopped.uncertain,
-                            saved: false,
+                            saved: pending.saved,
                             resident_stopped: true,
                             adapter_stopped: true,
                         };
@@ -1521,6 +1616,7 @@ pub mod service {
                         value: json!(null),
                     }),
                     changes: vec![],
+                    shutdown_persistence: Some(ShutdownPersistence::NotSaved),
                 })
             }
             fn dispatch(
@@ -1533,6 +1629,7 @@ pub mod service {
                         value: command.arguments,
                     }),
                     changes: std::mem::take(&mut self.changes),
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch_guarded(
@@ -1553,6 +1650,7 @@ pub mod service {
                         Err(failure) => CommandOutcome::Unavailable { failure },
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
@@ -1677,6 +1775,7 @@ pub mod service {
                         value: json!(null),
                     }),
                     changes: vec![],
+                    shutdown_persistence: Some(ShutdownPersistence::NotSaved),
                 })
             }
             fn dispatch(
@@ -1704,6 +1803,7 @@ pub mod service {
                     } else {
                         vec![]
                     },
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch_guarded(
@@ -1723,6 +1823,7 @@ pub mod service {
                         value: completion.result.unwrap_or(json!(null)),
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
@@ -2030,6 +2131,7 @@ pub mod service {
                         value: json!(null),
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch(
@@ -2042,6 +2144,7 @@ pub mod service {
                         value: command.arguments,
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch_guarded(
@@ -2061,6 +2164,7 @@ pub mod service {
                         value: completion.result.unwrap_or(json!(null)),
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
@@ -2140,6 +2244,7 @@ pub mod service {
                     .map(|disposition| AdapterDispatchReport {
                         disposition,
                         changes: vec![change()],
+                        shutdown_persistence: Some(ShutdownPersistence::NotSaved),
                     })
             }
             fn dispatch(
@@ -2152,6 +2257,7 @@ pub mod service {
                         value: command.arguments,
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch_guarded(
@@ -2171,6 +2277,7 @@ pub mod service {
                         value: completion.result.unwrap_or(json!(null)),
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
@@ -2315,6 +2422,7 @@ pub mod service {
                         fence: None,
                     }),
                     changes: vec![change()],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch(
@@ -2327,6 +2435,7 @@ pub mod service {
                         value: command.arguments,
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch_guarded(
@@ -2346,6 +2455,7 @@ pub mod service {
                         value: json!("policy"),
                     }),
                     changes: vec![change()],
+                    shutdown_persistence: None,
                 })
             }
             fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
@@ -2536,6 +2646,7 @@ pub mod service {
                         fence: None,
                     }),
                     changes: vec![change()],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch(
@@ -2553,6 +2664,7 @@ pub mod service {
                             fence: None,
                         }),
                         changes: vec![],
+                        shutdown_persistence: None,
                     })
                 } else {
                     Ok(AdapterDispatchReport {
@@ -2560,6 +2672,7 @@ pub mod service {
                             value: command.arguments,
                         }),
                         changes: vec![],
+                        shutdown_persistence: None,
                     })
                 }
             }
@@ -2580,6 +2693,7 @@ pub mod service {
                         value: completion.result.unwrap_or(json!(null)),
                     }),
                     changes: vec![change()],
+                    shutdown_persistence: Some(ShutdownPersistence::NotSaved),
                 })
             }
             fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
@@ -2752,6 +2866,7 @@ pub mod service {
                         fence: None,
                     }),
                     changes: vec![change()],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch(
@@ -2764,6 +2879,7 @@ pub mod service {
                         value: command.arguments,
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch_guarded(
@@ -2783,6 +2899,7 @@ pub mod service {
                         value: completion.result.unwrap_or(json!(null)),
                     }),
                     changes: vec![change()],
+                    shutdown_persistence: None,
                 })
             }
             fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
@@ -2885,6 +3002,7 @@ pub mod service {
                         fence: None,
                     }),
                     changes: vec![change()],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch(
@@ -2897,6 +3015,7 @@ pub mod service {
                         value: command.arguments,
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch_guarded(
@@ -2923,6 +3042,7 @@ pub mod service {
                             fence: None,
                         }),
                         changes: vec![],
+                        shutdown_persistence: None,
                     })
                 }
             }
@@ -3138,6 +3258,309 @@ pub mod service {
                 ));
             }
         }
+        struct AttestingAdapter {
+            attestation: Option<ShutdownPersistence>,
+            final_calls: Arc<AtomicUsize>,
+        }
+        impl DispatchAdapter for AttestingAdapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                _: CommandId,
+                _: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: json!(null),
+                    }),
+                    changes: vec![change()],
+                    shutdown_persistence: self.attestation.clone(),
+                })
+            }
+            fn dispatch(
+                &mut self,
+                _: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: command.arguments,
+                    }),
+                    changes: vec![],
+                    shutdown_persistence: None,
+                })
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                completion: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: completion.result.unwrap_or(json!(null)),
+                    }),
+                    changes: vec![],
+                    shutdown_persistence: None,
+                })
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                Ok(AdapterPollReport { changes: vec![] })
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                self.final_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![])
+            }
+        }
+        fn attesting_owner(
+            attestation: Option<ShutdownPersistence>,
+        ) -> (RuntimeOwner, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+            let final_calls = Arc::new(AtomicUsize::new(0));
+            let stops = Arc::new(AtomicUsize::new(0));
+            let owner = RuntimeOwner::start(
+                AttestingAdapter {
+                    attestation,
+                    final_calls: final_calls.clone(),
+                },
+                Arc::new(Executor),
+                Box::new(CountingLifecycle {
+                    requests: Arc::new(Mutex::new(vec![])),
+                    stops: stops.clone(),
+                }),
+                RuntimeConfig {
+                    command_capacity: 3,
+                    subscription_capacity: 2,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            (owner, final_calls, stops)
+        }
+        #[test]
+        fn shutdown_saved_attestation_derives_saved_flag() {
+            let (owner, final_calls, stops) = attesting_owner(Some(ShutdownPersistence::Saved {
+                destination: "workspace.arris.json".into(),
+                revision: 7,
+            }));
+            let reply = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::SaveTo("workspace.arris.json".into()),
+                })
+                .unwrap()
+                .reply
+                .recv()
+                .unwrap();
+            assert!(
+                matches!(&reply.outcome, RequestOutcome::Lifecycle(LifecycleOutcome::Shutdown(report)) if report.saved),
+                "Saved attestation must derive saved=true"
+            );
+            assert_eq!(stops.load(Ordering::SeqCst), 1);
+            assert_eq!(final_calls.load(Ordering::SeqCst), 1);
+            let (owner, final_calls, stops) = attesting_owner(Some(ShutdownPersistence::NotSaved));
+            let reply = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap()
+                .reply
+                .recv()
+                .unwrap();
+            assert!(
+                matches!(&reply.outcome, RequestOutcome::Lifecycle(LifecycleOutcome::Shutdown(report)) if !report.saved),
+                "NotSaved attestation must derive saved=false"
+            );
+            assert_eq!(stops.load(Ordering::SeqCst), 1);
+            assert_eq!(final_calls.load(Ordering::SeqCst), 1);
+        }
+        #[test]
+        fn shutdown_success_without_attestation_is_uncertain() {
+            let (owner, final_calls, stops) = attesting_owner(None);
+            let reply = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap()
+                .reply
+                .recv()
+                .unwrap();
+            assert!(
+                matches!(
+                    &reply.outcome,
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure })
+                    if failure.code == "shutdown_unattested"
+                ),
+                "apparent success without attestation must be Uncertain"
+            );
+            assert_eq!(stops.load(Ordering::SeqCst), 0);
+            assert_eq!(final_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                owner
+                    .client(ClientRole::External)
+                    .snapshot()
+                    .unwrap()
+                    .availability,
+                Availability::Running
+            );
+            assert!(matches!(
+                owner
+                    .client(ClientRole::External)
+                    .request(command())
+                    .unwrap()
+                    .reply
+                    .recv()
+                    .unwrap()
+                    .outcome,
+                RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+            ));
+        }
+        #[test]
+        fn pending_terminal_saved_attestation_sets_saved_flag() {
+            let (manual_tx, manual_rx) =
+                crossbeam_channel::unbounded::<(WorkRequest, Sender<WorkCompletion>)>();
+            let final_calls = Arc::new(AtomicUsize::new(0));
+            let stops = Arc::new(AtomicUsize::new(0));
+            let owner = RuntimeOwner::start(
+                PendingSavedAdapter {
+                    final_calls: final_calls.clone(),
+                },
+                Arc::new(ManualExecutor {
+                    tx: manual_tx,
+                    fail_start: false,
+                }),
+                Box::new(CountingLifecycle {
+                    requests: Arc::new(Mutex::new(vec![])),
+                    stops: stops.clone(),
+                }),
+                RuntimeConfig {
+                    command_capacity: 3,
+                    subscription_capacity: 2,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            let receipt = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::SaveTo("workspace.arris.json".into()),
+                })
+                .unwrap();
+            let shutdown_id = receipt.command_id;
+            let (work, sender) = manual_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("pending policy work must start");
+            assert_eq!(work.command_id, shutdown_id);
+            sender
+                .send(WorkCompletion {
+                    work_id: work.work_id,
+                    command_id: shutdown_id,
+                    result: Ok(json!("saved")),
+                })
+                .unwrap();
+            let reply = receipt.reply.recv().unwrap();
+            assert!(
+                matches!(&reply.outcome, RequestOutcome::Lifecycle(LifecycleOutcome::Shutdown(report)) if report.saved),
+                "terminal Saved attestation must derive saved=true"
+            );
+            assert_eq!(stops.load(Ordering::SeqCst), 1);
+            assert_eq!(final_calls.load(Ordering::SeqCst), 1);
+        }
+        struct PendingSavedAdapter {
+            final_calls: Arc<AtomicUsize>,
+        }
+        impl DispatchAdapter for PendingSavedAdapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                id: CommandId,
+                _: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Pending(WorkRequest {
+                        work_id: Uuid::new_v4(),
+                        command_id: id,
+                        kind: "policy".into(),
+                        input: json!({}),
+                        fence: None,
+                    }),
+                    changes: vec![change()],
+                    shutdown_persistence: None,
+                })
+            }
+            fn dispatch(
+                &mut self,
+                _: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: command.arguments,
+                    }),
+                    changes: vec![],
+                    shutdown_persistence: None,
+                })
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                completion: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: completion.result.unwrap_or(json!(null)),
+                    }),
+                    changes: vec![change()],
+                    shutdown_persistence: Some(ShutdownPersistence::Saved {
+                        destination: "workspace.arris.json".into(),
+                        revision: 9,
+                    }),
+                })
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                Ok(AdapterPollReport { changes: vec![] })
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                self.final_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![])
+            }
+        }
         #[test]
         fn dropped_subscription_registry_removal_allows_later_work() {
             let owner = RuntimeOwner::start(
@@ -3196,6 +3619,7 @@ pub mod service {
                         value: json!(null),
                     }),
                     changes: vec![],
+                    shutdown_persistence: None,
                 })
             }
             fn dispatch(
@@ -3213,6 +3637,7 @@ pub mod service {
                             fence: None,
                         }),
                         changes: vec![change()],
+                        shutdown_persistence: None,
                     })
                 } else {
                     Ok(AdapterDispatchReport {
@@ -3220,6 +3645,7 @@ pub mod service {
                             value: command.arguments,
                         }),
                         changes: vec![],
+                        shutdown_persistence: None,
                     })
                 }
             }
@@ -3240,6 +3666,7 @@ pub mod service {
                         value: completion.result.unwrap_or(json!(null)),
                     }),
                     changes: vec![change()],
+                    shutdown_persistence: None,
                 })
             }
             fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
