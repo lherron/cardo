@@ -1,5 +1,6 @@
 //! The neutral nonvisual domain: records, registry, codec, profile,
-//! validators, provider backend and execution adapter.
+//! validators, provider backend, execution adapter and the domain-owned
+//! operation binding contract (readiness amendment §3.2).
 //!
 //! The second product instantiates the same neutral execution service as
 //! Arris. Records stay opaque product values outside this crate; inside,
@@ -8,6 +9,8 @@
 //! retention are the shared service's; this crate owns the six-family
 //! registry, the profile, the validators, the native backend and the
 //! domain adapter.
+
+pub mod binding;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -250,6 +253,17 @@ pub fn validate_record(value: &Value) -> Result<(), Refusal> {
 
 pub fn validate_port(name: &str, value: &Value) -> Result<(), Refusal> {
     match name {
+        // Canonical product ports (ruling C-24193(b)): record_id/family/value
+        // supersede the older vocabulary for this product. The older names
+        // stay accepted so existing compositions keep validating.
+        "record_id" => {
+            if value.is_string() {
+                Ok(())
+            } else {
+                Err(Refusal::invalid("edit_rejected", "the record_id port carries a string"))
+            }
+        }
+        "value" => Ok(()),
         "records" => {
             if value.is_array() {
                 Ok(())
