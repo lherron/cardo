@@ -1,0 +1,14 @@
+[package]
+name = "arris-application-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Neutral single-owner application runtime service"
+
+[dependencies]
+arris-agent-contracts.workspace = true
+crossbeam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

@@ -1,0 +1,3320 @@
+//! Product-neutral, single-owner application runtime.
+//!
+//! The service module is deliberately the complete public API.  Products inject
+//! an adapter and an executor; neither a kernel session nor product vocabulary
+//! can cross this crate's boundary.
+
+pub mod service {
+    use crossbeam_channel::{Receiver, Sender, TrySendError};
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Value, json};
+    use std::collections::{HashMap, VecDeque};
+    use std::num::NonZeroUsize;
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    pub type ClientId = Uuid;
+    pub type CommandId = Uuid;
+    pub type WorkId = Uuid;
+    pub type ServiceSeq = u64;
+    pub type RegistryGeneration = u64;
+    pub type ParticipantGeneration = u64;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ClientRole {
+        Gui,
+        Codex,
+        Tui,
+        External,
+        Owner,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Availability {
+        Running,
+        Closing,
+        Unavailable,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum CloseReason {
+        Graceful,
+        OwnerLost,
+        Forced,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RuntimeConfig {
+        pub command_capacity: usize,
+        pub subscription_capacity: usize,
+        pub terminal_tombstone_capacity: NonZeroUsize,
+        pub control_poll_millis: u64,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AdmissionRefusal {
+        pub code: String,
+        pub message: String,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct DispatchFailure {
+        pub code: String,
+        pub message: String,
+        pub details: Value,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum PersistenceIntent {
+        Save { destination: String },
+        SaveAs { destination: String },
+        Copy { destination: String },
+        Load { source: String },
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct KernelCommand {
+        pub operation: String,
+        pub arguments: Value,
+        pub persistence: Option<PersistenceIntent>,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TargetFence {
+        pub document_id: Option<String>,
+        pub session_token: Option<String>,
+        pub expected_revision: Option<u64>,
+        pub host_incarnation: u64,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum CommandRequest {
+        Unguarded(KernelCommand),
+        Guarded {
+            fence: TargetFence,
+            command: KernelCommand,
+        },
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CancelRequest {
+        pub target_command_id: CommandId,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum Request {
+        Command(CommandRequest),
+        Cancel(CancelRequest),
+        ActorReset,
+        Shutdown(ShutdownRequest),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum CommandOutcome {
+        Succeeded { value: Value },
+        Refused { failure: DispatchFailure },
+        Uncertain { failure: DispatchFailure },
+        Unavailable { failure: DispatchFailure },
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum ExecutionCancel {
+        Requested,
+        Unsupported,
+        Failed { failure: ExecutorFailure },
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum CancelOutcome {
+        Suppressed {
+            command_id: CommandId,
+            execution: ExecutionCancel,
+        },
+        AlreadyTerminal {
+            command_id: CommandId,
+            terminal_seq: ServiceSeq,
+        },
+        UnknownOrExpired {
+            command_id: CommandId,
+        },
+        Refused {
+            command_id: CommandId,
+            failure: DispatchFailure,
+        },
+        Uncertain {
+            failure: DispatchFailure,
+        },
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum LifecycleOutcome {
+        Reset(ActorResetReport),
+        Shutdown(ShutdownReport),
+        Refused { failure: DispatchFailure },
+        Uncertain { failure: DispatchFailure },
+        Unavailable { failure: DispatchFailure },
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum RequestOutcome {
+        Command(CommandOutcome),
+        Cancel(CancelOutcome),
+        Lifecycle(LifecycleOutcome),
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CorrelatedReply {
+        pub client_id: ClientId,
+        pub command_id: CommandId,
+        pub admitted_seq: ServiceSeq,
+        pub terminal_seq: ServiceSeq,
+        pub outcome: RequestOutcome,
+    }
+
+    pub struct SubmissionReceipt {
+        pub command_id: CommandId,
+        pub reply: ReplyWaiter,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct DocumentReadback {
+        pub document_id: String,
+        pub session_token: String,
+        pub revision: u64,
+        pub authored: Result<Value, DispatchFailure>,
+        pub current: bool,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PersistenceReadback {
+        pub active_destination: Option<String>,
+        pub saved_authored: Option<Value>,
+        pub saved_revision: Option<u64>,
+        pub current_authored: Result<Value, DispatchFailure>,
+        pub dirty: bool,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct JobReadback {
+        pub job_id: String,
+        pub document_id: String,
+        pub session_token: String,
+        pub revision: u64,
+        pub epoch: u64,
+        pub state: String,
+        pub current: bool,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ChangeKind {
+        DocumentReplaced,
+        AuthoredCommitted,
+        PersistenceChanged,
+        RegistryChanged,
+        JobChanged,
+        CurrentnessChanged,
+        TrialRetired,
+        AvailabilityChanged,
+        ActorReset,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AdapterChange {
+        pub kind: ChangeKind,
+        pub document: Option<DocumentReadback>,
+        pub persistence: Option<PersistenceReadback>,
+        pub registry_generation: Option<RegistryGeneration>,
+        pub job: Option<JobReadback>,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ServiceChange {
+        pub seq: ServiceSeq,
+        pub cause: Option<CommandId>,
+        pub host_incarnation: u64,
+        pub change: AdapterChange,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AdapterSnapshot {
+        pub document: Option<DocumentReadback>,
+        pub persistence: Option<PersistenceReadback>,
+        pub registry_generation: RegistryGeneration,
+        pub jobs: Vec<JobReadback>,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ServiceSnapshot {
+        pub cursor: ServiceSeq,
+        pub host_incarnation: u64,
+        pub availability: Availability,
+        pub document: Option<DocumentReadback>,
+        pub persistence: Option<PersistenceReadback>,
+        pub registry_generation: RegistryGeneration,
+        pub jobs: Vec<JobReadback>,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct WorkRequest {
+        pub work_id: WorkId,
+        pub command_id: CommandId,
+        pub kind: String,
+        pub input: Value,
+        pub fence: Option<TargetFence>,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct WorkCompletion {
+        pub work_id: WorkId,
+        pub command_id: CommandId,
+        pub result: Result<Value, DispatchFailure>,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ExecutorFailure {
+        pub code: String,
+        pub message: String,
+    }
+    pub trait WorkExecutor: Send + Sync + 'static {
+        fn start(
+            &self,
+            work: WorkRequest,
+            completion: Sender<WorkCompletion>,
+        ) -> Result<(), ExecutorFailure>;
+        fn cancel(&self, work_id: WorkId) -> Result<ExecutionCancel, ExecutorFailure>;
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum AdapterDisposition {
+        Complete(CommandOutcome),
+        Pending(WorkRequest),
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AdapterDispatchReport {
+        pub disposition: AdapterDisposition,
+        pub changes: Vec<AdapterChange>,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AdapterPollReport {
+        pub changes: Vec<AdapterChange>,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum AdapterCancelDisposition {
+        Suppressed,
+        AlreadyTerminal { outcome: CommandOutcome },
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AdapterCancelReport {
+        pub disposition: AdapterCancelDisposition,
+        pub changes: Vec<AdapterChange>,
+    }
+    pub trait DispatchAdapter: Send + 'static {
+        fn apply_shutdown_policy(
+            &mut self,
+            command_id: CommandId,
+            policy: ShutdownPolicy,
+        ) -> Result<AdapterDispatchReport, DispatchFailure>;
+        fn dispatch(
+            &mut self,
+            command_id: CommandId,
+            command: KernelCommand,
+        ) -> Result<AdapterDispatchReport, DispatchFailure>;
+        fn dispatch_guarded(
+            &mut self,
+            command_id: CommandId,
+            fence: TargetFence,
+            command: KernelCommand,
+        ) -> Result<AdapterDispatchReport, DispatchFailure>;
+        fn complete_work(
+            &mut self,
+            completion: WorkCompletion,
+        ) -> Result<AdapterDispatchReport, DispatchFailure>;
+        fn cancel_work(&mut self, work_id: WorkId) -> Result<AdapterCancelReport, DispatchFailure>;
+        fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure>;
+        fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure>;
+        fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure>;
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum LifecycleRequest {
+        ResetActor,
+        Stop { reason: CloseReason },
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum LifecyclePhase {
+        Reset,
+        Stop,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct LifecycleFailure {
+        pub phase: LifecyclePhase,
+        pub code: String,
+        pub message: String,
+        pub uncertain: bool,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ActorResetReport {
+        pub retired_generation: ParticipantGeneration,
+        pub active_generation: ParticipantGeneration,
+        pub settled: Vec<CommandId>,
+        pub cancelled: Vec<CommandId>,
+        pub uncertain: Vec<CommandId>,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ParticipantStopped {
+        pub retired_generation: ParticipantGeneration,
+        pub settled: Vec<CommandId>,
+        pub cancelled: Vec<CommandId>,
+        pub uncertain: Vec<CommandId>,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum LifecycleCompletion {
+        Reset(ActorResetReport),
+        Stopped(ParticipantStopped),
+    }
+    pub trait LifecycleParticipant: Send + 'static {
+        fn request(
+            &mut self,
+            request: LifecycleRequest,
+            completion: Sender<Result<LifecycleCompletion, LifecycleFailure>>,
+        ) -> Result<(), LifecycleFailure>;
+        fn join(self: Box<Self>) -> Result<(), LifecycleFailure>;
+    }
+
+    pub struct ReplyWaiter {
+        receiver: Receiver<CorrelatedReply>,
+    }
+    impl ReplyWaiter {
+        pub fn recv(self) -> Result<CorrelatedReply, crossbeam_channel::RecvError> {
+            self.receiver.recv()
+        }
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum Observation {
+        Change(ServiceChange),
+        Lagged {
+            after: ServiceSeq,
+            newest: ServiceSeq,
+        },
+        Closed {
+            reason: CloseReason,
+        },
+    }
+    pub struct Subscription {
+        initial: ServiceSnapshot,
+        cursor: ServiceSeq,
+        receiver: Receiver<Observation>,
+        client: KernelClient,
+        id: Uuid,
+    }
+    impl Subscription {
+        #[cfg(test)]
+        pub(crate) fn try_recv_now(&mut self) -> Option<Observation> {
+            self.receiver.try_recv().ok()
+        }
+        pub fn initial(&self) -> &ServiceSnapshot {
+            &self.initial
+        }
+        pub fn cursor(&self) -> ServiceSeq {
+            self.cursor
+        }
+        pub fn recv(&mut self) -> Option<Observation> {
+            self.receiver.recv().ok()
+        }
+        pub fn resync(&self) -> Result<ServiceSnapshot, DispatchFailure> {
+            self.client.resync(self.id)
+        }
+    }
+    impl Drop for Subscription {
+        fn drop(&mut self) {
+            let _ = self
+                .client
+                .sender
+                .try_send(OwnerMessage::Unsubscribe { id: self.id });
+        }
+    }
+    #[derive(Clone)]
+    pub struct KernelClient {
+        sender: Sender<OwnerMessage>,
+        client_id: ClientId,
+        role: ClientRole,
+        capacity: Arc<Capacity>,
+    }
+    impl KernelClient {
+        pub fn request(&self, request: Request) -> Result<SubmissionReceipt, AdmissionRefusal> {
+            let permit = self.capacity.acquire().ok_or_else(|| {
+                refusal(
+                    "command_capacity",
+                    "all command admission slots are occupied",
+                )
+            })?;
+            let (response, received) = crossbeam_channel::bounded(1);
+            match self.sender.try_send(OwnerMessage::Request {
+                client: self.client_id,
+                role: self.role,
+                request,
+                permit,
+                response,
+            }) {
+                Ok(()) => received
+                    .recv()
+                    .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?,
+                Err(TrySendError::Full(OwnerMessage::Request { permit, .. }))
+                | Err(TrySendError::Disconnected(OwnerMessage::Request { permit, .. })) => {
+                    drop(permit);
+                    Err(refusal(
+                        "command_capacity",
+                        "runtime owner admission queue is full or closed",
+                    ))
+                }
+                Err(_) => Err(refusal("owner_unavailable", "runtime owner stopped")),
+            }
+        }
+        pub fn cancel(
+            &self,
+            target_command_id: CommandId,
+        ) -> Result<SubmissionReceipt, AdmissionRefusal> {
+            self.request(Request::Cancel(CancelRequest { target_command_id }))
+        }
+        pub fn subscribe(&self) -> Result<Subscription, AdmissionRefusal> {
+            let (response, received) = crossbeam_channel::bounded(1);
+            self.sender
+                .try_send(OwnerMessage::Subscribe { response })
+                .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?;
+            let (initial, cursor, receiver, id) = received
+                .recv()
+                .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))??;
+            Ok(Subscription {
+                initial,
+                cursor,
+                receiver,
+                client: self.clone(),
+                id,
+            })
+        }
+        pub fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
+            self.resync(Uuid::nil())
+        }
+        fn resync(&self, subscription: Uuid) -> Result<ServiceSnapshot, DispatchFailure> {
+            let (response, received) = crossbeam_channel::bounded(1);
+            self.sender
+                .send(OwnerMessage::Snapshot {
+                    subscription,
+                    response,
+                })
+                .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
+            received
+                .recv()
+                .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
+        }
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ShutdownPolicy {
+        RequireClean,
+        SaveTo(String),
+        Discard,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ShutdownRequest {
+        pub policy: ShutdownPolicy,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ShutdownReport {
+        pub settled: Vec<CommandId>,
+        pub cancelled: Vec<CommandId>,
+        pub uncertain: Vec<CommandId>,
+        pub saved: bool,
+        pub resident_stopped: bool,
+        pub adapter_stopped: bool,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OwnerFailure {
+        pub message: String,
+    }
+
+    pub struct RuntimeOwner {
+        client: KernelClient,
+        join: Mutex<Option<JoinHandle<Result<ShutdownReport, OwnerFailure>>>>,
+    }
+    impl RuntimeOwner {
+        pub fn start<A: DispatchAdapter>(
+            adapter: A,
+            executor: Arc<dyn WorkExecutor>,
+            lifecycle: Box<dyn LifecycleParticipant>,
+            config: RuntimeConfig,
+        ) -> Self {
+            let capacity = Arc::new(Capacity::new(config.command_capacity));
+            let (sender, receiver) = crossbeam_channel::bounded(config.command_capacity.max(1));
+            let owner_client = KernelClient {
+                sender: sender.clone(),
+                client_id: Uuid::new_v4(),
+                role: ClientRole::Owner,
+                capacity: capacity.clone(),
+            };
+            let join = thread::spawn(move || {
+                OwnerLoop::new(adapter, executor, lifecycle, config, receiver).run()
+            });
+            Self {
+                client: owner_client,
+                join: Mutex::new(Some(join)),
+            }
+        }
+        pub fn client(&self, role: ClientRole) -> KernelClient {
+            KernelClient {
+                sender: self.client.sender.clone(),
+                client_id: Uuid::new_v4(),
+                role,
+                capacity: self.client.capacity.clone(),
+            }
+        }
+        pub fn request_actor_reset(&self) -> Result<SubmissionReceipt, AdmissionRefusal> {
+            self.client.request(Request::ActorReset)
+        }
+        pub fn request_shutdown(
+            &self,
+            request: ShutdownRequest,
+        ) -> Result<SubmissionReceipt, AdmissionRefusal> {
+            self.client.request(Request::Shutdown(request))
+        }
+        #[cfg(test)]
+        pub(crate) fn test_subscriber_count(&self) -> usize {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let _ = self
+                .client
+                .sender
+                .send(OwnerMessage::TestSubscriberCount { response: tx });
+            rx.recv().unwrap_or(usize::MAX)
+        }
+        pub fn join(self) -> Result<ShutdownReport, OwnerFailure> {
+            let RuntimeOwner { client, join } = self;
+            if let Some(join) = join.into_inner().map_err(|_| OwnerFailure {
+                message: "join ownership poisoned".into(),
+            })? {
+                if let Ok(receipt) = client.request(Request::Shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })) {
+                    // Ensure deliberate shutdown terminalizes before joining;
+                    // a dropped caller never becomes an owner-loss shortcut.
+                    let _ = receipt.reply.recv();
+                }
+                join.join().map_err(|_| OwnerFailure {
+                    message: "runtime owner panicked".into(),
+                })?
+            } else {
+                Err(OwnerFailure {
+                    message: "runtime owner already joined".into(),
+                })
+            }
+        }
+    }
+
+    struct Capacity {
+        used: std::sync::atomic::AtomicUsize,
+        limit: usize,
+    }
+    impl Capacity {
+        fn new(limit: usize) -> Self {
+            Self {
+                used: std::sync::atomic::AtomicUsize::new(0),
+                limit,
+            }
+        }
+        fn acquire(self: &Arc<Self>) -> Option<Permit> {
+            let mut current = self.used.load(std::sync::atomic::Ordering::Acquire);
+            loop {
+                if current >= self.limit {
+                    return None;
+                }
+                match self.used.compare_exchange_weak(
+                    current,
+                    current + 1,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                ) {
+                    Ok(_) => return Some(Permit(self.clone())),
+                    Err(next) => current = next,
+                }
+            }
+        }
+    }
+    struct Permit(Arc<Capacity>);
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            self.0
+                .used
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+    enum OwnerMessage {
+        Request {
+            client: ClientId,
+            role: ClientRole,
+            request: Request,
+            permit: Permit,
+            response: Sender<Result<SubmissionReceipt, AdmissionRefusal>>,
+        },
+        Subscribe {
+            response: Sender<
+                Result<
+                    (ServiceSnapshot, ServiceSeq, Receiver<Observation>, Uuid),
+                    AdmissionRefusal,
+                >,
+            >,
+        },
+        Snapshot {
+            subscription: Uuid,
+            response: Sender<Result<ServiceSnapshot, DispatchFailure>>,
+        },
+        Unsubscribe {
+            id: Uuid,
+        },
+        #[cfg(test)]
+        TestSubscriberCount {
+            response: Sender<usize>,
+        },
+    }
+    struct LiveCommand {
+        client: ClientId,
+        admitted: ServiceSeq,
+        reply: Sender<CorrelatedReply>,
+        // Keeping this value in the live record makes admission command-owned:
+        // waiter disconnect never returns capacity before terminalization.
+        _permit: Permit,
+        pending: Option<WorkId>,
+        kind: LiveKind,
+    }
+    #[derive(Clone, Copy)]
+    enum LiveKind {
+        Command,
+        Cancel,
+        Lifecycle,
+    }
+    struct Tombstone {
+        command_id: CommandId,
+        client: ClientId,
+        terminal: ServiceSeq,
+    }
+    struct Subscriber {
+        sender: Sender<Observation>,
+        state: SubscriptionState,
+    }
+    enum SubscriptionState {
+        Live,
+        LagPending { after: ServiceSeq },
+        Lagged,
+    }
+    struct PendingLifecycle {
+        command_id: CommandId,
+        request: LifecycleRequest,
+        settled: Vec<CommandId>,
+        cancelled: Vec<CommandId>,
+    }
+    struct PendingShutdownPolicy {
+        command_id: CommandId,
+    }
+    struct OwnerLoop<A: DispatchAdapter> {
+        adapter: A,
+        executor: Arc<dyn WorkExecutor>,
+        lifecycle: Option<Box<dyn LifecycleParticipant>>,
+        config: RuntimeConfig,
+        input: Receiver<OwnerMessage>,
+        work_tx: Sender<WorkCompletion>,
+        work_rx: Receiver<WorkCompletion>,
+        lifecycle_tx: Sender<Result<LifecycleCompletion, LifecycleFailure>>,
+        lifecycle_rx: Receiver<Result<LifecycleCompletion, LifecycleFailure>>,
+        live: HashMap<CommandId, LiveCommand>,
+        tombstones: VecDeque<Tombstone>,
+        subscribers: HashMap<Uuid, Subscriber>,
+        seq: ServiceSeq,
+        incarnation: u64,
+        availability: Availability,
+        pending_lifecycle: Option<PendingLifecycle>,
+        pending_shutdown_policy: Option<PendingShutdownPolicy>,
+        shutdown: Option<ShutdownReport>,
+    }
+    impl<A: DispatchAdapter> OwnerLoop<A> {
+        fn new(
+            adapter: A,
+            executor: Arc<dyn WorkExecutor>,
+            lifecycle: Box<dyn LifecycleParticipant>,
+            config: RuntimeConfig,
+            input: Receiver<OwnerMessage>,
+        ) -> Self {
+            let (work_tx, work_rx) = crossbeam_channel::unbounded();
+            let (lifecycle_tx, lifecycle_rx) = crossbeam_channel::unbounded();
+            Self {
+                adapter,
+                executor,
+                lifecycle: Some(lifecycle),
+                config,
+                input,
+                work_tx,
+                work_rx,
+                lifecycle_tx,
+                lifecycle_rx,
+                live: HashMap::new(),
+                tombstones: VecDeque::new(),
+                subscribers: HashMap::new(),
+                seq: 0,
+                incarnation: 1,
+                availability: Availability::Running,
+                pending_lifecycle: None,
+                pending_shutdown_policy: None,
+                shutdown: None,
+            }
+        }
+        fn run(mut self) -> Result<ShutdownReport, OwnerFailure> {
+            loop {
+                self.drain_work();
+                self.drain_lifecycle()?;
+                if self.shutdown.is_some() {
+                    return Ok(self.shutdown.take().expect("shutdown report"));
+                }
+                match self.input.recv_timeout(Duration::from_millis(
+                    self.config.control_poll_millis.max(1),
+                )) {
+                    Ok(message) => self.handle(message),
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => self.poll(),
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                        self.force_owner_loss()?
+                    }
+                }
+            }
+        }
+        fn handle(&mut self, message: OwnerMessage) {
+            match message {
+                OwnerMessage::Request {
+                    client,
+                    role,
+                    request,
+                    permit,
+                    response,
+                } => {
+                    let _ = response.send(self.admit(client, role, request, permit));
+                }
+                OwnerMessage::Subscribe { response } => {
+                    let _ = response.send(self.subscribe());
+                }
+                OwnerMessage::Snapshot {
+                    subscription,
+                    response,
+                } => {
+                    let snapshot = self.snapshot();
+                    if snapshot.is_ok() && subscription != Uuid::nil() {
+                        if let Some(sub) = self.subscribers.get_mut(&subscription) {
+                            sub.state = SubscriptionState::Live;
+                        }
+                    }
+                    let _ = response.send(snapshot);
+                }
+                OwnerMessage::Unsubscribe { id } => {
+                    self.subscribers.remove(&id);
+                }
+                #[cfg(test)]
+                OwnerMessage::TestSubscriberCount { response } => {
+                    let _ = response.send(self.subscribers.len());
+                }
+            }
+        }
+        fn admit(
+            &mut self,
+            client: ClientId,
+            role: ClientRole,
+            request: Request,
+            permit: Permit,
+        ) -> Result<SubmissionReceipt, AdmissionRefusal> {
+            if self.availability != Availability::Running {
+                return Err(refusal("unavailable", "runtime admission is closed"));
+            }
+            let command_id = Uuid::new_v4();
+            let admitted = self.next_seq();
+            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+            let kind = match &request {
+                Request::Command(_) => LiveKind::Command,
+                Request::Cancel(_) => LiveKind::Cancel,
+                Request::ActorReset | Request::Shutdown(_) => LiveKind::Lifecycle,
+            };
+            self.live.insert(
+                command_id,
+                LiveCommand {
+                    client,
+                    admitted,
+                    reply: reply_tx,
+                    _permit: permit,
+                    pending: None,
+                    kind,
+                },
+            );
+            let receipt = SubmissionReceipt {
+                command_id,
+                reply: ReplyWaiter { receiver: reply_rx },
+            };
+            match request {
+                Request::Command(command) => self.dispatch(command_id, command),
+                Request::Cancel(cancel) => self.cancel(command_id, client, role, cancel),
+                Request::ActorReset => {
+                    if role != ClientRole::Owner {
+                        self.terminalize(
+                            command_id,
+                            RequestOutcome::Lifecycle(LifecycleOutcome::Refused {
+                                failure: dispatch_failure("unauthorized", "only owner may reset"),
+                            }),
+                        );
+                    } else {
+                        self.begin_lifecycle(command_id, LifecycleRequest::ResetActor);
+                    }
+                }
+                Request::Shutdown(request) => {
+                    if role != ClientRole::Owner {
+                        self.terminalize(
+                            command_id,
+                            RequestOutcome::Lifecycle(LifecycleOutcome::Refused {
+                                failure: dispatch_failure(
+                                    "unauthorized",
+                                    "only owner may shutdown",
+                                ),
+                            }),
+                        );
+                    } else {
+                        self.begin_shutdown(command_id, request);
+                    }
+                }
+            }
+            Ok(receipt)
+        }
+        fn dispatch(&mut self, id: CommandId, request: CommandRequest) {
+            let result = match request {
+                CommandRequest::Unguarded(command) => self.adapter.dispatch(id, command),
+                CommandRequest::Guarded { fence, command } => {
+                    if fence.host_incarnation != self.incarnation {
+                        Err(dispatch_failure(
+                            "host_incarnation_conflict",
+                            "guard belongs to a prior host incarnation",
+                        ))
+                    } else {
+                        self.adapter.dispatch_guarded(id, fence, command)
+                    }
+                }
+            };
+            match result {
+                Ok(report) => {
+                    self.capture_all(report.changes, Some(id));
+                    match report.disposition {
+                        AdapterDisposition::Complete(outcome) => {
+                            self.terminalize(id, RequestOutcome::Command(outcome))
+                        }
+                        AdapterDisposition::Pending(work) => {
+                            if let Some(live) = self.live.get_mut(&id) {
+                                live.pending = Some(work.work_id);
+                            }
+                            if let Err(error) = self.executor.start(work, self.work_tx.clone()) {
+                                self.terminalize(
+                                    id,
+                                    RequestOutcome::Command(CommandOutcome::Unavailable {
+                                        failure: dispatch_failure(&error.code, &error.message),
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(failure) => self.terminalize(
+                    id,
+                    RequestOutcome::Command(CommandOutcome::Refused { failure }),
+                ),
+            }
+        }
+        fn cancel(
+            &mut self,
+            cancel_id: CommandId,
+            client: ClientId,
+            role: ClientRole,
+            request: CancelRequest,
+        ) {
+            let target = request.target_command_id;
+            let Some(target_live) = self.live.get(&target) else {
+                let outcome = self
+                    .tombstones
+                    .iter()
+                    .find(|t| t.client == client && t.command_id == target)
+                    .map(|t| CancelOutcome::AlreadyTerminal {
+                        command_id: target,
+                        terminal_seq: t.terminal,
+                    })
+                    .unwrap_or(CancelOutcome::UnknownOrExpired { command_id: target });
+                self.terminalize(cancel_id, RequestOutcome::Cancel(outcome));
+                return;
+            };
+            if target_live.client != client && role != ClientRole::Owner {
+                self.terminalize(
+                    cancel_id,
+                    RequestOutcome::Cancel(CancelOutcome::Refused {
+                        command_id: target,
+                        failure: dispatch_failure(
+                            "unauthorized",
+                            "only origin client or owner may cancel",
+                        ),
+                    }),
+                );
+                return;
+            }
+            if !matches!(target_live.kind, LiveKind::Command) {
+                self.terminalize(
+                    cancel_id,
+                    RequestOutcome::Cancel(CancelOutcome::Refused {
+                        command_id: target,
+                        failure: dispatch_failure(
+                            "target_not_cancellable",
+                            "only ordinary commands are cancellation targets",
+                        ),
+                    }),
+                );
+                return;
+            }
+            let work = target_live.pending;
+            match work {
+                Some(work_id) => match self.adapter.cancel_work(work_id) {
+                    Ok(report) => {
+                        self.capture_all(report.changes, Some(cancel_id));
+                        match report.disposition {
+                            AdapterCancelDisposition::Suppressed => {
+                                let execution =
+                                    self.executor.cancel(work_id).unwrap_or_else(|error| {
+                                        ExecutionCancel::Failed { failure: error }
+                                    });
+                                self.terminalize(
+                                    target,
+                                    RequestOutcome::Command(CommandOutcome::Unavailable {
+                                        failure: dispatch_failure(
+                                            "cancelled",
+                                            "work was suppressed by cancellation",
+                                        ),
+                                    }),
+                                );
+                                self.terminalize(
+                                    cancel_id,
+                                    RequestOutcome::Cancel(CancelOutcome::Suppressed {
+                                        command_id: target,
+                                        execution,
+                                    }),
+                                );
+                            }
+                            AdapterCancelDisposition::AlreadyTerminal { outcome } => {
+                                self.terminalize(target, RequestOutcome::Command(outcome));
+                                self.terminalize(
+                                    cancel_id,
+                                    RequestOutcome::Cancel(CancelOutcome::AlreadyTerminal {
+                                        command_id: target,
+                                        terminal_seq: self.seq,
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                    Err(failure) => self.terminalize(
+                        cancel_id,
+                        RequestOutcome::Cancel(CancelOutcome::Uncertain { failure }),
+                    ),
+                },
+                None => self.terminalize(
+                    cancel_id,
+                    RequestOutcome::Cancel(CancelOutcome::Refused {
+                        command_id: target,
+                        failure: dispatch_failure(
+                            "target_not_cancellable",
+                            "target is not pending external work",
+                        ),
+                    }),
+                ),
+            }
+        }
+        fn begin_lifecycle(&mut self, id: CommandId, request: LifecycleRequest) {
+            if self.pending_lifecycle.is_some() {
+                self.terminalize(
+                    id,
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Refused {
+                        failure: dispatch_failure(
+                            "lifecycle_busy",
+                            "another lifecycle request is active",
+                        ),
+                    }),
+                );
+                return;
+            }
+            let result = self
+                .lifecycle
+                .as_mut()
+                .expect("lifecycle available")
+                .request(request.clone(), self.lifecycle_tx.clone());
+            match result {
+                Ok(()) => {
+                    self.pending_lifecycle = Some(PendingLifecycle {
+                        command_id: id,
+                        request,
+                        settled: vec![],
+                        cancelled: vec![],
+                    })
+                }
+                Err(failure) => {
+                    self.terminalize(id, RequestOutcome::Lifecycle(lifecycle_failure(failure)))
+                }
+            }
+        }
+        fn begin_shutdown(&mut self, id: CommandId, request: ShutdownRequest) {
+            let policy = request.policy;
+            match self.adapter.apply_shutdown_policy(id, policy) {
+                Ok(report) => {
+                    self.capture_all(report.changes, Some(id));
+                    match report.disposition {
+                        AdapterDisposition::Complete(outcome) => {
+                            self.finish_shutdown_policy(id, outcome)
+                        }
+                        AdapterDisposition::Pending(work) => {
+                            if let Some(live) = self.live.get_mut(&id) {
+                                live.pending = Some(work.work_id);
+                            }
+                            self.pending_shutdown_policy =
+                                Some(PendingShutdownPolicy { command_id: id });
+                            if let Err(error) = self.executor.start(work, self.work_tx.clone()) {
+                                self.pending_shutdown_policy = None;
+                                self.terminalize(
+                                    id,
+                                    RequestOutcome::Lifecycle(LifecycleOutcome::Unavailable {
+                                        failure: dispatch_failure(&error.code, &error.message),
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(failure) => self.terminalize(
+                    id,
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure }),
+                ),
+            }
+        }
+        fn finish_shutdown_policy(&mut self, id: CommandId, outcome: CommandOutcome) {
+            match outcome {
+                CommandOutcome::Succeeded { .. } => self.proceed_shutdown(id),
+                CommandOutcome::Refused { failure } => self.terminalize(
+                    id,
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Refused { failure }),
+                ),
+                CommandOutcome::Unavailable { failure } => self.terminalize(
+                    id,
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Unavailable { failure }),
+                ),
+                CommandOutcome::Uncertain { failure } => self.terminalize(
+                    id,
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure }),
+                ),
+            }
+        }
+        fn proceed_shutdown(&mut self, id: CommandId) {
+            self.availability = Availability::Closing;
+            self.capture(
+                AdapterChange {
+                    kind: ChangeKind::AvailabilityChanged,
+                    document: None,
+                    persistence: None,
+                    registry_generation: None,
+                    job: None,
+                },
+                Some(id),
+            );
+            if let Some(pending) = self.pending_lifecycle.take() {
+                self.terminalize(
+                    pending.command_id,
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Unavailable {
+                        failure: dispatch_failure(
+                            "shutdown_cancelled",
+                            "shutdown superseded the active lifecycle request",
+                        ),
+                    }),
+                );
+            }
+            let ids: Vec<_> = self
+                .live
+                .keys()
+                .copied()
+                .filter(|other| *other != id)
+                .collect();
+            let mut settled = vec![];
+            let mut cancelled = vec![];
+            for other in ids {
+                if let Some(live) = self.live.get(&other) {
+                    if let Some(work) = live.pending {
+                        let _ = self.adapter.cancel_work(work);
+                        let _ = self.executor.cancel(work);
+                    }
+                }
+                let kind = self
+                    .live
+                    .get(&other)
+                    .map(|live| live.kind)
+                    .expect("live command");
+                match kind {
+                    LiveKind::Command => {
+                        cancelled.push(other);
+                        self.terminalize(
+                            other,
+                            RequestOutcome::Command(CommandOutcome::Unavailable {
+                                failure: dispatch_failure(
+                                    "shutdown_cancelled",
+                                    "accepted command cancelled by shutdown",
+                                ),
+                            }),
+                        );
+                    }
+                    LiveKind::Cancel => {
+                        settled.push(other);
+                        self.terminalize(
+                            other,
+                            RequestOutcome::Cancel(CancelOutcome::Uncertain {
+                                failure: dispatch_failure(
+                                    "shutdown_cancelled",
+                                    "cancellation control interrupted by shutdown",
+                                ),
+                            }),
+                        );
+                    }
+                    LiveKind::Lifecycle => {
+                        settled.push(other);
+                        self.terminalize(
+                            other,
+                            RequestOutcome::Lifecycle(LifecycleOutcome::Unavailable {
+                                failure: dispatch_failure(
+                                    "shutdown_cancelled",
+                                    "lifecycle control interrupted by shutdown",
+                                ),
+                            }),
+                        );
+                    }
+                }
+            }
+            let result = self
+                .lifecycle
+                .as_mut()
+                .expect("lifecycle available")
+                .request(
+                    LifecycleRequest::Stop {
+                        reason: CloseReason::Graceful,
+                    },
+                    self.lifecycle_tx.clone(),
+                );
+            match result {
+                Ok(()) => {
+                    self.pending_lifecycle = Some(PendingLifecycle {
+                        command_id: id,
+                        request: LifecycleRequest::Stop {
+                            reason: CloseReason::Graceful,
+                        },
+                        settled,
+                        cancelled,
+                    })
+                }
+                Err(failure) => {
+                    self.terminalize(id, RequestOutcome::Lifecycle(lifecycle_failure(failure)))
+                }
+            }
+        }
+        fn drain_work(&mut self) {
+            while let Ok(completion) = self.work_rx.try_recv() {
+                let command_id = completion.command_id;
+                if !self.live.contains_key(&command_id) {
+                    continue;
+                }
+                match self.adapter.complete_work(completion) {
+                    Ok(report) => {
+                        self.capture_all(report.changes, Some(command_id));
+                        if self
+                            .pending_shutdown_policy
+                            .as_ref()
+                            .is_some_and(|policy| policy.command_id == command_id)
+                        {
+                            self.pending_shutdown_policy = None;
+                            match report.disposition {
+                                AdapterDisposition::Complete(outcome) => {
+                                    self.finish_shutdown_policy(command_id, outcome)
+                                }
+                                AdapterDisposition::Pending(_) => self.terminalize(
+                                    command_id,
+                                    RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain {
+                                        failure: dispatch_failure(
+                                            "shutdown_policy_pending_twice",
+                                            "shutdown policy completion remained pending",
+                                        ),
+                                    }),
+                                ),
+                            }
+                            continue;
+                        }
+                        match report.disposition {
+                            AdapterDisposition::Complete(outcome) => {
+                                self.terminalize(command_id, RequestOutcome::Command(outcome))
+                            }
+                            AdapterDisposition::Pending(_) => {}
+                        }
+                    }
+                    Err(failure) => {
+                        if self
+                            .pending_shutdown_policy
+                            .as_ref()
+                            .is_some_and(|policy| policy.command_id == command_id)
+                        {
+                            self.pending_shutdown_policy = None;
+                            self.terminalize(
+                                command_id,
+                                RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure }),
+                            );
+                        } else {
+                            self.terminalize(
+                                command_id,
+                                RequestOutcome::Command(CommandOutcome::Uncertain { failure }),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        fn drain_lifecycle(&mut self) -> Result<(), OwnerFailure> {
+            while let Ok(result) = self.lifecycle_rx.try_recv() {
+                let Some(pending) = self.pending_lifecycle.take() else {
+                    continue;
+                };
+                match (pending.request, result) {
+                    (LifecycleRequest::ResetActor, Ok(LifecycleCompletion::Reset(report))) => {
+                        self.capture(
+                            AdapterChange {
+                                kind: ChangeKind::ActorReset,
+                                document: None,
+                                persistence: None,
+                                registry_generation: None,
+                                job: None,
+                            },
+                            Some(pending.command_id),
+                        );
+                        self.terminalize(
+                            pending.command_id,
+                            RequestOutcome::Lifecycle(LifecycleOutcome::Reset(report)),
+                        );
+                    }
+                    (LifecycleRequest::Stop { .. }, Ok(LifecycleCompletion::Stopped(stopped))) => {
+                        let changes = self.adapter.shutdown().map_err(|error| OwnerFailure {
+                            message: error.message,
+                        })?;
+                        self.capture_all(changes, Some(pending.command_id));
+                        let lifecycle = self.lifecycle.take().expect("lifecycle available");
+                        lifecycle.join().map_err(|error| OwnerFailure {
+                            message: error.message,
+                        })?;
+                        let mut settled = pending.settled;
+                        settled.extend(stopped.settled);
+                        let mut cancelled = pending.cancelled;
+                        cancelled.extend(stopped.cancelled);
+                        let report = ShutdownReport {
+                            settled,
+                            cancelled,
+                            uncertain: stopped.uncertain,
+                            saved: false,
+                            resident_stopped: true,
+                            adapter_stopped: true,
+                        };
+                        self.terminalize(
+                            pending.command_id,
+                            RequestOutcome::Lifecycle(LifecycleOutcome::Shutdown(report.clone())),
+                        );
+                        self.broadcast_closed(CloseReason::Graceful);
+                        self.shutdown = Some(report);
+                    }
+                    (_, Err(failure)) => self.terminalize(
+                        pending.command_id,
+                        RequestOutcome::Lifecycle(lifecycle_failure(failure)),
+                    ),
+                    (_, Ok(_)) => self.terminalize(
+                        pending.command_id,
+                        RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain {
+                            failure: dispatch_failure(
+                                "lifecycle_protocol",
+                                "participant returned mismatched lifecycle completion",
+                            ),
+                        }),
+                    ),
+                }
+            }
+            Ok(())
+        }
+        fn poll(&mut self) {
+            if let Ok(report) = self.adapter.poll_changes() {
+                self.capture_all(report.changes, None);
+            }
+        }
+        fn subscribe(
+            &mut self,
+        ) -> Result<(ServiceSnapshot, ServiceSeq, Receiver<Observation>, Uuid), AdmissionRefusal>
+        {
+            if self.availability == Availability::Unavailable {
+                return Err(refusal("unavailable", "runtime owner unavailable"));
+            }
+            let snapshot = self
+                .snapshot()
+                .map_err(|error| refusal(&error.code, &error.message))?;
+            let (sender, receiver) =
+                crossbeam_channel::bounded(self.config.subscription_capacity.max(1));
+            let id = Uuid::new_v4();
+            self.subscribers.insert(
+                id,
+                Subscriber {
+                    sender,
+                    state: SubscriptionState::Live,
+                },
+            );
+            Ok((snapshot.clone(), snapshot.cursor, receiver, id))
+        }
+        fn snapshot(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
+            let snapshot = self.adapter.snapshot()?;
+            Ok(ServiceSnapshot {
+                cursor: self.seq,
+                host_incarnation: self.incarnation,
+                availability: self.availability,
+                document: snapshot.document,
+                persistence: snapshot.persistence,
+                registry_generation: snapshot.registry_generation,
+                jobs: snapshot.jobs,
+            })
+        }
+        fn capture_all(&mut self, changes: Vec<AdapterChange>, cause: Option<CommandId>) {
+            for change in changes {
+                self.capture(change, cause);
+            }
+        }
+        fn capture(&mut self, change: AdapterChange, cause: Option<CommandId>) {
+            let captured = ServiceChange {
+                seq: self.next_seq(),
+                cause,
+                host_incarnation: self.incarnation,
+                change,
+            };
+            let mut disconnected = vec![];
+            for (id, subscriber) in &mut self.subscribers {
+                match subscriber.state {
+                    SubscriptionState::Live => match subscriber
+                        .sender
+                        .try_send(Observation::Change(captured.clone()))
+                    {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(_)) => {
+                            subscriber.state = SubscriptionState::LagPending {
+                                after: captured.seq.saturating_sub(1),
+                            }
+                        }
+                        Err(TrySendError::Disconnected(_)) => disconnected.push(*id),
+                    },
+                    SubscriptionState::LagPending { after } => {
+                        match subscriber.sender.try_send(Observation::Lagged {
+                            after,
+                            newest: captured.seq,
+                        }) {
+                            Ok(()) => subscriber.state = SubscriptionState::Lagged,
+                            Err(TrySendError::Disconnected(_)) => disconnected.push(*id),
+                            Err(TrySendError::Full(_)) => {}
+                        }
+                    }
+                    SubscriptionState::Lagged => {}
+                }
+            }
+            for id in disconnected {
+                self.subscribers.remove(&id);
+            }
+        }
+        fn terminalize(&mut self, id: CommandId, outcome: RequestOutcome) {
+            if let Some(live) = self.live.remove(&id) {
+                let terminal = self.next_seq();
+                let _ = live.reply.send(CorrelatedReply {
+                    client_id: live.client,
+                    command_id: id,
+                    admitted_seq: live.admitted,
+                    terminal_seq: terminal,
+                    outcome: outcome.clone(),
+                });
+                if matches!(outcome, RequestOutcome::Command(_)) {
+                    self.tombstones.push_back(Tombstone {
+                        command_id: id,
+                        client: live.client,
+                        terminal,
+                    });
+                    while self.tombstones.len() > self.config.terminal_tombstone_capacity.get() {
+                        self.tombstones.pop_front();
+                    }
+                }
+            }
+        }
+        fn broadcast_closed(&mut self, reason: CloseReason) {
+            for sub in self.subscribers.values() {
+                let _ = sub.sender.try_send(Observation::Closed { reason });
+            }
+            self.subscribers.clear();
+        }
+        fn force_owner_loss(&mut self) -> Result<(), OwnerFailure> {
+            self.availability = Availability::Unavailable;
+            let ids: Vec<_> = self.live.keys().copied().collect();
+            for id in ids {
+                let kind = self
+                    .live
+                    .get(&id)
+                    .map(|live| live.kind)
+                    .expect("live command");
+                let failure =
+                    dispatch_failure("owner_lost", "runtime owner input was disconnected");
+                match kind {
+                    LiveKind::Command => self.terminalize(
+                        id,
+                        RequestOutcome::Command(CommandOutcome::Uncertain { failure }),
+                    ),
+                    LiveKind::Cancel => self.terminalize(
+                        id,
+                        RequestOutcome::Cancel(CancelOutcome::Uncertain { failure }),
+                    ),
+                    LiveKind::Lifecycle => self.terminalize(
+                        id,
+                        RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure }),
+                    ),
+                }
+            }
+            if let Some(mut lifecycle) = self.lifecycle.take() {
+                let _ = lifecycle.request(
+                    LifecycleRequest::Stop {
+                        reason: CloseReason::OwnerLost,
+                    },
+                    self.lifecycle_tx.clone(),
+                );
+                let _ = self.adapter.shutdown();
+                let _ = lifecycle.join();
+            }
+            self.broadcast_closed(CloseReason::OwnerLost);
+            Err(OwnerFailure {
+                message: "all runtime clients disconnected without orderly shutdown".into(),
+            })
+        }
+        fn next_seq(&mut self) -> ServiceSeq {
+            self.seq = self.seq.saturating_add(1);
+            self.seq
+        }
+    }
+    fn refusal(code: &str, message: &str) -> AdmissionRefusal {
+        AdmissionRefusal {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+    fn dispatch_failure(code: &str, message: &str) -> DispatchFailure {
+        DispatchFailure {
+            code: code.into(),
+            message: message.into(),
+            details: json!({}),
+        }
+    }
+    fn lifecycle_failure(failure: LifecycleFailure) -> LifecycleOutcome {
+        if failure.uncertain {
+            LifecycleOutcome::Uncertain {
+                failure: dispatch_failure(&failure.code, &failure.message),
+            }
+        } else {
+            LifecycleOutcome::Unavailable {
+                failure: dispatch_failure(&failure.code, &failure.message),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Adapter {
+            changes: Vec<AdapterChange>,
+        }
+        impl DispatchAdapter for Adapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                _: CommandId,
+                _: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: json!(null),
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn dispatch(
+                &mut self,
+                _: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: command.arguments,
+                    }),
+                    changes: std::mem::take(&mut self.changes),
+                })
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                completion: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(match completion.result {
+                        Ok(value) => CommandOutcome::Succeeded { value },
+                        Err(failure) => CommandOutcome::Unavailable { failure },
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                Ok(AdapterPollReport { changes: vec![] })
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                Ok(vec![])
+            }
+        }
+        struct Executor;
+        impl WorkExecutor for Executor {
+            fn start(
+                &self,
+                work: WorkRequest,
+                sender: Sender<WorkCompletion>,
+            ) -> Result<(), ExecutorFailure> {
+                sender
+                    .send(WorkCompletion {
+                        work_id: work.work_id,
+                        command_id: work.command_id,
+                        result: Ok(json!("done")),
+                    })
+                    .unwrap();
+                Ok(())
+            }
+            fn cancel(&self, _: WorkId) -> Result<ExecutionCancel, ExecutorFailure> {
+                Ok(ExecutionCancel::Requested)
+            }
+        }
+        struct Lifecycle(Arc<AtomicUsize>);
+        impl LifecycleParticipant for Lifecycle {
+            fn request(
+                &mut self,
+                request: LifecycleRequest,
+                sender: Sender<Result<LifecycleCompletion, LifecycleFailure>>,
+            ) -> Result<(), LifecycleFailure> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                let completion = match request {
+                    LifecycleRequest::ResetActor => LifecycleCompletion::Reset(ActorResetReport {
+                        retired_generation: n as u64,
+                        active_generation: n as u64 + 1,
+                        settled: vec![],
+                        cancelled: vec![],
+                        uncertain: vec![],
+                    }),
+                    LifecycleRequest::Stop { .. } => {
+                        LifecycleCompletion::Stopped(ParticipantStopped {
+                            retired_generation: n as u64,
+                            settled: vec![],
+                            cancelled: vec![],
+                            uncertain: vec![],
+                        })
+                    }
+                };
+                sender.send(Ok(completion)).unwrap();
+                Ok(())
+            }
+            fn join(self: Box<Self>) -> Result<(), LifecycleFailure> {
+                Ok(())
+            }
+        }
+        fn runtime(capacity: usize) -> RuntimeOwner {
+            RuntimeOwner::start(
+                Adapter::default(),
+                Arc::new(Executor),
+                Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+                RuntimeConfig {
+                    command_capacity: capacity,
+                    subscription_capacity: 1,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            )
+        }
+        fn command() -> Request {
+            Request::Command(CommandRequest::Unguarded(KernelCommand {
+                operation: "test".into(),
+                arguments: json!({"ok":true}),
+                persistence: None,
+            }))
+        }
+        fn operation(name: &str) -> Request {
+            Request::Command(CommandRequest::Unguarded(KernelCommand {
+                operation: name.into(),
+                arguments: json!({"operation":name}),
+                persistence: None,
+            }))
+        }
+        fn change() -> AdapterChange {
+            AdapterChange {
+                kind: ChangeKind::AuthoredCommitted,
+                document: None,
+                persistence: None,
+                registry_generation: None,
+                job: None,
+            }
+        }
+        #[derive(Default)]
+        struct ScriptAdapter;
+        impl DispatchAdapter for ScriptAdapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                _: CommandId,
+                _: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: json!(null),
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn dispatch(
+                &mut self,
+                id: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                let disposition = if command.operation == "pending" {
+                    AdapterDisposition::Pending(WorkRequest {
+                        work_id: Uuid::new_v4(),
+                        command_id: id,
+                        kind: "held".into(),
+                        input: command.arguments,
+                        fence: None,
+                    })
+                } else {
+                    AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: command.arguments,
+                    })
+                };
+                Ok(AdapterDispatchReport {
+                    disposition,
+                    changes: if command.operation == "change" {
+                        vec![change()]
+                    } else {
+                        vec![]
+                    },
+                })
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                completion: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: completion.result.unwrap_or(json!(null)),
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                Ok(AdapterPollReport { changes: vec![] })
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                Ok(vec![])
+            }
+        }
+        struct HoldExecutor;
+        impl WorkExecutor for HoldExecutor {
+            fn start(
+                &self,
+                _: WorkRequest,
+                _: Sender<WorkCompletion>,
+            ) -> Result<(), ExecutorFailure> {
+                Ok(())
+            }
+            fn cancel(&self, _: WorkId) -> Result<ExecutionCancel, ExecutorFailure> {
+                Ok(ExecutionCancel::Requested)
+            }
+        }
+        struct QuietLifecycle;
+        impl LifecycleParticipant for QuietLifecycle {
+            fn request(
+                &mut self,
+                _: LifecycleRequest,
+                _: Sender<Result<LifecycleCompletion, LifecycleFailure>>,
+            ) -> Result<(), LifecycleFailure> {
+                Ok(())
+            }
+            fn join(self: Box<Self>) -> Result<(), LifecycleFailure> {
+                Ok(())
+            }
+        }
+        fn scripted(capacity: usize, subscription_capacity: usize) -> RuntimeOwner {
+            RuntimeOwner::start(
+                ScriptAdapter,
+                Arc::new(HoldExecutor),
+                Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+                RuntimeConfig {
+                    command_capacity: capacity,
+                    subscription_capacity,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            )
+        }
+        #[test]
+        fn correlated_reply_follows_admission() {
+            let owner = runtime(2);
+            let receipt = owner
+                .client(ClientRole::External)
+                .request(command())
+                .unwrap();
+            let reply = receipt.reply.recv().unwrap();
+            assert!(matches!(
+                reply.outcome,
+                RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+            ));
+            assert!(reply.admitted_seq < reply.terminal_seq);
+        }
+        #[test]
+        fn capacity_permit_releases_only_at_terminal_record_drop() {
+            let capacity = Arc::new(Capacity::new(1));
+            let permit = capacity.acquire().expect("first command admitted");
+            assert!(capacity.acquire().is_none(), "second command is refused");
+            drop(permit);
+            assert!(
+                capacity.acquire().is_some(),
+                "terminal disposal frees capacity"
+            );
+        }
+        #[test]
+        fn subscription_has_snapshot_and_resync() {
+            let owner = runtime(2);
+            let sub = owner.client(ClientRole::Tui).subscribe().unwrap();
+            assert_eq!(sub.cursor(), sub.initial().cursor);
+            assert_eq!(sub.resync().unwrap().cursor, sub.cursor());
+            let shutdown = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap();
+            assert!(matches!(
+                shutdown.reply.recv().unwrap().outcome,
+                RequestOutcome::Lifecycle(LifecycleOutcome::Shutdown(_))
+            ));
+        }
+        #[test]
+        fn shutdown_terminalizes_each_accepted_pending_command() {
+            let owner = scripted(3, 1);
+            let client = owner.client(ClientRole::External);
+            let first = client.request(operation("pending")).unwrap();
+            let second = client.request(operation("pending")).unwrap();
+            let shutdown = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap();
+            for receipt in [first, second] {
+                assert!(matches!(
+                    receipt.reply.recv().unwrap().outcome,
+                    RequestOutcome::Command(CommandOutcome::Unavailable { .. })
+                ));
+            }
+            let reply = shutdown.reply.recv().unwrap();
+            assert!(
+                matches!(reply.outcome, RequestOutcome::Lifecycle(LifecycleOutcome::Shutdown(ShutdownReport { cancelled, .. })) if cancelled.len() == 2)
+            );
+        }
+        #[test]
+        fn lag_is_one_marker_until_explicit_resync() {
+            let owner = scripted(8, 1);
+            let client = owner.client(ClientRole::External);
+            let mut sub = client.subscribe().unwrap();
+            for _ in 0..3 {
+                let receipt = client.request(operation("change")).unwrap();
+                let _ = receipt.reply.recv().unwrap();
+            }
+            assert!(matches!(sub.recv(), Some(Observation::Change(_))));
+            let receipt = client.request(operation("change")).unwrap();
+            let _ = receipt.reply.recv().unwrap();
+            assert!(matches!(sub.recv(), Some(Observation::Lagged { .. })));
+            let receipt = client.request(operation("change")).unwrap();
+            let _ = receipt.reply.recv().unwrap();
+            assert_eq!(sub.resync().unwrap().availability, Availability::Running);
+            let receipt = client.request(operation("change")).unwrap();
+            let _ = receipt.reply.recv().unwrap();
+            assert!(matches!(sub.recv(), Some(Observation::Change(_))));
+        }
+        #[test]
+        fn tombstones_are_origin_scoped_and_guarded_fences_refuse() {
+            let owner = runtime(5);
+            let origin = owner.client(ClientRole::External);
+            let foreign = owner.client(ClientRole::External);
+            let receipt = origin.request(command()).unwrap();
+            let id = receipt.command_id;
+            let _ = receipt.reply.recv().unwrap();
+            let foreign_cancel = foreign.cancel(id).unwrap().reply.recv().unwrap();
+            assert!(matches!(
+                foreign_cancel.outcome,
+                RequestOutcome::Cancel(CancelOutcome::UnknownOrExpired { .. })
+            ));
+            let origin_cancel = origin.cancel(id).unwrap().reply.recv().unwrap();
+            assert!(matches!(
+                origin_cancel.outcome,
+                RequestOutcome::Cancel(CancelOutcome::AlreadyTerminal { .. })
+            ));
+            let stale = origin
+                .request(Request::Command(CommandRequest::Guarded {
+                    fence: TargetFence {
+                        document_id: None,
+                        session_token: None,
+                        expected_revision: None,
+                        host_incarnation: 2,
+                    },
+                    command: KernelCommand {
+                        operation: "test".into(),
+                        arguments: json!({}),
+                        persistence: None,
+                    },
+                }))
+                .unwrap()
+                .reply
+                .recv()
+                .unwrap();
+            assert!(
+                matches!(stale.outcome, RequestOutcome::Command(CommandOutcome::Refused { failure }) if failure.code == "host_incarnation_conflict")
+            );
+        }
+        #[test]
+        fn owner_loss_keeps_control_and_command_reply_algebra() {
+            let (command, reset) = {
+                let owner = RuntimeOwner::start(
+                    ScriptAdapter,
+                    Arc::new(HoldExecutor),
+                    Box::new(QuietLifecycle),
+                    RuntimeConfig {
+                        command_capacity: 3,
+                        subscription_capacity: 1,
+                        terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                        control_poll_millis: 1,
+                    },
+                );
+                let command = owner
+                    .client(ClientRole::External)
+                    .request(operation("pending"))
+                    .unwrap();
+                let reset = owner.request_actor_reset().unwrap();
+                (command, reset)
+            };
+            assert!(
+                matches!(command.reply.recv().unwrap().outcome, RequestOutcome::Command(CommandOutcome::Uncertain { failure }) if failure.code == "owner_lost")
+            );
+            assert!(
+                matches!(reset.reply.recv().unwrap().outcome, RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure }) if failure.code == "owner_lost")
+            );
+        }
+        #[test]
+        fn public_capacity_cancel_and_reset_paths_remain_live() {
+            let owner = scripted(2, 1);
+            let client = owner.client(ClientRole::External);
+            let pending = client.request(operation("pending")).unwrap();
+            let cancelled = client.cancel(pending.command_id).unwrap();
+            assert!(matches!(
+                pending.reply.recv().unwrap().outcome,
+                RequestOutcome::Command(CommandOutcome::Unavailable { .. })
+            ));
+            assert!(matches!(
+                cancelled.reply.recv().unwrap().outcome,
+                RequestOutcome::Cancel(CancelOutcome::Suppressed { .. })
+            ));
+            let owner = runtime(3);
+            assert!(matches!(
+                owner
+                    .request_actor_reset()
+                    .unwrap()
+                    .reply
+                    .recv()
+                    .unwrap()
+                    .outcome,
+                RequestOutcome::Lifecycle(LifecycleOutcome::Reset(_))
+            ));
+            assert!(matches!(
+                owner
+                    .client(ClientRole::External)
+                    .request(command())
+                    .unwrap()
+                    .reply
+                    .recv()
+                    .unwrap()
+                    .outcome,
+                RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+            ));
+        }
+        #[test]
+        fn terminal_tombstone_window_evicts_oldest_and_dropped_subscriber_never_blocks() {
+            let owner = runtime(6);
+            let client = owner.client(ClientRole::External);
+            let first = client.request(command()).unwrap();
+            let first_id = first.command_id;
+            let _ = first.reply.recv().unwrap();
+            let second = client.request(command()).unwrap();
+            let _ = second.reply.recv().unwrap();
+            let third = client.request(command()).unwrap();
+            let third_id = third.command_id;
+            let _ = third.reply.recv().unwrap();
+            assert!(matches!(
+                client
+                    .cancel(first_id)
+                    .unwrap()
+                    .reply
+                    .recv()
+                    .unwrap()
+                    .outcome,
+                RequestOutcome::Cancel(CancelOutcome::UnknownOrExpired { .. })
+            ));
+            assert!(matches!(
+                client
+                    .cancel(third_id)
+                    .unwrap()
+                    .reply
+                    .recv()
+                    .unwrap()
+                    .outcome,
+                RequestOutcome::Cancel(CancelOutcome::AlreadyTerminal { .. })
+            ));
+            let dropped = client.subscribe().unwrap();
+            drop(dropped);
+            assert!(matches!(
+                client
+                    .request(command())
+                    .unwrap()
+                    .reply
+                    .recv()
+                    .unwrap()
+                    .outcome,
+                RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+            ));
+        }
+        struct PollingAdapter(bool);
+        impl DispatchAdapter for PollingAdapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                _: CommandId,
+                _: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: json!(null),
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn dispatch(
+                &mut self,
+                _: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: command.arguments,
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                completion: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: completion.result.unwrap_or(json!(null)),
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                if self.0 {
+                    Ok(AdapterPollReport { changes: vec![] })
+                } else {
+                    self.0 = true;
+                    Ok(AdapterPollReport {
+                        changes: vec![AdapterChange {
+                            kind: ChangeKind::JobChanged,
+                            document: None,
+                            persistence: None,
+                            registry_generation: Some(9),
+                            job: None,
+                        }],
+                    })
+                }
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                Ok(vec![])
+            }
+        }
+        #[test]
+        fn poll_driven_changes_are_captured_without_a_command_cause() {
+            let owner = RuntimeOwner::start(
+                PollingAdapter(false),
+                Arc::new(HoldExecutor),
+                Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+                RuntimeConfig {
+                    command_capacity: 2,
+                    subscription_capacity: 2,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            let mut sub = owner.client(ClientRole::Tui).subscribe().unwrap();
+            assert!(matches!(
+                sub.recv(),
+                Some(Observation::Change(ServiceChange {
+                    cause: None,
+                    change: AdapterChange {
+                        kind: ChangeKind::JobChanged,
+                        ..
+                    },
+                    ..
+                }))
+            ));
+        }
+        struct PolicyAdapter {
+            seen: Arc<Mutex<Vec<(CommandId, ShutdownPolicy)>>>,
+            final_calls: Arc<AtomicUsize>,
+            result: Result<AdapterDisposition, DispatchFailure>,
+        }
+        impl DispatchAdapter for PolicyAdapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                id: CommandId,
+                policy: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.seen.lock().unwrap().push((id, policy));
+                self.result
+                    .clone()
+                    .map(|disposition| AdapterDispatchReport {
+                        disposition,
+                        changes: vec![change()],
+                    })
+            }
+            fn dispatch(
+                &mut self,
+                _: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: command.arguments,
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                completion: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: completion.result.unwrap_or(json!(null)),
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                Ok(AdapterPollReport { changes: vec![] })
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                self.final_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![])
+            }
+        }
+        fn policy_owner(
+            result: Result<AdapterDisposition, DispatchFailure>,
+        ) -> (
+            RuntimeOwner,
+            Arc<Mutex<Vec<(CommandId, ShutdownPolicy)>>>,
+            Arc<AtomicUsize>,
+        ) {
+            let seen = Arc::new(Mutex::new(vec![]));
+            let final_calls = Arc::new(AtomicUsize::new(0));
+            let owner = RuntimeOwner::start(
+                PolicyAdapter {
+                    seen: seen.clone(),
+                    final_calls: final_calls.clone(),
+                    result,
+                },
+                Arc::new(Executor),
+                Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+                RuntimeConfig {
+                    command_capacity: 4,
+                    subscription_capacity: 2,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            (owner, seen, final_calls)
+        }
+        #[test]
+        fn immediate_policies_delegate_once_under_admitted_shutdown_identity() {
+            for policy in [
+                ShutdownPolicy::RequireClean,
+                ShutdownPolicy::SaveTo("x".into()),
+                ShutdownPolicy::Discard,
+            ] {
+                let (owner, seen, final_calls) = policy_owner(Ok(AdapterDisposition::Complete(
+                    CommandOutcome::Succeeded { value: json!(null) },
+                )));
+                let receipt = owner
+                    .request_shutdown(ShutdownRequest {
+                        policy: policy.clone(),
+                    })
+                    .unwrap();
+                let id = receipt.command_id;
+                assert!(matches!(
+                    receipt.reply.recv().unwrap().outcome,
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Shutdown(_))
+                ));
+                assert_eq!(&*seen.lock().unwrap(), &vec![(id, policy)]);
+                assert_eq!(final_calls.load(Ordering::SeqCst), 1);
+            }
+        }
+        #[test]
+        fn policy_failure_preserves_live_owner_without_final_shutdown() {
+            let (owner, seen, final_calls) =
+                policy_owner(Ok(AdapterDisposition::Complete(CommandOutcome::Refused {
+                    failure: dispatch_failure("refused", "no"),
+                })));
+            let receipt = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap();
+            assert!(matches!(
+                receipt.reply.recv().unwrap().outcome,
+                RequestOutcome::Lifecycle(LifecycleOutcome::Refused { .. })
+            ));
+            assert_eq!(seen.lock().unwrap().len(), 1);
+            assert_eq!(final_calls.load(Ordering::SeqCst), 0);
+            assert!(matches!(
+                owner
+                    .client(ClientRole::External)
+                    .request(command())
+                    .unwrap()
+                    .reply
+                    .recv()
+                    .unwrap()
+                    .outcome,
+                RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+            ));
+            let (owner, seen, final_calls) =
+                policy_owner(Err(dispatch_failure("lost", "ambiguous")));
+            let receipt = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap();
+            assert!(matches!(
+                receipt.reply.recv().unwrap().outcome,
+                RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { .. })
+            ));
+            assert_eq!(seen.lock().unwrap().len(), 1);
+            assert_eq!(final_calls.load(Ordering::SeqCst), 0);
+            assert!(matches!(
+                owner
+                    .client(ClientRole::External)
+                    .request(command())
+                    .unwrap()
+                    .reply
+                    .recv()
+                    .unwrap()
+                    .outcome,
+                RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+            ));
+        }
+        struct PendingPolicyAdapter(Arc<AtomicUsize>);
+        impl DispatchAdapter for PendingPolicyAdapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                id: CommandId,
+                _: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Pending(WorkRequest {
+                        work_id: Uuid::new_v4(),
+                        command_id: id,
+                        kind: "policy".into(),
+                        input: json!({}),
+                        fence: None,
+                    }),
+                    changes: vec![change()],
+                })
+            }
+            fn dispatch(
+                &mut self,
+                _: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: command.arguments,
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                _: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: json!("policy"),
+                    }),
+                    changes: vec![change()],
+                })
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                Ok(AdapterPollReport { changes: vec![] })
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                Ok(vec![])
+            }
+        }
+        #[test]
+        fn pending_policy_uses_shutdown_identity_and_is_not_cancellable() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let owner = RuntimeOwner::start(
+                PendingPolicyAdapter(calls.clone()),
+                Arc::new(HoldExecutor),
+                Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+                RuntimeConfig {
+                    command_capacity: 3,
+                    subscription_capacity: 2,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            let receipt = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap();
+            let cancellation = owner
+                .client(ClientRole::Owner)
+                .cancel(receipt.command_id)
+                .unwrap()
+                .reply
+                .recv()
+                .unwrap();
+            assert!(
+                matches!(cancellation.outcome, RequestOutcome::Cancel(CancelOutcome::Refused { failure, .. }) if failure.code == "target_not_cancellable")
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+        struct CountingLifecycle {
+            requests: Arc<Mutex<Vec<LifecycleRequest>>>,
+            stops: Arc<AtomicUsize>,
+        }
+        impl LifecycleParticipant for CountingLifecycle {
+            fn request(
+                &mut self,
+                request: LifecycleRequest,
+                sender: Sender<Result<LifecycleCompletion, LifecycleFailure>>,
+            ) -> Result<(), LifecycleFailure> {
+                if matches!(request, LifecycleRequest::Stop { .. }) {
+                    self.stops.fetch_add(1, Ordering::SeqCst);
+                }
+                let completion = match &request {
+                    LifecycleRequest::ResetActor => LifecycleCompletion::Reset(ActorResetReport {
+                        retired_generation: 0,
+                        active_generation: 1,
+                        settled: vec![],
+                        cancelled: vec![],
+                        uncertain: vec![],
+                    }),
+                    LifecycleRequest::Stop { .. } => {
+                        LifecycleCompletion::Stopped(ParticipantStopped {
+                            retired_generation: 0,
+                            settled: vec![],
+                            cancelled: vec![],
+                            uncertain: vec![],
+                        })
+                    }
+                };
+                self.requests.lock().unwrap().push(request);
+                sender.send(Ok(completion)).unwrap();
+                Ok(())
+            }
+            fn join(self: Box<Self>) -> Result<(), LifecycleFailure> {
+                Ok(())
+            }
+        }
+        struct ManualExecutor {
+            tx: crossbeam_channel::Sender<(WorkRequest, Sender<WorkCompletion>)>,
+            fail_start: bool,
+        }
+        impl WorkExecutor for ManualExecutor {
+            fn start(
+                &self,
+                work: WorkRequest,
+                completion: Sender<WorkCompletion>,
+            ) -> Result<(), ExecutorFailure> {
+                if self.fail_start {
+                    return Err(ExecutorFailure {
+                        code: "executor_start_failed".into(),
+                        message: "executor refused to start".into(),
+                    });
+                }
+                let _ = self.tx.send((work, completion));
+                Ok(())
+            }
+            fn cancel(&self, _: WorkId) -> Result<ExecutionCancel, ExecutorFailure> {
+                Ok(ExecutionCancel::Requested)
+            }
+        }
+        struct FailingExecutor;
+        impl WorkExecutor for FailingExecutor {
+            fn start(
+                &self,
+                _: WorkRequest,
+                _: Sender<WorkCompletion>,
+            ) -> Result<(), ExecutorFailure> {
+                Err(ExecutorFailure {
+                    code: "executor_start_failed".into(),
+                    message: "known pre-start failure".into(),
+                })
+            }
+            fn cancel(&self, _: WorkId) -> Result<ExecutionCancel, ExecutorFailure> {
+                Ok(ExecutionCancel::Requested)
+            }
+        }
+        fn wait_subscriber_count(owner: &RuntimeOwner, expected: usize) {
+            let start = std::time::Instant::now();
+            while owner.test_subscriber_count() != expected {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(2),
+                    "subscriber count did not reach {expected}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        fn drain_subscription(sub: &mut Subscription) -> (Vec<ServiceChange>, bool) {
+            let mut changes = vec![];
+            let mut closed = false;
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(2) {
+                match sub.try_recv_now() {
+                    Some(Observation::Change(change)) => changes.push(change),
+                    Some(Observation::Closed { .. }) => {
+                        closed = true;
+                        break;
+                    }
+                    Some(Observation::Lagged { .. }) => {}
+                    None => {
+                        if closed {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        if start.elapsed() >= std::time::Duration::from_millis(400)
+                            && !changes.is_empty()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            (changes, closed)
+        }
+        struct SuccessPendingAdapter {
+            seen: Arc<Mutex<Vec<(CommandId, ShutdownPolicy)>>>,
+            policy_calls: Arc<AtomicUsize>,
+            final_calls: Arc<AtomicUsize>,
+        }
+        impl DispatchAdapter for SuccessPendingAdapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                id: CommandId,
+                policy: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.policy_calls.fetch_add(1, Ordering::SeqCst);
+                self.seen.lock().unwrap().push((id, policy));
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Pending(WorkRequest {
+                        work_id: Uuid::new_v4(),
+                        command_id: id,
+                        kind: "policy".into(),
+                        input: json!({}),
+                        fence: None,
+                    }),
+                    changes: vec![change()],
+                })
+            }
+            fn dispatch(
+                &mut self,
+                id: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                if command.operation == "hold" {
+                    Ok(AdapterDispatchReport {
+                        disposition: AdapterDisposition::Pending(WorkRequest {
+                            work_id: Uuid::new_v4(),
+                            command_id: id,
+                            kind: "held".into(),
+                            input: command.arguments,
+                            fence: None,
+                        }),
+                        changes: vec![],
+                    })
+                } else {
+                    Ok(AdapterDispatchReport {
+                        disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                            value: command.arguments,
+                        }),
+                        changes: vec![],
+                    })
+                }
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                completion: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: completion.result.unwrap_or(json!(null)),
+                    }),
+                    changes: vec![change()],
+                })
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                Ok(AdapterPollReport { changes: vec![] })
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                self.final_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![])
+            }
+        }
+        #[test]
+        fn pending_policy_success_sequences_caused_changes_then_single_teardown() {
+            let seen = Arc::new(Mutex::new(vec![]));
+            let policy_calls = Arc::new(AtomicUsize::new(0));
+            let final_calls = Arc::new(AtomicUsize::new(0));
+            let lifecycle_requests = Arc::new(Mutex::new(vec![]));
+            let stops = Arc::new(AtomicUsize::new(0));
+            let (manual_tx, manual_rx) =
+                crossbeam_channel::unbounded::<(WorkRequest, Sender<WorkCompletion>)>();
+            let owner = RuntimeOwner::start(
+                SuccessPendingAdapter {
+                    seen: seen.clone(),
+                    policy_calls: policy_calls.clone(),
+                    final_calls: final_calls.clone(),
+                },
+                Arc::new(ManualExecutor {
+                    tx: manual_tx,
+                    fail_start: false,
+                }),
+                Box::new(CountingLifecycle {
+                    requests: lifecycle_requests.clone(),
+                    stops: stops.clone(),
+                }),
+                RuntimeConfig {
+                    command_capacity: 3,
+                    subscription_capacity: 8,
+                    terminal_tombstone_capacity: NonZeroUsize::new(4).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            let mut sub = owner.client(ClientRole::Tui).subscribe().unwrap();
+            let receipt = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap();
+            let shutdown_id = receipt.command_id;
+            assert_eq!(policy_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                &*seen.lock().unwrap(),
+                &vec![(shutdown_id, ShutdownPolicy::Discard)]
+            );
+            let cancellation = owner
+                .client(ClientRole::Owner)
+                .cancel(shutdown_id)
+                .unwrap()
+                .reply
+                .recv()
+                .unwrap();
+            assert!(
+                matches!(cancellation.outcome, RequestOutcome::Cancel(CancelOutcome::Refused { failure, .. }) if failure.code == "target_not_cancellable")
+            );
+            let client = owner.client(ClientRole::External);
+            let hold1 = client.request(operation("hold")).unwrap();
+            let hold2 = client.request(operation("hold")).unwrap();
+            let full = client.request(operation("hold"));
+            assert!(
+                matches!(&full, Err(refusal) if refusal.code == "command_capacity"),
+                "pending shutdown plus two holds must exhaust capacity 3"
+            );
+            let mut shutdown_sender = None;
+            let start = std::time::Instant::now();
+            while shutdown_sender.is_none() {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(2),
+                    "shutdown work was not started"
+                );
+                match manual_rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                    Ok((work, sender)) => {
+                        if work.command_id == shutdown_id {
+                            shutdown_sender = Some((work, sender));
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            let (work, sender) = shutdown_sender.unwrap();
+            sender
+                .send(WorkCompletion {
+                    work_id: work.work_id,
+                    command_id: shutdown_id,
+                    result: Ok(json!("saved")),
+                })
+                .unwrap();
+            let reply = receipt.reply.recv().unwrap();
+            let (admitted, terminal) = (reply.admitted_seq, reply.terminal_seq);
+            assert!(matches!(
+                reply.outcome,
+                RequestOutcome::Lifecycle(LifecycleOutcome::Shutdown(_))
+            ));
+            assert!(admitted < terminal);
+            for receipt in [hold1, hold2] {
+                assert!(matches!(
+                    receipt.reply.recv().unwrap().outcome,
+                    RequestOutcome::Command(CommandOutcome::Unavailable { .. })
+                ));
+            }
+            let (changes, closed) = drain_subscription(&mut sub);
+            let caused: Vec<_> = changes
+                .iter()
+                .filter(|change| change.cause == Some(shutdown_id))
+                .collect();
+            assert!(
+                caused.len() >= 2,
+                "expected apply plus completion policy changes with shutdown cause"
+            );
+            for change in &caused {
+                assert!(
+                    admitted < change.seq && change.seq <= terminal,
+                    "caused change must precede lifecycle reply"
+                );
+            }
+            assert!(closed, "successful shutdown must broadcast Closed");
+            assert_eq!(stops.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                lifecycle_requests.lock().unwrap().len(),
+                1,
+                "exactly one participant request (Stop)"
+            );
+            assert_eq!(final_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                policy_calls.load(Ordering::SeqCst),
+                1,
+                "policy must not be reapplied by final teardown"
+            );
+        }
+        struct SimplePendingAdapter {
+            seen: Arc<Mutex<Vec<(CommandId, ShutdownPolicy)>>>,
+            policy_calls: Arc<AtomicUsize>,
+            final_calls: Arc<AtomicUsize>,
+        }
+        impl DispatchAdapter for SimplePendingAdapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                id: CommandId,
+                policy: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.policy_calls.fetch_add(1, Ordering::SeqCst);
+                self.seen.lock().unwrap().push((id, policy));
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Pending(WorkRequest {
+                        work_id: Uuid::new_v4(),
+                        command_id: id,
+                        kind: "policy".into(),
+                        input: json!({}),
+                        fence: None,
+                    }),
+                    changes: vec![change()],
+                })
+            }
+            fn dispatch(
+                &mut self,
+                _: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: command.arguments,
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                completion: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: completion.result.unwrap_or(json!(null)),
+                    }),
+                    changes: vec![change()],
+                })
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                Ok(AdapterPollReport { changes: vec![] })
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                self.final_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![])
+            }
+        }
+        #[test]
+        fn pending_policy_executor_start_failure_is_unavailable_without_teardown() {
+            let seen = Arc::new(Mutex::new(vec![]));
+            let policy_calls = Arc::new(AtomicUsize::new(0));
+            let final_calls = Arc::new(AtomicUsize::new(0));
+            let stops = Arc::new(AtomicUsize::new(0));
+            let owner = RuntimeOwner::start(
+                SimplePendingAdapter {
+                    seen: seen.clone(),
+                    policy_calls: policy_calls.clone(),
+                    final_calls: final_calls.clone(),
+                },
+                Arc::new(FailingExecutor),
+                Box::new(CountingLifecycle {
+                    requests: Arc::new(Mutex::new(vec![])),
+                    stops: stops.clone(),
+                }),
+                RuntimeConfig {
+                    command_capacity: 3,
+                    subscription_capacity: 2,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            let receipt = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap();
+            let reply = receipt.reply.recv().unwrap();
+            assert!(matches!(
+                reply.outcome,
+                RequestOutcome::Lifecycle(LifecycleOutcome::Unavailable { .. })
+            ));
+            assert_eq!(policy_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(stops.load(Ordering::SeqCst), 0);
+            assert_eq!(final_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                owner
+                    .client(ClientRole::External)
+                    .snapshot()
+                    .unwrap()
+                    .availability,
+                Availability::Running
+            );
+            assert!(matches!(
+                owner
+                    .client(ClientRole::External)
+                    .request(command())
+                    .unwrap()
+                    .reply
+                    .recv()
+                    .unwrap()
+                    .outcome,
+                RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+            ));
+        }
+        struct AmbiguousCompleteAdapter {
+            policy_calls: Arc<AtomicUsize>,
+            final_calls: Arc<AtomicUsize>,
+            mode: &'static str,
+        }
+        impl DispatchAdapter for AmbiguousCompleteAdapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                id: CommandId,
+                _: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.policy_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Pending(WorkRequest {
+                        work_id: Uuid::new_v4(),
+                        command_id: id,
+                        kind: "policy".into(),
+                        input: json!({}),
+                        fence: None,
+                    }),
+                    changes: vec![change()],
+                })
+            }
+            fn dispatch(
+                &mut self,
+                _: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: command.arguments,
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                _: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                if self.mode == "error" {
+                    Err(dispatch_failure("ambiguous", "completion lost"))
+                } else {
+                    Ok(AdapterDispatchReport {
+                        disposition: AdapterDisposition::Pending(WorkRequest {
+                            work_id: Uuid::new_v4(),
+                            command_id: Uuid::new_v4(),
+                            kind: "again".into(),
+                            input: json!({}),
+                            fence: None,
+                        }),
+                        changes: vec![],
+                    })
+                }
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                Ok(AdapterPollReport { changes: vec![] })
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                self.final_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![])
+            }
+        }
+        #[test]
+        fn pending_policy_adapter_error_is_uncertain_without_teardown() {
+            let policy_calls = Arc::new(AtomicUsize::new(0));
+            let final_calls = Arc::new(AtomicUsize::new(0));
+            let stops = Arc::new(AtomicUsize::new(0));
+            let (manual_tx, manual_rx) =
+                crossbeam_channel::unbounded::<(WorkRequest, Sender<WorkCompletion>)>();
+            let owner = RuntimeOwner::start(
+                AmbiguousCompleteAdapter {
+                    policy_calls: policy_calls.clone(),
+                    final_calls: final_calls.clone(),
+                    mode: "error",
+                },
+                Arc::new(ManualExecutor {
+                    tx: manual_tx,
+                    fail_start: false,
+                }),
+                Box::new(CountingLifecycle {
+                    requests: Arc::new(Mutex::new(vec![])),
+                    stops: stops.clone(),
+                }),
+                RuntimeConfig {
+                    command_capacity: 3,
+                    subscription_capacity: 2,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            let receipt = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap();
+            let shutdown_id = receipt.command_id;
+            let (work, sender) = manual_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("pending policy work must start");
+            assert_eq!(work.command_id, shutdown_id);
+            sender
+                .send(WorkCompletion {
+                    work_id: work.work_id,
+                    command_id: shutdown_id,
+                    result: Ok(json!("done")),
+                })
+                .unwrap();
+            let reply = receipt.reply.recv().unwrap();
+            assert!(
+                matches!(
+                    reply.outcome,
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { .. })
+                ),
+                "post-accept adapter ambiguity must be Uncertain, not fabricated success"
+            );
+            assert_eq!(stops.load(Ordering::SeqCst), 0);
+            assert_eq!(final_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                owner
+                    .client(ClientRole::External)
+                    .snapshot()
+                    .unwrap()
+                    .availability,
+                Availability::Running
+            );
+            assert!(matches!(
+                owner
+                    .client(ClientRole::External)
+                    .request(command())
+                    .unwrap()
+                    .reply
+                    .recv()
+                    .unwrap()
+                    .outcome,
+                RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+            ));
+        }
+        #[test]
+        fn pending_policy_second_pending_is_uncertain_without_teardown() {
+            let policy_calls = Arc::new(AtomicUsize::new(0));
+            let final_calls = Arc::new(AtomicUsize::new(0));
+            let stops = Arc::new(AtomicUsize::new(0));
+            let (manual_tx, manual_rx) =
+                crossbeam_channel::unbounded::<(WorkRequest, Sender<WorkCompletion>)>();
+            let owner = RuntimeOwner::start(
+                AmbiguousCompleteAdapter {
+                    policy_calls: policy_calls.clone(),
+                    final_calls: final_calls.clone(),
+                    mode: "pending",
+                },
+                Arc::new(ManualExecutor {
+                    tx: manual_tx,
+                    fail_start: false,
+                }),
+                Box::new(CountingLifecycle {
+                    requests: Arc::new(Mutex::new(vec![])),
+                    stops: stops.clone(),
+                }),
+                RuntimeConfig {
+                    command_capacity: 3,
+                    subscription_capacity: 2,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            let receipt = owner
+                .request_shutdown(ShutdownRequest {
+                    policy: ShutdownPolicy::Discard,
+                })
+                .unwrap();
+            let shutdown_id = receipt.command_id;
+            let (work, sender) = manual_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("pending policy work must start");
+            assert_eq!(work.command_id, shutdown_id);
+            sender
+                .send(WorkCompletion {
+                    work_id: work.work_id,
+                    command_id: shutdown_id,
+                    result: Ok(json!("done")),
+                })
+                .unwrap();
+            let reply = receipt.reply.recv().unwrap();
+            assert!(matches!(
+                reply.outcome,
+                RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure })
+                if failure.code == "shutdown_policy_pending_twice"
+            ));
+            assert_eq!(stops.load(Ordering::SeqCst), 0);
+            assert_eq!(final_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                owner
+                    .client(ClientRole::External)
+                    .snapshot()
+                    .unwrap()
+                    .availability,
+                Availability::Running
+            );
+        }
+        #[test]
+        fn immediate_complete_unavailable_and_uncertain_are_truthful_without_teardown() {
+            for (outcome, expected) in [
+                (
+                    CommandOutcome::Unavailable {
+                        failure: dispatch_failure("busy", "not ready"),
+                    },
+                    "Unavailable",
+                ),
+                (
+                    CommandOutcome::Uncertain {
+                        failure: dispatch_failure("lost", "ambiguous"),
+                    },
+                    "Uncertain",
+                ),
+            ] {
+                let (owner, seen, final_calls) =
+                    policy_owner(Ok(AdapterDisposition::Complete(outcome)));
+                let receipt = owner
+                    .request_shutdown(ShutdownRequest {
+                        policy: ShutdownPolicy::Discard,
+                    })
+                    .unwrap();
+                let reply = receipt.reply.recv().unwrap();
+                assert!(
+                    matches!(&reply.outcome, RequestOutcome::Lifecycle(outcome)
+                        if format!("{outcome:?}").contains(expected)),
+                    "expected immediate {expected}"
+                );
+                assert_eq!(seen.lock().unwrap().len(), 1);
+                assert_eq!(final_calls.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    owner
+                        .client(ClientRole::External)
+                        .snapshot()
+                        .unwrap()
+                        .availability,
+                    Availability::Running,
+                    "failed policy must leave availability truthful"
+                );
+                assert!(matches!(
+                    owner
+                        .client(ClientRole::External)
+                        .request(command())
+                        .unwrap()
+                        .reply
+                        .recv()
+                        .unwrap()
+                        .outcome,
+                    RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+                ));
+            }
+        }
+        #[test]
+        fn dropped_subscription_registry_removal_allows_later_work() {
+            let owner = RuntimeOwner::start(
+                ScriptAdapter,
+                Arc::new(HoldExecutor),
+                Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+                RuntimeConfig {
+                    command_capacity: 4,
+                    subscription_capacity: 4,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            assert_eq!(owner.test_subscriber_count(), 0);
+            let client = owner.client(ClientRole::External);
+            let dropped = client.subscribe().unwrap();
+            assert_eq!(owner.test_subscriber_count(), 1);
+            drop(dropped);
+            wait_subscriber_count(&owner, 0);
+            let mut live = client.subscribe().unwrap();
+            assert_eq!(
+                owner.test_subscriber_count(),
+                1,
+                "no retained dead entry may remain"
+            );
+            let receipt = client.request(operation("change")).unwrap();
+            assert!(matches!(
+                receipt.reply.recv().unwrap().outcome,
+                RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+            ));
+            let (changes, _) = drain_subscription(&mut live);
+            assert!(
+                changes
+                    .iter()
+                    .any(|change| change.cause == Some(receipt.command_id)),
+                "later change must proceed with live subscription"
+            );
+            drop(live);
+            wait_subscriber_count(&owner, 0);
+            let mut again = client.subscribe().unwrap();
+            assert_eq!(owner.test_subscriber_count(), 1);
+            let receipt = client.request(operation("change")).unwrap();
+            let _ = receipt.reply.recv().unwrap();
+            let (changes, _) = drain_subscription(&mut again);
+            assert!(!changes.is_empty(), "re-subscription must receive changes");
+        }
+        struct OrdinaryCauseAdapter;
+        impl DispatchAdapter for OrdinaryCauseAdapter {
+            fn apply_shutdown_policy(
+                &mut self,
+                _: CommandId,
+                _: ShutdownPolicy,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: json!(null),
+                    }),
+                    changes: vec![],
+                })
+            }
+            fn dispatch(
+                &mut self,
+                id: CommandId,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                if command.operation == "hold_cause" {
+                    Ok(AdapterDispatchReport {
+                        disposition: AdapterDisposition::Pending(WorkRequest {
+                            work_id: Uuid::new_v4(),
+                            command_id: id,
+                            kind: "held".into(),
+                            input: command.arguments,
+                            fence: None,
+                        }),
+                        changes: vec![change()],
+                    })
+                } else {
+                    Ok(AdapterDispatchReport {
+                        disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                            value: command.arguments,
+                        }),
+                        changes: vec![],
+                    })
+                }
+            }
+            fn dispatch_guarded(
+                &mut self,
+                id: CommandId,
+                _: TargetFence,
+                command: KernelCommand,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                self.dispatch(id, command)
+            }
+            fn complete_work(
+                &mut self,
+                completion: WorkCompletion,
+            ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: completion.result.unwrap_or(json!(null)),
+                    }),
+                    changes: vec![change()],
+                })
+            }
+            fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+                Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                })
+            }
+            fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+                Ok(AdapterPollReport { changes: vec![] })
+            }
+            fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+                Ok(AdapterSnapshot {
+                    document: None,
+                    persistence: None,
+                    registry_generation: 0,
+                    jobs: vec![],
+                })
+            }
+            fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+                Ok(vec![])
+            }
+        }
+        #[test]
+        fn ordinary_pending_completion_carries_cause_before_terminal_reply() {
+            let (manual_tx, manual_rx) =
+                crossbeam_channel::unbounded::<(WorkRequest, Sender<WorkCompletion>)>();
+            let owner = RuntimeOwner::start(
+                OrdinaryCauseAdapter,
+                Arc::new(ManualExecutor {
+                    tx: manual_tx,
+                    fail_start: false,
+                }),
+                Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+                RuntimeConfig {
+                    command_capacity: 3,
+                    subscription_capacity: 8,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                },
+            );
+            let mut sub = owner.client(ClientRole::Tui).subscribe().unwrap();
+            let receipt = owner
+                .client(ClientRole::External)
+                .request(operation("hold_cause"))
+                .unwrap();
+            let id = receipt.command_id;
+            let (work, sender) = manual_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("ordinary work must start");
+            assert_eq!(work.command_id, id);
+            sender
+                .send(WorkCompletion {
+                    work_id: work.work_id,
+                    command_id: id,
+                    result: Ok(json!("done")),
+                })
+                .unwrap();
+            let reply = receipt.reply.recv().unwrap();
+            assert!(matches!(
+                reply.outcome,
+                RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+            ));
+            let (changes, _) = drain_subscription(&mut sub);
+            let caused: Vec<_> = changes
+                .iter()
+                .filter(|change| change.cause == Some(id))
+                .collect();
+            assert!(
+                caused.len() >= 2,
+                "dispatch plus completion must both carry the originating command cause"
+            );
+            for change in &caused {
+                assert!(reply.admitted_seq < change.seq && change.seq <= reply.terminal_seq);
+            }
+        }
+    }
+}
