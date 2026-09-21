@@ -2355,7 +2355,19 @@ fn terminal_retirement_accepts_more_than_the_old_lifetime_limit() {
     let count: i64 = connection
         .query_row("SELECT COUNT(*) FROM action_records", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(count, ACTION_RETENTION_LIMIT as i64);
+    assert!(
+        count <= ACTION_RETENTION_LIMIT as i64,
+        "the independent byte ceiling may retire below the row ceiling: {count}"
+    );
+    let retired: i64 = connection
+        .query_row("SELECT COUNT(*) FROM action_tombstones", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(
+        retired > 0,
+        "sustained use must exercise terminal retirement"
+    );
     assert!(store.storage_bytes() <= ACTION_JOURNAL_LIMIT);
     fs::remove_dir_all(path).unwrap();
 }

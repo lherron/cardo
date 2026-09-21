@@ -16,6 +16,10 @@ use uuid::Uuid;
 
 // Reserved before an effect: five bounded payloads plus compact identity/facts.
 const ACTION_RESERVATION: u64 = INLINE_PAYLOAD_LIMIT * 5 + 16 * 1024;
+// Reclaim enough terminal rows to create useful headroom before paying for a
+// checkpoint/VACUUM. A one-row reclaim loop re-vacuumed the entire database
+// for every new action at the byte ceiling and made sustained use quadratic.
+const RETIREMENT_BATCH: usize = 256;
 
 pub struct SqliteActionStore {
     path: PathBuf,
@@ -155,14 +159,23 @@ impl SqliteActionStore {
             }
             retired = true
         }
+        if retired {
+            self.gc_captures()?;
+            self.vacuum_actions()?
+        }
         while self.storage_bytes().saturating_add(required) > ACTION_JOURNAL_LIMIT {
-            if !self.retire_one()? {
+            let mut batch = 0;
+            for _ in 0..RETIREMENT_BATCH {
+                if !self.retire_one()? {
+                    break;
+                }
+                batch += 1;
+            }
+            if batch == 0 {
                 break;
             }
-            retired = true
-        }
-        if retired {
-            self.vacuum_actions()?
+            self.gc_captures()?;
+            self.vacuum_actions()?;
         }
         if self.storage_bytes().saturating_add(required) > ACTION_JOURNAL_LIMIT {
             return Err(HostError::new(
@@ -233,7 +246,7 @@ impl SqliteActionStore {
         self.connection
             .execute("DELETE FROM action_records WHERE action_id=?1", [id])
             .map_err(sql_error)?;
-        self.gc_captures()
+        Ok(())
     }
     fn vacuum_actions(&mut self) -> HostResult<()> {
         self.connection
@@ -262,18 +275,33 @@ impl SqliteActionStore {
             {
                 return Ok(());
             }
-            let row=self.event_connection.query_row("SELECT sequence,event_json FROM host_events WHERE terminal=1 ORDER BY sequence LIMIT 1",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional().map_err(sql_error)?;
-            let Some((sequence, encoded)) = row else {
+            let count_overage = count.saturating_sub(ACTION_RETENTION_LIMIT as i64) as usize;
+            let batch_limit = count_overage.max(1).min(RETIREMENT_BATCH);
+            let mut statement = self
+                .event_connection
+                .prepare(
+                    "SELECT sequence,event_json FROM host_events WHERE terminal=1 ORDER BY sequence LIMIT ?1",
+                )
+                .map_err(sql_error)?;
+            let rows: Vec<(i64, String)> = statement
+                .query_map([batch_limit as i64], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sql_error)?
+                .collect::<Result<_, _>>()
+                .map_err(sql_error)?;
+            drop(statement);
+            if rows.is_empty() {
                 return Err(HostError::new(
                     "event_durable_capacity_exhausted",
                     "the 64 MiB host-event journal has no reclaimable terminal event",
                 ));
-            };
-            let event: HostEvent = serde_json::from_str(&encoded).map_err(json_error)?;
-            self.event_connection.execute("INSERT OR REPLACE INTO host_event_tombstones(sequence,retired_at_ms,expires_at_ms,kind) VALUES(?1,?2,?3,?4)",params![sequence,now as i64,now.saturating_add(TERMINAL_TOMBSTONE_RETENTION_MS)as i64,event_kind(&event)]).map_err(sql_error)?;
-            self.event_connection
-                .execute("DELETE FROM host_events WHERE sequence=?1", [sequence])
-                .map_err(sql_error)?;
+            }
+            for (sequence, encoded) in rows {
+                let event: HostEvent = serde_json::from_str(&encoded).map_err(json_error)?;
+                self.event_connection.execute("INSERT OR REPLACE INTO host_event_tombstones(sequence,retired_at_ms,expires_at_ms,kind) VALUES(?1,?2,?3,?4)",params![sequence,now as i64,now.saturating_add(TERMINAL_TOMBSTONE_RETENTION_MS)as i64,event_kind(&event)]).map_err(sql_error)?;
+                self.event_connection
+                    .execute("DELETE FROM host_events WHERE sequence=?1", [sequence])
+                    .map_err(sql_error)?;
+            }
             self.event_connection
                 .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
                 .map_err(sql_error)?
