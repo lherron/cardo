@@ -202,6 +202,18 @@ impl ConfiguredMcpHost {
         Ok(None)
     }
 
+    /// Read the compact durable fact for a terminal configured-MCP action
+    /// after its full record has retired.
+    pub fn inspect_retired_action(
+        &self,
+        action_id: &ActionId,
+    ) -> HostResult<Option<RetiredActionRecord>> {
+        self.journal
+            .lock()
+            .expect("journal mutex")
+            .retired(action_id)
+    }
+
     pub fn history(&self, action_id: &ActionId) -> HostResult<Vec<ActionRecord>> {
         self.journal
             .lock()
@@ -1144,9 +1156,35 @@ mod tests {
             host.reconcile(&action_id).unwrap_err().code,
             "retired_terminal"
         );
+        let compact = host.inspect_retired_action(&action_id).unwrap().unwrap();
+        assert!(!compact.facts.externally_effected && !compact.facts.delivered);
+        assert!(compact.expires_at_ms > compact.retired_at_ms);
+        drop(host);
+        let descriptor = descriptor();
+        let reopened = ConfiguredMcpHost::open(
+            &path,
+            HostConfiguration {
+                workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+                actor_instance_id: Some(ActorInstanceId::parse("actor-instance:test").unwrap()),
+                turn_id: Some(TurnId::parse("turn:test").unwrap()),
+                provider: descriptor.provider.clone(),
+            },
+            Arc::new(Catalog(descriptor)),
+            Arc::new(Policy(Rule::Refuse)),
+            Arc::new(Projector),
+            Some(Box::new(ReceiptLookup { confirmed: false })),
+        )
+        .unwrap();
+        assert_eq!(
+            reopened.inspect_retired_action(&action_id).unwrap(),
+            Some(compact)
+        );
         let never = ActionId::parse("action:never-known").unwrap();
-        assert_eq!(host.readmit(&never, 1).unwrap_err().code, "unknown_action");
-        assert!(host.inspect(&never).unwrap().is_none());
+        assert_eq!(
+            reopened.readmit(&never, 1).unwrap_err().code,
+            "unknown_action"
+        );
+        assert!(reopened.inspect(&never).unwrap().is_none());
         std::fs::remove_dir_all(path).unwrap();
     }
 

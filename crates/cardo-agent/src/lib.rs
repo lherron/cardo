@@ -106,6 +106,15 @@ impl HostHandle {
         Ok(None)
     }
 
+    /// Read the compact durable fact for a terminal action that was retired.
+    pub fn inspect_retired_action(
+        &self,
+        action_id: &ActionId,
+    ) -> HostResult<Option<RetiredActionRecord>> {
+        self.state.accepted_controls.fetch_add(1, Ordering::Relaxed);
+        SqliteActionStore::open(&self.run_root)?.retired(action_id)
+    }
+
     pub fn inspect_pending(&self) -> HostResult<Vec<ActionRecord>> {
         self.state.accepted_controls.fetch_add(1, Ordering::Relaxed);
         SqliteActionStore::open(&self.run_root)?.list_pending()
@@ -294,6 +303,17 @@ impl HostExecutor {
             return Err(retired_terminal_error(action_id, retired.status));
         }
         Ok(None)
+    }
+
+    /// Read a compact retired-terminal record without making it live again.
+    pub fn inspect_retired_action(
+        &self,
+        action_id: &ActionId,
+    ) -> HostResult<Option<RetiredActionRecord>> {
+        self.journal
+            .lock()
+            .expect("journal mutex")
+            .retired(action_id)
     }
 
     /// Read one action's durable history, oldest first.

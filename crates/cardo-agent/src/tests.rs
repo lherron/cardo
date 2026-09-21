@@ -51,6 +51,21 @@ impl Admission for InvalidTransform {
     }
 }
 
+struct OversizedTransform;
+impl Admission for OversizedTransform {
+    fn decide(
+        &self,
+        _: &Proposal,
+        _: &CapabilityDescriptor,
+        _: SteeringGeneration,
+    ) -> HostResult<Decision> {
+        Ok(Decision::Proceed {
+            final_input: json!({"blob":"x".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)}),
+            intervention: None,
+        })
+    }
+}
+
 struct DeferringAdmission;
 impl Admission for DeferringAdmission {
     fn decide(
@@ -93,6 +108,37 @@ impl Admission for BlockingAdmission {
 
 struct Provider {
     calls: Arc<AtomicUsize>,
+}
+
+struct OversizedTransformProvider {
+    seen_bytes: Arc<AtomicUsize>,
+}
+impl CapabilityProvider for OversizedTransformProvider {
+    fn execute(&self, request: BoundRequest) -> HostResult<ProviderOutcome> {
+        self.seen_bytes.store(
+            serde_json::to_vec(&request.final_input)
+                .map_err(|error| HostError::new("test_json", error.to_string()))?
+                .len(),
+            Ordering::Relaxed,
+        );
+        Ok(ProviderOutcome {
+            value: json!({"name":"delivered"}),
+            receipt: None,
+            effect_observed: true,
+        })
+    }
+    fn cancel(&self, _: &ActionId) -> HostResult<CancelReceipt> {
+        Ok(CancelReceipt {
+            requested: false,
+            cleanup_proven: false,
+        })
+    }
+    fn reconcile(&self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+        Ok(Reconciliation {
+            disposition: "effect_confirmed".into(),
+            evidence: None,
+        })
+    }
 }
 impl CapabilityProvider for Provider {
     fn execute(&self, request: BoundRequest) -> HostResult<ProviderOutcome> {
@@ -1909,6 +1955,79 @@ fn effect_larger_than_a_capture_is_truthfully_omitted() {
 }
 
 #[test]
+fn transformed_decision_is_bounded_on_disk_but_dispatches_the_original_value() {
+    let path = root("oversized-transformed-decision");
+    let mut descriptor = descriptor();
+    descriptor.input_schema = json!({"type":"object","properties":{"blob":{"type":"string"}},"required":["blob"],"additionalProperties":false});
+    descriptor.max_input_bytes = CAPTURE_LIMIT;
+    let mut transformed_proposal = proposal();
+    transformed_proposal.capability = descriptor.id.clone();
+    transformed_proposal.input = json!({"blob":"small"});
+    let seen_bytes = Arc::new(AtomicUsize::new(0));
+    let host = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: None,
+            turn_id: None,
+            provider: descriptor.provider.clone(),
+        },
+        Arc::new(Catalog { descriptor }),
+        Arc::new(OversizedTransform),
+        Box::new(OversizedTransformProvider {
+            seen_bytes: seen_bytes.clone(),
+        }),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    let returned = host
+        .invoke(transformed_proposal, DeliveryDirective::Deliver)
+        .unwrap();
+    assert!(seen_bytes.load(Ordering::Relaxed) > INLINE_PAYLOAD_LIMIT as usize);
+    let durable = host.inspect_ledger(&returned.action_id).unwrap().unwrap();
+    let Some(Decision::Proceed { final_input, .. }) = durable.decision else {
+        panic!("proceed decision persisted")
+    };
+    assert_eq!(final_input["status"], "captured");
+    assert_eq!(
+        durable
+            .payload_facts
+            .iter()
+            .filter(|fact| fact.field == "tool_result")
+            .count(),
+        1,
+        "decision and final request share one durable payload fact"
+    );
+    let database = rusqlite::Connection::open(path.join("host/action-journal.sqlite3")).unwrap();
+    for table in ["action_records", "action_events"] {
+        let mut statement = database
+            .prepare(&format!("SELECT record_json FROM {table}"))
+            .unwrap();
+        let rows: Vec<String> = statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            rows.iter()
+                .all(|row| row.len() as u64 <= INLINE_PAYLOAD_LIMIT)
+        );
+    }
+    assert!(
+        host.ledger_history(&returned.action_id)
+            .unwrap()
+            .iter()
+            .all(|record| match record.decision.as_ref() {
+                Some(Decision::Proceed { final_input, .. }) => {
+                    final_input["status"] == "payload_not_retained_in_history"
+                }
+                _ => true,
+            })
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn history_rows_keep_only_the_facts_known_at_each_transition() {
     let path = root("truthful-history");
     let host = executor(
@@ -1998,6 +2117,8 @@ fn legacy_migration_sanitizes_every_payload_field_with_the_shared_policy() {
     proposed.reconciliation = None;
     proposed.delivered_projection = None;
     proposed.facts = ActionFacts::default();
+    proposed.original_proposal.input =
+        json!({"request":"old".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)});
     let host_dir = path.join("host");
     fs::create_dir_all(&host_dir).unwrap();
     let connection = rusqlite::Connection::open(host_dir.join("action-journal.sqlite3")).unwrap();
@@ -2054,6 +2175,32 @@ fn legacy_migration_sanitizes_every_payload_field_with_the_shared_policy() {
     assert_eq!(history[0].status, ActionStatus::Proposed);
     assert!(!history[0].facts.externally_effected);
     assert!(history[0].provider_outcome.is_none());
+    let old_capture_sha = history[0].original_proposal.input["sha256"]
+        .as_str()
+        .unwrap();
+    assert!(
+        !path
+            .join("host/captures")
+            .join(format!("{old_capture_sha}.json"))
+            .exists(),
+        "migration GC removes capture bodies referenced only by compact history"
+    );
+    let current_capture = migrated
+        .payload_facts
+        .iter()
+        .find(|fact| fact.field == "request")
+        .unwrap()
+        .capture_id
+        .as_ref()
+        .unwrap();
+    assert!(
+        path.join("host/captures")
+            .join(format!(
+                "{}.json",
+                current_capture.as_str().trim_start_matches("capture:")
+            ))
+            .exists()
+    );
     drop(store);
     let reopened = SqliteActionStore::open(&path).unwrap();
     assert_eq!(
@@ -2109,7 +2256,20 @@ fn retired_captured_action_refuses_as_retired_terminal_not_unknown() {
         host.inspect_ledger(&retired.action_id).unwrap_err().code,
         "retired_terminal"
     );
+    let compact = host
+        .inspect_retired_action(&retired.action_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(compact.facts, retired.facts);
+    assert!(compact.facts.externally_effected);
+    assert!(compact.expires_at_ms > compact.retired_at_ms);
+    let handle = host.handle();
     drop(host);
+    let reopened_compact = handle
+        .inspect_retired_action(&retired.action_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reopened_compact, compact);
     let store = SqliteActionStore::open(&path).unwrap();
     let tombstone = store.retired(&retired.action_id).unwrap().unwrap();
     assert!(

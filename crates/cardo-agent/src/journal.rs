@@ -1,7 +1,7 @@
 use arris_agent_contracts::{
     ACTION_JOURNAL_LIMIT, ACTION_RETENTION_LIMIT, ActionId, ActionRecord, ActionStatus,
     ActionStore, CAPTURE_LIMIT, CAPTURE_TOTAL_LIMIT, CaptureId, EVENT_JOURNAL_LIMIT, HostError,
-    HostEvent, HostResult, INLINE_PAYLOAD_LIMIT, PayloadFact, Reconciliation,
+    HostEvent, HostResult, INLINE_PAYLOAD_LIMIT, PayloadFact, Reconciliation, RetiredActionRecord,
     TERMINAL_ACTION_RETENTION_MS, TERMINAL_TOMBSTONE_RETENTION_MS,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -23,13 +23,6 @@ pub struct SqliteActionStore {
     captures: PathBuf,
     connection: Connection,
     event_connection: Connection,
-}
-
-#[derive(Debug, Clone)]
-pub struct RetiredAction {
-    pub status: ActionStatus,
-    pub facts: arris_agent_contracts::ActionFacts,
-    pub payload_facts: Vec<PayloadFact>,
 }
 
 impl SqliteActionStore {
@@ -54,6 +47,12 @@ impl SqliteActionStore {
             connection,
             event_connection,
         };
+        // A compatibility migration sanitizes every historical version but
+        // only the latest current record owns captures.  Remove bodies that
+        // were needed transiently while sanitizing superseded versions now,
+        // rather than letting migration consume the 384 MiB budget until a
+        // future terminal retirement happens to collect them.
+        store.gc_captures()?;
         store.reclaim_events()?;
         Ok(store)
     }
@@ -83,19 +82,24 @@ impl SqliteActionStore {
     pub fn capture_bytes(&self) -> HostResult<u64> {
         capture_bytes(&self.captures)
     }
-    pub fn retired(&self, id: &ActionId) -> HostResult<Option<RetiredAction>> {
+    pub fn retired(&self, id: &ActionId) -> HostResult<Option<RetiredActionRecord>> {
         let row = self.connection.query_row(
-            "SELECT status,facts_json,payload_facts_json FROM action_tombstones WHERE action_id=?1 AND expires_at_ms>?2",
+            "SELECT retired_at_ms,expires_at_ms,status,facts_json,payload_facts_json FROM action_tombstones WHERE action_id=?1 AND expires_at_ms>?2",
             params![id.as_str(), crate::now_ms() as i64],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)),
         ).optional().map_err(sql_error)?;
-        row.map(|(status, facts, payload_facts)| {
-            Ok(RetiredAction {
-                status: parse_status(&status)?,
-                facts: serde_json::from_str(&facts).map_err(json_error)?,
-                payload_facts: serde_json::from_str(&payload_facts).map_err(json_error)?,
-            })
-        })
+        row.map(
+            |(retired_at_ms, expires_at_ms, status, facts, payload_facts)| {
+                Ok(RetiredActionRecord {
+                    action_id: id.clone(),
+                    status: parse_status(&status)?,
+                    facts: serde_json::from_str(&facts).map_err(json_error)?,
+                    payload_facts: serde_json::from_str(&payload_facts).map_err(json_error)?,
+                    retired_at_ms: retired_at_ms as u64,
+                    expires_at_ms: expires_at_ms as u64,
+                })
+            },
+        )
         .transpose()
     }
     pub fn history(&self, id: &ActionId) -> HostResult<Vec<ActionRecord>> {
@@ -332,6 +336,15 @@ fn sanitize_action(captures: &Path, r: &mut ActionRecord) -> HostResult<()> {
             &mut x.final_input,
         )?
     }
+    if let Some(arris_agent_contracts::Decision::Proceed { final_input, .. }) = r.decision.as_mut()
+    {
+        sanitize_without_duplicate_fact(
+            captures,
+            &mut r.payload_facts,
+            "tool_result",
+            final_input,
+        )?;
+    }
     if let Some(x) = r.provider_outcome.as_mut() {
         sanitize(
             captures,
@@ -355,6 +368,28 @@ fn sanitize_action(captures: &Path, r: &mut ActionRecord) -> HostResult<()> {
             "model_visible_capture",
             &mut x.value,
         )?
+    }
+    Ok(())
+}
+
+/// A transformed admission decision and the final provider request commonly
+/// name the same value.  Bound both persisted fields, but retain a single
+/// payload fact and content-addressed capture when they do.
+fn sanitize_without_duplicate_fact(
+    captures: &Path,
+    facts: &mut Vec<PayloadFact>,
+    field: &str,
+    value: &mut Value,
+) -> HostResult<()> {
+    let before = facts.len();
+    sanitize(captures, facts, field, value)?;
+    let duplicate = &facts[before];
+    if facts[..before].iter().any(|fact| {
+        fact.field == duplicate.field
+            && fact.sha256 == duplicate.sha256
+            && fact.original_bytes == duplicate.original_bytes
+    }) {
+        facts.remove(before);
     }
     Ok(())
 }

@@ -338,6 +338,21 @@ pub struct ActionRecord {
     pub payload_facts: Vec<PayloadFact>,
 }
 
+/// The compact, inspectable fact retained after a terminal action's full
+/// record and captures have been retired.  It intentionally has no provider
+/// output or capture pointer: callers can tell a terminal fact existed and
+/// whether bytes expired without treating retired bytes as deliverable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetiredActionRecord {
+    pub action_id: ActionId,
+    pub status: ActionStatus,
+    pub facts: ActionFacts,
+    pub payload_facts: Vec<PayloadFact>,
+    pub retired_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionStatus {
