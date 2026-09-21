@@ -9,6 +9,12 @@ use std::fmt;
 
 pub const INLINE_PAYLOAD_LIMIT: u64 = 64 * 1024;
 pub const ACTION_RETENTION_LIMIT: u64 = 10_000;
+pub const ACTION_JOURNAL_LIMIT: u64 = 128 * 1024 * 1024;
+pub const CAPTURE_LIMIT: u64 = 1024 * 1024;
+pub const CAPTURE_TOTAL_LIMIT: u64 = 384 * 1024 * 1024;
+pub const EVENT_JOURNAL_LIMIT: u64 = 64 * 1024 * 1024;
+pub const TERMINAL_TOMBSTONE_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+pub const TERMINAL_ACTION_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const HOST_COMMAND_CAPACITY: usize = 64;
 pub const SUBSCRIBER_EVENT_CAPACITY: usize = 1024;
 pub const DELIVERY_RETRY_DELAYS_MS: [u64; 8] = [100, 200, 400, 800, 1600, 3200, 5000, 5000];
@@ -293,6 +299,21 @@ pub struct ActionFacts {
     pub delivered: bool,
 }
 
+/// The durable identity of a payload that is too large to keep inline.  The
+/// action record always keeps this small fact, even when the original bytes
+/// are captured or deliberately omitted.  `field` is a closed host-owned
+/// name (for example `provider_output`), never a caller-supplied path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayloadFact {
+    pub field: String,
+    pub sha256: String,
+    pub original_bytes: u64,
+    pub disposition: String,
+    pub capture_id: Option<CaptureId>,
+    pub omission_reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecord {
@@ -313,6 +334,8 @@ pub struct ActionRecord {
     pub cancellation_observations: Vec<CancelReceipt>,
     pub deferred_owner: Option<String>,
     pub facts: ActionFacts,
+    #[serde(default)]
+    pub payload_facts: Vec<PayloadFact>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

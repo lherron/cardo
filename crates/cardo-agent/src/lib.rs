@@ -330,6 +330,7 @@ impl HostExecutor {
             cancellation_observations: Vec::new(),
             deferred_owner: None,
             facts: ActionFacts::default(),
+            payload_facts: Vec::new(),
         };
         let record = self.persist(record)?;
         self.decide_and_dispatch(record, None, delivery)
@@ -641,8 +642,18 @@ impl HostExecutor {
                     &outcome.value,
                     descriptor.max_output_bytes,
                 ) {
+                    let capture_omitted = serde_json::to_vec(&outcome.value)
+                        .map(|bytes| bytes.len() as u64 > CAPTURE_LIMIT)
+                        .unwrap_or(true);
+                    let durable_status = if outcome.effect_observed && capture_omitted {
+                        "effect_known_capture_omitted"
+                    } else if outcome.effect_observed {
+                        "effect_known_output_invalid"
+                    } else {
+                        "delivery_failed"
+                    };
                     record.delivered_projection = Some(DeliveredProjection {
-                        value: json!({"status":"delivery_failed", "code":error.code, "message":error.message}),
+                        value: json!({"status":durable_status, "code":error.code, "message":error.message}),
                         capture_id: None,
                         truncated: false,
                     });

@@ -1756,3 +1756,175 @@ fn refusal_code(record: &ActionRecord) -> &str {
         other => panic!("expected a refusal decision, got {other:?}"),
     }
 }
+
+struct OversizedEffectProvider;
+impl CapabilityProvider for OversizedEffectProvider {
+    fn execute(&self, _: BoundRequest) -> HostResult<ProviderOutcome> {
+        Ok(ProviderOutcome {
+            // Deliberately just over the inline ceiling, never the historical
+            // multi-gigabyte incident.  It crossed the provider effect point.
+            value: json!({"name":"x".repeat((INLINE_PAYLOAD_LIMIT + 1) as usize)}),
+            receipt: Some(json!({"receipt":"effect-observed"})),
+            effect_observed: true,
+        })
+    }
+    fn cancel(&self, _: &ActionId) -> HostResult<CancelReceipt> {
+        Ok(CancelReceipt {
+            requested: false,
+            cleanup_proven: false,
+        })
+    }
+    fn reconcile(&self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+        Ok(Reconciliation {
+            disposition: "effect_confirmed".into(),
+            evidence: None,
+        })
+    }
+}
+
+struct OverCaptureEffectProvider;
+impl CapabilityProvider for OverCaptureEffectProvider {
+    fn execute(&self, _: BoundRequest) -> HostResult<ProviderOutcome> {
+        Ok(ProviderOutcome {
+            value: json!({"name":"x".repeat((CAPTURE_LIMIT + 1) as usize)}),
+            receipt: None,
+            effect_observed: true,
+        })
+    }
+    fn cancel(&self, _: &ActionId) -> HostResult<CancelReceipt> {
+        Ok(CancelReceipt {
+            requested: false,
+            cleanup_proven: false,
+        })
+    }
+    fn reconcile(&self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+        Ok(Reconciliation {
+            disposition: "effect_confirmed".into(),
+            evidence: None,
+        })
+    }
+}
+
+#[test]
+fn oversized_invalid_effect_is_captured_once_and_its_effect_fact_survives() {
+    let path = root("bounded-invalid-effect");
+    let host = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: None,
+            turn_id: None,
+            provider: descriptor().provider.clone(),
+        },
+        Arc::new(Catalog {
+            descriptor: descriptor(),
+        }),
+        Arc::new(PassingAdmission),
+        Box::new(OversizedEffectProvider),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    let returned = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    assert!(returned.facts.externally_effected);
+    let durable = host.inspect_ledger(&returned.action_id).unwrap().unwrap();
+    assert!(durable.facts.externally_effected);
+    assert_eq!(
+        durable.delivered_projection.unwrap().value["status"],
+        "effect_known_output_invalid"
+    );
+    let fact = durable
+        .payload_facts
+        .iter()
+        .find(|fact| fact.field == "provider_output")
+        .unwrap();
+    assert_eq!(fact.disposition, "captured");
+    assert!(fact.original_bytes > INLINE_PAYLOAD_LIMIT);
+    let store = SqliteActionStore::open(&path).unwrap();
+    assert!(store.capture_bytes().unwrap() <= CAPTURE_TOTAL_LIMIT);
+    assert!(store.storage_bytes() <= ACTION_JOURNAL_LIMIT);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn effect_larger_than_a_capture_is_truthfully_omitted() {
+    let path = root("over-capture-effect");
+    let host = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: None,
+            turn_id: None,
+            provider: descriptor().provider.clone(),
+        },
+        Arc::new(Catalog {
+            descriptor: descriptor(),
+        }),
+        Arc::new(PassingAdmission),
+        Box::new(OverCaptureEffectProvider),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    let returned = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    let durable = host.inspect_ledger(&returned.action_id).unwrap().unwrap();
+    assert!(durable.facts.externally_effected);
+    assert_eq!(
+        durable.delivered_projection.unwrap().value["status"],
+        "effect_known_capture_omitted"
+    );
+    assert_eq!(
+        durable
+            .payload_facts
+            .iter()
+            .find(|fact| fact.field == "provider_output")
+            .unwrap()
+            .omission_reason
+            .as_deref(),
+        Some("omitted_over_capture_limit")
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn terminal_retirement_accepts_more_than_the_old_lifetime_limit() {
+    let path = root("sustained-terminal-retirement");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let host = executor(&path, Arc::new(PassingAdmission), calls.clone());
+    let mut last = None;
+    for _ in 0..(ACTION_RETENTION_LIMIT + 1) {
+        last = Some(host.invoke(proposal(), DeliveryDirective::Deliver).unwrap());
+    }
+    let last = last.unwrap();
+    assert_eq!(last.status, ActionStatus::Delivered);
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        ACTION_RETENTION_LIMIT as usize + 1
+    );
+    let store = SqliteActionStore::open(&path).unwrap();
+    let connection = rusqlite::Connection::open(store.path()).unwrap();
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM action_records", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, ACTION_RETENTION_LIMIT as i64);
+    assert!(store.storage_bytes() <= ACTION_JOURNAL_LIMIT);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn host_events_are_independently_retired_at_the_terminal_limit() {
+    let path = root("event-retention");
+    let mut store = SqliteActionStore::open(&path).unwrap();
+    for sequence in 1..=(ACTION_RETENTION_LIMIT + 1) {
+        store
+            .append_host_event(&HostEvent::Terminal {
+                sequence,
+                name: "done".into(),
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        store.replay_host_events().unwrap().len(),
+        ACTION_RETENTION_LIMIT as usize
+    );
+    assert!(store.event_storage_bytes() <= EVENT_JOURNAL_LIMIT);
+    fs::remove_dir_all(path).unwrap();
+}

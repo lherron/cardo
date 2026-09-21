@@ -546,6 +546,7 @@ impl ConfiguredMcpDelegate for ConfiguredMcpHost {
             cancellation_observations: Vec::new(),
             deferred_owner: None,
             facts: ActionFacts::default(),
+            payload_facts: Vec::new(),
         };
         let mut journal = self.journal.lock().expect("journal mutex");
         let record = journal.append(record)?;
@@ -744,7 +745,7 @@ impl ConfiguredMcpDelegate for ConfiguredMcpHost {
             descriptor.max_output_bytes,
         ) {
             DeliveredProjection {
-                value: json!({"status":"refused", "code":error.code, "message":error.message}),
+                value: json!({"status":if provider_outcome.effect_observed && serde_json::to_vec(&provider_outcome.value).map(|bytes| bytes.len() as u64 > CAPTURE_LIMIT).unwrap_or(true) { "effect_known_capture_omitted" } else if provider_outcome.effect_observed { "effect_known_output_invalid" } else { "refused" }, "code":error.code, "message":error.message}),
                 capture_id: None,
                 truncated: false,
             }
