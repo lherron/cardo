@@ -96,7 +96,14 @@ pub struct HostHandle {
 impl HostHandle {
     pub fn inspect_action(&self, action_id: &ActionId) -> HostResult<Option<ActionRecord>> {
         self.state.accepted_controls.fetch_add(1, Ordering::Relaxed);
-        SqliteActionStore::open(&self.run_root)?.inspect(action_id)
+        let journal = SqliteActionStore::open(&self.run_root)?;
+        if let Some(record) = journal.inspect(action_id)? {
+            return Ok(Some(record));
+        }
+        if let Some(retired) = journal.retired(action_id)? {
+            return Err(retired_terminal_error(action_id, retired.status));
+        }
+        Ok(None)
     }
 
     pub fn inspect_pending(&self) -> HostResult<Vec<ActionRecord>> {
@@ -279,10 +286,14 @@ impl HostExecutor {
     /// Read the latest journal entry for one action. The journal mutex
     /// serializes this with concurrent appends; it never blocks on a provider.
     pub fn inspect_ledger(&self, action_id: &ActionId) -> HostResult<Option<ActionRecord>> {
-        self.journal
-            .lock()
-            .expect("journal mutex")
-            .inspect(action_id)
+        let journal = self.journal.lock().expect("journal mutex");
+        if let Some(record) = journal.inspect(action_id)? {
+            return Ok(Some(record));
+        }
+        if let Some(retired) = journal.retired(action_id)? {
+            return Err(retired_terminal_error(action_id, retired.status));
+        }
+        Ok(None)
     }
 
     /// Read one action's durable history, oldest first.
@@ -385,12 +396,9 @@ impl HostExecutor {
     where
         F: FnMut(&DeliveredProjection) -> HostResult<()>,
     {
-        let mut record = self
-            .journal
-            .lock()
-            .expect("journal mutex")
-            .inspect(action_id)?
-            .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))?;
+        let journal = self.journal.lock().expect("journal mutex");
+        let mut record = require_live(&journal, action_id)?;
+        drop(journal);
         if record.status != ActionStatus::DeliveryPending {
             return Err(HostError::new(
                 "not_delivery_pending",
@@ -425,12 +433,9 @@ impl HostExecutor {
     }
 
     pub fn reconcile_uncertain(&self, action_id: &ActionId) -> HostResult<ActionRecord> {
-        let mut record = self
-            .journal
-            .lock()
-            .expect("journal mutex")
-            .inspect(action_id)?
-            .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))?;
+        let journal = self.journal.lock().expect("journal mutex");
+        let mut record = require_live(&journal, action_id)?;
+        drop(journal);
         if record.status != ActionStatus::OutcomeUncertain {
             return Err(HostError::new(
                 "not_uncertain",
@@ -1405,6 +1410,29 @@ pub fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::ZERO)
         .as_millis() as u64
+}
+
+pub(crate) fn require_live(
+    journal: &SqliteActionStore,
+    action_id: &ActionId,
+) -> HostResult<ActionRecord> {
+    if let Some(record) = journal.inspect(action_id)? {
+        return Ok(record);
+    }
+    if let Some(retired) = journal.retired(action_id)? {
+        return Err(retired_terminal_error(action_id, retired.status));
+    }
+    Err(HostError::new("unknown_action", action_id.as_str()))
+}
+
+pub(crate) fn retired_terminal_error(action_id: &ActionId, status: ActionStatus) -> HostError {
+    HostError::new(
+        "retired_terminal",
+        format!(
+            "{} is a retained terminal tombstone ({status:?}); no provider re-entry is permitted",
+            action_id.as_str(),
+        ),
+    )
 }
 
 pub(crate) fn fresh_action_id() -> HostResult<ActionId> {

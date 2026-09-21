@@ -10,7 +10,10 @@
 use crate::events::EventBus;
 use crate::journal::SqliteActionStore;
 use crate::rules;
-use crate::{ControlState, HostConfiguration, HostHandle, fresh_action_id, now_ms};
+use crate::{
+    ControlState, HostConfiguration, HostHandle, fresh_action_id, now_ms, require_live,
+    retired_terminal_error,
+};
 use arris_agent_contracts::*;
 use serde_json::json;
 use std::collections::VecDeque;
@@ -189,10 +192,14 @@ impl ConfiguredMcpHost {
     }
 
     pub fn inspect(&self, action_id: &ActionId) -> HostResult<Option<ActionRecord>> {
-        self.journal
-            .lock()
-            .expect("journal mutex")
-            .inspect(action_id)
+        let journal = self.journal.lock().expect("journal mutex");
+        if let Some(record) = journal.inspect(action_id)? {
+            return Ok(Some(record));
+        }
+        if let Some(retired) = journal.retired(action_id)? {
+            return Err(retired_terminal_error(action_id, retired.status));
+        }
+        Ok(None)
     }
 
     pub fn history(&self, action_id: &ActionId) -> HostResult<Vec<ActionRecord>> {
@@ -289,8 +296,8 @@ impl ConfiguredMcpHost {
     // --- internals ---
 
     fn require(&self, action_id: &ActionId) -> HostResult<ActionRecord> {
-        self.inspect(action_id)?
-            .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))
+        let journal = self.journal.lock().expect("journal mutex");
+        require_live(&journal, action_id)
     }
 
     fn transition(
@@ -1102,6 +1109,44 @@ mod tests {
             statuses(&host, &action_id),
             vec![ActionStatus::Proposed, ActionStatus::Refused]
         );
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn retired_terminal_is_distinct_from_an_unknown_configured_action() {
+        let (host, path) = host("retired-terminal", Rule::Refuse, false);
+        let AdmissionOutcome::Refused {
+            action_id: Some(action_id),
+            ..
+        } = host.admit(proposal()).unwrap()
+        else {
+            panic!("refusal terminalizes")
+        };
+        let connection =
+            rusqlite::Connection::open(path.join("host/action-journal.sqlite3")).unwrap();
+        connection
+            .execute(
+                "UPDATE action_records SET terminal_at_ms=0 WHERE action_id=?1",
+                [action_id.as_str()],
+            )
+            .unwrap();
+        drop(connection);
+        let _ = host.admit(proposal()).unwrap();
+        assert_eq!(
+            host.readmit(&action_id, 2).unwrap_err().code,
+            "retired_terminal"
+        );
+        assert_eq!(
+            host.inspect(&action_id).unwrap_err().code,
+            "retired_terminal"
+        );
+        assert_eq!(
+            host.reconcile(&action_id).unwrap_err().code,
+            "retired_terminal"
+        );
+        let never = ActionId::parse("action:never-known").unwrap();
+        assert_eq!(host.readmit(&never, 1).unwrap_err().code, "unknown_action");
+        assert!(host.inspect(&never).unwrap().is_none());
         std::fs::remove_dir_all(path).unwrap();
     }
 

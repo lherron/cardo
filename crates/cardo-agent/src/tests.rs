@@ -1805,6 +1805,30 @@ impl CapabilityProvider for OverCaptureEffectProvider {
     }
 }
 
+struct UniqueOversizedEffectProvider(AtomicUsize);
+impl CapabilityProvider for UniqueOversizedEffectProvider {
+    fn execute(&self, _: BoundRequest) -> HostResult<ProviderOutcome> {
+        let call = self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(ProviderOutcome {
+            value: json!({"call":call,"name":"x".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)}),
+            receipt: None,
+            effect_observed: true,
+        })
+    }
+    fn cancel(&self, _: &ActionId) -> HostResult<CancelReceipt> {
+        Ok(CancelReceipt {
+            requested: false,
+            cleanup_proven: false,
+        })
+    }
+    fn reconcile(&self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+        Ok(Reconciliation {
+            disposition: "effect_confirmed".into(),
+            evidence: None,
+        })
+    }
+}
+
 #[test]
 fn oversized_invalid_effect_is_captured_once_and_its_effect_fact_survives() {
     let path = root("bounded-invalid-effect");
@@ -1881,6 +1905,273 @@ fn effect_larger_than_a_capture_is_truthfully_omitted() {
             .as_deref(),
         Some("omitted_over_capture_limit")
     );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn history_rows_keep_only_the_facts_known_at_each_transition() {
+    let path = root("truthful-history");
+    let host = executor(
+        &path,
+        Arc::new(PassingAdmission),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let record = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    let history = host.ledger_history(&record.action_id).unwrap();
+    let proposed = history.first().unwrap();
+    assert_eq!(proposed.status, ActionStatus::Proposed);
+    assert!(!proposed.facts.externally_effected);
+    assert!(!proposed.facts.delivered);
+    assert!(proposed.provider_outcome.is_none());
+    assert!(proposed.delivered_projection.is_none());
+    let delivered = history.last().unwrap();
+    assert_eq!(delivered.status, ActionStatus::Delivered);
+    assert!(delivered.facts.externally_effected);
+    assert!(delivered.facts.delivered);
+    assert!(delivered.provider_outcome.is_some());
+    assert!(delivered.delivered_projection.is_some());
+    let sequence_and_status: Vec<_> = history
+        .iter()
+        .map(|record| (record.sequence, record.status, record.facts.clone()))
+        .collect();
+    drop(host);
+    let reopened = SqliteActionStore::open(&path).unwrap();
+    let restored = reopened.history(&record.action_id).unwrap();
+    assert_eq!(
+        restored
+            .iter()
+            .map(|record| (record.sequence, record.status, record.facts.clone()))
+            .collect::<Vec<_>>(),
+        sequence_and_status
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn legacy_migration_sanitizes_every_payload_field_with_the_shared_policy() {
+    let path = root("legacy-full-payload-migration");
+    let action_id = ActionId::parse("action:legacy-large").unwrap();
+    let mut record = ActionRecord {
+        action_id: action_id.clone(),
+        record_version: 2,
+        sequence: 1,
+        created_at_ms: 1,
+        updated_at_ms: 2,
+        status: ActionStatus::Delivered,
+        original_proposal: proposal(),
+        decision: None,
+        rule_observations: vec![],
+        final_request: None,
+        provider_outcome: Some(ProviderOutcome {
+            value: json!({"output":"o".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)}),
+            receipt: Some(json!({"receipt":"r".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)})),
+            effect_observed: true,
+        }),
+        reconciliation: Some(Reconciliation {
+            disposition: "effect_confirmed".into(),
+            evidence: Some(json!({"observation":"e".repeat((CAPTURE_LIMIT + 10) as usize)})),
+        }),
+        delivered_projection: Some(DeliveredProjection {
+            value: json!({"projection":"p".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)}),
+            capture_id: None,
+            truncated: false,
+        }),
+        delivery_attempts: vec![],
+        cancellation_observations: vec![],
+        deferred_owner: None,
+        facts: ActionFacts {
+            accepted: true,
+            committed: true,
+            saved: false,
+            externally_effected: true,
+            delivered: true,
+        },
+        payload_facts: vec![],
+    };
+    record.original_proposal.input =
+        json!({"request":"q".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)});
+    let mut proposed = record.clone();
+    proposed.record_version = 1;
+    proposed.updated_at_ms = 1;
+    proposed.status = ActionStatus::Proposed;
+    proposed.provider_outcome = None;
+    proposed.reconciliation = None;
+    proposed.delivered_projection = None;
+    proposed.facts = ActionFacts::default();
+    let host_dir = path.join("host");
+    fs::create_dir_all(&host_dir).unwrap();
+    let connection = rusqlite::Connection::open(host_dir.join("action-journal.sqlite3")).unwrap();
+    connection.execute_batch("CREATE TABLE action_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT NOT NULL, record_version INTEGER NOT NULL, status TEXT NOT NULL, record_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, UNIQUE(action_id, record_version));").unwrap();
+    connection.execute("INSERT INTO action_events(action_id,record_version,status,record_json,created_at_ms) VALUES(?1,?2,?3,?4,?5)", rusqlite::params![action_id.as_str(), 1i64, "Proposed", serde_json::to_string(&proposed).unwrap(), 1i64]).unwrap();
+    connection.execute("INSERT INTO action_events(action_id,record_version,status,record_json,created_at_ms) VALUES(?1,?2,?3,?4,?5)", rusqlite::params![action_id.as_str(), 2i64, "Delivered", serde_json::to_string(&record).unwrap(), 2i64]).unwrap();
+    drop(connection);
+    let store = SqliteActionStore::open(&path).unwrap();
+    let migrated = store.inspect(&action_id).unwrap().unwrap();
+    assert!(
+        migrated.facts.committed && migrated.facts.externally_effected && migrated.facts.delivered
+    );
+    assert_eq!(
+        migrated
+            .payload_facts
+            .iter()
+            .find(|fact| fact.field == "provider_output")
+            .unwrap()
+            .disposition,
+        "captured"
+    );
+    assert_eq!(
+        migrated
+            .payload_facts
+            .iter()
+            .find(|fact| fact.field == "provider_receipt")
+            .unwrap()
+            .disposition,
+        "captured"
+    );
+    assert_eq!(
+        migrated
+            .payload_facts
+            .iter()
+            .find(|fact| fact.field == "model_visible_capture")
+            .unwrap()
+            .disposition,
+        "captured"
+    );
+    assert_eq!(
+        migrated
+            .payload_facts
+            .iter()
+            .find(|fact| fact.field == "native_observation")
+            .unwrap()
+            .omission_reason
+            .as_deref(),
+        Some("omitted_over_capture_limit")
+    );
+    assert!(store.storage_bytes() <= ACTION_JOURNAL_LIMIT);
+    assert!(store.capture_bytes().unwrap() <= CAPTURE_TOTAL_LIMIT);
+    let history = store.history(&action_id).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].status, ActionStatus::Proposed);
+    assert!(!history[0].facts.externally_effected);
+    assert!(history[0].provider_outcome.is_none());
+    drop(store);
+    let reopened = SqliteActionStore::open(&path).unwrap();
+    assert_eq!(
+        reopened
+            .history(&action_id)
+            .unwrap()
+            .iter()
+            .map(|entry| entry.sequence)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn retired_captured_action_refuses_as_retired_terminal_not_unknown() {
+    let path = root("retired-capture");
+    let host = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: None,
+            turn_id: None,
+            provider: descriptor().provider.clone(),
+        },
+        Arc::new(Catalog {
+            descriptor: descriptor(),
+        }),
+        Arc::new(PassingAdmission),
+        Box::new(UniqueOversizedEffectProvider(AtomicUsize::new(0))),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    let retired = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    let connection = rusqlite::Connection::open(path.join("host/action-journal.sqlite3")).unwrap();
+    connection
+        .execute(
+            "UPDATE action_records SET terminal_at_ms=0 WHERE action_id=?1",
+            [retired.action_id.as_str()],
+        )
+        .unwrap();
+    drop(connection);
+    let _ = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    let error = host.retry_delivery(&retired.action_id).unwrap_err();
+    assert_eq!(error.code, "retired_terminal");
+    assert_eq!(
+        host.reconcile_uncertain(&retired.action_id)
+            .unwrap_err()
+            .code,
+        "retired_terminal"
+    );
+    assert_eq!(
+        host.inspect_ledger(&retired.action_id).unwrap_err().code,
+        "retired_terminal"
+    );
+    drop(host);
+    let store = SqliteActionStore::open(&path).unwrap();
+    let tombstone = store.retired(&retired.action_id).unwrap().unwrap();
+    assert!(
+        tombstone
+            .payload_facts
+            .iter()
+            .all(|fact| fact.capture_id.is_none())
+    );
+    let expired_sha = tombstone
+        .payload_facts
+        .iter()
+        .find(|fact| fact.field == "provider_output")
+        .unwrap()
+        .sha256
+        .clone();
+    assert!(
+        !path
+            .join("host/captures")
+            .join(format!("{expired_sha}.json"))
+            .exists()
+    );
+    drop(store);
+    let reopened = SqliteActionStore::open(&path).unwrap();
+    assert!(reopened.retired(&retired.action_id).unwrap().is_some());
+    assert!(
+        tombstone
+            .payload_facts
+            .iter()
+            .any(|fact| fact.omission_reason.as_deref()
+                == Some("capture_expired_after_terminal_retirement"))
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn legacy_host_events_move_idempotently_to_the_separate_journal_on_reopen() {
+    let path = root("legacy-host-events");
+    let host_dir = path.join("host");
+    fs::create_dir_all(&host_dir).unwrap();
+    let connection = rusqlite::Connection::open(host_dir.join("action-journal.sqlite3")).unwrap();
+    connection.execute_batch("CREATE TABLE action_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT NOT NULL, record_version INTEGER NOT NULL, status TEXT NOT NULL, record_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, UNIQUE(action_id, record_version)); CREATE TABLE host_events (sequence INTEGER PRIMARY KEY, event_json TEXT NOT NULL);").unwrap();
+    let event = HostEvent::Terminal {
+        sequence: 7,
+        name: "legacy_terminal".into(),
+    };
+    connection
+        .execute(
+            "INSERT INTO host_events(sequence,event_json) VALUES(?1,?2)",
+            rusqlite::params![7i64, serde_json::to_string(&event).unwrap()],
+        )
+        .unwrap();
+    drop(connection);
+    let store = SqliteActionStore::open(&path).unwrap();
+    assert_eq!(store.replay_host_events().unwrap(), vec![event.clone()]);
+    drop(store);
+    let reopened = SqliteActionStore::open(&path).unwrap();
+    assert_eq!(reopened.replay_host_events().unwrap(), vec![event]);
+    let legacy = rusqlite::Connection::open(path.join("host/action-journal.sqlite3")).unwrap();
+    let old_count: i64 = legacy
+        .query_row("SELECT COUNT(*) FROM host_events", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(old_count, 0);
     fs::remove_dir_all(path).unwrap();
 }
 
