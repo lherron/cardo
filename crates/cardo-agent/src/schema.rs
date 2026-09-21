@@ -26,10 +26,69 @@ enum ExtraKeys<'a> {
 }
 
 fn validate_node(schema: &Value, value: &Value, path: &str) -> HostResult<()> {
-    let kind = schema
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| HostError::new("invalid_schema", format!("{path}: missing type")))?;
+    if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
+        if schema.as_object().is_some_and(|fields| fields.len() != 1) {
+            return Err(HostError::new(
+                "invalid_schema",
+                format!("{path}: oneOf siblings are unsupported"),
+            ));
+        }
+        let mut matches = 0;
+        let mut first_error = None;
+        for option in options {
+            match validate_node(option, value, path) {
+                Ok(()) => matches += 1,
+                Err(error) if first_error.is_none() => first_error = Some(error),
+                Err(_) => {}
+            }
+        }
+        return match matches {
+            1 => Ok(()),
+            0 => Err(first_error.unwrap_or_else(|| {
+                HostError::new(
+                    "input_variant",
+                    format!("{path}: matches no declared variant"),
+                )
+            })),
+            _ => Err(HostError::new(
+                "input_variant",
+                format!("{path}: matches more than one declared variant"),
+            )),
+        };
+    }
+    if let Some(allowed) = schema.get("enum").and_then(Value::as_array)
+        && !allowed.contains(value)
+    {
+        return Err(HostError::new(
+            "input_enum",
+            format!("{path}: value is not in the declared enum"),
+        ));
+    }
+    if let Some(minimum) = schema.get("minLength").and_then(Value::as_u64) {
+        let length = value
+            .as_str()
+            .ok_or_else(|| mismatch(path, "string"))?
+            .len() as u64;
+        if length < minimum {
+            return Err(HostError::new(
+                "input_length",
+                format!("{path}: string is shorter than {minimum}"),
+            ));
+        }
+    }
+    // `{}` is the one deliberate any-JSON leaf in the closed domain schema
+    // (the value carried by an upsert edit). A non-empty typeless schema is
+    // malformed and remains fail-closed.
+    let kind = match schema.get("type").and_then(Value::as_str) {
+        Some(kind) => kind,
+        None if schema.as_object().is_some_and(|fields| fields.is_empty()) => "any",
+        None => {
+            return Err(HostError::new(
+                "invalid_schema",
+                format!("{path}: missing type"),
+            ));
+        }
+    };
     match kind {
         "object" => {
             let object = value.as_object().ok_or_else(|| mismatch(path, "object"))?;
@@ -111,6 +170,7 @@ fn validate_node(schema: &Value, value: &Value, path: &str) -> HostResult<()> {
         "integer" if value.as_i64().is_some() || value.as_u64().is_some() => Ok(()),
         "boolean" if value.is_boolean() => Ok(()),
         "null" if value.is_null() => Ok(()),
+        "any" => Ok(()),
         "string" | "integer" | "boolean" | "null" => Err(mismatch(path, kind)),
         other => Err(HostError::new(
             "invalid_schema",
@@ -121,4 +181,88 @@ fn validate_node(schema: &Value, value: &Value, path: &str) -> HostResult<()> {
 
 fn mismatch(path: &str, expected: &str) -> HostError {
     HostError::new("input_type", format!("{path}: expected {expected}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_closed;
+    use serde_json::json;
+
+    #[test]
+    fn closed_unions_enums_lengths_and_any_json_leaves_are_validated() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"edit": {"oneOf": [
+                {"type": "object", "properties": {
+                    "kind": {"type": "string", "enum": ["upsert"]},
+                    "id": {"type": "string", "minLength": 1},
+                    "value": {}
+                }, "required": ["kind", "id", "value"], "additionalProperties": false},
+                {"type": "object", "properties": {
+                    "kind": {"type": "string", "enum": ["remove"]},
+                    "id": {"type": "string", "minLength": 1}
+                }, "required": ["kind", "id"], "additionalProperties": false}
+            ]}},
+            "required": ["edit"],
+            "additionalProperties": false
+        });
+        validate_closed(
+            &schema,
+            &json!({"edit": {"kind":"upsert", "id":"e2e", "value":{"nested":1}}}),
+            4096,
+        )
+        .expect("closed upsert arm is accepted");
+        assert_eq!(
+            validate_closed(
+                &schema,
+                &json!({"edit": {"kind":"upsert", "id":"", "value":1}}),
+                4096
+            )
+            .expect_err("min length still enforced")
+            .code,
+            "input_length"
+        );
+        assert_eq!(
+            validate_closed(
+                &schema,
+                &json!({"edit": {"kind":"remove", "id":"e2e", "value":1}}),
+                4096
+            )
+            .expect_err("enum distinguishes closed union arms")
+            .code,
+            "input_enum"
+        );
+        assert_eq!(
+            validate_closed(
+                &schema,
+                &json!({"edit": {"kind":"upsert", "id":"e2e", "value":1, "extra":true}}),
+                4096
+            )
+            .expect_err("recursive object closure is retained")
+            .code,
+            "unknown_input_field"
+        );
+        let overlapping = json!({"oneOf": [
+            {"type":"object", "properties":{"id":{"type":"string"}}, "required":["id"], "additionalProperties":false},
+            {"type":"object", "properties":{"id":{"type":"string"}}, "required":["id"], "additionalProperties":false}
+        ]});
+        assert_eq!(
+            validate_closed(&overlapping, &json!({"id":"e2e"}), 4096)
+                .expect_err("oneOf cardinality is exact")
+                .code,
+            "input_variant"
+        );
+        assert_eq!(
+            validate_closed(&json!({"required": ["id"]}), &json!({"id":"e2e"}), 4096)
+                .expect_err("a non-empty typeless schema fails closed")
+                .code,
+            "invalid_schema"
+        );
+        assert_eq!(
+            validate_closed(&json!({"type":"object", "oneOf": []}), &json!({}), 4096)
+                .expect_err("oneOf siblings are not silently ignored")
+                .code,
+            "invalid_schema"
+        );
+    }
 }
