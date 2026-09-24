@@ -1,7 +1,7 @@
 # cardo-core semantics v1: documents, `doms`, transactions and the Registry
 
 Status: **ruled by Lance; out for an ad-hoc Daedalus consult**, 2026-09-24. Task T-08874, campaign P-00545 (`arris/cardo-core-extraction`).
-Every decision is ruled. Each carries the T-08874 comment id where it was recorded. C-24854 accepts every decision this draft first marked as a recommendation.
+Every decision is ruled. Each carries the T-08874 comment id where it was recorded. C-24854 accepts every decision this draft first marked as a recommendation. C-24855 adds the Foundry situational model, observations, mirror vs owned nodes, node-scoped fences, upsert by natural key and rebuildable documents.
 Daedalus's findings on this draft are advisory. Lance and clod review them together and decide whether to adopt them.
 
 ## 0. Scope
@@ -57,7 +57,7 @@ Every consumer's document is a `doms`: a graph of **typed nodes** that link to e
 
 | Layer | Owned and checked by | Contents |
 |---|---|---|
-| Kernel attributes | cardo-core | `id`, `type`, `schema_version`, `provider`; for each declared hierarchy, the node's parent and (if the hierarchy is ordered) its order key |
+| Kernel attributes | cardo-core | `id`, `type`, `schema_version`, `provider`; `created_revision` and `updated_revision` (used by node-scoped fences, §4.1); for each declared hierarchy, the node's parent and (if the hierarchy is ordered) its order key |
 | Domain attributes | the domain, against its declared node-family schema | e.g. arris placement transform, plane/depth, attachment points, `display_name` |
 | Extension payload | the extension, against its declared payload schema | e.g. `arris.rectangle` width, height, fill, corner radius |
 
@@ -108,7 +108,7 @@ We revisit this only if the performance budget (§11.2) shows decode cost matter
 
 ### 2.6 Derived data never enters `doms` (RULED C-24851, C-24854)
 
-1. `doms` holds only authored values.
+1. `doms` holds only authored values and **observations** (§2.9). Values computed *from the document itself* never enter it.
 2. Evaluation never writes to `doms`. Results live in cardo-execution, keyed by node id, document revision and registry generation.
 3. Keeping a computed value requires an explicit edit, and that edit requires a *current* result. This generalizes arris's "materialise on detach" rule.
 4. Save never writes derived results.
@@ -123,6 +123,42 @@ We revisit this only if the performance budget (§11.2) shows decode cost matter
 ### 2.8 Structural sharing (RULED, C-24851)
 
 Staging copies and history entries must share structure: persistent maps and shared node storage. Whole-document deep copies per stage are not acceptable (see §11.2).
+
+### 2.9 Observations (RULED C-24855)
+
+An observation records a fact about an **external system**. It is not derived from the document, and it cannot be recomputed from it. Examples:
+- "`just verify` ran green at 07:01 at commit 83c4484"
+- "kernel.rs is 1,034 lines with complexity 108 at commit 83c4484"
+- "T-08872 is in progress"
+
+Observation nodes are allowed in `doms`. Their types declare three provenance domain attributes:
+- `observed_at`
+- `source`: which adapter observed it
+- `about`: what it describes, e.g. a commit sha or a task id
+
+A reader can therefore judge whether an observation still applies, for example whether it is still about HEAD. Currentness of observations is a product rule; the kernel does not interpret provenance.
+
+### 2.10 Mirror and owned nodes (RULED C-24855)
+
+Every node type declares its **authority**:
+- **mirror(source):** a read-only projection of a system that owns the fact (wrkq tasks, HRC sessions, git, `just` runs). Only a client admitted with the ingest role for that source may create, change or delete mirror nodes of that source; cardo-runtime admission refuses everyone else. To change a mirrored fact, a client acts on the owning system, and the change returns through ingest.
+- **owned:** the product's own facts and judgments, editable by any admitted writer.
+
+"Every mutable fact has one owner" (shadow architecture §1) holds: `doms` never becomes a second, editable copy of another system's data.
+
+### 2.11 Upsert by natural key: current situation, not a ledger (RULED C-24855)
+
+- A node type may declare a **natural key**: a list of payload or domain-attribute fields, e.g. `(recipe)` for a `check` observation or `(path)` for a `file_metric`.
+- The kernel enforces natural-key uniqueness per type per document.
+- An **`upsert`** edit names the type and the key values:
+  - if a node with that key exists, its fields are replaced and it keeps its id;
+  - otherwise the node is created, with an id from `ids.provision`.
+- The next `just verify` observation therefore **overwrites** the previous one.
+- `doms` holds the **current situation only**. It is never a time series or a ledger. History policy `none` is the expected setting for observation documents. Any time series a product wants lives outside cardo.
+
+### 2.12 Rebuildable documents (RULED C-24855)
+
+A document containing only mirror and observation nodes may be declared **rebuildable**. On loss or corruption it is re-created empty and re-ingested from its sources rather than restored. Its durability mode may therefore be `explicit save` or `none` (§8.1).
 
 ## 3. Registry and schemas
 
@@ -166,7 +202,9 @@ The Registry holds declarations and handler identities. It runs nothing.
 - capabilities, which are interface-like tags such as `placed` or `captionable`;
 - ports (name plus result schema);
 - the allowed parent types per hierarchy;
-- whether the type may be a root.
+- whether the type may be a root;
+- its **authority**, `mirror(source)` or `owned` (§2.10);
+- an optional **natural key** (§2.11).
 
 **A hierarchy declaration** gives: its name; ordered or not; and its sort key, which is either the authored order key or a key the domain declares.
 
@@ -189,6 +227,12 @@ The Registry holds declarations and handler identities. It runs nothing.
 | load / reset | same (or the loaded id) | **new** | **restored from the saved document** |
 | save | same | same | same |
 
+- **Node-scoped fence (RULED C-24855).** Instead of the whole-document revision, a write may present `{document_id, session, reads}`, where `reads` lists `(node_id, updated_revision)` for every node the writer based its edit on.
+  - It is refused as stale only if a listed node changed or was deleted.
+  - Commits to unrelated nodes (an ingest adapter's observations, or another client editing a different box) no longer invalidate it.
+  - The whole-document fence stays the default.
+  - Domain `validate` still runs on the whole candidate, so cross-node rules hold regardless of how narrow the fence is.
+  - The receipt records which fence form was used.
 - The host incarnation is not part of the fence; it belongs to cardo-runtime.
 - The session is a fence, not a credential.
 - **Fence on writes (RULED C-24854, A3 #5):**
@@ -308,6 +352,7 @@ Each document declares one durability mode when it is opened:
 
 - **Per-commit** (Foundry, HRCMac): the store write happens inside commit, after all checks and before the swap. A store failure refuses the commit and leaves state unchanged.
 - **Explicit save** (arris): commits live in memory until a `save` operation runs.
+- **None** (rebuildable documents only, §2.12): never persisted; re-ingested on start.
 
 Both use one atomic write routine: temporary file in the destination directory, fsync, rename. A failure leaves the existing destination unchanged.
 
@@ -331,18 +376,18 @@ cardo-execution owns jobs, currentness and results.
 - An edit or a provider change makes older jobs obsolete immediately, and a late result is never published as current.
 - There is one currentness predicate. Consumers do not invent competing freshness rules (shadow-architecture §4).
 
-Foundry's persisted currentness (HEAD, config revision, entry version, handler digest) is the first requirement this boundary must satisfy. That design belongs to the execution spec, not this one.
+Foundry's persisted currentness (HEAD, config revision, entry version, handler digest) is the first requirement this boundary must satisfy. That design belongs to the execution spec, not this one. When a run settles, Foundry publishes its outcome as an observation node (§2.9, upserted by natural key), so readers see the current situation without consulting execution.
 
 ## 10. How each consumer maps
 
 | | arris | Foundry | HRCMac |
 |---|---|---|---|
-| `doms` shape | page/surface/defs roots; `group` + `owner` hierarchies; objects, edges, styles, symbols as nodes | flat: one `fitkit.project` node + one `fitkit.entry_config` node per check | workspace nodes; pane-layout split tree as children; plugin membership nodes |
-| revision | session-scoped today; persisted in the new format | persisted (`config_revision`) | persisted (`WorkspaceFile.revision`) |
-| history | full | none | bounded |
-| durability | explicit save | per-commit (SQLite) | per-commit (JSON) |
-| Context generation | provider generation | definitions digest | plugin inventory generation |
-| outside `doms` | evaluated geometry, render results | run ledger, findings | view state, plugin storage |
+| `doms` shape | page/surface/defs roots; `group` + `owner` hierarchies; objects, edges, styles, symbols as nodes | project situational model: mirrored work items and assignments (wrkq, HRC), check observations (`just verify`), code metrics (per file), plus owned decisions (holds, sequencing). Fitkit config stays in Foundry's store, outside `doms` | workspace nodes; pane-layout split tree as children; plugin membership nodes |
+| revision | session-scoped today; persisted in the new format | session-scoped for the rebuildable observation document; persisted for owned decisions | persisted (`WorkspaceFile.revision`) |
+| history | full | none (observations); bounded (decisions) | bounded |
+| durability | explicit save | none / rebuildable (observations); per-commit (decisions) | per-commit (JSON) |
+| Context generation | provider generation | adapter and node-type declaration generation | plugin inventory generation |
+| outside `doms` | evaluated geometry, render results | fitkit config, any time series, full finding lists | view state, plugin storage |
 
 ## 11. Adoption and performance
 
@@ -394,3 +439,9 @@ The spec's thresholds are set from that measurement, with a target of interactiv
 | C2 | Per-node unavailable content, extended over required references | RULED C-24854 |
 | D1 | Extension operations return proposed edits | RULED C-24849 |
 | D2 | Keyed Registry families; declarations carry schemas; snapshot per generation; content model v1 | RULED C-24854 |
+| F1 | Foundry's document is the project situational model; fitkit config outside `doms` | RULED C-24855 |
+| F2 | Observations with provenance allowed in `doms` | RULED C-24855 |
+| F3 | Node authority: mirror(source), writable only by that source's ingest role, vs owned | RULED C-24855 |
+| F4 | Node-scoped fences (A3 extension); whole-document fence stays the default | RULED C-24855 |
+| F5 | Upsert by natural key; current situation only, never a ledger | RULED C-24855 |
+| F6 | Rebuildable documents; durability `none` allowed for them | RULED C-24855 |
