@@ -4,6 +4,23 @@ Status: **ruled by Lance; out for an ad-hoc Daedalus consult**, 2026-09-24. Task
 Every decision is ruled. Each carries the T-08874 comment id where it was recorded. C-24854 accepts every decision this draft first marked as a recommendation. C-24855 adds the Foundry situational model, observations, node-scoped fences, upsert by natural key and rebuildable documents. C-24856 disposes of the Daedalus consult (EN-17050): F1, F2 and F5 adopted; F3 deferred; F4 rejected. The same pass removed security theater: mirror authority enforcement, operation facets and the trial cap.
 Daedalus's findings on this draft are advisory. Lance and clod review them together and decide whether to adopt them.
 
+## v1 build scope (C-24859)
+
+Lance delegated simplification to clod and mable, and v1 builds only what arris and the nonvisual proof need. Everything below the line stays specified, but its **build is deferred until Foundry adopts cardo**, or until the named trigger fires. None of these deferrals reverses a ruling.
+
+**Built in v1:** all of §2 except natural keys, upsert and rebuildable documents; all of §3 except the natural-key declaration; the whole-document fence (§4.1) as a **tagged fence type** on the wire and in the API; stage/commit (§4.2) with the v1 commit rule "commit only if the revision is unchanged"; history, receipts and trials (§4.4–4.6), where `trial.apply` re-stages against live state; validation layers (§5); operation binding and extension operations (§6); the runtime rules (§7); explicit and per-commit durability, the durable write routine, the generic codec and per-node unavailable content (§8).
+
+**Deferred:**
+
+| Deferred | Spec | Until |
+|---|---|---|
+| Node-scoped fences, read predicates, children/type revisions, automatic read recording, general rebase | §4.1, §4.2 | Foundry adoption |
+| Per-document write lane. v1 uses a blocking worker call with a short timeout that refuses cleanly | §4.3 | **before T-08879 migrates any heavy verb** (layout, reroute, arrange) |
+| Natural keys and `upsert` | §2.11, §3.3 | Foundry adoption |
+| Rebuildable documents and durability `none` | §2.12, §8.1 | Foundry adoption |
+| Non-file Store interface | §8.1 | Foundry adoption |
+| Write-lane bounds (Daedalus F3) | §4.3 | a real backlog, after the lane exists |
+
 ## 0. Scope
 
 cardo is the shared kernel for Praesidium applications. It is **not an agent runtime**. This spec fixes the semantics of the document model and the transaction authority, plus the Registry they read. It covers:
@@ -471,3 +488,4 @@ The spec's thresholds are set from that measurement, with a target of interactiv
 | R2 | Durable write: full sync, rename, directory sync, then ack | RULED C-24856 (Daedalus F5) |
 | R3 | Write-lane bounds (capacity, wait deadline, fairness) | DEFERRED C-24856 (Daedalus F3) |
 | R4 | No security theater: no mirror authority enforcement, no operation facets, no trial cap | RULED C-24856 (Daedalus F4 rejected) |
+| V1 | v1 build scope: Foundry-only surface and the write lane deferred (see top of document) | DECIDED C-24859 (delegated to clod and mable) |
