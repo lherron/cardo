@@ -34,6 +34,17 @@ pub trait Domain {
     fn validate(&self, _nodes: &Nodes, _context: &Context) -> Result<(), Refusal> {
         Ok(())
     }
+    /// Optional domain facts for a successful commit receipt. The candidate
+    /// has passed every check, and the receipt remains owned by Document.
+    fn receipt_summary(
+        &self,
+        _edits: &[Self::Edit],
+        _before: &Doms,
+        _candidate: &Candidate,
+        _changes: &Changes,
+    ) -> Option<Value> {
+        None
+    }
 }
 
 /// The kernel's own edits. A domain may embed these in its edit kind.
@@ -166,6 +177,8 @@ pub struct Receipt {
     pub created: BTreeSet<String>,
     pub touched: BTreeSet<String>,
     pub deleted: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<Value>,
     pub redo_branch_discarded: usize,
     pub undo_depth: usize,
     pub redo_depth: usize,
@@ -447,6 +460,9 @@ impl<D: Domain> Document<D> {
             return Err(guard("trial_unknown", trial_id.clone()));
         }
         let changes = stage.candidate.changes().clone();
+        let summary =
+            self.domain
+                .receipt_summary(&stage.edits, &self.doms, &stage.candidate, &changes);
         let before = self.doms.nodes().clone();
         let mut next = self.doms.clone();
         next.install(stage.candidate)?;
@@ -472,6 +488,7 @@ impl<D: Domain> Document<D> {
             created: changes.created.clone(),
             touched: changes.changed.clone(),
             deleted: changes.deleted.clone(),
+            summary,
             redo_branch_discarded: discarded,
             undo_depth: 0,
             redo_depth: 0,
@@ -589,6 +606,7 @@ impl<D: Domain> Document<D> {
             created: changes.created,
             touched: changes.changed,
             deleted: changes.deleted,
+            summary: None,
             redo_branch_discarded: 0,
             undo_depth: 0,
             redo_depth: 0,

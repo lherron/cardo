@@ -1,5 +1,5 @@
 //! Document guard tests, written from spec §4 and §8.2.
-use cardo_core::doms::{Doms, Link, Node, NodeLayer};
+use cardo_core::doms::{Candidate, Changes, Doms, Link, Node, NodeLayer};
 use cardo_core::{
     CommitStore, Context, CoreDomain, CoreEdit, Document, Domain, Fence, FenceForm, HistoryPolicy,
     Origin, ProviderDeclarations, ReceiptKind, Refusal, Registry, Target, WholeDocumentFence,
@@ -632,6 +632,55 @@ fn receipts_carry_the_spec_fields() {
     assert_eq!(receipt.touched.iter().collect::<Vec<_>>(), ["a"]);
     assert_eq!(receipt.deleted.iter().collect::<Vec<_>>(), ["b"]);
     assert_ne!(receipt.receipt_id, wire["receipt_id"]);
+}
+
+struct SummaryDomain;
+
+impl Domain for SummaryDomain {
+    type Edit = CoreEdit;
+
+    fn apply(
+        &self,
+        candidate: &mut Candidate,
+        edits: &[Self::Edit],
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        edits
+            .iter()
+            .try_for_each(|edit| edit.apply(candidate, context))
+    }
+
+    fn receipt_summary(
+        &self,
+        edits: &[Self::Edit],
+        before: &Doms,
+        candidate: &Candidate,
+        changes: &Changes,
+    ) -> Option<Value> {
+        Some(json!({
+            "edits": edits.len(),
+            "before_revision": before.revision(),
+            "created": changes.created.len(),
+            "candidate_has_a": candidate.get("a").is_some(),
+        }))
+    }
+}
+
+#[test]
+fn domain_summary_is_kept_on_the_commit_and_history_receipt() {
+    let ctx = registry().context();
+    let mut doc = Document::create(SummaryDomain, "doc", HistoryPolicy::Full);
+    let stage = doc
+        .stage(&Target::Current, vec![create("a")], origin(), &ctx)
+        .unwrap();
+    let receipt = doc.commit(stage, &ctx).unwrap();
+    let expected = json!({"edits": 1, "before_revision": 0, "created": 1, "candidate_has_a": true});
+    assert_eq!(receipt.summary, Some(expected.clone()));
+    assert_eq!(doc.history().next().unwrap().summary, Some(expected));
+    assert_eq!(
+        doc.undo(&Target::Current, "gui", &ctx).unwrap().summary,
+        None
+    );
 }
 
 #[test]

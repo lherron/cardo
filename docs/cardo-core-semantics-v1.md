@@ -321,6 +321,7 @@ Every commit, undo and redo returns a receipt and emits it as an event (§7.3). 
 - `redo_branch_discarded`, undo and redo depth
 
 Receipts are not durable in core; see the Journal (§12).
+Receipts may carry an optional domain summary value from the validated stage.
 
 ### 4.6 Trials (RULED C-24854, B4)
 
