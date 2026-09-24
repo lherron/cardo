@@ -1,0 +1,20 @@
+[package]
+name = "cardo-proof"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Installed end-to-end proof of cardo through the runtime's public surface"
+
+[[bin]]
+name = "cardo-proof"
+path = "src/main.rs"
+
+[dependencies]
+cardo-core = { path = "../cardo-core" }
+cardo-execution = { path = "../cardo-execution" }
+cardo-runtime = { path = "../cardo-runtime" }
+crossbeam-channel.workspace = true
+nonvisual-domain = { path = "../nonvisual-domain" }
+serde_json.workspace = true

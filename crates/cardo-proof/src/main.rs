@@ -1,0 +1,819 @@
+//! `cardo-proof`: the installed end-to-end proof of cardo (T-08887).
+//!
+//! It drives the nonvisual reference domain through the runtime's public
+//! surface only (`RuntimeOwner`, `KernelClient`, subscriptions), with a real
+//! Python worker for the extension provider. It writes `transcript.jsonl` and
+//! the saved documents to `--out`. Sessions and the output directory are
+//! replaced by placeholders, so a second run writes the same transcript.
+//!
+//! Usage: `cardo-proof [--out DIR]`. `--crash-child PATH` is the internal
+//! child the crash leg SIGKILLs mid-commit.
+
+use cardo_core::schema::{BooleanSchema, NumberSchema, ObjectSchema, Schema, StringSchema};
+use cardo_core::{Format, NodeTypeDeclaration, OperationDeclaration, ProviderDeclarations};
+use cardo_execution::worker::{WorkerConfiguration, WorkerRuntime};
+use cardo_runtime::core_adapter::CoreAdapter;
+use cardo_runtime::service::*;
+use crossbeam_channel::Sender;
+use nonvisual_domain::{NonvisualDomain, bindings, contribution, decode_edits};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const WORKER: &str = include_str!("nvext_worker.py");
+/// The blocking extension call's bound. The paused worker sleeps 5 s.
+const CALL_TIMEOUT: Duration = Duration::from_millis(500);
+/// Commits the crash child must acknowledge before it is killed.
+const CRASH_ACKS: u64 = 25;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--crash-child", path] => crash_child(Path::new(path)),
+        [] => run(default_out()),
+        ["--out", out] => run(PathBuf::from(out)),
+        _ => {
+            eprintln!("usage: cardo-proof [--out DIR]");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn default_out() -> PathBuf {
+    let home = std::env::var_os("HOME").expect("HOME is set");
+    PathBuf::from(home).join("praesidium/var/wrkq-artifacts/T-08887")
+}
+
+// --- runtime composition ---------------------------------------------------
+
+struct NoWork;
+impl WorkExecutor for NoWork {
+    fn start(&self, _: WorkRequest, _: Sender<WorkCompletion>) -> Result<(), ExecutorFailure> {
+        Err(ExecutorFailure {
+            code: "unexpected_work".into(),
+            message: "the proof runs no async work".into(),
+        })
+    }
+    fn cancel(&self, _: WorkId) -> Result<ExecutionCancel, ExecutorFailure> {
+        Ok(ExecutionCancel::Unsupported)
+    }
+}
+
+struct Lifecycle;
+impl LifecycleParticipant for Lifecycle {
+    fn request(
+        &mut self,
+        request: LifecycleRequest,
+        completion: Sender<Result<LifecycleCompletion, LifecycleFailure>>,
+    ) -> Result<(), LifecycleFailure> {
+        let result = match request {
+            LifecycleRequest::Stop { .. } => LifecycleCompletion::Stopped(ParticipantStopped {
+                retired_generation: 1,
+                settled: vec![],
+                cancelled: vec![],
+                uncertain: vec![],
+            }),
+            LifecycleRequest::ResetActor => LifecycleCompletion::Reset(ActorResetReport {
+                retired_generation: 1,
+                active_generation: 2,
+                settled: vec![],
+                cancelled: vec![],
+                uncertain: vec![],
+            }),
+        };
+        let _ = completion.send(Ok(result));
+        Ok(())
+    }
+    fn join(self: Box<Self>) -> Result<(), LifecycleFailure> {
+        Ok(())
+    }
+}
+
+/// The nonvisual domain on a runtime owner, with the `nvext` worker when a
+/// worker directory is given. The nonvisual provider is enabled.
+fn start_runtime(worker_dir: Option<&Path>) -> (RuntimeOwner, KernelClient) {
+    let mut adapter =
+        CoreAdapter::<NonvisualDomain>::new(|| NonvisualDomain, decode_edits, CALL_TIMEOUT)
+            .with_format(Format::new("nonvisual", 1));
+    for binding in bindings() {
+        adapter.bind(binding).expect("nonvisual binding");
+    }
+    if let Some(dir) = worker_dir {
+        let (worker, _) = WorkerRuntime::start(
+            &WorkerConfiguration {
+                executable: "python3".into(),
+                module: "nvext_worker".into(),
+                python_path: dir.to_string_lossy().into_owned(),
+            },
+            &[],
+        )
+        .expect("nvext worker process starts");
+        adapter.worker("nvext", Box::new(worker));
+    }
+    let owner = RuntimeOwner::start(
+        adapter,
+        Arc::new(NoWork),
+        Box::new(Lifecycle),
+        RuntimeConfig {
+            command_capacity: 64,
+            subscription_capacity: 4096,
+            terminal_tombstone_capacity: NonZeroUsize::new(64).unwrap(),
+            control_poll_millis: 1,
+        },
+    );
+    let client = owner.client(ClientRole::Tui);
+    expect_ok(send(
+        &client,
+        None,
+        "registry.enable",
+        contribution().to_json(),
+    ));
+    (owner, client)
+}
+
+fn nvext_declarations() -> ProviderDeclarations {
+    let object = |fields: Vec<(&str, Schema)>, required: &[&str]| {
+        Schema::Object(ObjectSchema {
+            fields: fields
+                .into_iter()
+                .map(|(name, schema)| (name.to_string(), schema))
+                .collect(),
+            required: required.iter().map(|name| name.to_string()).collect(),
+        })
+    };
+    let count = || {
+        Schema::Integer(NumberSchema {
+            minimum: Some(0.0),
+            ..NumberSchema::default()
+        })
+    };
+    let mut provider = ProviderDeclarations::new("nvext", "1");
+    provider.node_types.push(NodeTypeDeclaration {
+        name: "nvext.stamp".into(),
+        schema_version: 1,
+        family: None,
+        payload: object(vec![("count", count())], &["count"]),
+        capabilities: vec![],
+        ports: BTreeMap::new(),
+        parents: BTreeMap::new(),
+        root: true,
+        validate: false,
+    });
+    provider.operations.push(OperationDeclaration {
+        name: "nvext.stamp".into(),
+        input: object(
+            vec![
+                (
+                    "id",
+                    Schema::String(StringSchema {
+                        nonblank: true,
+                        ..StringSchema::default()
+                    }),
+                ),
+                ("pause", Schema::Boolean(BooleanSchema::default())),
+            ],
+            &["id"],
+        ),
+        output: object(vec![("count", count())], &["count"]),
+    });
+    provider
+}
+
+// --- requests ----------------------------------------------------------------
+
+/// Send one command: unguarded, or guarded by a whole-document fence.
+fn send(
+    client: &KernelClient,
+    fence: Option<TargetFence>,
+    operation: &str,
+    arguments: Value,
+) -> CommandOutcome {
+    let command = KernelCommand {
+        operation: operation.into(),
+        arguments,
+        persistence: None,
+    };
+    let request = match fence {
+        Some(fence) => Request::Command(CommandRequest::Guarded { fence, command }),
+        None => Request::Command(CommandRequest::Unguarded(command)),
+    };
+    let reply = client
+        .request(request)
+        .expect("admitted")
+        .reply
+        .recv()
+        .expect("reply");
+    match reply.outcome {
+        RequestOutcome::Command(outcome) => outcome,
+        other => panic!("{operation}: unexpected reply {other:?}"),
+    }
+}
+
+fn expect_ok(outcome: CommandOutcome) -> Value {
+    match outcome {
+        CommandOutcome::Succeeded { value } => value,
+        other => panic!("expected success: {other:?}"),
+    }
+}
+
+/// A document's current fence as a guarded command presents it.
+fn fence(client: &KernelClient, document_id: &str, revision: Option<u64>) -> TargetFence {
+    let snapshot = client.snapshot().expect("snapshot");
+    let readback = &snapshot.documents[document_id];
+    TargetFence {
+        document_id: Some(document_id.into()),
+        session_token: Some(readback.session_token.clone()),
+        expected_revision: Some(revision.unwrap_or(readback.revision)),
+        host_incarnation: snapshot.host_incarnation,
+    }
+}
+
+fn readback(client: &KernelClient, document_id: &str) -> (u64, Value) {
+    let snapshot = client.snapshot().expect("snapshot");
+    let readback = &snapshot.documents[document_id];
+    (
+        readback.revision,
+        readback.authored.clone().expect("authored readback"),
+    )
+}
+
+fn current(document_id: &str, mut arguments: Value) -> Value {
+    arguments["document_id"] = json!(document_id);
+    arguments["target"] = json!("current");
+    arguments
+}
+
+fn put(id: &str, family: &str, value: Value) -> Value {
+    json!({"kind": "nonvisual.put", "id": id, "family": family, "value": value})
+}
+
+// --- receipts, from the event stream ---------------------------------------
+
+/// Receipt events per document, collected from one subscription.
+struct Receipts {
+    seen: Arc<Mutex<Seen>>,
+}
+
+#[derive(Default)]
+struct Seen {
+    settled: Vec<CommandId>,
+    receipts: BTreeMap<String, Vec<Value>>,
+}
+
+impl Receipts {
+    fn subscribe(client: &KernelClient) -> Self {
+        let mut subscription = client.subscribe().expect("subscribe");
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let sink = seen.clone();
+        std::thread::spawn(move || {
+            while let Some(observation) = subscription.recv() {
+                match observation {
+                    Observation::Change(change) => {
+                        let mut seen = sink.lock().unwrap();
+                        match (change.change.kind, &change.change.document) {
+                            (ChangeKind::Receipt, Some(document)) => seen
+                                .receipts
+                                .entry(document.document_id.clone())
+                                .or_default()
+                                .push(change.change.detail.clone().unwrap_or(Value::Null)),
+                            (ChangeKind::ResultSettled, _) => {
+                                seen.settled.extend(change.cause);
+                            }
+                            _ => {}
+                        }
+                    }
+                    Observation::Lagged { .. } => panic!("the proof subscriber lagged"),
+                    Observation::Closed { .. } => break,
+                }
+            }
+        });
+        Self { seen }
+    }
+
+    /// A document's receipts once every earlier change has arrived: the
+    /// runtime publishes a command's settled event before its reply, so the
+    /// settled event of a later barrier command orders after them all.
+    fn of(&self, client: &KernelClient, document_id: &str) -> Vec<Value> {
+        let barrier = client
+            .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                operation: "registry.discover".into(),
+                arguments: json!({}),
+                persistence: None,
+            })))
+            .expect("barrier admitted");
+        let id = barrier.command_id;
+        barrier.reply.recv().expect("barrier reply");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            {
+                let seen = self.seen.lock().unwrap();
+                if seen.settled.contains(&id) {
+                    return seen.receipts.get(document_id).cloned().unwrap_or_default();
+                }
+            }
+            assert!(Instant::now() < deadline, "events never caught up");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+// --- transcript ----------------------------------------------------------------
+
+struct Transcript {
+    out: PathBuf,
+    lines: Vec<String>,
+    sessions: BTreeMap<String, String>,
+    leg: &'static str,
+}
+
+impl Transcript {
+    fn leg(&mut self, leg: &'static str) {
+        self.leg = leg;
+    }
+
+    /// Record one command and its outcome; returns the raw outcome.
+    fn step(
+        &mut self,
+        client: &KernelClient,
+        fence: Option<TargetFence>,
+        operation: &str,
+        arguments: Value,
+    ) -> CommandOutcome {
+        let guarded = fence.as_ref().map(|fence| {
+            json!({
+                "document_id": fence.document_id,
+                "session": fence.session_token,
+                "revision": fence.expected_revision,
+            })
+        });
+        let outcome = send(client, fence, operation, arguments.clone());
+        let mut line = json!({"leg": self.leg, "op": operation, "args": arguments});
+        if let Some(guarded) = guarded {
+            line["fence"] = guarded;
+        }
+        match &outcome {
+            CommandOutcome::Succeeded { value } => line["ok"] = value.clone(),
+            CommandOutcome::Refused { failure } => line["refused"] = json!(failure.code),
+            other => line["outcome"] = json!(format!("{other:?}")),
+        }
+        self.write(line);
+        outcome
+    }
+
+    /// Record a checked claim.
+    fn check(&mut self, claim: &str, holds: bool, evidence: Value) {
+        self.write(json!({"leg": self.leg, "check": claim, "holds": holds, "evidence": evidence}));
+        assert!(holds, "{}: {claim}: {evidence}", self.leg);
+    }
+
+    fn write(&mut self, line: Value) {
+        let line = self.normalize(line);
+        println!("{line}");
+        self.lines.push(line.to_string());
+    }
+
+    fn normalize(&mut self, value: Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(key, value)| {
+                        let value = match (key.as_str(), value) {
+                            ("session" | "session_token", Value::String(session)) => {
+                                let next = format!("<session-{}>", self.sessions.len() + 1);
+                                Value::String(self.sessions.entry(session).or_insert(next).clone())
+                            }
+                            (_, value) => self.normalize(value),
+                        };
+                        (key, value)
+                    })
+                    .collect::<Map<_, _>>(),
+            ),
+            Value::Array(items) => {
+                Value::Array(items.into_iter().map(|v| self.normalize(v)).collect())
+            }
+            Value::String(text) => {
+                Value::String(text.replace(&*self.out.to_string_lossy(), "<out>"))
+            }
+            other => other,
+        }
+    }
+
+    fn finish(self) -> usize {
+        let mut text = self.lines.join("\n");
+        text.push('\n');
+        std::fs::write(self.out.join("transcript.jsonl"), text).expect("write transcript");
+        self.lines.len()
+    }
+}
+
+// --- the proof -------------------------------------------------------------------
+
+fn run(out: PathBuf) {
+    std::fs::create_dir_all(&out).expect("create --out");
+    let out = out.canonicalize().expect("canonical --out");
+    let docs = out.join("documents");
+    let worker_dir = out.join("worker");
+    for dir in [&docs, &worker_dir] {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).expect("create output dir");
+    }
+    std::fs::write(worker_dir.join("nvext_worker.py"), WORKER).expect("write worker");
+    let mut t = Transcript {
+        out: out.clone(),
+        lines: vec![],
+        sessions: BTreeMap::new(),
+        leg: "setup",
+    };
+    let (owner, client) = start_runtime(Some(&worker_dir));
+    let receipts = Receipts::subscribe(&client);
+    let alpha_path = docs.join("alpha.cardo.json");
+
+    // a. create and edit
+    t.leg("create_and_edit");
+    t.step(
+        &client,
+        None,
+        "document.open",
+        json!({"document_id": "alpha", "durability": {"mode": "explicit_save", "path": alpha_path}}),
+    );
+    t.step(
+        &client,
+        None,
+        "nonvisual.apply_batch",
+        current(
+            "alpha",
+            json!({"edits": [put("r-1", "metric", json!({"n": 1})), put("r-2", "memo", json!("hello"))]}),
+        ),
+    );
+    t.step(
+        &client,
+        Some(fence(&client, "alpha", None)),
+        "nonvisual.apply_batch",
+        json!({"edits": [put("r-1", "metric", json!({"n": 2}))]}),
+    );
+    let refused = t.step(
+        &client,
+        None,
+        "nonvisual.apply_batch",
+        current("alpha", json!({"edits": [put("r-1", "memo", json!(0))]})),
+    );
+    t.check(
+        "a record never changes family",
+        matches!(&refused, CommandOutcome::Refused { failure } if failure.code == "family_changed"),
+        json!(null),
+    );
+    let inspect = expect_ok(t.step(
+        &client,
+        None,
+        "nonvisual.inspect",
+        current("alpha", json!({})),
+    ));
+    t.check(
+        "edits land at revision 2",
+        readback(&client, "alpha").0 == 2 && inspect["records"][0]["value"] == json!({"n": 2}),
+        inspect,
+    );
+
+    // b. stale refusal on the whole-document fence
+    t.leg("stale_fence");
+    let before = readback(&client, "alpha");
+    let stale = t.step(
+        &client,
+        Some(fence(&client, "alpha", Some(1))),
+        "nonvisual.apply_batch",
+        json!({"edits": [put("r-9", "signal", json!(9))]}),
+    );
+    t.check(
+        "a stale revision is refused with no change",
+        matches!(&stale, CommandOutcome::Refused { failure } if failure.code == "stale_revision")
+            && readback(&client, "alpha") == before,
+        json!({"revision": readback(&client, "alpha").0}),
+    );
+
+    // c. undo and redo
+    t.leg("undo_redo");
+    t.step(&client, None, "document.undo", current("alpha", json!({})));
+    let undone = expect_ok(t.step(
+        &client,
+        None,
+        "nonvisual.inspect",
+        current("alpha", json!({})),
+    ));
+    t.check(
+        "undo restores the earlier value at a new revision",
+        undone["records"][0]["value"] == json!({"n": 1}) && readback(&client, "alpha").0 == 3,
+        undone,
+    );
+    t.step(
+        &client,
+        Some(fence(&client, "alpha", None)),
+        "document.redo",
+        json!({}),
+    );
+    let redone = expect_ok(t.step(
+        &client,
+        None,
+        "nonvisual.inspect",
+        current("alpha", json!({})),
+    ));
+    t.check(
+        "redo restores the later value",
+        redone["records"][0]["value"] == json!({"n": 2}) && readback(&client, "alpha").0 == 4,
+        redone,
+    );
+
+    // d. a trial applied after an unrelated commit
+    t.leg("trial_rebase");
+    let trial = expect_ok(t.step(
+        &client,
+        None,
+        "trial.begin",
+        current("alpha", json!({"edits": [put("r-3", "signal", json!(7))]})),
+    ));
+    t.step(
+        &client,
+        None,
+        "nonvisual.apply_batch",
+        current(
+            "alpha",
+            json!({"edits": [put("r-4", "ledger", json!([1, 2]))]}),
+        ),
+    );
+    let applied = expect_ok(t.step(
+        &client,
+        None,
+        "trial.apply",
+        current("alpha", json!({"trial_id": trial["trial_id"]})),
+    ));
+    let after = expect_ok(t.step(
+        &client,
+        None,
+        "nonvisual.inspect",
+        current("alpha", json!({})),
+    ));
+    let ids: Vec<&str> = after["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|record| record["id"].as_str())
+        .collect();
+    t.check(
+        "the trial re-staged on live state and kept the unrelated commit",
+        applied["rebased"] == json!(true) && ids == ["r-1", "r-2", "r-3", "r-4"],
+        json!({"rebased": applied["rebased"], "ids": ids}),
+    );
+
+    // e. an extension operation through a real worker process
+    t.leg("extension");
+    t.step(
+        &client,
+        None,
+        "registry.enable",
+        nvext_declarations().to_json(),
+    );
+    let stamp = expect_ok(t.step(
+        &client,
+        Some(fence(&client, "alpha", None)),
+        "nvext.stamp",
+        json!({"id": "stamp-1"}),
+    ));
+    let (revision, authored) = readback(&client, "alpha");
+    t.check(
+        "the worker's proposed edit committed through the guard",
+        stamp == json!({"count": 4}) && authored.to_string().contains("\"stamp-1\""),
+        json!({"revision": revision}),
+    );
+    let receipts_before = receipts.of(&client, "alpha").len();
+    let timed_out = t.step(
+        &client,
+        None,
+        "nvext.stamp",
+        current("alpha", json!({"id": "stamp-2", "pause": true})),
+    );
+    t.check(
+        "a worker that outlives the timeout is refused with no change",
+        matches!(timed_out, CommandOutcome::Refused { .. })
+            && readback(&client, "alpha") == (revision, authored)
+            && receipts.of(&client, "alpha").len() == receipts_before,
+        json!({"revision": readback(&client, "alpha").0}),
+    );
+
+    // f. unavailable content across save and load
+    t.leg("unavailable_content");
+    t.step(
+        &client,
+        None,
+        "registry.disable",
+        json!({"provider": "nvext"}),
+    );
+    t.step(
+        &client,
+        None,
+        "document.save",
+        json!({"document_id": "alpha"}),
+    );
+    t.step(
+        &client,
+        None,
+        "document.close",
+        json!({"document_id": "alpha"}),
+    );
+    t.step(
+        &client,
+        None,
+        "document.open",
+        json!({"document_id": "alpha", "source": alpha_path, "durability": {"mode": "explicit_save"}}),
+    );
+    let resaved = docs.join("alpha.resaved.cardo.json");
+    t.step(
+        &client,
+        None,
+        "document.save",
+        json!({"document_id": "alpha", "path": resaved}),
+    );
+    let first = std::fs::read(&alpha_path).expect("saved alpha");
+    let second = std::fs::read(&resaved).expect("re-saved alpha");
+    t.check(
+        "the unavailable node is saved verbatim: re-save is byte-identical",
+        first == second && String::from_utf8_lossy(&first).contains("\"nvext.stamp\""),
+        json!({"bytes": first.len()}),
+    );
+    let edit = t.step(
+        &client,
+        None,
+        "nonvisual.apply_batch",
+        current(
+            "alpha",
+            json!({"edits": [put("r-2", "memo", json!("still editable"))]}),
+        ),
+    );
+    let touch = t.step(
+        &client,
+        None,
+        "nonvisual.apply_batch",
+        current(
+            "alpha",
+            json!({"edits": [{"kind": "nonvisual.remove", "id": "stamp-1"}]}),
+        ),
+    );
+    t.check(
+        "records stay editable while the unavailable node refuses edits",
+        matches!(edit, CommandOutcome::Succeeded { .. })
+            && matches!(touch, CommandOutcome::Refused { .. }),
+        json!({"revision": readback(&client, "alpha").0}),
+    );
+
+    // g. two documents open at once
+    t.leg("two_documents");
+    t.step(
+        &client,
+        None,
+        "document.open",
+        json!({"document_id": "beta", "durability": {"mode": "explicit_save", "path": docs.join("beta.cardo.json")}}),
+    );
+    t.step(
+        &client,
+        None,
+        "nonvisual.apply_batch",
+        current("beta", json!({"edits": [put("b-1", "metric", json!(1))]})),
+    );
+    let beta_before = (readback(&client, "beta"), receipts.of(&client, "beta"));
+    for n in 0..2 {
+        t.step(
+            &client,
+            Some(fence(&client, "alpha", None)),
+            "nonvisual.apply_batch",
+            json!({"edits": [put("r-1", "metric", json!({"n": 10 + n}))]}),
+        );
+    }
+    let beta_after = (readback(&client, "beta"), receipts.of(&client, "beta"));
+    t.check(
+        "edits on alpha leave beta's revision, content and receipts untouched",
+        beta_before == beta_after && beta_after.1.len() == 1,
+        json!({"beta_revision": beta_after.0.0, "beta_receipts": beta_after.1.len(),
+               "alpha_revision": readback(&client, "alpha").0}),
+    );
+    t.step(
+        &client,
+        None,
+        "document.save",
+        json!({"document_id": "alpha", "path": docs.join("alpha.final.cardo.json")}),
+    );
+    t.step(
+        &client,
+        None,
+        "document.save",
+        json!({"document_id": "beta"}),
+    );
+
+    // h. crash-durable per-commit save
+    t.leg("crash_durability");
+    let crash_path = docs.join("crash.cardo.json");
+    let (last_ack, acks) = crash(&crash_path);
+    let reopened = expect_ok(send(
+        &client,
+        None,
+        "document.open",
+        json!({"document_id": "crash", "source": crash_path,
+               "durability": {"mode": "per_commit", "path": crash_path}}),
+    ));
+    let revision = reopened["revision"].as_u64().unwrap();
+    expect_ok(send(
+        &client,
+        None,
+        "nonvisual.apply_batch",
+        current(
+            "crash",
+            json!({"edits": [put("c-after", "memo", json!("after crash"))]}),
+        ),
+    ));
+    let temp_files = std::fs::read_dir(&docs)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains("cardo-tmp"))
+        .count();
+    t.check(
+        "SIGKILL mid-commit reopens at the last acknowledged revision or the next",
+        acks >= CRASH_ACKS && (revision == last_ack || revision == last_ack + 1),
+        json!({"acknowledged_at_least": CRASH_ACKS, "reopened": "old_or_new",
+               "temp_files_after_next_write": temp_files}),
+    );
+    t.check(
+        "the next durable write leaves no temp file",
+        temp_files == 0,
+        json!(null),
+    );
+    std::fs::remove_file(&crash_path).expect("remove crash document");
+
+    drop((receipts, owner));
+    let lines = t.finish();
+    println!(
+        "cardo-proof: all legs held; {lines} transcript lines in {}",
+        out.display()
+    );
+}
+
+/// Run the crash child until it has acknowledged enough commits, SIGKILL it
+/// mid-loop and return (the last acknowledged revision, acknowledgements).
+fn crash(path: &Path) -> (u64, u64) {
+    let _ = std::fs::remove_file(path);
+    let mut child = Command::new(std::env::current_exe().expect("current exe"))
+        .arg("--crash-child")
+        .arg(path)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn crash child");
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (mut last, mut acks) = (0, 0);
+    while acks < CRASH_ACKS {
+        let line = lines.next().expect("child acknowledges").expect("line");
+        last = line.strip_prefix("ack ").unwrap().parse().unwrap();
+        acks += 1;
+    }
+    child.kill().expect("SIGKILL crash child");
+    child.wait().expect("reap crash child");
+    // Acknowledgements the child printed before it died still count.
+    for line in lines.map_while(Result::ok) {
+        if let Some(revision) = line.strip_prefix("ack ") {
+            last = revision.parse().unwrap();
+            acks += 1;
+        }
+    }
+    (last, acks)
+}
+
+/// The crash child: commit forever to a per-commit document, printing each
+/// acknowledged revision, until the parent kills it.
+fn crash_child(path: &Path) {
+    let (_owner, client) = start_runtime(None);
+    expect_ok(send(
+        &client,
+        None,
+        "document.open",
+        json!({"document_id": "crash", "durability": {"mode": "per_commit", "path": path}}),
+    ));
+    let mut stdout = std::io::stdout();
+    let mut n = 0u64;
+    loop {
+        n += 1;
+        expect_ok(send(
+            &client,
+            None,
+            "nonvisual.apply_batch",
+            current("crash", json!({"edits": [put("c-1", "metric", json!(n))]})),
+        ));
+        let revision = client.snapshot().expect("snapshot").documents["crash"].revision;
+        writeln!(stdout, "ack {revision}").expect("acknowledge");
+        stdout.flush().expect("flush");
+    }
+}

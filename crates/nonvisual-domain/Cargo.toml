@@ -10,5 +10,6 @@ description = "Independent nonvisual product domain, codec, profile, and executi
 [dependencies]
 cardo-core = { path = "../cardo-core" }
 cardo-execution = { path = "../cardo-execution" }
+cardo-runtime = { path = "../cardo-runtime" }
 serde.workspace = true
 serde_json.workspace = true

@@ -1,148 +1,203 @@
-//! The neutral nonvisual domain: records, registry, codec, profile,
-//! validators, provider backend, execution adapter and the domain-owned
-//! operation binding contract (readiness amendment §3.2).
+//! The neutral nonvisual reference domain: record node types, edit kinds and
+//! operations declared through the Registry, a `cardo_core::Domain` that
+//! applies its edits to a `Document<NonvisualDomain>`, the runtime operation
+//! bindings, and a native execution adapter for cardo-execution.
 //!
-//! A second consumer instantiates the shared neutral execution service.
-//! Records stay opaque product values outside this crate; inside,
-//! the closed codec admits them and the native providers compute over them.
-//! Generations, scheduling, cancellation, late-result suppression and
-//! retention are the shared service's; this crate owns the six-family
-//! registry, the profile, the validators, the native backend and the
-//! domain adapter.
-
-pub mod binding;
+//! The domain owns no document state. The revision, session, history, trials
+//! and persistence belong to the Document guard and the runtime; every shape
+//! check is a Registry schema.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use cardo_core::doms::{Doms, Node};
+use cardo_core::doms::{Candidate, Node, NodeLayer};
 use cardo_core::schema::{
     ArraySchema, EnumSchema, JsonSchema, NumberSchema, ObjectSchema, StringSchema,
 };
 use cardo_core::{
-    EditKindDeclaration, ErrorDeclaration, NamedSchema, NodeTypeDeclaration, OperationDeclaration,
-    PortDeclaration, ProviderDeclarations, Refusal, Registry, Schema,
+    Context, Document, Domain, EditKindDeclaration, ErrorDeclaration, NamedSchema,
+    NodeTypeDeclaration, OperationDeclaration, PortDeclaration, ProviderDeclarations, Refusal,
+    Registry, Schema,
 };
 use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
 use cardo_execution::service::ExecutionDomain;
 use cardo_execution::worker::{ColdActivation, ReplacementReport, TransferBytes, WorkerBackend};
+use cardo_runtime::core_adapter::{OperationBinding, OperationResult};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-/// Closed record families. A record outside these is refused by the codec,
-/// never repaired into one.
+/// The provider name of every nonvisual declaration.
+pub const PROVIDER: &str = "nonvisual";
+
+/// Closed record families, one node type each.
 pub const RECORD_FAMILIES: &[&str] = &["metric", "ledger", "signal", "memo"];
 
-/// One nonvisual record: a family plus an opaque JSON value.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct NonvisualRecord {
-    pub id: String,
-    pub family: String,
-    pub value: Value,
-}
-
-/// Closed edit kinds over nonvisual state.
+/// Closed edit kinds over a nonvisual document.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NonvisualEdit {
-    Upsert {
+    /// Replace an existing record's value, or create the record. A record
+    /// never changes family.
+    Put {
         id: String,
         family: String,
-        value: Value,
+        value: Option<Value>,
     },
     Remove {
         id: String,
     },
+    /// Create a node of any registered type, such as an extension's.
+    Create {
+        id: String,
+        type_name: String,
+        payload: Value,
+    },
 }
 
-/// Decode the closed nonvisual edit vocabulary. The authored document itself is `doms`.
-#[derive(Clone, Debug, Default)]
-pub struct NonvisualModel;
+/// The nonvisual domain: it applies edits to a candidate and nothing else.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NonvisualDomain;
 
-impl NonvisualModel {
-    pub fn decode_edit(kind: &str, wire: &Value) -> Result<Option<NonvisualEdit>, Refusal> {
-        match kind {
-            "nonvisual.upsert" => {
-                let id = wire
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Refusal::invalid("edit_rejected", "upsert needs a string id"))?;
-                let family = wire.get("family").and_then(Value::as_str).ok_or_else(|| {
-                    Refusal::invalid("edit_rejected", "upsert needs a string family")
-                })?;
-                if !RECORD_FAMILIES.contains(&family) {
-                    return Err(Refusal::invalid(
-                        "edit_rejected",
-                        format!("unknown record family {family:?}"),
-                    ));
+impl Domain for NonvisualDomain {
+    type Edit = NonvisualEdit;
+
+    fn apply(
+        &self,
+        candidate: &mut Candidate,
+        edits: &[NonvisualEdit],
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        for edit in edits {
+            match edit {
+                NonvisualEdit::Put { id, family, value } => {
+                    let payload = value
+                        .as_ref()
+                        .map_or_else(|| json!({}), |value| json!({"value": value}));
+                    match candidate.get(id) {
+                        Some(node) if node.type_name != *family => {
+                            return Err(Refusal::invalid(
+                                "family_changed",
+                                format!("{id} is a {}, not a {family}", node.type_name),
+                            ));
+                        }
+                        Some(_) => {
+                            candidate.replace_layer(id, NodeLayer::Payload, payload, context)?
+                        }
+                        None => candidate.create(Node::new(id, family, 1, PROVIDER, payload))?,
+                    }
                 }
-                Ok(Some(NonvisualEdit::Upsert {
-                    id: id.into(),
-                    family: family.into(),
-                    value: wire.get("value").cloned().unwrap_or(Value::Null),
-                }))
+                NonvisualEdit::Remove { id } => {
+                    candidate.delete(std::slice::from_ref(id), context)?
+                }
+                NonvisualEdit::Create {
+                    id,
+                    type_name,
+                    payload,
+                } => {
+                    let entry = context.registry().require_node_type(type_name)?;
+                    candidate.create(Node::new(
+                        id,
+                        type_name,
+                        entry.declaration.schema_version,
+                        entry.provider.clone(),
+                        payload.clone(),
+                    ))?;
+                }
             }
-            "nonvisual.remove" => {
-                let id = wire
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Refusal::invalid("edit_rejected", "remove needs a string id"))?;
-                Ok(Some(NonvisualEdit::Remove { id: id.into() }))
-            }
-            _ => Ok(None),
         }
+        Ok(())
     }
 }
 
-/// Closed codec: JSON record admission. Unknown families and missing ids are
-/// refused, never repaired.
-pub fn decode_record(fields: &Map<String, Value>) -> Result<NonvisualRecord, Refusal> {
-    let id = fields
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Refusal::invalid("edit_rejected", "record needs a string id"))?;
-    let family = fields
-        .get("family")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Refusal::invalid("edit_rejected", "record needs a string family"))?;
-    if !RECORD_FAMILIES.contains(&family) {
-        return Err(Refusal::invalid(
-            "edit_rejected",
-            format!("unknown record family {family:?}"),
-        ));
-    }
-    Ok(NonvisualRecord {
-        id: id.into(),
-        family: family.into(),
-        value: fields.get("value").cloned().unwrap_or(Value::Null),
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PutWire {
+    id: String,
+    family: String,
+    #[serde(default)]
+    value: Option<Value>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveWire {
+    id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateWire {
+    id: String,
+    #[serde(rename = "type")]
+    type_name: String,
+    payload: Value,
+}
+
+/// The declared edit-kind schemas, keyed by kind.
+fn edit_kind_schemas() -> &'static BTreeMap<String, Schema> {
+    static SCHEMAS: OnceLock<BTreeMap<String, Schema>> = OnceLock::new();
+    SCHEMAS.get_or_init(|| {
+        contribution()
+            .edit_kinds
+            .into_iter()
+            .map(|kind| (kind.name, kind.schema))
+            .collect()
     })
 }
 
-pub fn encode_record(record: &NonvisualRecord) -> Value {
-    json!({"id": record.id, "family": record.family, "value": record.value})
+/// Decode a wire batch `[{"kind": ..., ...}]`. Each edit is checked against
+/// its declared edit-kind schema first; unknown kinds and fields are refused.
+pub fn decode_edits(wire: Value) -> Result<Vec<NonvisualEdit>, Refusal> {
+    let Value::Array(items) = wire else {
+        return Err(Refusal::invalid("edit_rejected", "edits must be an array"));
+    };
+    items.into_iter().map(decode_edit).collect()
 }
 
-/// Admit the closed nonvisual record codec into the shared authored document.
-/// The operation adapter will use this model when its full port lands.
-pub fn document_from_records(
-    document_id: impl Into<String>,
-    records: impl IntoIterator<Item = NonvisualRecord>,
-    context: &cardo_core::Context,
-) -> Result<Doms, Refusal> {
-    let nodes = records.into_iter().map(|record| {
-        Node::new(
-            record.id,
-            record.family,
-            1,
-            "nonvisual",
-            json!({"value": record.value}),
-        )
-    });
-    let document = Doms::from_nodes(document_id, 0, nodes)?;
-    document.validate_loaded(context)?;
-    Ok(document)
+fn decode_edit(wire: Value) -> Result<NonvisualEdit, Refusal> {
+    let Value::Object(mut fields) = wire else {
+        return Err(Refusal::invalid(
+            "edit_rejected",
+            "an edit must be an object",
+        ));
+    };
+    let Some(Value::String(kind)) = fields.remove("kind") else {
+        return Err(Refusal::invalid(
+            "edit_rejected",
+            "an edit needs a string kind",
+        ));
+    };
+    let schema = edit_kind_schemas()
+        .get(&kind)
+        .ok_or_else(|| Refusal::invalid("edit_rejected", format!("unknown edit kind {kind:?}")))?;
+    let body = Value::Object(fields);
+    schema
+        .check(&body, "edit")
+        .map_err(|violations| Refusal::SchemaRefused { violations })?;
+    let malformed = |e: serde_json::Error| Refusal::invalid("edit_rejected", e.to_string());
+    Ok(match kind.as_str() {
+        "nonvisual.put" => {
+            let PutWire { id, family, value } = serde_json::from_value(body).map_err(malformed)?;
+            NonvisualEdit::Put { id, family, value }
+        }
+        "nonvisual.remove" => {
+            let RemoveWire { id } = serde_json::from_value(body).map_err(malformed)?;
+            NonvisualEdit::Remove { id }
+        }
+        _ => {
+            let CreateWire {
+                id,
+                type_name,
+                payload,
+            } = serde_json::from_value(body).map_err(malformed)?;
+            NonvisualEdit::Create {
+                id,
+                type_name,
+                payload,
+            }
+        }
+    })
 }
 
 /// The product profile: which families one resident context serves, plus
@@ -198,165 +253,116 @@ pub struct NonvisualResource {
     pub sha256: Option<String>,
 }
 
-/// Validators over admitted values. Each returns the violation, never a
-/// repair.
-pub fn validate_record(value: &Value) -> Result<(), Refusal> {
-    let fields = value
-        .as_object()
-        .ok_or_else(|| Refusal::invalid("edit_rejected", "a record is a JSON object"))?;
-    decode_record(fields).map(|_| ())
+fn object(fields: Vec<(&str, Schema)>, required: &[&str]) -> Schema {
+    Schema::Object(ObjectSchema {
+        fields: fields
+            .into_iter()
+            .map(|(name, schema)| (name.to_string(), schema))
+            .collect(),
+        required: required.iter().map(|name| name.to_string()).collect(),
+    })
+}
+fn json_value() -> Schema {
+    Schema::Json(JsonSchema::default())
+}
+fn id() -> Schema {
+    Schema::String(StringSchema {
+        nonblank: true,
+        ..StringSchema::default()
+    })
+}
+fn family() -> Schema {
+    Schema::Enum(EnumSchema {
+        values: RECORD_FAMILIES.iter().map(|f| f.to_string()).collect(),
+    })
+}
+fn count() -> Schema {
+    Schema::Integer(NumberSchema {
+        minimum: Some(0.0),
+        ..NumberSchema::default()
+    })
+}
+fn array(items: Schema) -> Schema {
+    Schema::Array(ArraySchema {
+        items: Box::new(items),
+        max_length: None,
+    })
+}
+fn record() -> Schema {
+    object(
+        vec![("id", id()), ("family", family()), ("value", json_value())],
+        &["id", "family"],
+    )
 }
 
-pub fn validate_port(name: &str, value: &Value) -> Result<(), Refusal> {
-    match name {
-        // Canonical product ports (ruling C-24193(b)): record_id/family/value
-        // supersede the older vocabulary for this product. The older names
-        // stay accepted so existing compositions keep validating.
-        "record_id" => {
-            if value.is_string() {
-                Ok(())
-            } else {
-                Err(Refusal::invalid(
-                    "edit_rejected",
-                    "the record_id port carries a string",
-                ))
-            }
-        }
-        "value" => Ok(()),
-        "records" => {
-            if value.is_array() {
-                Ok(())
-            } else {
-                Err(Refusal::invalid(
-                    "edit_rejected",
-                    "the records port carries an array",
-                ))
-            }
-        }
-        "family" => {
-            let family = value.as_str().ok_or_else(|| {
-                Refusal::invalid("edit_rejected", "the family port carries a string")
-            })?;
-            if RECORD_FAMILIES.contains(&family) {
-                Ok(())
-            } else {
-                Err(Refusal::invalid(
-                    "edit_rejected",
-                    format!("unknown record family {family:?}"),
-                ))
-            }
-        }
-        "count" => {
-            if value.is_u64() {
-                Ok(())
-            } else {
-                Err(Refusal::invalid(
-                    "edit_rejected",
-                    "the count port carries a u64",
-                ))
-            }
-        }
-        _ => Err(Refusal::invalid(
-            "edit_rejected",
-            format!("unknown port {name:?}"),
-        )),
-    }
-}
-
-pub fn validate_result(name: &str, value: &Value) -> Result<(), Refusal> {
-    match name {
-        "summary" => {
-            if value.get("total").and_then(Value::as_u64).is_some()
-                && value.get("by_family").and_then(Value::as_object).is_some()
-            {
-                Ok(())
-            } else {
-                Err(Refusal::invalid(
-                    "edit_rejected",
-                    "a summary carries a total and a by_family map",
-                ))
-            }
-        }
-        "projection" => {
-            if value.is_array() {
-                Ok(())
-            } else {
-                Err(Refusal::invalid(
-                    "edit_rejected",
-                    "a projection carries an array",
-                ))
-            }
-        }
-        "validation" => {
-            if value.get("valid").and_then(Value::as_bool).is_some() {
-                Ok(())
-            } else {
-                Err(Refusal::invalid(
-                    "edit_rejected",
-                    "a validation carries a valid flag",
-                ))
-            }
-        }
-        _ => Err(Refusal::invalid(
-            "edit_rejected",
-            format!("unknown result {name:?}"),
-        )),
-    }
-}
-
-pub fn validate_edit_kind(name: &str) -> Result<(), Refusal> {
-    match name {
-        "nonvisual.upsert" | "nonvisual.remove" => Ok(()),
-        _ => Err(Refusal::invalid(
-            "edit_rejected",
-            format!("unknown edit kind {name:?}"),
-        )),
-    }
+/// The operations the runtime binds to [`bindings`], with closed schemas.
+fn operations() -> Vec<OperationDeclaration> {
+    let edit_kinds = Schema::Enum(EnumSchema {
+        values: vec![
+            "nonvisual.put".into(),
+            "nonvisual.remove".into(),
+            "nonvisual.create".into(),
+        ],
+    });
+    let wire_edit = object(
+        vec![
+            ("kind", edit_kinds),
+            ("id", id()),
+            ("family", family()),
+            ("value", json_value()),
+            ("type", id()),
+            ("payload", json_value()),
+        ],
+        &["kind", "id"],
+    );
+    let by_family = object(
+        RECORD_FAMILIES
+            .iter()
+            .map(|name| (*name, count()))
+            .collect(),
+        &[],
+    );
+    vec![
+        OperationDeclaration {
+            name: "nonvisual.inspect".into(),
+            input: object(vec![], &[]),
+            output: object(vec![("records", array(record()))], &["records"]),
+        },
+        OperationDeclaration {
+            name: "nonvisual.apply_batch".into(),
+            input: object(vec![("edits", array(wire_edit))], &["edits"]),
+            output: object(
+                vec![("touched", array(id())), ("deleted", array(id()))],
+                &["touched", "deleted"],
+            ),
+        },
+        OperationDeclaration {
+            name: "nonvisual.summarize".into(),
+            input: object(vec![], &[]),
+            output: object(
+                vec![("total", count()), ("by_family", by_family)],
+                &["total", "by_family"],
+            ),
+        },
+    ]
 }
 
 /// The nonvisual provider's declarations: one node type per record family,
 /// its edit kinds, ports, errors, operations and its `result` family.
 /// Record values are opaque, so they are declared `json`.
 pub fn contribution() -> ProviderDeclarations {
-    let object = |fields: Vec<(&'static str, Schema)>, required: &[&str]| {
-        Schema::Object(ObjectSchema {
-            fields: fields
-                .into_iter()
-                .map(|(name, schema)| (name.to_string(), schema))
-                .collect(),
-            required: required.iter().map(|name| name.to_string()).collect(),
-        })
-    };
-    let json = || Schema::Json(JsonSchema::default());
-    let id = || {
-        Schema::String(StringSchema {
-            nonblank: true,
-            ..StringSchema::default()
-        })
-    };
-    let family = || {
-        Schema::Enum(EnumSchema {
-            values: RECORD_FAMILIES.iter().map(|f| f.to_string()).collect(),
-        })
-    };
-    let count = || {
-        Schema::Integer(NumberSchema {
-            minimum: Some(0.0),
-            ..NumberSchema::default()
-        })
-    };
     let named = |name: &str, schema: Schema| NamedSchema {
         name: name.into(),
         schema,
     };
-    let mut declarations = ProviderDeclarations::new("nonvisual", env!("CARGO_PKG_VERSION"));
+    let mut declarations = ProviderDeclarations::new(PROVIDER, env!("CARGO_PKG_VERSION"));
     declarations.node_types = RECORD_FAMILIES
         .iter()
         .map(|name| NodeTypeDeclaration {
             name: (*name).into(),
             schema_version: 1,
             family: None,
-            payload: object(vec![("value", json())], &[]),
+            payload: object(vec![("value", json_value())], &[]),
             capabilities: Vec::new(),
             ports: BTreeMap::new(),
             parents: BTreeMap::new(),
@@ -366,9 +372,9 @@ pub fn contribution() -> ProviderDeclarations {
         .collect();
     declarations.edit_kinds = vec![
         EditKindDeclaration {
-            name: "nonvisual.upsert".into(),
+            name: "nonvisual.put".into(),
             schema: object(
-                vec![("id", id()), ("family", family()), ("value", json())],
+                vec![("id", id()), ("family", family()), ("value", json_value())],
                 &["id", "family"],
             ),
         },
@@ -376,17 +382,18 @@ pub fn contribution() -> ProviderDeclarations {
             name: "nonvisual.remove".into(),
             schema: object(vec![("id", id())], &["id"]),
         },
+        EditKindDeclaration {
+            name: "nonvisual.create".into(),
+            schema: object(
+                vec![("id", id()), ("type", id()), ("payload", json_value())],
+                &["id", "type", "payload"],
+            ),
+        },
     ];
     declarations.ports = [
         ("record_id", id()),
-        ("value", json()),
-        (
-            "records",
-            Schema::Array(ArraySchema {
-                items: Box::new(json()),
-                max_length: None,
-            }),
-        ),
+        ("value", json_value()),
+        ("records", array(json_value())),
         ("family", family()),
         ("count", count()),
     ]
@@ -409,40 +416,24 @@ pub fn contribution() -> ProviderDeclarations {
         description: (*description).into(),
     })
     .collect();
-    // Names come from the binding table so the two cannot drift. Its request
-    // and result schemas are JSON Schema (with unions v1 cannot state); they
-    // move onto the content model with operation binding (T-08885).
-    declarations.operations = binding::table()
-        .iter()
-        .map(|binding| OperationDeclaration {
-            name: binding.declaration.name.into(),
-            input: json(),
-            output: json(),
-        })
-        .collect();
+    declarations.operations = operations();
     declarations.families.insert(
         "result".into(),
         vec![
             named(
                 "summary",
                 object(
-                    vec![("total", count()), ("by_family", json())],
+                    vec![("total", count()), ("by_family", json_value())],
                     &["total", "by_family"],
                 ),
             ),
-            named(
-                "projection",
-                Schema::Array(ArraySchema {
-                    items: Box::new(json()),
-                    max_length: None,
-                }),
-            ),
+            named("projection", array(json_value())),
             named(
                 "validation",
                 object(
                     vec![
                         ("valid", Schema::Boolean(Default::default())),
-                        ("violations", json()),
+                        ("violations", json_value()),
                     ],
                     &["valid"],
                 ),
@@ -457,6 +448,87 @@ pub fn registry() -> Result<Registry, Refusal> {
     let mut registry = Registry::new();
     registry.enable(contribution())?;
     Ok(registry)
+}
+
+/// The record nodes of a document, in id order, as `{id, family, value?}`.
+fn records(document: &Document<NonvisualDomain>) -> Vec<Value> {
+    document
+        .doms()
+        .nodes()
+        .values()
+        .filter(|node| RECORD_FAMILIES.contains(&node.type_name.as_str()))
+        .map(|node| {
+            let mut record = json!({"id": node.id, "family": node.type_name});
+            if let Some(value) = node.payload.get("value") {
+                record["value"] = value.clone();
+            }
+            record
+        })
+        .collect()
+}
+
+fn count_by_family<'a>(families: impl Iterator<Item = &'a str>) -> BTreeMap<String, u64> {
+    let mut by_family = BTreeMap::new();
+    for family in families {
+        *by_family.entry(family.to_string()).or_default() += 1;
+    }
+    by_family
+}
+
+/// The runtime bindings for the declared nonvisual operations. Handlers read
+/// the document and propose edits; the runtime stages and commits them.
+pub fn bindings() -> Vec<OperationBinding<NonvisualDomain>> {
+    let binding = |name: &str,
+                   handler: Box<
+        dyn Fn(
+                &Document<NonvisualDomain>,
+                &Context,
+                Value,
+            ) -> Result<OperationResult<NonvisualEdit>, Refusal>
+            + Send,
+    >| OperationBinding {
+        name: name.into(),
+        provider: PROVIDER.into(),
+        handler,
+    };
+    vec![
+        binding(
+            "nonvisual.inspect",
+            Box::new(|document, _, _| {
+                Ok(OperationResult::read(json!({"records": records(document)})))
+            }),
+        ),
+        binding(
+            "nonvisual.apply_batch",
+            Box::new(|_, _, mut arguments| {
+                let edits = decode_edits(arguments["edits"].take())?;
+                let (mut touched, mut deleted) = (Vec::new(), Vec::new());
+                for edit in &edits {
+                    match edit {
+                        NonvisualEdit::Remove { id } => deleted.push(id.clone()),
+                        NonvisualEdit::Put { id, .. } | NonvisualEdit::Create { id, .. } => {
+                            touched.push(id.clone())
+                        }
+                    }
+                }
+                Ok(OperationResult::write(
+                    json!({"touched": touched, "deleted": deleted}),
+                    edits,
+                ))
+            }),
+        ),
+        binding(
+            "nonvisual.summarize",
+            Box::new(|document, _, _| {
+                let records = records(document);
+                let by_family =
+                    count_by_family(records.iter().filter_map(|r| r["family"].as_str()));
+                Ok(OperationResult::read(
+                    json!({"total": records.len(), "by_family": by_family}),
+                ))
+            }),
+        ),
+    ]
 }
 
 /// The nonvisual record vocabulary for identity projection.
@@ -561,12 +633,11 @@ impl NonvisualBackend {
 
 /// Real fold: counts records by family over admitted inputs.
 fn summarize(inputs: &[Value]) -> Value {
-    let mut by_family: BTreeMap<String, u64> = BTreeMap::new();
-    for input in inputs {
-        if let Some(family) = input.get("family").and_then(Value::as_str) {
-            *by_family.entry(family.to_string()).or_default() += 1;
-        }
-    }
+    let by_family = count_by_family(
+        inputs
+            .iter()
+            .filter_map(|input| input.get("family")?.as_str()),
+    );
     let total: u64 = by_family.values().sum();
     json!({"summary": {"total": total, "by_family": by_family}})
 }
@@ -599,15 +670,13 @@ fn project(inputs: &[Value], ports: &[&str]) -> Result<Value, ExecutionError> {
     Ok(json!({"projection": projected}))
 }
 
-/// Real validation: every input must be an admissible record.
+/// Real validation: every input must be a record the declared `put` edit
+/// schema admits.
 fn validate_inputs(inputs: &[Value]) -> Value {
+    let put = &edit_kind_schemas()["nonvisual.put"];
     let mut violations = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
-        let refused = match input.as_object() {
-            Some(fields) => decode_record(fields).is_err(),
-            None => true,
-        };
-        if refused {
+        if put.check(input, "record").is_err() {
             violations.push(json!({"index": index, "reason": "record_refused"}));
         }
     }
@@ -679,12 +748,12 @@ impl WorkerBackend for NonvisualBackend {
     fn shutdown(&mut self) {}
 }
 
-/// The nonvisual domain adapter: one admitted request to a composed whole,
+/// The nonvisual execution adapter: one admitted request to a composed whole,
 /// atomically admitted against the submit-time ports.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct NonvisualDomain;
+pub struct NonvisualExecution;
 
-impl ExecutionDomain for NonvisualDomain {
+impl ExecutionDomain for NonvisualExecution {
     type Submission = NonvisualSubmission;
 
     fn execute(
@@ -774,7 +843,7 @@ mod tests {
     }
 
     fn submit(
-        service: &mut EvaluationService<NonvisualDomain>,
+        service: &mut EvaluationService<NonvisualExecution>,
         context: &str,
         revision: u64,
         inputs: Vec<Value>,
@@ -832,10 +901,10 @@ mod tests {
         }
     }
 
-    fn start_service() -> (EvaluationService<NonvisualDomain>, Arc<AtomicU64>) {
+    fn start_service() -> (EvaluationService<NonvisualExecution>, Arc<AtomicU64>) {
         let generation = Arc::new(AtomicU64::new(11));
         let maker = generation.clone();
-        let mut service = EvaluationService::new(NonvisualDomain);
+        let mut service = EvaluationService::new(NonvisualExecution);
         service
             .ensure(
                 &[],
@@ -861,51 +930,33 @@ mod tests {
         assert!(snapshot.require_port("records").is_ok());
         assert!(snapshot.require_family_entry("result", "summary").is_ok());
         assert!(snapshot.require_error("nonvisual.provider_failed").is_ok());
-        let operation = snapshot.require_operation("nonvisual.evaluate").unwrap();
+        let operation = snapshot.require_operation("nonvisual.apply_batch").unwrap();
         assert_eq!(operation.provider, "nonvisual");
-        assert_eq!(snapshot.operations().len(), binding::table().len());
-        // The declared edit schema admits what the codec admits and refuses
-        // what it refuses.
-        let upsert = &snapshot
-            .require_edit_kind("nonvisual.upsert")
-            .unwrap()
-            .declaration
-            .schema;
-        let accepted = json!({"id": "r-1", "family": "metric", "value": {"n": 1}});
-        assert!(upsert.check(&accepted, "edit").is_ok());
-        assert!(NonvisualModel::decode_edit("nonvisual.upsert", &accepted).is_ok());
-        let refused = json!({"id": "r-1", "family": "page"});
+        // Every declared operation has exactly one binding, and no more.
+        let bound: Vec<String> = bindings().into_iter().map(|b| b.name).collect();
+        let declared: Vec<String> = snapshot.operations().keys().cloned().collect();
+        assert_eq!(bound.len(), declared.len());
+        assert!(bound.iter().all(|name| declared.contains(name)));
+        // Wire edits pass through their declared edit-kind schema.
+        let put =
+            json!([{"kind": "nonvisual.put", "id": "r-1", "family": "metric", "value": {"n": 1}}]);
         assert_eq!(
-            upsert.check(&refused, "edit").unwrap_err()[0].path,
-            "edit.family"
+            decode_edits(put).unwrap(),
+            vec![NonvisualEdit::Put {
+                id: "r-1".into(),
+                family: "metric".into(),
+                value: Some(json!({"n": 1})),
+            }]
         );
-        assert!(NonvisualModel::decode_edit("nonvisual.upsert", &refused).is_err());
-    }
-
-    #[test]
-    fn codec_round_trips_and_refuses_unknown_families() {
-        let record = NonvisualRecord {
-            id: "r-1".into(),
-            family: "metric".into(),
-            value: json!({"n": 1}),
-        };
-        let wire = encode_record(&record);
-        let back = decode_record(wire.as_object().expect("object")).expect("round trip");
-        assert_eq!(back, record);
-        assert!(
-            decode_record(
-                json!({"id": "r-1", "family": "page", "value": 1})
-                    .as_object()
-                    .expect("object")
-            )
-            .is_err()
-        );
-        assert!(validate_record(&json!({"id": "r-1", "family": "metric"})).is_ok());
-        assert!(validate_port("records", &json!([])).is_ok());
-        assert!(validate_port("records", &json!({})).is_err());
-        assert!(validate_result("summary", &json!({"total": 1, "by_family": {}})).is_ok());
-        assert!(validate_edit_kind("nonvisual.remove").is_ok());
-        assert!(validate_edit_kind("nonvisual.reparent").is_err());
+        for refused in [
+            json!([{"kind": "nonvisual.put", "id": "r-1", "family": "page"}]),
+            json!([{"kind": "nonvisual.put", "id": "r-1"}]),
+            json!([{"kind": "nonvisual.remove", "id": "r-1", "family": "metric"}]),
+            json!([{"kind": "nonvisual.reparent", "id": "r-1"}]),
+            json!({"kind": "nonvisual.remove", "id": "r-1"}),
+        ] {
+            assert!(decode_edits(refused.clone()).is_err(), "{refused}");
+        }
         let profile = NonvisualProfile::default_profile();
         assert!(profile.validate().is_ok());
         assert!(
@@ -916,22 +967,6 @@ mod tests {
             .validate()
             .is_err()
         );
-    }
-
-    #[test]
-    fn model_uses_doms_for_authored_records() {
-        let context = registry().expect("registry composes").context();
-        let record = NonvisualRecord {
-            id: "r-1".into(),
-            family: "metric".into(),
-            value: json!({"n":1}),
-        };
-        let document = document_from_records("nonvisual", [record.clone()], &context).unwrap();
-        assert_eq!(
-            document.get("r-1").unwrap().payload,
-            json!({"value":{"n":1}})
-        );
-        assert!(document_from_records("nonvisual", [record.clone(), record], &context).is_err());
     }
 
     #[test]
@@ -1106,7 +1141,7 @@ mod tests {
                 request: &Value,
                 submission: &Self::Submission,
             ) -> Result<Value, ExecutionError> {
-                NonvisualDomain.execute(backend, request, submission)
+                NonvisualExecution.execute(backend, request, submission)
             }
         }
         let (gate_tx, gate_rx) = channel::<()>();

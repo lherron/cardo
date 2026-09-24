@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/cardo-core",
   "crates/cardo-execution",
+  "crates/cardo-proof",
   "crates/cardo-runtime",
   "crates/nonvisual-domain",
 ]

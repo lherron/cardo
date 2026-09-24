@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Keep one core document model while the nonvisual proof moves to doms."""
+"""Keep one core document model, one schema system, and nonvisual on both."""
 from pathlib import Path
 import re
 import sys
 
 core = Path("crates/cardo-core/src")
-nonvisual = Path("crates/nonvisual-domain/src/lib.rs").read_text()
+nonvisual_src = Path("crates/nonvisual-domain/src")
+# Production code only: the execution tests take revisions as parameters.
+nonvisual = "\n".join(
+    path.read_text().split("#[cfg(test)]")[0] for path in sorted(nonvisual_src.rglob("*.rs"))
+)
 errors = []
 for path in core.glob("*.rs"):
     if re.search(r"pub\s+trait\s+DomainModel\b|struct\s+Document\s*<\s*\w+\s*:\s*DomainModel", path.read_text()):
@@ -16,10 +20,30 @@ if not re.search(r"pub\s+struct\s+Document<D: Domain>\s*\{[^}]*\bdoms:\s*Doms,",
     errors.append("cardo-core Document guard does not own a Doms")
 if re.search(r"pub\s+fn\s+(install|restore)\b", (core / "doms.rs").read_text()):
     errors.append("doms state swap is public; only the Document guard may install")
-if "use cardo_core::doms::{Doms, Node};" not in nonvisual or "pub fn document_from_records(" not in nonvisual:
-    errors.append("nonvisual doms document adapter missing")
-if re.search(r"impl\s+DomainModel\s+for\s+NonvisualModel", nonvisual):
-    errors.append("nonvisual still implements legacy DomainModel")
+
+# Nonvisual is a cardo Domain over Document<NonvisualDomain>, and it keeps no
+# document state of its own: no revision counter, undo/redo stack or commit.
+if not re.search(r"impl\s+Domain\s+for\s+NonvisualDomain\b", nonvisual):
+    errors.append("nonvisual does not implement cardo_core::Domain")
+if "Document<NonvisualDomain>" not in nonvisual:
+    errors.append("nonvisual does not run on Document<NonvisualDomain>")
+for pattern, what in [
+    (r"\bimpl\s+DomainModel\b", "legacy DomainModel"),
+    (r"\b\w*revision\w*\s*:\s*(u64|usize|AtomicU64)", "a revision counter"),
+    (r"\b(undo|redo|history)\w*\s*:\s*(Vec|VecDeque)\s*<", "an undo/redo stack"),
+    (r"\bfn\s+(commit|undo|redo|apply_atomic)\b", "its own commit/undo/redo"),
+    (r"\b(TransactionFacet|HistoryFacet|PersistenceFacet|OwnerScope)\b", "the legacy facet contract"),
+]:
+    match = re.search(pattern, nonvisual)
+    if match:
+        errors.append(f"nonvisual declares {what}: {match.group(0)!r}")
+
+# One schema system: Registry schemas only. No JSON Schema checker survives.
+for path in sorted(Path("crates").glob("*/src/**/*.rs")):
+    text = path.read_text()
+    if re.search(r'"oneOf"|"additionalProperties"|validate_result_against_schema', text):
+        errors.append(f"second (JSON Schema) schema system in {path}")
+
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)

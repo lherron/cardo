@@ -55,6 +55,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cardo-proof"
+version = "0.1.0"
+dependencies = [
+ "cardo-core",
+ "cardo-execution",
+ "cardo-runtime",
+ "crossbeam-channel",
+ "nonvisual-domain",
+ "serde_json",
+]
+
+[[package]]
 name = "cardo-runtime"
 version = "0.1.0"
 dependencies = [
@@ -171,6 +183,7 @@ version = "0.1.0"
 dependencies = [
  "cardo-core",
  "cardo-execution",
+ "cardo-runtime",
  "serde",
  "serde_json",
 ]
