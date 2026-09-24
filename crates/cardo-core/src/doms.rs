@@ -469,26 +469,27 @@ impl Candidate {
             }
             replacement.changes.changed.remove(id);
         }
-        let holders: Vec<String> = replacement.nodes.keys().cloned().collect();
-        for id in holders {
-            let Some(original) = replacement.nodes.get(&id) else {
+        for (id, original) in &self.nodes {
+            if doomed.contains(id) {
                 continue;
-            };
-            let mut node = (**original).clone();
-            let mut changed = false;
-            for held in references(&node, context).into_iter().rev() {
-                if doomed.contains(&held.target) && held.on_delete == OnDelete::Clear {
-                    let root = layer_value(&mut node, held.layer);
-                    clear_reference(root, &held.path, held.cardinality);
-                    changed = true;
-                }
             }
-            if changed {
-                node.updated_revision = self.base_revision + 1;
-                replacement.nodes.insert(id.clone(), Arc::new(node));
-                if !replacement.changes.created.contains(&id) {
-                    replacement.changes.changed.insert(id);
-                }
+            let clears: Vec<_> = references(original, context)
+                .into_iter()
+                .rev()
+                .filter(|held| doomed.contains(&held.target) && held.on_delete == OnDelete::Clear)
+                .collect();
+            if clears.is_empty() {
+                continue;
+            }
+            let mut node = (**original).clone();
+            for held in clears {
+                let root = layer_value(&mut node, held.layer);
+                clear_reference(root, &held.path, held.cardinality);
+            }
+            node.updated_revision = self.base_revision + 1;
+            replacement.nodes.insert(id.clone(), Arc::new(node));
+            if !replacement.changes.created.contains(id) {
+                replacement.changes.changed.insert(id.clone());
             }
         }
         *self = replacement;
