@@ -34,6 +34,18 @@ pub trait Domain {
     fn validate(&self, _nodes: &Nodes, _context: &Context) -> Result<(), Refusal> {
         Ok(())
     }
+    /// Validation after `apply` and core candidate checks. The default runs
+    /// the same whole-document rule as load. A domain whose `apply` already
+    /// validated the complete candidate may check only changed nodes here;
+    /// load still calls `validate` on the whole saved document.
+    fn validate_staged(
+        &self,
+        nodes: &Nodes,
+        _changes: &Changes,
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        self.validate(nodes, context)
+    }
     /// Optional domain facts for a successful commit receipt. The candidate
     /// has passed every check, and the receipt remains owned by Document.
     fn receipt_summary(
@@ -403,7 +415,8 @@ impl<D: Domain> Document<D> {
         let mut candidate = self.doms.candidate();
         self.domain.apply(&mut candidate, &edits, context)?;
         candidate.validate(context)?;
-        self.domain.validate(candidate.nodes(), context)?;
+        self.domain
+            .validate_staged(candidate.nodes(), candidate.changes(), context)?;
         let changes = candidate.changes();
         let extension_checks = changes
             .created
