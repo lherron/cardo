@@ -17,6 +17,7 @@ publish = false
 
 [workspace.dependencies]
 crossbeam-channel = "0.5"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 # T-08871: worker numbers need float_roundtrip independently of consumer features.
 serde_json = { version = "1", features = ["float_roundtrip"] }

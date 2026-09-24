@@ -7,7 +7,7 @@ import sys
 
 
 ALLOWED = {
-    "cardo-core": {"serde_json"},
+    "cardo-core": {"regex", "serde", "serde_json"},
     "cardo-execution": {"cardo-core", "serde_json"},
     "cardo-runtime": {"cardo-core", "cardo-execution", "crossbeam-channel", "serde", "serde_json", "uuid"},
 }

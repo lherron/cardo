@@ -18,11 +18,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use cardo_core::schema::{
+    ArraySchema, EnumSchema, JsonSchema, NumberSchema, ObjectSchema, StringSchema,
+};
 use cardo_core::{
-    CandidateState, CandidateView, ChangeSet, ComposedRegistry, DomainModel, EditContext,
-    EditKindDeclaration, ErrorDeclaration, OperationDeclaration, PortTypeDeclaration,
-    RecordTypeDeclaration, Refusal, RegistryContribution, Reparented, ResultDeclaration,
-    SchemaPolicy,
+    CandidateState, CandidateView, ChangeSet, Context, DomainModel, EditContext,
+    EditKindDeclaration, ErrorDeclaration, NamedSchema, NodeTypeDeclaration, OperationDeclaration,
+    PortDeclaration, ProviderDeclarations, Refusal, Registry, Reparented, Schema,
 };
 use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
@@ -130,6 +132,7 @@ impl DomainModel for NonvisualModel {
     }
 
     fn apply_edit(
+        _registry: &Context,
         candidate: &mut CandidateState<Self>,
         edit: &Self::Edit,
         context: &mut EditContext,
@@ -157,6 +160,7 @@ impl DomainModel for NonvisualModel {
     }
 
     fn validate_candidate(
+        _registry: &Context,
         _view: CandidateView<'_, Self>,
         _changes: &ChangeSet,
     ) -> Result<(), Refusal> {
@@ -360,73 +364,148 @@ pub fn validate_edit_kind(name: &str) -> Result<(), Refusal> {
     }
 }
 
-/// The six-family registry contribution: records, ports, results, edits,
-/// errors and operations, closed and composed through the core.
-pub fn contribution() -> RegistryContribution {
-    RegistryContribution {
-        records: RECORD_FAMILIES
-            .iter()
-            .map(|family| RecordTypeDeclaration {
-                name: (*family).into(),
-                version: 1,
-                order: None,
-            })
-            .collect(),
-        ports: ["records", "family", "count"]
-            .iter()
-            .map(|port| PortTypeDeclaration {
-                name: (*port).into(),
-                version: 1,
-                schema: SchemaPolicy::Optional,
-                order: None,
-            })
-            .collect(),
-        results: ["summary", "projection", "validation"]
-            .iter()
-            .map(|result| ResultDeclaration {
-                name: (*result).into(),
-                schema: SchemaPolicy::Optional,
-                fields: Vec::new(),
-                order: None,
-            })
-            .collect(),
-        edits: ["nonvisual.upsert", "nonvisual.remove"]
-            .iter()
-            .map(|edit| EditKindDeclaration {
-                name: (*edit).into(),
-                order: None,
-            })
-            .collect(),
-        errors: [
-            ("nonvisual.provider_failed", "a native provider call failed"),
-            (
-                "nonvisual.admission_failed",
-                "a provider response missed its submit-time ports",
+/// The nonvisual provider's declarations: one node type per record family,
+/// its edit kinds, ports, errors, operations and its `result` family.
+/// Record values are opaque, so they are declared `json`.
+pub fn contribution() -> ProviderDeclarations {
+    let object = |fields: Vec<(&'static str, Schema)>, required: &[&str]| {
+        Schema::Object(ObjectSchema {
+            fields: fields
+                .into_iter()
+                .map(|(name, schema)| (name.to_string(), schema))
+                .collect(),
+            required: required.iter().map(|name| name.to_string()).collect(),
+        })
+    };
+    let json = || Schema::Json(JsonSchema::default());
+    let id = || {
+        Schema::String(StringSchema {
+            nonblank: true,
+            ..StringSchema::default()
+        })
+    };
+    let family = || {
+        Schema::Enum(EnumSchema {
+            values: RECORD_FAMILIES.iter().map(|f| f.to_string()).collect(),
+        })
+    };
+    let count = || {
+        Schema::Integer(NumberSchema {
+            minimum: Some(0.0),
+            ..NumberSchema::default()
+        })
+    };
+    let named = |name: &str, schema: Schema| NamedSchema {
+        name: name.into(),
+        schema,
+    };
+    let mut declarations = ProviderDeclarations::new("nonvisual", env!("CARGO_PKG_VERSION"));
+    declarations.node_types = RECORD_FAMILIES
+        .iter()
+        .map(|name| NodeTypeDeclaration {
+            name: (*name).into(),
+            schema_version: 1,
+            family: None,
+            payload: object(vec![("value", json())], &[]),
+            capabilities: Vec::new(),
+            ports: BTreeMap::new(),
+            parents: BTreeMap::new(),
+            root: true,
+        })
+        .collect();
+    declarations.edit_kinds = vec![
+        EditKindDeclaration {
+            name: "nonvisual.upsert".into(),
+            schema: object(
+                vec![("id", id()), ("family", family()), ("value", json())],
+                &["id", "family"],
             ),
-        ]
+        },
+        EditKindDeclaration {
+            name: "nonvisual.remove".into(),
+            schema: object(vec![("id", id())], &["id"]),
+        },
+    ];
+    declarations.ports = [
+        ("record_id", id()),
+        ("value", json()),
+        (
+            "records",
+            Schema::Array(ArraySchema {
+                items: Box::new(json()),
+                max_length: None,
+            }),
+        ),
+        ("family", family()),
+        ("count", count()),
+    ]
+    .into_iter()
+    .map(|(name, schema)| PortDeclaration {
+        name: name.into(),
+        schema,
+    })
+    .collect();
+    declarations.errors = [
+        ("nonvisual.provider_failed", "a native provider call failed"),
+        (
+            "nonvisual.admission_failed",
+            "a provider response missed its submit-time ports",
+        ),
+    ]
+    .iter()
+    .map(|(code, description)| ErrorDeclaration {
+        code: (*code).into(),
+        description: (*description).into(),
+    })
+    .collect();
+    // Names come from the binding table so the two cannot drift. Its request
+    // and result schemas are JSON Schema (with unions v1 cannot state); they
+    // move onto the content model with operation binding (T-08885).
+    declarations.operations = binding::table()
         .iter()
-        .map(|(code, description)| ErrorDeclaration {
-            code: (*code).into(),
-            description: (*description).into(),
-            order: None,
+        .map(|binding| OperationDeclaration {
+            name: binding.declaration.name.into(),
+            input: json(),
+            output: json(),
         })
-        .collect(),
-        operations: [
-            "nonvisual.evaluate",
-            "nonvisual.inspect",
-            "nonvisual.apply_batch",
-        ]
-        .iter()
-        .map(|operation| OperationDeclaration {
-            name: (*operation).into(),
-            order: None,
-        })
-        .collect(),
-    }
+        .collect();
+    declarations.families.insert(
+        "result".into(),
+        vec![
+            named(
+                "summary",
+                object(
+                    vec![("total", count()), ("by_family", json())],
+                    &["total", "by_family"],
+                ),
+            ),
+            named(
+                "projection",
+                Schema::Array(ArraySchema {
+                    items: Box::new(json()),
+                    max_length: None,
+                }),
+            ),
+            named(
+                "validation",
+                object(
+                    vec![
+                        ("valid", Schema::Boolean(Default::default())),
+                        ("violations", json()),
+                    ],
+                    &["valid"],
+                ),
+            ),
+        ],
+    );
+    declarations
 }
 
-pub fn registry() -> Result<ComposedRegistry, Refusal> {
-    ComposedRegistry::compose([contribution()])
+/// A Registry with the nonvisual provider enabled.
+pub fn registry() -> Result<Registry, Refusal> {
+    let mut registry = Registry::new();
+    registry.enable(contribution())?;
+    Ok(registry)
 }
 
 /// The nonvisual record vocabulary for identity projection.
@@ -821,20 +900,35 @@ mod tests {
     }
 
     #[test]
-    fn registry_covers_all_six_families_and_stays_closed() {
-        let composed = registry().expect("registry composes");
-        assert_eq!(composed.records().len(), RECORD_FAMILIES.len());
-        assert!(!composed.ports().is_empty());
-        assert!(!composed.results().is_empty());
-        assert!(!composed.edits().is_empty());
-        assert!(!composed.errors().is_empty());
-        assert!(!composed.operations().is_empty());
-        assert!(composed.require_record("metric").is_ok());
-        assert!(composed.require_record("page").is_err());
-        assert!(composed.require_port("records").is_ok());
-        assert!(composed.require_result("summary").is_ok());
-        assert!(composed.require_edit("nonvisual.upsert").is_ok());
-        assert!(composed.require_operation("nonvisual.evaluate").is_ok());
+    fn registry_declares_every_family_and_stays_closed() {
+        let registry = registry().expect("registry composes");
+        let snapshot = registry.snapshot();
+        assert_eq!(snapshot.generation(), 1);
+        assert_eq!(snapshot.node_types().len(), RECORD_FAMILIES.len());
+        assert!(snapshot.node_type("metric", 1).is_some());
+        assert!(snapshot.require_node_type("page").is_err());
+        assert!(snapshot.require_port("records").is_ok());
+        assert!(snapshot.require_family_entry("result", "summary").is_ok());
+        assert!(snapshot.require_error("nonvisual.provider_failed").is_ok());
+        let operation = snapshot.require_operation("nonvisual.evaluate").unwrap();
+        assert_eq!(operation.provider, "nonvisual");
+        assert_eq!(snapshot.operations().len(), binding::table().len());
+        // The declared edit schema admits what the codec admits and refuses
+        // what it refuses.
+        let upsert = &snapshot
+            .require_edit_kind("nonvisual.upsert")
+            .unwrap()
+            .declaration
+            .schema;
+        let accepted = json!({"id": "r-1", "family": "metric", "value": {"n": 1}});
+        assert!(upsert.check(&accepted, "edit").is_ok());
+        assert!(NonvisualModel::decode_edit("nonvisual.upsert", &accepted).is_ok());
+        let refused = json!({"id": "r-1", "family": "page"});
+        assert_eq!(
+            upsert.check(&refused, "edit").unwrap_err()[0].path,
+            "edit.family"
+        );
+        assert!(NonvisualModel::decode_edit("nonvisual.upsert", &refused).is_err());
     }
 
     #[test]
@@ -876,20 +970,27 @@ mod tests {
     #[test]
     fn model_stages_commits_and_undoes_through_the_core() {
         use cardo_core::{Document, StagedEdit};
+        let context = registry().expect("registry composes").context();
         let mut document = Document::<NonvisualModel>::default();
         let staged = document
-            .stage(&[StagedEdit::Domain(NonvisualEdit::Upsert {
-                id: "r-1".into(),
-                family: "metric".into(),
-                value: json!({"n": 1}),
-            })])
+            .stage(
+                &context,
+                &[StagedEdit::Domain(NonvisualEdit::Upsert {
+                    id: "r-1".into(),
+                    family: "metric".into(),
+                    value: json!({"n": 1}),
+                })],
+            )
             .expect("upsert stages");
         document.commit(staged);
         assert_eq!(document.revision(), 1);
         let staged = document
-            .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
-                id: "r-1".into(),
-            })])
+            .stage(
+                &context,
+                &[StagedEdit::Domain(NonvisualEdit::Remove {
+                    id: "r-1".into(),
+                })],
+            )
             .expect("remove stages");
         document.commit(staged);
         assert_eq!(document.revision(), 2);
@@ -900,16 +1001,22 @@ mod tests {
         assert_eq!(document.revision(), 3);
         assert!(
             document
-                .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
-                    id: "r-1".into()
-                })])
+                .stage(
+                    &context,
+                    &[StagedEdit::Domain(NonvisualEdit::Remove {
+                        id: "r-1".into()
+                    })]
+                )
                 .is_ok()
         );
         assert!(
             document
-                .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
-                    id: "missing".into()
-                })])
+                .stage(
+                    &context,
+                    &[StagedEdit::Domain(NonvisualEdit::Remove {
+                        id: "missing".into()
+                    })]
+                )
                 .is_err()
         );
     }

@@ -211,6 +211,9 @@ The Registry holds declarations and handler identities. It runs nothing.
 | `reference` | allowed target node types or capabilities; on delete of target: `refuse` \| `clear` \| `cascade`; cardinality one \| list |
 | `reference-or-literal` | a reference as above, or an inline value of a declared schema (arris edge endpoints) |
 | `port reference` | a reference plus a port name, where the port is declared by the target type |
+| `json` | none: any non-null value, unchecked, never walked for references. For opaque domain values such as nonvisual `value` and arris symbol overrides (D2.a) |
+
+**Wire values (T-08883):** a reference is an id string, or an array of ids when its cardinality is list. A reference-or-literal is `{"ref": id}` or `{"literal": value}`. A port reference is `{"node": id, "port": name}`, or an array of those. `null` is never a value, and an absent field means unset. `default` is declarative only: the checker never fills one in, and a document stores only what was authored. The declarations use the same JSON form for Rust domains (through serde) and for extensions, and unknown keys are refused.
 
 **A node-type declaration** gives:
 - the payload schema;
@@ -478,6 +481,7 @@ The spec's thresholds are set from that measurement, with a target of interactiv
 | C2 | Per-node unavailable content, extended over required references | RULED C-24854 |
 | D1 | Extension operations return proposed edits | RULED C-24849 |
 | D2 | Keyed Registry families; declarations carry schemas; snapshot per generation; content model v1 | RULED C-24854 |
+| D2.a | `json` field kind | mable T-08883 |
 | F1 | Foundry's document is the project situational model; fitkit config outside `doms` | RULED C-24855 |
 | F2 | Observations with provenance allowed in `doms` | RULED C-24855 |
 | F3 | Mirrored data is a convention; no kernel write-authority enforcement | RULED C-24855, amended C-24856 |

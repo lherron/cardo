@@ -1,0 +1,797 @@
+//! The Registry (spec §3.1) and the Context (§3.2).
+//!
+//! The Registry is data: declarations and the provider that owns each one. It
+//! runs nothing. Rust domains declare statically; extensions declare the same
+//! [`ProviderDeclarations`] as JSON when activated. Every enable, reload or
+//! disable composes all providers into a new immutable snapshot at a higher
+//! generation. A refused change leaves the current snapshot untouched, so a
+//! provider is never partly registered.
+
+use crate::Refusal;
+use crate::schema::{DeclaredReference, Schema, Targets, Violation};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Everything one provider contributes. The JSON form is the extension wire;
+/// unknown keys are refused.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderDeclarations {
+    pub provider: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_families: Vec<NodeFamilyDeclaration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_types: Vec<NodeTypeDeclaration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hierarchies: Vec<HierarchyDeclaration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edit_kinds: Vec<EditKindDeclaration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<OperationDeclaration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ErrorDeclaration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<PortDeclaration>,
+    /// Provider-meaning families keyed by family name (for example a
+    /// product's routers or result kinds). The kernel only keeps them unique.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub families: BTreeMap<String, Vec<NamedSchema>>,
+}
+
+/// A domain's node family: the domain-attribute schema its node types share.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeFamilyDeclaration {
+    pub name: String,
+    pub domain_attributes: Schema,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeTypeDeclaration {
+    pub name: String,
+    /// The one schema version this snapshot interprets for the type.
+    pub schema_version: u64,
+    /// The node family whose domain-attribute schema applies, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// Must be an object schema.
+    pub payload: Schema,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// Port name to result schema.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ports: BTreeMap<String, Schema>,
+    /// Hierarchy name to the allowed parents in it. A hierarchy absent here
+    /// admits no parent for this type.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parents: BTreeMap<String, Targets>,
+    /// Whether the type may be a root in a hierarchy.
+    #[serde(default)]
+    pub root: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortKey {
+    /// The authored order key.
+    Authored,
+    /// A key the domain declares and computes; the kernel does not interpret it.
+    Domain(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HierarchyDeclaration {
+    pub name: String,
+    #[serde(default)]
+    pub ordered: bool,
+    /// Required when ordered, refused when not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_key: Option<SortKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditKindDeclaration {
+    pub name: String,
+    pub schema: Schema,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationDeclaration {
+    pub name: String,
+    pub input: Schema,
+    pub output: Schema,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorDeclaration {
+    pub code: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortDeclaration {
+    pub name: String,
+    pub schema: Schema,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedSchema {
+    pub name: String,
+    pub schema: Schema,
+}
+
+const BUILT_IN_FAMILIES: &[&str] = &[
+    "node_family",
+    "node_type",
+    "hierarchy",
+    "edit_kind",
+    "operation",
+    "error",
+    "port",
+];
+
+impl ProviderDeclarations {
+    pub fn new(provider: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            version: version.into(),
+            node_families: Vec::new(),
+            node_types: Vec::new(),
+            hierarchies: Vec::new(),
+            edit_kinds: Vec::new(),
+            operations: Vec::new(),
+            errors: Vec::new(),
+            ports: Vec::new(),
+            families: BTreeMap::new(),
+        }
+    }
+
+    /// Parses the extension wire form. Unknown keys and malformed schemas
+    /// refuse the activation.
+    pub fn from_json(wire: &Value) -> Result<Self, Refusal> {
+        serde_json::from_value(wire.clone()).map_err(|error| Refusal::ActivationRefused {
+            provider: wire
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into(),
+            violations: vec![Violation {
+                path: "declarations".into(),
+                rule: "wire",
+                message: error.to_string(),
+            }],
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).expect("declarations serialise")
+    }
+
+    /// Checks this provider on its own, before composition.
+    fn check(&self) -> Vec<Violation> {
+        let mut out = Vec::new();
+        let blank = |path: &str, out: &mut Vec<Violation>| {
+            out.push(violation(path, "blank_name", "the name is blank"))
+        };
+        if self.provider.trim().is_empty() {
+            blank("provider", &mut out);
+        }
+        if self.version.trim().is_empty() {
+            out.push(violation(
+                "version",
+                "blank_version",
+                "the version is blank",
+            ));
+        }
+        for family in &self.node_families {
+            let path = format!("node_family:{}", family.name);
+            if family.name.trim().is_empty() {
+                blank(&path, &mut out);
+            }
+            object_schema(
+                &family.domain_attributes,
+                &format!("{path}.domain_attributes"),
+                &mut out,
+            );
+        }
+        for node_type in &self.node_types {
+            let path = format!("node_type:{}", node_type.name);
+            if node_type.name.trim().is_empty() {
+                blank(&path, &mut out);
+            }
+            if node_type.schema_version == 0 {
+                out.push(violation(
+                    &path,
+                    "schema_version",
+                    "schema_version starts at 1",
+                ));
+            }
+            object_schema(&node_type.payload, &format!("{path}.payload"), &mut out);
+            for capability in &node_type.capabilities {
+                if capability.trim().is_empty() {
+                    blank(&format!("{path}.capabilities"), &mut out);
+                }
+            }
+            for (port, schema) in &node_type.ports {
+                let port_path = format!("{path}.ports.{port}");
+                if port.trim().is_empty() {
+                    blank(&port_path, &mut out);
+                }
+                out.extend(schema.check_declaration(&port_path));
+            }
+            for (hierarchy, targets) in &node_type.parents {
+                if targets
+                    .types
+                    .iter()
+                    .chain(&targets.capabilities)
+                    .any(|name| name.trim().is_empty())
+                {
+                    blank(&format!("{path}.parents.{hierarchy}"), &mut out);
+                }
+            }
+        }
+        for hierarchy in &self.hierarchies {
+            let path = format!("hierarchy:{}", hierarchy.name);
+            if hierarchy.name.trim().is_empty() {
+                blank(&path, &mut out);
+            }
+            match (&hierarchy.sort_key, hierarchy.ordered) {
+                (None, true) => out.push(violation(
+                    &path,
+                    "sort_key",
+                    "an ordered hierarchy declares a sort key",
+                )),
+                (Some(_), false) => out.push(violation(
+                    &path,
+                    "sort_key",
+                    "an unordered hierarchy has no sort key",
+                )),
+                (Some(SortKey::Domain(key)), true) if key.trim().is_empty() => {
+                    out.push(violation(&path, "sort_key", "the domain sort key is blank"))
+                }
+                _ => {}
+            }
+        }
+        let named = |family: &str, name: &str, schemas: &[&Schema], out: &mut Vec<Violation>| {
+            let path = format!("{family}:{name}");
+            if name.trim().is_empty() {
+                blank(&path, out);
+            }
+            for schema in schemas {
+                out.extend(schema.check_declaration(&path));
+            }
+        };
+        for edit in &self.edit_kinds {
+            named("edit_kind", &edit.name, &[&edit.schema], &mut out);
+        }
+        for operation in &self.operations {
+            named(
+                "operation",
+                &operation.name,
+                &[&operation.input, &operation.output],
+                &mut out,
+            );
+        }
+        for error in &self.errors {
+            named("error", &error.code, &[], &mut out);
+        }
+        for port in &self.ports {
+            named("port", &port.name, &[&port.schema], &mut out);
+        }
+        for (family, entries) in &self.families {
+            if family.trim().is_empty() {
+                blank("families", &mut out);
+            }
+            if BUILT_IN_FAMILIES.contains(&family.as_str()) {
+                out.push(violation(
+                    &format!("families.{family}"),
+                    "family_name",
+                    "a provider family cannot shadow a built-in family",
+                ));
+            }
+            for entry in entries {
+                named(family, &entry.name, &[&entry.schema], &mut out);
+            }
+        }
+        out
+    }
+}
+
+fn violation(path: &str, rule: &'static str, message: impl Into<String>) -> Violation {
+    Violation {
+        path: path.into(),
+        rule,
+        message: message.into(),
+    }
+}
+
+fn object_schema(schema: &Schema, path: &str, out: &mut Vec<Violation>) {
+    if !matches!(schema, Schema::Object(_)) {
+        out.push(violation(path, "kind", "must be an object schema"));
+    }
+    out.extend(schema.check_declaration(path));
+}
+
+/// One declaration and the provider that owns it (its handler identity).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry<T> {
+    pub provider: String,
+    pub declaration: T,
+}
+
+/// Which layer of a node a reference field lives in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Layer {
+    DomainAttributes,
+    Payload,
+}
+
+/// An immutable composed Registry at one generation. Share it through `Arc`.
+#[derive(Clone, Debug, Default)]
+pub struct RegistrySnapshot {
+    generation: u64,
+    providers: BTreeMap<String, String>,
+    node_families: BTreeMap<String, Entry<NodeFamilyDeclaration>>,
+    node_types: BTreeMap<String, Entry<NodeTypeDeclaration>>,
+    hierarchies: BTreeMap<String, Entry<HierarchyDeclaration>>,
+    edit_kinds: BTreeMap<String, Entry<EditKindDeclaration>>,
+    operations: BTreeMap<String, Entry<OperationDeclaration>>,
+    errors: BTreeMap<String, Entry<ErrorDeclaration>>,
+    ports: BTreeMap<String, Entry<PortDeclaration>>,
+    families: BTreeMap<String, BTreeMap<String, Entry<NamedSchema>>>,
+}
+
+fn require<'a, T>(
+    map: &'a BTreeMap<String, Entry<T>>,
+    family: &'static str,
+    name: &str,
+) -> Result<&'a Entry<T>, Refusal> {
+    map.get(name).ok_or_else(|| Refusal::UnknownDeclaration {
+        family,
+        name: name.into(),
+    })
+}
+
+impl RegistrySnapshot {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    /// Provider name to provider version.
+    pub fn providers(&self) -> &BTreeMap<String, String> {
+        &self.providers
+    }
+    pub fn node_families(&self) -> &BTreeMap<String, Entry<NodeFamilyDeclaration>> {
+        &self.node_families
+    }
+    pub fn node_types(&self) -> &BTreeMap<String, Entry<NodeTypeDeclaration>> {
+        &self.node_types
+    }
+    pub fn hierarchies(&self) -> &BTreeMap<String, Entry<HierarchyDeclaration>> {
+        &self.hierarchies
+    }
+    pub fn edit_kinds(&self) -> &BTreeMap<String, Entry<EditKindDeclaration>> {
+        &self.edit_kinds
+    }
+    pub fn operations(&self) -> &BTreeMap<String, Entry<OperationDeclaration>> {
+        &self.operations
+    }
+    pub fn errors(&self) -> &BTreeMap<String, Entry<ErrorDeclaration>> {
+        &self.errors
+    }
+    pub fn ports(&self) -> &BTreeMap<String, Entry<PortDeclaration>> {
+        &self.ports
+    }
+    pub fn families(&self) -> &BTreeMap<String, BTreeMap<String, Entry<NamedSchema>>> {
+        &self.families
+    }
+
+    /// The type only if this snapshot interprets exactly `schema_version`.
+    /// `None` means a node of this type and version is unavailable content.
+    pub fn node_type(
+        &self,
+        name: &str,
+        schema_version: u64,
+    ) -> Option<&Entry<NodeTypeDeclaration>> {
+        self.node_types
+            .get(name)
+            .filter(|entry| entry.declaration.schema_version == schema_version)
+    }
+
+    pub fn require_node_type(&self, name: &str) -> Result<&Entry<NodeTypeDeclaration>, Refusal> {
+        require(&self.node_types, "node_type", name)
+    }
+    pub fn require_hierarchy(&self, name: &str) -> Result<&Entry<HierarchyDeclaration>, Refusal> {
+        require(&self.hierarchies, "hierarchy", name)
+    }
+    pub fn require_edit_kind(&self, name: &str) -> Result<&Entry<EditKindDeclaration>, Refusal> {
+        require(&self.edit_kinds, "edit_kind", name)
+    }
+    pub fn require_operation(&self, name: &str) -> Result<&Entry<OperationDeclaration>, Refusal> {
+        require(&self.operations, "operation", name)
+    }
+    pub fn require_error(&self, code: &str) -> Result<&Entry<ErrorDeclaration>, Refusal> {
+        require(&self.errors, "error", code)
+    }
+    pub fn require_port(&self, name: &str) -> Result<&Entry<PortDeclaration>, Refusal> {
+        require(&self.ports, "port", name)
+    }
+    pub fn require_family_entry(
+        &self,
+        family: &str,
+        name: &str,
+    ) -> Result<&Entry<NamedSchema>, Refusal> {
+        self.families
+            .get(family)
+            .and_then(|entries| entries.get(name))
+            .ok_or_else(|| Refusal::UnknownDeclaration {
+                family: "family_entry",
+                name: format!("{family}.{name}"),
+            })
+    }
+
+    /// The domain-attribute schema of a node type, through its family.
+    pub fn domain_attributes(&self, node_type: &str) -> Option<&Schema> {
+        let family = self
+            .node_types
+            .get(node_type)?
+            .declaration
+            .family
+            .as_ref()?;
+        Some(
+            &self
+                .node_families
+                .get(family)?
+                .declaration
+                .domain_attributes,
+        )
+    }
+
+    /// Every declared reference field of a node type, in both layers.
+    pub fn reference_fields(&self, node_type: &str) -> Option<Vec<(Layer, DeclaredReference<'_>)>> {
+        let entry = self.node_types.get(node_type)?;
+        let mut out = Vec::new();
+        if let Some(schema) = self.domain_attributes(node_type) {
+            out.extend(
+                schema
+                    .declared_references()
+                    .into_iter()
+                    .map(|field| (Layer::DomainAttributes, field)),
+            );
+        }
+        out.extend(
+            entry
+                .declaration
+                .payload
+                .declared_references()
+                .into_iter()
+                .map(|field| (Layer::Payload, field)),
+        );
+        Some(out)
+    }
+
+    /// Checks one node's two schema-described layers. Refusals name
+    /// `node_id.field`. An absent domain-attribute value checks as `{}`.
+    pub fn check_node(
+        &self,
+        node_id: &str,
+        type_name: &str,
+        schema_version: u64,
+        payload: &Value,
+        domain_attributes: Option<&Value>,
+    ) -> Result<(), Refusal> {
+        let entry = self.node_type(type_name, schema_version).ok_or_else(|| {
+            Refusal::UnknownDeclaration {
+                family: "node_type",
+                name: format!("{type_name}@{schema_version}"),
+            }
+        })?;
+        let mut violations = Vec::new();
+        if let Err(found) = entry.declaration.payload.check(payload, node_id) {
+            violations.extend(found);
+        }
+        let empty = Value::Object(Map::new());
+        match (self.domain_attributes(type_name), domain_attributes) {
+            (Some(schema), value) => {
+                if let Err(found) = schema.check(value.unwrap_or(&empty), node_id) {
+                    violations.extend(found);
+                }
+            }
+            (None, Some(value)) if value.as_object().is_none_or(|map| !map.is_empty()) => {
+                violations.push(violation(
+                    node_id,
+                    "unknown_field",
+                    format!("type {type_name:?} declares no domain attributes"),
+                ));
+            }
+            (None, _) => {}
+        }
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(Refusal::SchemaRefused { violations })
+        }
+    }
+
+    fn compose<'a>(
+        providers: impl IntoIterator<Item = &'a ProviderDeclarations>,
+        generation: u64,
+    ) -> Result<Self, Vec<Violation>> {
+        let mut snapshot = Self {
+            generation,
+            ..Self::default()
+        };
+        let mut out = Vec::new();
+        for declarations in providers {
+            let provider = &declarations.provider;
+            snapshot
+                .providers
+                .insert(provider.clone(), declarations.version.clone());
+            let s = &mut snapshot;
+            for item in &declarations.node_families {
+                insert(
+                    &mut s.node_families,
+                    "node_family",
+                    &item.name,
+                    provider,
+                    item,
+                    &mut out,
+                );
+            }
+            for item in &declarations.node_types {
+                insert(
+                    &mut s.node_types,
+                    "node_type",
+                    &item.name,
+                    provider,
+                    item,
+                    &mut out,
+                );
+            }
+            for item in &declarations.hierarchies {
+                insert(
+                    &mut s.hierarchies,
+                    "hierarchy",
+                    &item.name,
+                    provider,
+                    item,
+                    &mut out,
+                );
+            }
+            for item in &declarations.edit_kinds {
+                insert(
+                    &mut s.edit_kinds,
+                    "edit_kind",
+                    &item.name,
+                    provider,
+                    item,
+                    &mut out,
+                );
+            }
+            for item in &declarations.operations {
+                insert(
+                    &mut s.operations,
+                    "operation",
+                    &item.name,
+                    provider,
+                    item,
+                    &mut out,
+                );
+            }
+            for item in &declarations.errors {
+                insert(&mut s.errors, "error", &item.code, provider, item, &mut out);
+            }
+            for item in &declarations.ports {
+                insert(&mut s.ports, "port", &item.name, provider, item, &mut out);
+            }
+            for (family, entries) in &declarations.families {
+                let map = s.families.entry(family.clone()).or_default();
+                for item in entries {
+                    insert(map, family, &item.name, provider, item, &mut out);
+                }
+            }
+        }
+        for (name, entry) in &snapshot.node_types {
+            let path = format!("node_type:{name}");
+            if let Some(family) = &entry.declaration.family
+                && !snapshot.node_families.contains_key(family)
+            {
+                out.push(violation(
+                    &format!("{path}.family"),
+                    "unknown_node_family",
+                    format!(
+                        "provider {:?} names absent node family {family:?}",
+                        entry.provider
+                    ),
+                ));
+            }
+            for hierarchy in entry.declaration.parents.keys() {
+                if !snapshot.hierarchies.contains_key(hierarchy) {
+                    out.push(violation(
+                        &format!("{path}.parents.{hierarchy}"),
+                        "unknown_hierarchy",
+                        format!(
+                            "provider {:?} names absent hierarchy {hierarchy:?}",
+                            entry.provider
+                        ),
+                    ));
+                }
+            }
+        }
+        if out.is_empty() {
+            Ok(snapshot)
+        } else {
+            Err(out)
+        }
+    }
+}
+
+fn insert<T: Clone>(
+    map: &mut BTreeMap<String, Entry<T>>,
+    family: &str,
+    name: &str,
+    provider: &str,
+    declaration: &T,
+    out: &mut Vec<Violation>,
+) {
+    if let Some(existing) = map.get(name) {
+        out.push(violation(
+            &format!("{family}:{name}"),
+            "collision",
+            format!(
+                "provider {provider:?} collides with provider {:?}",
+                existing.provider
+            ),
+        ));
+        return;
+    }
+    map.insert(
+        name.into(),
+        Entry {
+            provider: provider.into(),
+            declaration: declaration.clone(),
+        },
+    );
+}
+
+/// The set of active providers and the current composed snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct Registry {
+    providers: BTreeMap<String, ProviderDeclarations>,
+    current: Arc<RegistrySnapshot>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn snapshot(&self) -> Arc<RegistrySnapshot> {
+        self.current.clone()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.current.generation
+    }
+
+    pub fn context(&self) -> Context {
+        Context::new(self.current.clone())
+    }
+
+    /// Activates a provider that is not active yet.
+    pub fn enable(
+        &mut self,
+        declarations: ProviderDeclarations,
+    ) -> Result<Arc<RegistrySnapshot>, Refusal> {
+        if self.providers.contains_key(&declarations.provider) {
+            return Err(refused(
+                &declarations.provider,
+                vec![violation(
+                    "provider",
+                    "already_enabled",
+                    "the provider is active; reload it instead",
+                )],
+            ));
+        }
+        self.activate(declarations)
+    }
+
+    /// Replaces an active provider's declarations.
+    pub fn reload(
+        &mut self,
+        declarations: ProviderDeclarations,
+    ) -> Result<Arc<RegistrySnapshot>, Refusal> {
+        if !self.providers.contains_key(&declarations.provider) {
+            return Err(not_enabled(&declarations.provider));
+        }
+        self.activate(declarations)
+    }
+
+    /// Removes a provider. Refused if another provider depends on it.
+    pub fn disable(&mut self, provider: &str) -> Result<Arc<RegistrySnapshot>, Refusal> {
+        if !self.providers.contains_key(provider) {
+            return Err(not_enabled(provider));
+        }
+        let remaining = self.providers.values().filter(|p| p.provider != provider);
+        let snapshot = RegistrySnapshot::compose(remaining, self.generation() + 1)
+            .map_err(|violations| refused(provider, violations))?;
+        self.providers.remove(provider);
+        Ok(self.install(snapshot))
+    }
+
+    fn activate(
+        &mut self,
+        declarations: ProviderDeclarations,
+    ) -> Result<Arc<RegistrySnapshot>, Refusal> {
+        let violations = declarations.check();
+        if !violations.is_empty() {
+            return Err(refused(&declarations.provider, violations));
+        }
+        // The activating provider composes last, so a collision names it.
+        let others = self
+            .providers
+            .values()
+            .filter(|p| p.provider != declarations.provider);
+        let snapshot = RegistrySnapshot::compose(
+            others.chain(std::iter::once(&declarations)),
+            self.generation() + 1,
+        )
+        .map_err(|violations| refused(&declarations.provider, violations))?;
+        self.providers
+            .insert(declarations.provider.clone(), declarations);
+        Ok(self.install(snapshot))
+    }
+
+    fn install(&mut self, snapshot: RegistrySnapshot) -> Arc<RegistrySnapshot> {
+        self.current = Arc::new(snapshot);
+        self.current.clone()
+    }
+}
+
+fn refused(provider: &str, violations: Vec<Violation>) -> Refusal {
+    Refusal::ActivationRefused {
+        provider: provider.into(),
+        violations,
+    }
+}
+
+fn not_enabled(provider: &str) -> Refusal {
+    refused(
+        provider,
+        vec![violation(
+            "provider",
+            "not_enabled",
+            "the provider is not active",
+        )],
+    )
+}
+
+/// The immutable Registry snapshot handed to every domain call (§3.2).
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    snapshot: Arc<RegistrySnapshot>,
+}
+
+impl Context {
+    pub fn new(snapshot: Arc<RegistrySnapshot>) -> Self {
+        Self { snapshot }
+    }
+    pub fn generation(&self) -> u64 {
+        self.snapshot.generation
+    }
+    pub fn registry(&self) -> &RegistrySnapshot {
+        &self.snapshot
+    }
+    pub fn snapshot(&self) -> &Arc<RegistrySnapshot> {
+        &self.snapshot
+    }
+}

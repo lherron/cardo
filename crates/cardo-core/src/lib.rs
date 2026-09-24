@@ -4,6 +4,16 @@
 //! identifiers, rendering concepts, or facade dependency. Products contribute
 //! their closed vocabulary and typed candidate behaviour at composition.
 
+pub mod registry;
+pub mod schema;
+
+pub use registry::{
+    Context, EditKindDeclaration, Entry, ErrorDeclaration, HierarchyDeclaration, Layer,
+    NamedSchema, NodeFamilyDeclaration, NodeTypeDeclaration, OperationDeclaration, PortDeclaration,
+    ProviderDeclarations, Registry, RegistrySnapshot, SortKey,
+};
+pub use schema::{Schema, Violation};
+
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -19,15 +29,39 @@ pub struct WholeDocumentFence {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Refusal {
-    EmptyDeclaration { family: &'static str },
-    DuplicateDeclaration { family: &'static str, name: String },
-    UnknownDeclaration { family: &'static str, name: String },
-    InvalidCandidate { rule: String, message: String },
-    RecordAlreadyExists { record_id: String },
-    RecordMissing { record_id: String },
-    GroupAlreadyExists { group_id: String },
-    GroupMissing { group_id: String },
-    BindingMissing { record_id: String, binding: String },
+    UnknownDeclaration {
+        family: &'static str,
+        name: String,
+    },
+    /// A provider's enable, reload or disable was refused as a whole.
+    ActivationRefused {
+        provider: String,
+        violations: Vec<Violation>,
+    },
+    /// Values failed their declared schemas; each violation names its field.
+    SchemaRefused {
+        violations: Vec<Violation>,
+    },
+    InvalidCandidate {
+        rule: String,
+        message: String,
+    },
+    RecordAlreadyExists {
+        record_id: String,
+    },
+    RecordMissing {
+        record_id: String,
+    },
+    GroupAlreadyExists {
+        group_id: String,
+    },
+    GroupMissing {
+        group_id: String,
+    },
+    BindingMissing {
+        record_id: String,
+        binding: String,
+    },
 }
 
 impl Refusal {
@@ -42,12 +76,19 @@ impl Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyDeclaration { family } => write!(f, "{family} declaration has no name"),
-            Self::DuplicateDeclaration { family, name } => {
-                write!(f, "duplicate {family} declaration {name:?}")
-            }
             Self::UnknownDeclaration { family, name } => {
                 write!(f, "unknown {family} declaration {name:?}")
+            }
+            Self::ActivationRefused {
+                provider,
+                violations,
+            } => {
+                write!(f, "provider {provider:?} refused")?;
+                write_violations(f, violations)
+            }
+            Self::SchemaRefused { violations } => {
+                write!(f, "schema refused")?;
+                write_violations(f, violations)
             }
             Self::InvalidCandidate { rule, message } => write!(f, "{rule}: {message}"),
             Self::RecordAlreadyExists { record_id } => {
@@ -61,6 +102,13 @@ impl fmt::Display for Refusal {
             }
         }
     }
+}
+
+fn write_violations(f: &mut fmt::Formatter<'_>, violations: &[Violation]) -> fmt::Result {
+    for (index, violation) in violations.iter().enumerate() {
+        write!(f, "{} {violation}", if index == 0 { ":" } else { ";" })?;
+    }
+    Ok(())
 }
 
 impl std::error::Error for Refusal {}
@@ -90,6 +138,7 @@ pub trait DomainModel: Sized + 'static {
     fn node_families() -> &'static [&'static str];
     fn decode_edit(kind: &str, wire: &Value) -> Result<Option<Self::Edit>, Refusal>;
     fn apply_edit(
+        registry: &Context,
         candidate: &mut CandidateState<Self>,
         edit: &Self::Edit,
         context: &mut EditContext,
@@ -97,6 +146,7 @@ pub trait DomainModel: Sized + 'static {
     /// This is called once for every staged batch, trial, and load, including
     /// a batch made entirely of `CoreEdit` values.
     fn validate_candidate(
+        registry: &Context,
         view: CandidateView<'_, Self>,
         changes: &ChangeSet,
     ) -> Result<(), Refusal>;
@@ -373,7 +423,7 @@ impl<M: DomainModel> Document<M> {
         }
     }
 
-    pub fn stage(&self, edits: &[StagedEdit<M>]) -> Result<Stage<M>, Refusal> {
+    pub fn stage(&self, registry: &Context, edits: &[StagedEdit<M>]) -> Result<Stage<M>, Refusal> {
         let next_revision = self.revision.saturating_add(1);
         let mut candidate = self.state.clone();
         let mut context = EditContext {
@@ -383,11 +433,14 @@ impl<M: DomainModel> Document<M> {
         for edit in edits {
             match edit {
                 StagedEdit::Core(edit) => Self::apply_core(&mut candidate, edit, &mut context)?,
-                StagedEdit::Domain(edit) => M::apply_edit(&mut candidate, edit, &mut context)?,
+                StagedEdit::Domain(edit) => {
+                    M::apply_edit(registry, &mut candidate, edit, &mut context)?
+                }
             }
         }
         Self::validate_core(&candidate)?;
         M::validate_candidate(
+            registry,
             CandidateView {
                 records: &candidate.records,
                 groups: &candidate.groups,
@@ -404,11 +457,16 @@ impl<M: DomainModel> Document<M> {
         })
     }
 
-    pub fn stage_load(&self, candidate: CandidateState<M>) -> Result<Stage<M>, Refusal> {
+    pub fn stage_load(
+        &self,
+        registry: &Context,
+        candidate: CandidateState<M>,
+    ) -> Result<Stage<M>, Refusal> {
         let next_revision = self.revision.saturating_add(1);
         Self::validate_core(&candidate)?;
         let changes = ChangeSet::default();
         M::validate_candidate(
+            registry,
             CandidateView {
                 records: &candidate.records,
                 groups: &candidate.groups,
@@ -650,207 +708,6 @@ impl<M: DomainModel> Document<M> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SchemaPolicy {
-    Required,
-    Forbidden,
-    Optional,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RecordTypeDeclaration {
-    pub name: String,
-    pub version: u64,
-    pub order: Option<u32>,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PortTypeDeclaration {
-    pub name: String,
-    pub version: u64,
-    pub schema: SchemaPolicy,
-    pub order: Option<u32>,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResultDeclaration {
-    pub name: String,
-    pub schema: SchemaPolicy,
-    pub fields: Vec<String>,
-    pub order: Option<u32>,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EditKindDeclaration {
-    pub name: String,
-    pub order: Option<u32>,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ErrorDeclaration {
-    pub code: String,
-    pub description: String,
-    pub order: Option<u32>,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OperationDeclaration {
-    pub name: String,
-    pub order: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct RegistryContribution {
-    pub records: Vec<RecordTypeDeclaration>,
-    pub ports: Vec<PortTypeDeclaration>,
-    pub results: Vec<ResultDeclaration>,
-    pub edits: Vec<EditKindDeclaration>,
-    pub errors: Vec<ErrorDeclaration>,
-    pub operations: Vec<OperationDeclaration>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ComposedRegistry {
-    records: Vec<RecordTypeDeclaration>,
-    ports: Vec<PortTypeDeclaration>,
-    results: Vec<ResultDeclaration>,
-    edits: Vec<EditKindDeclaration>,
-    errors: Vec<ErrorDeclaration>,
-    operations: Vec<OperationDeclaration>,
-}
-
-impl ComposedRegistry {
-    pub fn compose(
-        contributions: impl IntoIterator<Item = RegistryContribution>,
-    ) -> Result<Self, Refusal> {
-        let mut records = Vec::new();
-        let mut ports = Vec::new();
-        let mut results = Vec::new();
-        let mut edits = Vec::new();
-        let mut errors = Vec::new();
-        let mut operations = Vec::new();
-        for contribution in contributions {
-            records.extend(contribution.records);
-            ports.extend(contribution.ports);
-            results.extend(contribution.results);
-            edits.extend(contribution.edits);
-            errors.extend(contribution.errors);
-            operations.extend(contribution.operations);
-        }
-        Self::close("record", &mut records, |item| &item.name, |item| item.order)?;
-        Self::close("port", &mut ports, |item| &item.name, |item| item.order)?;
-        Self::close("result", &mut results, |item| &item.name, |item| item.order)?;
-        Self::close("edit", &mut edits, |item| &item.name, |item| item.order)?;
-        Self::close("error", &mut errors, |item| &item.code, |item| item.order)?;
-        Self::close(
-            "operation",
-            &mut operations,
-            |item| &item.name,
-            |item| item.order,
-        )?;
-        Ok(Self {
-            records,
-            ports,
-            results,
-            edits,
-            errors,
-            operations,
-        })
-    }
-
-    fn close<T>(
-        family: &'static str,
-        items: &mut [T],
-        name: impl Fn(&T) -> &String,
-        order: impl Fn(&T) -> Option<u32>,
-    ) -> Result<(), Refusal> {
-        let mut names = BTreeSet::new();
-        for item in items.iter() {
-            let value = name(item);
-            if value.trim().is_empty() {
-                return Err(Refusal::EmptyDeclaration { family });
-            }
-            if !names.insert(value.clone()) {
-                return Err(Refusal::DuplicateDeclaration {
-                    family,
-                    name: value.clone(),
-                });
-            }
-        }
-        items.sort_by_key(|item| (order(item).unwrap_or(u32::MAX), name(item).clone()));
-        Ok(())
-    }
-
-    pub fn records(&self) -> &[RecordTypeDeclaration] {
-        &self.records
-    }
-    pub fn ports(&self) -> &[PortTypeDeclaration] {
-        &self.ports
-    }
-    pub fn results(&self) -> &[ResultDeclaration] {
-        &self.results
-    }
-    pub fn edits(&self) -> &[EditKindDeclaration] {
-        &self.edits
-    }
-    pub fn errors(&self) -> &[ErrorDeclaration] {
-        &self.errors
-    }
-    pub fn operations(&self) -> &[OperationDeclaration] {
-        &self.operations
-    }
-
-    pub fn require_record(&self, name: &str) -> Result<&RecordTypeDeclaration, Refusal> {
-        self.records
-            .iter()
-            .find(|item| item.name == name)
-            .ok_or_else(|| Refusal::UnknownDeclaration {
-                family: "record",
-                name: name.into(),
-            })
-    }
-    pub fn require_port(&self, name: &str) -> Result<&PortTypeDeclaration, Refusal> {
-        self.ports
-            .iter()
-            .find(|item| item.name == name)
-            .ok_or_else(|| Refusal::UnknownDeclaration {
-                family: "port",
-                name: name.into(),
-            })
-    }
-    pub fn require_result(&self, name: &str) -> Result<&ResultDeclaration, Refusal> {
-        self.results
-            .iter()
-            .find(|item| item.name == name)
-            .ok_or_else(|| Refusal::UnknownDeclaration {
-                family: "result",
-                name: name.into(),
-            })
-    }
-    pub fn require_edit(&self, name: &str) -> Result<&EditKindDeclaration, Refusal> {
-        self.edits
-            .iter()
-            .find(|item| item.name == name)
-            .ok_or_else(|| Refusal::UnknownDeclaration {
-                family: "edit",
-                name: name.into(),
-            })
-    }
-    pub fn require_error(&self, name: &str) -> Result<&ErrorDeclaration, Refusal> {
-        self.errors
-            .iter()
-            .find(|item| item.code == name)
-            .ok_or_else(|| Refusal::UnknownDeclaration {
-                family: "error",
-                name: name.into(),
-            })
-    }
-    pub fn require_operation(&self, name: &str) -> Result<&OperationDeclaration, Refusal> {
-        self.operations
-            .iter()
-            .find(|item| item.name == name)
-            .ok_or_else(|| Refusal::UnknownDeclaration {
-                family: "operation",
-                name: name.into(),
-            })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -892,6 +749,7 @@ mod tests {
             Ok(None)
         }
         fn apply_edit(
+            _: &Context,
             candidate: &mut CandidateState<Self>,
             edit: &Self::Edit,
             _: &mut EditContext,
@@ -900,7 +758,11 @@ mod tests {
             candidate.domain.references.insert(id.clone());
             Ok(())
         }
-        fn validate_candidate(view: CandidateView<'_, Self>, _: &ChangeSet) -> Result<(), Refusal> {
+        fn validate_candidate(
+            _: &Context,
+            view: CandidateView<'_, Self>,
+            _: &ChangeSet,
+        ) -> Result<(), Refusal> {
             for id in &view.domain.references {
                 if !view.records.contains_key(id) {
                     return Err(Refusal::invalid(
@@ -932,14 +794,17 @@ mod tests {
         let mut document = Document::<LocalDomain>::default();
         document.commit(
             document
-                .stage(&[
-                    record("one"),
-                    StagedEdit::Domain(LocalEdit::Refer("one".into())),
-                ])
+                .stage(
+                    &Context::default(),
+                    &[
+                        record("one"),
+                        StagedEdit::Domain(LocalEdit::Refer("one".into())),
+                    ],
+                )
                 .unwrap(),
         );
         assert!(matches!(
-            document.stage(&[StagedEdit::Core(CoreEdit::DeleteRecord {
+            document.stage(&Context::default(), &[StagedEdit::Core(CoreEdit::DeleteRecord {
                 record_id: "one".into(),
             })]),
             Err(Refusal::InvalidCandidate { ref rule, .. }) if rule == "domain_reference_missing"
@@ -948,30 +813,13 @@ mod tests {
     }
 
     #[test]
-    fn registry_refuses_collisions_and_unknown_names() {
-        let contribution = RegistryContribution {
-            edits: vec![EditKindDeclaration {
-                name: "rename".into(),
-                order: Some(2),
-            }],
-            ..RegistryContribution::default()
-        };
-        let registry = ComposedRegistry::compose([contribution.clone()]).unwrap();
-        assert!(registry.require_edit("rename").is_ok());
-        assert!(matches!(
-            registry.require_edit("missing"),
-            Err(Refusal::UnknownDeclaration { family: "edit", .. })
-        ));
-        assert!(matches!(
-            ComposedRegistry::compose([contribution.clone(), contribution]),
-            Err(Refusal::DuplicateDeclaration { family: "edit", .. })
-        ));
-    }
-
-    #[test]
     fn commit_undo_and_redo_have_one_revision_authority() {
         let mut document = Document::<LocalDomain>::default();
-        document.commit(document.stage(&[record("one")]).unwrap());
+        document.commit(
+            document
+                .stage(&Context::default(), &[record("one")])
+                .unwrap(),
+        );
         document.undo().unwrap();
         document.redo().unwrap();
         assert_eq!(document.revision(), 3);
@@ -1004,13 +852,18 @@ mod tests {
             Ok(None)
         }
         fn apply_edit(
+            _: &Context,
             _: &mut CandidateState<Self>,
             _: &Self::Edit,
             _: &mut EditContext,
         ) -> Result<(), Refusal> {
             Ok(())
         }
-        fn validate_candidate(_: CandidateView<'_, Self>, _: &ChangeSet) -> Result<(), Refusal> {
+        fn validate_candidate(
+            _: &Context,
+            _: CandidateView<'_, Self>,
+            _: &ChangeSet,
+        ) -> Result<(), Refusal> {
             Ok(())
         }
     }
