@@ -149,6 +149,7 @@ fn nvext_declarations() -> ProviderDeclarations {
                 .map(|(name, schema)| (name.to_string(), schema))
                 .collect(),
             required: required.iter().map(|name| name.to_string()).collect(),
+            nullable: Vec::new(),
         })
     };
     let count = || {

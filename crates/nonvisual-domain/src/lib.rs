@@ -260,6 +260,7 @@ fn object(fields: Vec<(&str, Schema)>, required: &[&str]) -> Schema {
             .map(|(name, schema)| (name.to_string(), schema))
             .collect(),
         required: required.iter().map(|name| name.to_string()).collect(),
+        nullable: Vec::new(),
     })
 }
 fn json_value() -> Schema {

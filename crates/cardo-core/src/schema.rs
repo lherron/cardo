@@ -84,6 +84,10 @@ pub struct ObjectSchema {
     pub fields: BTreeMap<String, Schema>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required: Vec<String>,
+    /// Fields that may hold an explicit `null`, stored as authored and
+    /// distinct from absent (D2.b).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nullable: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -281,6 +285,7 @@ impl Schema {
                 .map(|(name, schema)| (name.to_string(), schema))
                 .collect(),
             required: Vec::new(),
+            nullable: Vec::new(),
         })
     }
 
@@ -408,6 +413,23 @@ impl Schema {
                             ))
                         }
                         Some(_) => {}
+                    }
+                }
+                let mut nullable = BTreeSet::new();
+                for name in &o.nullable {
+                    if !nullable.insert(name) {
+                        out.push(Violation::new(
+                            path,
+                            "nullable",
+                            format!("{name:?} is nullable twice"),
+                        ));
+                    }
+                    if !o.fields.contains_key(name) {
+                        out.push(Violation::new(
+                            path,
+                            "nullable",
+                            format!("nullable field {name:?} is not declared"),
+                        ));
                     }
                 }
                 for (name, field) in &o.fields {
@@ -551,6 +573,9 @@ impl Schema {
                     }
                 }
                 for (name, child) in map {
+                    if child.is_null() && o.nullable.contains(name) {
+                        continue;
+                    }
                     path.push(PathSegment::Key(name.clone()));
                     match o.fields.get(name) {
                         Some(schema) => schema.value(child, path, subject, out),

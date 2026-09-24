@@ -169,6 +169,26 @@ fn object_is_closed_and_names_nested_fields() {
 }
 
 #[test]
+fn nullable_fields_store_an_explicit_null() {
+    // D2.b: a domain may distinguish an explicit none from unset.
+    let s = schema(json!({"kind": "object", "nullable": ["stroke"], "fields": {
+        "stroke": {"kind": "string"}, "fill": {"kind": "string"}}}));
+    ok(&s, json!({"stroke": null}));
+    ok(&s, json!({}));
+    ok(&s, json!({"stroke": "#000000"}));
+    refused(&s, json!({"stroke": 3}), "n1.stroke", "kind");
+    refused(&s, json!({"fill": null}), "n1.fill", "kind");
+    declaration_refused(
+        json!({"kind": "object", "nullable": ["x"], "fields": {}}),
+        "nullable",
+    );
+    declaration_refused(
+        json!({"kind": "object", "nullable": ["x", "x"], "fields": {"x": {"kind": "number"}}}),
+        "nullable",
+    );
+}
+
+#[test]
 fn array_items_and_max_length() {
     let s = schema(json!({"kind": "array", "max_length": 2, "items": {"kind": "integer"}}));
     ok(&s, json!([1, 2]));

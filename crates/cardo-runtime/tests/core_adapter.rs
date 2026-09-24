@@ -64,6 +64,7 @@ fn object(fields: &[(&str, Schema)]) -> Schema {
             .map(|(name, schema)| ((*name).into(), schema.clone()))
             .collect(),
         required: vec![],
+        nullable: Vec::new(),
     })
 }
 fn command(operation: &str, arguments: Value) -> Request {
