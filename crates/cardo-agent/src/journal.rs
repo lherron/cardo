@@ -276,7 +276,7 @@ impl SqliteActionStore {
                 return Ok(());
             }
             let count_overage = count.saturating_sub(ACTION_RETENTION_LIMIT as i64) as usize;
-            let batch_limit = count_overage.max(1).min(RETIREMENT_BATCH);
+            let batch_limit = count_overage.clamp(1, RETIREMENT_BATCH);
             let mut statement = self
                 .event_connection
                 .prepare(
@@ -384,10 +384,8 @@ fn sanitize_action(captures: &Path, r: &mut ActionRecord) -> HostResult<()> {
             sanitize(captures, &mut r.payload_facts, "provider_receipt", v)?
         }
     }
-    if let Some(x) = r.reconciliation.as_mut() {
-        if let Some(v) = x.evidence.as_mut() {
-            sanitize(captures, &mut r.payload_facts, "native_observation", v)?
-        }
+    if let Some(v) = r.reconciliation.as_mut().and_then(|x| x.evidence.as_mut()) {
+        sanitize(captures, &mut r.payload_facts, "native_observation", v)?
     }
     if let Some(x) = r.delivered_projection.as_mut() {
         sanitize(
@@ -444,10 +442,10 @@ fn compact_history_snapshot(r: &mut ActionRecord) {
             outcome.receipt = Some(marker("provider_receipt", &r.payload_facts));
         }
     }
-    if let Some(reconciliation) = r.reconciliation.as_mut() {
-        if reconciliation.evidence.is_some() {
-            reconciliation.evidence = Some(marker("native_observation", &r.payload_facts));
-        }
+    if let Some(reconciliation) = r.reconciliation.as_mut()
+        && reconciliation.evidence.is_some()
+    {
+        reconciliation.evidence = Some(marker("native_observation", &r.payload_facts));
     }
     if let Some(projection) = r.delivered_projection.as_mut() {
         projection.value = marker("model_visible_capture", &r.payload_facts);
