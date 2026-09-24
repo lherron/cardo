@@ -1,11 +1,14 @@
 [package]
-name = "arris-kernel-execution"
+name = "cardo-execution"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Product-neutral derived-work scheduling, currentness, and retention"
 
+[lib]
+name = "cardo_execution"
+
 [dependencies]
-serde.workspace = true
 serde_json.workspace = true

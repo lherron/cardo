@@ -18,19 +18,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use arris_kernel_core::{
+use cardo_core::{
     CandidateState, CandidateView, ChangeSet, ComposedRegistry, DomainModel, EditContext,
     EditKindDeclaration, ErrorDeclaration, OperationDeclaration, PortTypeDeclaration,
     RecordTypeDeclaration, Refusal, RegistryContribution, Reparented, ResultDeclaration,
     SchemaPolicy,
 };
-use arris_kernel_execution::error::ExecutionError;
-use arris_kernel_execution::identity::{ProjectionVocabulary, PublicIdentity};
-use arris_kernel_execution::service::ExecutionDomain;
-use arris_kernel_execution::worker::{
-    ColdActivation, ReplacementReport, TransferBytes, WorkerBackend,
-};
-use serde_json::{Map, Value, json};
+use cardo_execution::error::ExecutionError;
+use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
+use cardo_execution::service::ExecutionDomain;
+use cardo_execution::worker::{ColdActivation, ReplacementReport, TransferBytes, WorkerBackend};
+use serde_json::{json, Map, Value};
 
 /// Closed record families. A record outside these is refused by the codec,
 /// never repaired into one.
@@ -47,8 +45,14 @@ pub struct NonvisualRecord {
 /// Closed edit kinds over nonvisual state.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NonvisualEdit {
-    Upsert { id: String, family: String, value: Value },
-    Remove { id: String },
+    Upsert {
+        id: String,
+        family: String,
+        value: Value,
+    },
+    Remove {
+        id: String,
+    },
 }
 
 /// Nonvisual authored state: records by id.
@@ -99,12 +103,9 @@ impl DomainModel for NonvisualModel {
                     .get("id")
                     .and_then(Value::as_str)
                     .ok_or_else(|| Refusal::invalid("edit_rejected", "upsert needs a string id"))?;
-                let family = wire
-                    .get("family")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        Refusal::invalid("edit_rejected", "upsert needs a string family")
-                    })?;
+                let family = wire.get("family").and_then(Value::as_str).ok_or_else(|| {
+                    Refusal::invalid("edit_rejected", "upsert needs a string family")
+                })?;
                 if !RECORD_FAMILIES.contains(&family) {
                     return Err(Refusal::invalid(
                         "edit_rejected",
@@ -146,11 +147,9 @@ impl DomainModel for NonvisualModel {
                 context.changes.touched("record", id.clone());
             }
             NonvisualEdit::Remove { id } => {
-                candidate
-                    .domain
-                    .records
-                    .remove(id)
-                    .ok_or_else(|| Refusal::invalid("edit_rejected", format!("unknown record {id:?}")))?;
+                candidate.domain.records.remove(id).ok_or_else(|| {
+                    Refusal::invalid("edit_rejected", format!("unknown record {id:?}"))
+                })?;
                 context.changes.deleted("record", id.clone());
             }
         }
@@ -206,7 +205,10 @@ impl NonvisualProfile {
     pub fn default_profile() -> Self {
         NonvisualProfile {
             name: "nonvisual-default".into(),
-            families: RECORD_FAMILIES.iter().map(|family| family.to_string()).collect(),
+            families: RECORD_FAMILIES
+                .iter()
+                .map(|family| family.to_string())
+                .collect(),
             resource_roots: Vec::new(),
         }
     }
@@ -260,7 +262,10 @@ pub fn validate_port(name: &str, value: &Value) -> Result<(), Refusal> {
             if value.is_string() {
                 Ok(())
             } else {
-                Err(Refusal::invalid("edit_rejected", "the record_id port carries a string"))
+                Err(Refusal::invalid(
+                    "edit_rejected",
+                    "the record_id port carries a string",
+                ))
             }
         }
         "value" => Ok(()),
@@ -268,13 +273,16 @@ pub fn validate_port(name: &str, value: &Value) -> Result<(), Refusal> {
             if value.is_array() {
                 Ok(())
             } else {
-                Err(Refusal::invalid("edit_rejected", "the records port carries an array"))
+                Err(Refusal::invalid(
+                    "edit_rejected",
+                    "the records port carries an array",
+                ))
             }
         }
         "family" => {
-            let family = value
-                .as_str()
-                .ok_or_else(|| Refusal::invalid("edit_rejected", "the family port carries a string"))?;
+            let family = value.as_str().ok_or_else(|| {
+                Refusal::invalid("edit_rejected", "the family port carries a string")
+            })?;
             if RECORD_FAMILIES.contains(&family) {
                 Ok(())
             } else {
@@ -288,7 +296,10 @@ pub fn validate_port(name: &str, value: &Value) -> Result<(), Refusal> {
             if value.is_u64() {
                 Ok(())
             } else {
-                Err(Refusal::invalid("edit_rejected", "the count port carries a u64"))
+                Err(Refusal::invalid(
+                    "edit_rejected",
+                    "the count port carries a u64",
+                ))
             }
         }
         _ => Err(Refusal::invalid(
@@ -316,14 +327,20 @@ pub fn validate_result(name: &str, value: &Value) -> Result<(), Refusal> {
             if value.is_array() {
                 Ok(())
             } else {
-                Err(Refusal::invalid("edit_rejected", "a projection carries an array"))
+                Err(Refusal::invalid(
+                    "edit_rejected",
+                    "a projection carries an array",
+                ))
             }
         }
         "validation" => {
             if value.get("valid").and_then(Value::as_bool).is_some() {
                 Ok(())
             } else {
-                Err(Refusal::invalid("edit_rejected", "a validation carries a valid flag"))
+                Err(Refusal::invalid(
+                    "edit_rejected",
+                    "a validation carries a valid flag",
+                ))
             }
         }
         _ => Err(Refusal::invalid(
@@ -381,10 +398,7 @@ pub fn contribution() -> RegistryContribution {
             })
             .collect(),
         errors: [
-            (
-                "nonvisual.provider_failed",
-                "a native provider call failed",
-            ),
+            ("nonvisual.provider_failed", "a native provider call failed"),
             (
                 "nonvisual.admission_failed",
                 "a provider response missed its submit-time ports",
@@ -397,13 +411,17 @@ pub fn contribution() -> RegistryContribution {
             order: None,
         })
         .collect(),
-        operations: ["nonvisual.evaluate", "nonvisual.inspect", "nonvisual.apply_batch"]
-            .iter()
-            .map(|operation| OperationDeclaration {
-                name: (*operation).into(),
-                order: None,
-            })
-            .collect(),
+        operations: [
+            "nonvisual.evaluate",
+            "nonvisual.inspect",
+            "nonvisual.apply_batch",
+        ]
+        .iter()
+        .map(|operation| OperationDeclaration {
+            name: (*operation).into(),
+            order: None,
+        })
+        .collect(),
     }
 }
 
@@ -497,9 +515,7 @@ impl NonvisualBackend {
                 let ports = args
                     .get("ports")
                     .and_then(Value::as_array)
-                    .map(|ports| {
-                        ports.iter().filter_map(Value::as_str).collect::<Vec<_>>()
-                    })
+                    .map(|ports| ports.iter().filter_map(Value::as_str).collect::<Vec<_>>())
                     .unwrap_or_default();
                 project(&inputs, &ports)
             }
@@ -705,9 +721,9 @@ pub fn projected_ids(response: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arris_kernel_execution::identity::IdentityMap;
-    use arris_kernel_execution::job::{Currentness, ExecutionBinding, JobState};
-    use arris_kernel_execution::service::EvaluationService;
+    use cardo_execution::identity::IdentityMap;
+    use cardo_execution::job::{Currentness, ExecutionBinding, JobState};
+    use cardo_execution::service::EvaluationService;
     use std::collections::BTreeMap;
     use std::time::Instant;
 
@@ -757,7 +773,7 @@ mod tests {
             .job_id
     }
 
-    fn wait_terminal<D: arris_kernel_execution::service::ExecutionDomain>(
+    fn wait_terminal<D: cardo_execution::service::ExecutionDomain>(
         service: &EvaluationService<D>,
         job_id: &str,
     ) -> JobState {
@@ -770,17 +786,21 @@ mod tests {
                 .expect("job present");
             if state.terminal() && service.executing().as_deref() != Some(job_id) {
                 std::thread::sleep(std::time::Duration::from_millis(10));
-                return service.jobs().get(job_id).map(|job| job.state).expect("job present");
+                return service
+                    .jobs()
+                    .get(job_id)
+                    .map(|job| job.state)
+                    .expect("job present");
             }
-            assert!(Instant::now() < deadline, "job {job_id} never went terminal");
+            assert!(
+                Instant::now() < deadline,
+                "job {job_id} never went terminal"
+            );
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 
-    fn start_service() -> (
-        EvaluationService<NonvisualDomain>,
-        Arc<AtomicU64>,
-    ) {
+    fn start_service() -> (EvaluationService<NonvisualDomain>, Arc<AtomicU64>) {
         let generation = Arc::new(AtomicU64::new(11));
         let maker = generation.clone();
         let mut service = EvaluationService::new(NonvisualDomain);
@@ -789,8 +809,7 @@ mod tests {
                 &[],
                 Arc::new(move |_| {
                     Ok((
-                        Box::new(NonvisualBackend::new(maker.clone()))
-                            as Box<dyn WorkerBackend>,
+                        Box::new(NonvisualBackend::new(maker.clone())) as Box<dyn WorkerBackend>,
                         json!({}),
                     ))
                 }),
@@ -840,19 +859,17 @@ mod tests {
         assert!(validate_edit_kind("nonvisual.reparent").is_err());
         let profile = NonvisualProfile::default_profile();
         assert!(profile.validate().is_ok());
-        assert!(
-            NonvisualProfile {
-                families: vec!["page".into()],
-                ..profile
-            }
-            .validate()
-            .is_err()
-        );
+        assert!(NonvisualProfile {
+            families: vec!["page".into()],
+            ..profile
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]
     fn model_stages_commits_and_undoes_through_the_core() {
-        use arris_kernel_core::{Document, StagedEdit};
+        use cardo_core::{Document, StagedEdit};
         let mut document = Document::<NonvisualModel>::default();
         let staged = document
             .stage(&[StagedEdit::Domain(NonvisualEdit::Upsert {
@@ -864,7 +881,9 @@ mod tests {
         document.commit(staged);
         assert_eq!(document.revision(), 1);
         let staged = document
-            .stage(&[StagedEdit::Domain(NonvisualEdit::Remove { id: "r-1".into() })])
+            .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
+                id: "r-1".into(),
+            })])
             .expect("remove stages");
         document.commit(staged);
         assert_eq!(document.revision(), 2);
@@ -873,18 +892,16 @@ mod tests {
         // removable again.
         document.undo().expect("undo works");
         assert_eq!(document.revision(), 3);
-        assert!(
-            document
-                .stage(&[StagedEdit::Domain(NonvisualEdit::Remove { id: "r-1".into() })])
-                .is_ok()
-        );
-        assert!(
-            document
-                .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
-                    id: "missing".into()
-                })])
-                .is_err()
-        );
+        assert!(document
+            .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
+                id: "r-1".into()
+            })])
+            .is_ok());
+        assert!(document
+            .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
+                id: "missing".into()
+            })])
+            .is_err());
     }
 
     #[test]
@@ -905,7 +922,11 @@ mod tests {
         assert_eq!(wait_terminal(&service, &job), JobState::Succeeded);
         let jobs = service.jobs();
         let record = jobs.get(&job).expect("job kept");
-        let summary = record.result.as_ref().and_then(|result| result.pointer("/response/summary")).expect("summary");
+        let summary = record
+            .result
+            .as_ref()
+            .and_then(|result| result.pointer("/response/summary"))
+            .expect("summary");
         assert_eq!(summary["total"], json!(3));
         assert_eq!(summary["by_family"]["metric"], json!(2));
     }
@@ -914,19 +935,43 @@ mod tests {
     fn admission_failure_fails_the_job_whole() {
         let (mut service, _) = start_service();
         // summarize never returns a projection port: atomic admission fails.
-        let job = submit(&mut service, "a", 1, vec![], "nonvisual.summarize", vec!["projection".into()]);
+        let job = submit(
+            &mut service,
+            "a",
+            1,
+            vec![],
+            "nonvisual.summarize",
+            vec!["projection".into()],
+        );
         assert_eq!(wait_terminal(&service, &job), JobState::Failed);
         let jobs = service.jobs();
         let record = jobs.get(&job).expect("job kept");
         assert!(record.result.is_none());
-        assert_eq!(record.diagnostics[0]["code"], json!("nonvisual.admission_failed"));
+        assert_eq!(
+            record.diagnostics[0]["code"],
+            json!("nonvisual.admission_failed")
+        );
     }
 
     #[test]
     fn distinct_contexts_keep_their_own_results() {
         let (mut service, _) = start_service();
-        let left = submit(&mut service, "left", 1, vec![], "nonvisual.summarize", vec!["summary".into()]);
-        let right = submit(&mut service, "right", 1, vec![], "nonvisual.summarize", vec!["summary".into()]);
+        let left = submit(
+            &mut service,
+            "left",
+            1,
+            vec![],
+            "nonvisual.summarize",
+            vec!["summary".into()],
+        );
+        let right = submit(
+            &mut service,
+            "right",
+            1,
+            vec![],
+            "nonvisual.summarize",
+            vec!["summary".into()],
+        );
         assert_eq!(wait_terminal(&service, &left), JobState::Succeeded);
         assert_eq!(wait_terminal(&service, &right), JobState::Succeeded);
         let jobs = service.jobs();
@@ -937,7 +982,14 @@ mod tests {
     #[test]
     fn cancel_and_invalidate_behave_like_the_shared_authority() {
         let (mut service, _) = start_service();
-        let job = submit(&mut service, "a", 1, vec![], "nonvisual.summarize", vec!["summary".into()]);
+        let job = submit(
+            &mut service,
+            "a",
+            1,
+            vec![],
+            "nonvisual.summarize",
+            vec!["summary".into()],
+        );
         // Native calls complete immediately; cancelling afterwards is a
         // terminal no-op that stays honest about publishability.
         assert_eq!(wait_terminal(&service, &job), JobState::Succeeded);
@@ -948,8 +1000,10 @@ mod tests {
         assert!(kept.is_empty());
         let dropped = service.invalidate("revision_changed", json!({}), |_| false);
         assert_eq!(dropped.len(), 1);
-        assert!(service.jobs().get(&job).expect("job").is_released()
-            || service.jobs().get(&job).expect("job").state == JobState::Obsolete);
+        assert!(
+            service.jobs().get(&job).expect("job").is_released()
+                || service.jobs().get(&job).expect("job").state == JobState::Obsolete
+        );
     }
 
     #[test]

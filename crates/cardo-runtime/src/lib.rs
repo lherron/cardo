@@ -7,7 +7,7 @@
 pub mod service {
     use crossbeam_channel::{Receiver, Sender, TrySendError};
     use serde::{Deserialize, Serialize};
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::collections::{HashMap, VecDeque};
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex};

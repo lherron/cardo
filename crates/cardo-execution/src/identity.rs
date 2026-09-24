@@ -11,7 +11,7 @@
 //! product value (the member reference, whatever shape the product uses) and
 //! never inspects it.
 
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One private identity's public projection.
@@ -101,9 +101,7 @@ impl IdentityMap {
     pub fn retained_bytes(&self) -> usize {
         self.entries
             .iter()
-            .map(|(key, id)| {
-                key.len() + encoded_len(&json!(id.member)) + id.transport_id.len()
-            })
+            .map(|(key, id)| key.len() + encoded_len(&json!(id.member)) + id.transport_id.len())
             .sum()
     }
 
@@ -170,23 +168,18 @@ impl IdentityMap {
         vocabulary: &ProjectionVocabulary,
     ) -> Value {
         match value {
-            Value::String(s) => {
-                Value::String(self.replace_string(s, used, scrub_substrings))
-            }
+            Value::String(s) => Value::String(self.replace_string(s, used, scrub_substrings)),
             Value::Array(a) => Value::Array(
                 a.iter()
                     .map(|v| self.walk(v, used, scrub_substrings, vocabulary))
                     .collect(),
             ),
             Value::Object(m) => {
-                let direct = vocabulary
-                    .direct_keys
-                    .iter()
-                    .find_map(|key| {
-                        m.get(*key)
-                            .and_then(Value::as_str)
-                            .and_then(|id| self.entries.get(id))
-                    });
+                let direct = vocabulary.direct_keys.iter().find_map(|key| {
+                    m.get(*key)
+                        .and_then(Value::as_str)
+                        .and_then(|id| self.entries.get(id))
+                });
                 let reader = m
                     .get(vocabulary.reader_key)
                     .and_then(Value::as_str)
@@ -230,12 +223,7 @@ impl IdentityMap {
         }
     }
 
-    fn replace_string(
-        &self,
-        s: &str,
-        used: &mut BTreeSet<String>,
-        substrings: bool,
-    ) -> String {
+    fn replace_string(&self, s: &str, used: &mut BTreeSet<String>, substrings: bool) -> String {
         let mut matches: Vec<_> = self
             .entries
             .iter()
@@ -341,10 +329,7 @@ mod tests {
     fn public_projection_collects_consumed_identities() {
         let map = test_vocabulary::map();
         let projected = map.project_public(&json!({"read_by": "private-41"}));
-        assert_eq!(
-            projected["read_by_ref"],
-            json!({"instance_id": "i-41"}),
-        );
+        assert_eq!(projected["read_by_ref"], json!({"instance_id": "i-41"}),);
         assert_eq!(
             projected["test_member_identities"],
             json!([{"transport_id": "test-symbol-v1-0", "member_ref": {"instance_id": "i-41"}}]),

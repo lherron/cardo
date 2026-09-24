@@ -11,7 +11,7 @@
 //! Each product facade maps these codes onto its own closed vocabulary at
 //! its boundary; unknown strings never become a new code there.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Well-known neutral codes. Products may use further product-owned codes;
 /// those travel as data and are never interpreted here beyond the transport

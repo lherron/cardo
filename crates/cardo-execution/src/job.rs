@@ -14,7 +14,7 @@
 //! the product composition, which also owns the presentation record stored
 //! beside each job.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 use crate::error::ExecutionError;
@@ -217,10 +217,7 @@ impl Job {
         let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
         if let Some(vocabulary) = self.identity.vocabulary() {
             for input in &self.inputs {
-                let Some(reader) = input
-                    .get(vocabulary.reader_key)
-                    .and_then(Value::as_str)
-                else {
+                let Some(reader) = input.get(vocabulary.reader_key).and_then(Value::as_str) else {
                     continue;
                 };
                 let source = match input.get("kind").and_then(Value::as_str) {
@@ -230,9 +227,9 @@ impl Job {
                     // A result read names the record whose OUTPUT was consumed.
                     // The structural binding edges are what scheduled the work;
                     // the authored reads explain what each computation consumed.
-                    Some(kind) if kind == vocabulary.result_kind => input
-                        .get(vocabulary.producer_key)
-                        .and_then(Value::as_str),
+                    Some(kind) if kind == vocabulary.result_kind => {
+                        input.get(vocabulary.producer_key).and_then(Value::as_str)
+                    }
                     _ => input.get(vocabulary.object_key).and_then(Value::as_str),
                 };
                 let Some(source) = source else { continue };

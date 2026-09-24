@@ -23,17 +23,17 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use crate::error::{ExecutionError, codes};
+use crate::error::{codes, ExecutionError};
 use crate::identity::IdentityMap;
 use crate::job::{ExecutionBinding, Job, JobState, Jobs};
-use crate::worker::{BackendStart, WorkerBackend, kill};
+use crate::worker::{kill, BackendStart, WorkerBackend};
 
 /// Product implementation boundary. The execution layer does not persist,
 /// deserialize, or branch on product request/submission payloads.
@@ -263,10 +263,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         identity: IdentityMap,
     ) -> Result<SubmitReceipt, ExecutionError> {
         let tx = self.tx.as_ref().ok_or_else(|| {
-            ExecutionError::new(
-                codes::INTERNAL_ERROR,
-                "evaluation service is not running",
-            )
+            ExecutionError::new(codes::INTERNAL_ERROR, "evaluation service is not running")
         })?;
         self.next_job += 1;
         let job_id = format!("job-{}", self.next_job);
@@ -309,10 +306,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             submission,
         })
         .map_err(|_| {
-            ExecutionError::new(
-                codes::INTERNAL_ERROR,
-                "the evaluation executor has stopped",
-            )
+            ExecutionError::new(codes::INTERNAL_ERROR, "the evaluation executor has stopped")
         })?;
         Ok(SubmitReceipt {
             job_id,
@@ -673,7 +667,8 @@ fn executor<D: ExecutionDomain>(
                 let outcome = domain.execute(backend.as_mut(), &request, &submission);
                 *executing.lock().expect("executing slot poisoned") = None;
 
-                let transport_broke = matches!(&outcome, Err(error) if error.is_transport_failure());
+                let transport_broke =
+                    matches!(&outcome, Err(error) if error.is_transport_failure());
 
                 {
                     let now = started.elapsed().as_nanos();
@@ -923,7 +918,10 @@ mod tests {
     fn wait_until_executing(service: &EvaluationService<GatedDomain>, job_id: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while service.executing().as_deref() != Some(job_id) {
-            assert!(Instant::now() < deadline, "job {job_id} never started executing");
+            assert!(
+                Instant::now() < deadline,
+                "job {job_id} never started executing"
+            );
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -940,9 +938,16 @@ mod tests {
                 // Terminal AND the executor published: retirement ran under
                 // the same lock, so retention already applied.
                 std::thread::sleep(Duration::from_millis(10));
-                return service.jobs().get(job_id).map(|job| job.state).expect("job present");
+                return service
+                    .jobs()
+                    .get(job_id)
+                    .map(|job| job.state)
+                    .expect("job present");
             }
-            assert!(Instant::now() < deadline, "job {job_id} never went terminal");
+            assert!(
+                Instant::now() < deadline,
+                "job {job_id} never went terminal"
+            );
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -973,14 +978,20 @@ mod tests {
         assert!(!report.publishable);
 
         drop(gate_tx);
-        assert_eq!(wait_until_terminal(&service, &first.job_id), JobState::Succeeded);
+        assert_eq!(
+            wait_until_terminal(&service, &first.job_id),
+            JobState::Succeeded
+        );
         // The cancelled job never started: the executor recorded the discard
         // and retired it without ever running the provider call for it.
         let jobs = service.jobs();
         let cancelled = jobs.get(&second.job_id).expect("cancelled job kept");
         assert_eq!(cancelled.state, JobState::Canceled);
         assert_eq!(
-            cancelled.late_result.as_ref().and_then(|late| late.get("never_started")),
+            cancelled
+                .late_result
+                .as_ref()
+                .and_then(|late| late.get("never_started")),
             Some(&json!(true))
         );
         assert!(cancelled.result.is_none());
@@ -1001,12 +1012,17 @@ mod tests {
         assert!(!report.worker_reclaimed);
 
         drop(gate_tx);
-        assert_eq!(wait_until_terminal(&service, &receipt.job_id), JobState::Canceled);
+        assert_eq!(
+            wait_until_terminal(&service, &receipt.job_id),
+            JobState::Canceled
+        );
         let jobs = service.jobs();
         let job = jobs.get(&receipt.job_id).expect("job kept");
         assert!(job.result.is_none());
         assert_eq!(
-            job.late_result.as_ref().and_then(|late| late.get("discarded")),
+            job.late_result
+                .as_ref()
+                .and_then(|late| late.get("discarded")),
             Some(&json!(true))
         );
         assert_eq!(
@@ -1019,13 +1035,19 @@ mod tests {
     fn a_newer_success_over_the_same_binding_supersedes_and_releases() {
         let mut service = start_service(None, composed());
         let first = submit_simple(&mut service, 1);
-        assert_eq!(wait_until_terminal(&service, &first.job_id), JobState::Succeeded);
+        assert_eq!(
+            wait_until_terminal(&service, &first.job_id),
+            JobState::Succeeded
+        );
         // Same binding, submitted later: the older success must give its
         // payload back, and the bytes must actually go away.
         let before = service.jobs().retained_bytes().payload();
         assert!(before > 0);
         let second = submit_simple(&mut service, 1);
-        assert_eq!(wait_until_terminal(&service, &second.job_id), JobState::Succeeded);
+        assert_eq!(
+            wait_until_terminal(&service, &second.job_id),
+            JobState::Succeeded
+        );
 
         let jobs = service.jobs();
         let older = jobs.get(&first.job_id).expect("older kept");
@@ -1049,7 +1071,10 @@ mod tests {
     fn invalidation_marks_every_non_current_job_with_its_reason() {
         let mut service = start_service(None, composed());
         let receipt = submit_simple(&mut service, 1);
-        assert_eq!(wait_until_terminal(&service, &receipt.job_id), JobState::Succeeded);
+        assert_eq!(
+            wait_until_terminal(&service, &receipt.job_id),
+            JobState::Succeeded
+        );
 
         let invalidated = service.invalidate("revision_changed", json!({}), |_| false);
         assert_eq!(invalidated.len(), 1);
@@ -1074,7 +1099,10 @@ mod tests {
         let mut service = EvaluationService::new(GatedDomain {
             gate: Mutex::new(None),
             outcome: Mutex::new(composed()),
-            fail: Mutex::new(Some(ExecutionError::new("extension_callback_failed", "boom"))),
+            fail: Mutex::new(Some(ExecutionError::new(
+                "extension_callback_failed",
+                "boom",
+            ))),
         });
         let start: BackendStart = Arc::new(|_| {
             Ok((
@@ -1086,7 +1114,10 @@ mod tests {
         });
         service.ensure(&[], start).expect("starts");
         let receipt = submit_simple(&mut service, 1);
-        assert_eq!(wait_until_terminal(&service, &receipt.job_id), JobState::Failed);
+        assert_eq!(
+            wait_until_terminal(&service, &receipt.job_id),
+            JobState::Failed
+        );
         let invalidated = service.invalidate("revision_changed", json!({}), |_| false);
         assert!(invalidated.is_empty());
         let jobs = service.jobs();
@@ -1124,7 +1155,10 @@ mod tests {
         let mut service = start_service(None, composed());
         let error = service.cancel("job-999").expect_err("unknown job refused");
         assert_eq!(error.code, codes::JOB_NOT_FOUND);
-        assert_eq!(error.to_wire()["details"], json!({"job_id": "job-999", "list_with": "evaluation.list"}));
+        assert_eq!(
+            error.to_wire()["details"],
+            json!({"job_id": "job-999", "list_with": "evaluation.list"})
+        );
     }
 
     #[test]

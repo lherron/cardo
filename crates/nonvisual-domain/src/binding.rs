@@ -17,8 +17,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use arris_kernel_core::Refusal;
-use serde_json::{Map, Value, json};
+use cardo_core::Refusal;
+use serde_json::{json, Map, Value};
 
 use crate::{NonvisualEdit, RECORD_FAMILIES};
 
@@ -184,11 +184,24 @@ pub struct ResultContract {
 /// every other outcome must be presented without one.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EvaluationOutcome {
-    Current { job_id: String, result: Value },
-    Accepted { job_id: String },
-    Obsolete { job_id: String },
-    Cancelled { job_id: String },
-    Failed { job_id: String, code: String, message: String },
+    Current {
+        job_id: String,
+        result: Value,
+    },
+    Accepted {
+        job_id: String,
+    },
+    Obsolete {
+        job_id: String,
+    },
+    Cancelled {
+        job_id: String,
+    },
+    Failed {
+        job_id: String,
+        code: String,
+        message: String,
+    },
 }
 
 /// Receipt for one persistence transition.
@@ -597,10 +610,7 @@ pub fn table() -> Vec<OperationBinding> {
         OperationBinding {
             declaration: ClosedOperationDeclaration {
                 name: "nonvisual.inspect",
-                request_schema: closed_object(
-                    json!({"target": target_schema()}),
-                    &[],
-                ),
+                request_schema: closed_object(json!({"target": target_schema()}), &[]),
                 success_result_schema: closed_object(
                     json!({
                         "documentId": {"type": "string"},
@@ -820,15 +830,16 @@ fn reject_unknown(
     code: &str,
 ) -> Result<(), Refusal> {
     if let Some(key) = fields.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(Refusal::invalid(
-            code,
-            format!("unknown field {key:?}"),
-        ));
+        return Err(Refusal::invalid(code, format!("unknown field {key:?}")));
     }
     Ok(())
 }
 
-fn require_fields(fields: &Map<String, Value>, required: &[&str], code: &str) -> Result<(), Refusal> {
+fn require_fields(
+    fields: &Map<String, Value>,
+    required: &[&str],
+    code: &str,
+) -> Result<(), Refusal> {
     for key in required {
         if !fields.contains_key(*key) {
             return Err(Refusal::invalid(code, format!("missing field {key:?}")));
@@ -857,7 +868,11 @@ pub fn check_wire_target(value: &Value) -> Result<WireTarget, Refusal> {
         &["documentId", "sessionId", "revision"],
         "stale_target",
     )?;
-    require_fields(fields, &["documentId", "sessionId", "revision"], "stale_target")?;
+    require_fields(
+        fields,
+        &["documentId", "sessionId", "revision"],
+        "stale_target",
+    )?;
     let revision = fields
         .get("revision")
         .and_then(Value::as_u64)
@@ -897,9 +912,7 @@ fn snapshot_records(snapshot: &SnapshotView) -> Vec<Value> {
     let mut records: Vec<Value> = snapshot
         .records
         .iter()
-        .map(|record| {
-            json!({"id": record.id, "family": record.family, "value": record.value})
-        })
+        .map(|record| json!({"id": record.id, "family": record.family, "value": record.value}))
         .collect();
     records.sort_by(|left, right| {
         left.get("id")
@@ -952,16 +965,8 @@ fn decode_batch_edit(raw: &Value) -> Result<(NonvisualEdit, String, Option<Strin
     let kind = nonempty_string(fields, "kind", "edit_rejected")?;
     match kind.as_str() {
         "nonvisual.upsert" => {
-            reject_unknown(
-                fields,
-                &["kind", "id", "family", "value"],
-                "edit_rejected",
-            )?;
-            require_fields(
-                fields,
-                &["kind", "id", "family", "value"],
-                "edit_rejected",
-            )?;
+            reject_unknown(fields, &["kind", "id", "family", "value"], "edit_rejected")?;
+            require_fields(fields, &["kind", "id", "family", "value"], "edit_rejected")?;
             let id = nonempty_string(fields, "id", "edit_rejected")?;
             let family = nonempty_string(fields, "family", "edit_rejected")?;
             if !RECORD_FAMILIES.contains(&family.as_str()) {
@@ -984,7 +989,11 @@ fn decode_batch_edit(raw: &Value) -> Result<(NonvisualEdit, String, Option<Strin
         "nonvisual.remove" => {
             reject_unknown(fields, &["kind", "id"], "edit_rejected")?;
             let id = nonempty_string(fields, "id", "edit_rejected")?;
-            Ok((NonvisualEdit::Remove { id: id.clone() }, id.clone(), Some(id)))
+            Ok((
+                NonvisualEdit::Remove { id: id.clone() },
+                id.clone(),
+                Some(id),
+            ))
         }
         _ => Err(Refusal::invalid(
             "edit_rejected",
@@ -1005,10 +1014,7 @@ fn handle_apply_batch(
         None => false,
         Some(Value::Bool(trial)) => *trial,
         Some(_) => {
-            return Err(Refusal::invalid(
-                "edit_rejected",
-                "trial must be a boolean",
-            ));
+            return Err(Refusal::invalid("edit_rejected", "trial must be a boolean"));
         }
     };
     let edits = fields
@@ -1183,9 +1189,9 @@ fn handle_undo(
     reject_unknown(fields, &["target"], "result_rejected")?;
     require_fields(fields, &["target"], "result_rejected")?;
     check_wire_target(fields.get("target").unwrap_or(&Value::Null))?;
-    call.history()?.undo().map_err(|_| {
-        Refusal::invalid("empty_undo", "no committed transaction to undo")
-    })?;
+    call.history()?
+        .undo()
+        .map_err(|_| Refusal::invalid("empty_undo", "no committed transaction to undo"))?;
     let snapshot = call.observation().snapshot();
     let mut value = snapshot_identity(&snapshot);
     value["direction"] = json!("undo");
@@ -1202,9 +1208,9 @@ fn handle_redo(
     reject_unknown(fields, &["target"], "result_rejected")?;
     require_fields(fields, &["target"], "result_rejected")?;
     check_wire_target(fields.get("target").unwrap_or(&Value::Null))?;
-    call.history()?.redo().map_err(|_| {
-        Refusal::invalid("empty_redo", "no committed transaction to redo")
-    })?;
+    call.history()?
+        .redo()
+        .map_err(|_| Refusal::invalid("empty_redo", "no committed transaction to redo"))?;
     let snapshot = call.observation().snapshot();
     let mut value = snapshot_identity(&snapshot);
     value["direction"] = json!("redo");
@@ -1323,9 +1329,7 @@ fn check_node(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
                 .as_object()
                 .ok_or_else(|| format!("{path} must be an object"))?;
             if schema.get("additionalProperties") == Some(&json!(false)) {
-                let properties = schema
-                    .get("properties")
-                    .and_then(Value::as_object);
+                let properties = schema.get("properties").and_then(Value::as_object);
                 if let Some(allowed) = properties {
                     for key in fields.keys() {
                         if !allowed.contains_key(key) {
@@ -1429,16 +1433,10 @@ mod tests {
     }
 
     impl PersistenceFacet for EmptyScope {
-        fn save(
-            &mut self,
-            _destination: Option<PathBuf>,
-        ) -> Result<PersistenceReceipt, Refusal> {
+        fn save(&mut self, _destination: Option<PathBuf>) -> Result<PersistenceReceipt, Refusal> {
             Err(Refusal::invalid("result_rejected", "no state"))
         }
-        fn load(
-            &mut self,
-            _source: PathBuf,
-        ) -> Result<(PersistenceReceipt, u64), Refusal> {
+        fn load(&mut self, _source: PathBuf) -> Result<(PersistenceReceipt, u64), Refusal> {
             Err(Refusal::invalid("load_rejected", "no state"))
         }
     }
@@ -1467,7 +1465,10 @@ mod tests {
             assert!(binding.declaration.request_schema.is_object());
             assert!(binding.declaration.success_result_schema.is_object());
             assert_eq!(binding.declaration.refusal_envelope, "Refusal");
-            assert!(binding.declaration.required_facets.contains(Facet::Observation));
+            assert!(binding
+                .declaration
+                .required_facets
+                .contains(Facet::Observation));
         }
     }
 
@@ -1528,11 +1529,8 @@ mod tests {
         let mut scope = EmptyScope {
             snapshot: empty_snapshot(),
         };
-        let call = ProductOperationCall::mint(
-            &mut scope,
-            FacetSet::of(&[Facet::Observation]),
-            false,
-        );
+        let call =
+            ProductOperationCall::mint(&mut scope, FacetSet::of(&[Facet::Observation]), false);
         let result = handle_inspect(call, ClosedJsonRequest(json!({}))).expect("inspect reads");
         validate_result_against_schema(&result, &table()[0].declaration.success_result_schema)
             .expect("inspect result matches its schema");
@@ -1544,29 +1542,19 @@ mod tests {
         let mut scope = EmptyScope {
             snapshot: empty_snapshot(),
         };
-        let call = ProductOperationCall::mint(
-            &mut scope,
-            FacetSet::of(&[Facet::Observation]),
-            false,
-        );
-        assert!(
-            handle_inspect(call, ClosedJsonRequest(json!({"bogus": 1}))).is_err()
-        );
+        let call =
+            ProductOperationCall::mint(&mut scope, FacetSet::of(&[Facet::Observation]), false);
+        assert!(handle_inspect(call, ClosedJsonRequest(json!({"bogus": 1}))).is_err());
         let mut scope = EmptyScope {
             snapshot: empty_snapshot(),
         };
-        let call = ProductOperationCall::mint(
-            &mut scope,
-            FacetSet::of(&[Facet::Observation]),
-            false,
-        );
-        assert!(
-            handle_inspect(
-                call,
-                ClosedJsonRequest(json!({"target": {"documentId": "x"}})),
-            )
-            .is_err()
-        );
+        let call =
+            ProductOperationCall::mint(&mut scope, FacetSet::of(&[Facet::Observation]), false);
+        assert!(handle_inspect(
+            call,
+            ClosedJsonRequest(json!({"target": {"documentId": "x"}})),
+        )
+        .is_err());
     }
 
     #[test]
@@ -1616,10 +1604,7 @@ mod tests {
             ) -> Result<PersistenceReceipt, Refusal> {
                 unreachable!()
             }
-            fn load(
-                &mut self,
-                _source: PathBuf,
-            ) -> Result<(PersistenceReceipt, u64), Refusal> {
+            fn load(&mut self, _source: PathBuf) -> Result<(PersistenceReceipt, u64), Refusal> {
                 unreachable!()
             }
         }
@@ -1646,13 +1631,11 @@ mod tests {
             .expect("failed envelope matches its schema");
         let mut invalid = result.clone();
         invalid["code"] = json!("nonvisual.provider_failed");
-        assert!(
-            validate_result_against_schema(
-                &invalid,
-                &evaluate.declaration.success_result_schema,
-            )
-            .is_err()
-        );
+        assert!(validate_result_against_schema(
+            &invalid,
+            &evaluate.declaration.success_result_schema,
+        )
+        .is_err());
     }
 
     #[test]
@@ -1679,11 +1662,8 @@ mod tests {
             disposition: "current".into(),
         }];
         let mut scope = EmptyScope { snapshot };
-        let call = ProductOperationCall::mint(
-            &mut scope,
-            FacetSet::of(&[Facet::Observation]),
-            false,
-        );
+        let call =
+            ProductOperationCall::mint(&mut scope, FacetSet::of(&[Facet::Observation]), false);
         let result = handle_inspect(call, ClosedJsonRequest(json!({}))).expect("inspect reads");
         assert_eq!(
             result["derivedResults"],

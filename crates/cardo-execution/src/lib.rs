@@ -24,14 +24,14 @@ pub mod job;
 pub mod service;
 pub mod worker;
 
-pub use error::{BackendOutcome, ExecutionError, ExternalDisposition, codes};
+pub use error::{codes, BackendOutcome, ExecutionError, ExternalDisposition};
 pub use identity::{IdentityMap, ProjectionVocabulary, PublicIdentity};
 pub use job::{
-    Currentness, CurrentnessObserver, ExecutionBinding, Job, JobState, Jobs, RELEASABLE_FIELDS,
-    RetainedBytes,
+    Currentness, CurrentnessObserver, ExecutionBinding, Job, JobState, Jobs, RetainedBytes,
+    RELEASABLE_FIELDS,
 };
-pub use service::{CancelReport, EvaluationService, ExecutionDomain, SubmitReceipt, unknown_job};
+pub use service::{unknown_job, CancelReport, EvaluationService, ExecutionDomain, SubmitReceipt};
 pub use worker::{
-    BackendStart, ColdActivation, ReplacementReport, RuntimeResources, TransferBytes, Transport,
-    WorkerAbort, WorkerBackend, WorkerConfiguration, WorkerRuntime, map_backend_error,
+    map_backend_error, BackendStart, ColdActivation, ReplacementReport, RuntimeResources,
+    TransferBytes, Transport, WorkerAbort, WorkerBackend, WorkerConfiguration, WorkerRuntime,
 };
