@@ -11,4 +11,5 @@ description = "Product-neutral derived-work scheduling, currentness, and retenti
 name = "cardo_execution"
 
 [dependencies]
+cardo-core = { path = "../cardo-core" }
 serde_json.workspace = true

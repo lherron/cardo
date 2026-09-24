@@ -2,8 +2,8 @@
 //! validators, provider backend, execution adapter and the domain-owned
 //! operation binding contract (readiness amendment §3.2).
 //!
-//! The second product instantiates the same neutral execution service as
-//! Arris. Records stay opaque product values outside this crate; inside,
+//! A second consumer instantiates the shared neutral execution service.
+//! Records stay opaque product values outside this crate; inside,
 //! the closed codec admits them and the native providers compute over them.
 //! Generations, scheduling, cancellation, late-result suppression and
 //! retention are the shared service's; this crate owns the six-family
@@ -14,8 +14,8 @@ pub mod binding;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use cardo_core::{
@@ -28,7 +28,7 @@ use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
 use cardo_execution::service::ExecutionDomain;
 use cardo_execution::worker::{ColdActivation, ReplacementReport, TransferBytes, WorkerBackend};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 /// Closed record families. A record outside these is refused by the codec,
 /// never repaired into one.
@@ -729,9 +729,11 @@ mod tests {
 
     fn binding(context: &str, revision: u64) -> ExecutionBinding {
         ExecutionBinding {
-            document_id: "nonvisual-doc".into(),
-            session_token: "nonvisual-session".into(),
-            revision,
+            fence: cardo_core::WholeDocumentFence {
+                document_id: "nonvisual-doc".into(),
+                session: "nonvisual-session".into(),
+                revision,
+            },
             registry_generation: 11,
             provider_id: "nonvisual".into(),
             provider_generation: 11,
@@ -845,12 +847,14 @@ mod tests {
         let wire = encode_record(&record);
         let back = decode_record(wire.as_object().expect("object")).expect("round trip");
         assert_eq!(back, record);
-        assert!(decode_record(
-            json!({"id": "r-1", "family": "page", "value": 1})
-                .as_object()
-                .expect("object")
-        )
-        .is_err());
+        assert!(
+            decode_record(
+                json!({"id": "r-1", "family": "page", "value": 1})
+                    .as_object()
+                    .expect("object")
+            )
+            .is_err()
+        );
         assert!(validate_record(&json!({"id": "r-1", "family": "metric"})).is_ok());
         assert!(validate_port("records", &json!([])).is_ok());
         assert!(validate_port("records", &json!({})).is_err());
@@ -859,12 +863,14 @@ mod tests {
         assert!(validate_edit_kind("nonvisual.reparent").is_err());
         let profile = NonvisualProfile::default_profile();
         assert!(profile.validate().is_ok());
-        assert!(NonvisualProfile {
-            families: vec!["page".into()],
-            ..profile
-        }
-        .validate()
-        .is_err());
+        assert!(
+            NonvisualProfile {
+                families: vec!["page".into()],
+                ..profile
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]
@@ -892,16 +898,20 @@ mod tests {
         // removable again.
         document.undo().expect("undo works");
         assert_eq!(document.revision(), 3);
-        assert!(document
-            .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
-                id: "r-1".into()
-            })])
-            .is_ok());
-        assert!(document
-            .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
-                id: "missing".into()
-            })])
-            .is_err());
+        assert!(
+            document
+                .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
+                    id: "r-1".into()
+                })])
+                .is_ok()
+        );
+        assert!(
+            document
+                .stage(&[StagedEdit::Domain(NonvisualEdit::Remove {
+                    id: "missing".into()
+                })])
+                .is_err()
+        );
     }
 
     #[test]
@@ -1009,9 +1019,11 @@ mod tests {
     #[test]
     fn currentness_compares_the_whole_tuple() {
         let current = Currentness {
-            document_id: "nonvisual-doc".into(),
-            session_token: "nonvisual-session".into(),
-            revision: 1,
+            fence: cardo_core::WholeDocumentFence {
+                document_id: "nonvisual-doc".into(),
+                session: "nonvisual-session".into(),
+                revision: 1,
+            },
             registry_generation: 11,
             provider_id: "nonvisual".into(),
             provider_generation: 11,
@@ -1038,8 +1050,8 @@ mod tests {
 
     #[test]
     fn late_result_suppression_holds_for_native_calls() {
-        use std::sync::mpsc::channel;
         use std::sync::Mutex;
+        use std::sync::mpsc::channel;
         struct Gated {
             gate: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
             inner: NonvisualBackend,

@@ -8,6 +8,15 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+/// The whole-document fence payload for the document API and derived work.
+/// A tagged fence can wrap this value when node-scoped predicates are built.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WholeDocumentFence {
+    pub document_id: String,
+    pub session: String,
+    pub revision: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Refusal {
     EmptyDeclaration { family: &'static str },
@@ -557,7 +566,7 @@ impl<M: DomainModel> Document<M> {
                             return Err(Refusal::invalid(
                                 "unknown_node",
                                 format!("unknown node {node_id:?}"),
-                            ))
+                            ));
                         }
                     }
                 }
@@ -604,26 +613,26 @@ impl<M: DomainModel> Document<M> {
 
     fn validate_core(candidate: &CandidateState<M>) -> Result<(), Refusal> {
         for group in candidate.groups.values() {
-            if let Some(parent) = &group.parent_group {
-                if !candidate.groups.contains_key(parent) {
-                    return Err(Refusal::invalid(
-                        "parent_missing",
-                        format!("group {:?} names absent parent {parent:?}", group.group_id),
-                    ));
-                }
+            if let Some(parent) = &group.parent_group
+                && !candidate.groups.contains_key(parent)
+            {
+                return Err(Refusal::invalid(
+                    "parent_missing",
+                    format!("group {:?} names absent parent {parent:?}", group.group_id),
+                ));
             }
         }
         for record in candidate.records.values() {
-            if let Some(parent) = &record.parent_group {
-                if !candidate.groups.contains_key(parent) {
-                    return Err(Refusal::invalid(
-                        "parent_missing",
-                        format!(
-                            "record {:?} names absent parent {parent:?}",
-                            record.record_id
-                        ),
-                    ));
-                }
+            if let Some(parent) = &record.parent_group
+                && !candidate.groups.contains_key(parent)
+            {
+                return Err(Refusal::invalid(
+                    "parent_missing",
+                    format!(
+                        "record {:?} names absent parent {parent:?}",
+                        record.record_id
+                    ),
+                ));
             }
             for (name, binding) in &record.bindings {
                 if !candidate.records.contains_key(&binding.source_record) {

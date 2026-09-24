@@ -57,7 +57,7 @@ cardo-runtime    owner & admission · operations · events                     d
 cardo-wire       protocol & discovery                                        depends on runtime
 ```
 
-**RULED (C-24854).** This is the target dependency order. Today `cardo-execution` and `cardo-runtime` do not depend on `cardo-core`, and `cardo-wire` does not exist. `cardo-core` must never depend on a product, on Python, on a GUI, or on an agent runtime.
+**RULED (C-24854).** This is the target dependency order. `cardo-execution` uses the core whole-document fence payload. `cardo-runtime` gains core and execution dependencies when its owner and adapter use those crates (T-08885); it has no unused forward edges in the meantime. `cardo-wire` does not exist yet. `cardo-core` must never depend on a product, on Python, on a GUI, or on an agent runtime. `just check` enforces the allowed dependency boundary.
 
 ## 2. `doms`: the document model
 

@@ -14,20 +14,19 @@
 //! the product composition, which also owns the presentation record stored
 //! beside each job.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 use crate::error::ExecutionError;
 use crate::identity::IdentityMap;
+use cardo_core::WholeDocumentFence;
 
 /// Product-neutral execution identity: document/session identity, source
 /// revision, registry/provider generation, product context identity, and
 /// applicability — without embedding product payloads.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionBinding {
-    pub document_id: String,
-    pub session_token: String,
-    pub revision: u64,
+    pub fence: WholeDocumentFence,
     pub registry_generation: u64,
     pub provider_id: String,
     pub provider_generation: u64,
@@ -47,9 +46,7 @@ pub struct ExecutionBinding {
 /// suppression live here; products supply observations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Currentness {
-    pub document_id: String,
-    pub session_token: String,
-    pub revision: u64,
+    pub fence: WholeDocumentFence,
     pub registry_generation: u64,
     pub provider_id: String,
     pub provider_generation: u64,
@@ -60,9 +57,7 @@ pub struct Currentness {
 
 impl Currentness {
     pub fn matches(&self, binding: &ExecutionBinding) -> bool {
-        self.document_id == binding.document_id
-            && self.session_token == binding.session_token
-            && self.revision == binding.revision
+        self.fence == binding.fence
             && self.registry_generation == binding.registry_generation
             && self.provider_id == binding.provider_id
             && self.provider_generation == binding.provider_generation

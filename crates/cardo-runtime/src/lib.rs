@@ -7,7 +7,7 @@
 pub mod service {
     use crossbeam_channel::{Receiver, Sender, TrySendError};
     use serde::{Deserialize, Serialize};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::collections::{HashMap, VecDeque};
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex};
@@ -848,10 +848,11 @@ pub mod service {
                     response,
                 } => {
                     let snapshot = self.snapshot();
-                    if snapshot.is_ok() && subscription != Uuid::nil() {
-                        if let Some(sub) = self.subscribers.get_mut(&subscription) {
-                            sub.state = SubscriptionState::Live;
-                        }
+                    if snapshot.is_ok()
+                        && subscription != Uuid::nil()
+                        && let Some(sub) = self.subscribers.get_mut(&subscription)
+                    {
+                        sub.state = SubscriptionState::Live;
                     }
                     let _ = response.send(snapshot);
                 }
@@ -1208,11 +1209,11 @@ pub mod service {
             let mut settled = vec![];
             let mut cancelled = vec![];
             for other in ids {
-                if let Some(live) = self.live.get(&other) {
-                    if let Some(work) = live.pending {
-                        let _ = self.adapter.cancel_work(work);
-                        let _ = self.executor.cancel(work);
-                    }
+                if let Some(live) = self.live.get(&other)
+                    && let Some(work) = live.pending
+                {
+                    let _ = self.adapter.cancel_work(work);
+                    let _ = self.executor.cancel(work);
                 }
                 let kind = self
                     .live
@@ -3358,12 +3359,12 @@ pub mod service {
         #[test]
         fn shutdown_saved_attestation_derives_saved_flag() {
             let (owner, final_calls, stops) = attesting_owner(Some(ShutdownPersistence::Saved {
-                destination: "workspace.arris.json".into(),
+                destination: "workspace.cardo.json".into(),
                 revision: 7,
             }));
             let reply = owner
                 .request_shutdown(ShutdownRequest {
-                    policy: ShutdownPolicy::SaveTo("workspace.arris.json".into()),
+                    policy: ShutdownPolicy::SaveTo("workspace.cardo.json".into()),
                 })
                 .unwrap()
                 .reply
@@ -3459,7 +3460,7 @@ pub mod service {
             );
             let receipt = owner
                 .request_shutdown(ShutdownRequest {
-                    policy: ShutdownPolicy::SaveTo("workspace.arris.json".into()),
+                    policy: ShutdownPolicy::SaveTo("workspace.cardo.json".into()),
                 })
                 .unwrap();
             let shutdown_id = receipt.command_id;
@@ -3534,7 +3535,7 @@ pub mod service {
                     }),
                     changes: vec![change()],
                     shutdown_persistence: Some(ShutdownPersistence::Saved {
-                        destination: "workspace.arris.json".into(),
+                        destination: "workspace.cardo.json".into(),
                         revision: 9,
                     }),
                 })

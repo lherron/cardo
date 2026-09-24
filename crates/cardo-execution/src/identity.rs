@@ -1,6 +1,6 @@
 //! Product-neutral private-to-public identity projection.
 //!
-//! Transferred from the host's symbol identity map with the Arris vocabulary
+//! Transferred from a product symbol identity map with its vocabulary
 //! factored out. The mechanism — exact and substring substitution over JSON,
 //! tracking which private identities were consumed — is product-neutral. The
 //! vocabulary — which keys name identities, what kind label is stamped, where
@@ -11,7 +11,7 @@
 //! product value (the member reference, whatever shape the product uses) and
 //! never inspects it.
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One private identity's public projection.
@@ -134,20 +134,20 @@ impl IdentityMap {
         };
         let mut used = BTreeSet::new();
         let mut out = self.walk(value, &mut used, true, vocabulary);
-        if !used.is_empty() {
-            if let Some(map) = out.as_object_mut() {
-                map.insert(
-                    vocabulary.identities_key.into(),
-                    Value::Array(
-                        used.into_iter()
-                            .filter_map(|key| self.entries.get(&key))
-                            .map(|id| {
-                                json!({vocabulary.transport_key: id.transport_id, vocabulary.member_key: id.member})
-                            })
-                            .collect(),
-                    ),
-                );
-            }
+        if !used.is_empty()
+            && let Some(map) = out.as_object_mut()
+        {
+            map.insert(
+                vocabulary.identities_key.into(),
+                Value::Array(
+                    used.into_iter()
+                        .filter_map(|key| self.entries.get(&key))
+                        .map(|id| {
+                            json!({vocabulary.transport_key: id.transport_id, vocabulary.member_key: id.member})
+                        })
+                        .collect(),
+                ),
+            );
         }
         out
     }

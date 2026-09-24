@@ -9,7 +9,7 @@
 //! scheduler, the job table, the currentness reducer, the worker, the
 //! cancellation or the retention machinery.
 //!
-//! The public API and dependency graph contain no Arris domain, facade,
+//! The public API and dependency graph contain no product domain, facade,
 //! renderer, GUI, Codex, HRC, page, geometry, scene, image, or output type.
 //! Product records travel as opaque [`serde_json::Value`]s and product error
 //! codes travel as opaque strings; the layer interprets exactly one
@@ -24,14 +24,14 @@ pub mod job;
 pub mod service;
 pub mod worker;
 
-pub use error::{codes, BackendOutcome, ExecutionError, ExternalDisposition};
+pub use error::{BackendOutcome, ExecutionError, ExternalDisposition, codes};
 pub use identity::{IdentityMap, ProjectionVocabulary, PublicIdentity};
 pub use job::{
-    Currentness, CurrentnessObserver, ExecutionBinding, Job, JobState, Jobs, RetainedBytes,
-    RELEASABLE_FIELDS,
+    Currentness, CurrentnessObserver, ExecutionBinding, Job, JobState, Jobs, RELEASABLE_FIELDS,
+    RetainedBytes,
 };
-pub use service::{unknown_job, CancelReport, EvaluationService, ExecutionDomain, SubmitReceipt};
+pub use service::{CancelReport, EvaluationService, ExecutionDomain, SubmitReceipt, unknown_job};
 pub use worker::{
-    map_backend_error, BackendStart, ColdActivation, ReplacementReport, RuntimeResources,
-    TransferBytes, Transport, WorkerAbort, WorkerBackend, WorkerConfiguration, WorkerRuntime,
+    BackendStart, ColdActivation, ReplacementReport, RuntimeResources, TransferBytes, Transport,
+    WorkerAbort, WorkerBackend, WorkerConfiguration, WorkerRuntime, map_backend_error,
 };

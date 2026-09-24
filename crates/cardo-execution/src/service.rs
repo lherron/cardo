@@ -23,17 +23,17 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::error::{codes, ExecutionError};
+use crate::error::{ExecutionError, codes};
 use crate::identity::IdentityMap;
 use crate::job::{ExecutionBinding, Job, JobState, Jobs};
-use crate::worker::{kill, BackendStart, WorkerBackend};
+use crate::worker::{BackendStart, WorkerBackend, kill};
 
 /// Product implementation boundary. The execution layer does not persist,
 /// deserialize, or branch on product request/submission payloads.
@@ -493,10 +493,10 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         self.stopping.store(true, Ordering::SeqCst);
         let interrupted = self.executing();
         let mut killed = false;
-        if interrupted.is_some() {
-            if let Some(pid) = *self.abort.lock().expect("abort handle poisoned") {
-                killed = kill(pid);
-            }
+        if interrupted.is_some()
+            && let Some(pid) = *self.abort.lock().expect("abort handle poisoned")
+        {
+            killed = kill(pid);
         }
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Command::Shutdown);
@@ -512,7 +512,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
                 joined = true;
             } else {
                 eprintln!(
-                    "[arris-kernel-execution] the evaluation executor did not stop in time; \
+                    "[cardo-execution] the evaluation executor did not stop in time; \
                      detaching it. Its backend has been killed."
                 );
             }
@@ -555,13 +555,13 @@ fn bring_up_replacement(
     start: &BackendStart,
     why: &str,
 ) {
-    eprintln!("[arris-kernel-execution] replacing the evaluation backend after {why}");
+    eprintln!("[cardo-execution] replacing the evaluation backend after {why}");
     match backend.replace(dirs) {
         Ok(_) => {
             *abort.lock().expect("abort handle poisoned") = backend.abort_pid();
         }
         Err(error) => {
-            eprintln!("[arris-kernel-execution] evaluation backend replacement failed: {error}");
+            eprintln!("[cardo-execution] evaluation backend replacement failed: {error}");
             // Try a completely fresh one before giving up.
             if let Ok((fresh, _)) = start(dirs) {
                 *backend = fresh;
@@ -597,7 +597,7 @@ fn executor<D: ExecutionDomain>(
             Command::Reload(new_dirs) => {
                 *dirs = new_dirs;
                 if let Err(error) = backend.replace(dirs) {
-                    eprintln!("[arris-kernel-execution] evaluation backend reload failed: {error}");
+                    eprintln!("[cardo-execution] evaluation backend reload failed: {error}");
                 }
                 *abort.lock().expect("abort handle poisoned") = backend.abort_pid();
             }
@@ -846,9 +846,11 @@ mod tests {
 
     fn binding(revision: u64) -> ExecutionBinding {
         ExecutionBinding {
-            document_id: "doc".into(),
-            session_token: "session".into(),
-            revision,
+            fence: cardo_core::WholeDocumentFence {
+                document_id: "doc".into(),
+                session: "session".into(),
+                revision,
+            },
             registry_generation: 7,
             provider_id: "test-provider".into(),
             provider_generation: 3,
@@ -1128,9 +1130,11 @@ mod tests {
     #[test]
     fn currentness_compares_the_whole_tuple() {
         let current = Currentness {
-            document_id: "doc".into(),
-            session_token: "session".into(),
-            revision: 1,
+            fence: cardo_core::WholeDocumentFence {
+                document_id: "doc".into(),
+                session: "session".into(),
+                revision: 1,
+            },
             registry_generation: 7,
             provider_id: "test-provider".into(),
             provider_generation: 3,

@@ -6,12 +6,12 @@
 //! own code, message and details untouched from the domain that raised them
 //! to the facade that reports them. The wire shape is identical to the
 //! historical host error wire, so diagnostics recorded here read back
-//! exactly as they did when this machinery lived behind the Arris facade.
+//! as they did before extraction into this crate.
 //!
 //! Each product facade maps these codes onto its own closed vocabulary at
 //! its boundary; unknown strings never become a new code there.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Well-known neutral codes. Products may use further product-owned codes;
 /// those travel as data and are never interpreted here beyond the transport

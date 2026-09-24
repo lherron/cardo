@@ -27,12 +27,12 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::error::{codes, ExecutionError};
+use crate::error::{ExecutionError, codes};
 
 /// How a batch crosses the boundary. `Native` is only meaningful for an
 /// in-process adapter.
@@ -360,7 +360,7 @@ impl WorkerRuntime {
 
     /// Fence the transport. Every later call is refused until replacement.
     fn poison(&mut self, error: ExecutionError) -> ExecutionError {
-        eprintln!("[arris-kernel-execution] worker transport fenced: {error}");
+        eprintln!("[cardo-execution] worker transport fenced: {error}");
         self.poisoned = Some(error.clone());
         error
     }
@@ -669,8 +669,8 @@ mod tests {
         // does not exist and asserts the refusal below, so this test runs
         // with no interpreter on disk.
         WorkerConfiguration {
-            executable: "/nonexistent/arris-test-python".into(),
-            module: "arris_worker".into(),
+            executable: "/nonexistent/test-python".into(),
+            module: "test_worker".into(),
             python_path: "/nonexistent".into(),
         }
     }

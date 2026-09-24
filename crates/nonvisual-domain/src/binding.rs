@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use cardo_core::Refusal;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{NonvisualEdit, RECORD_FAMILIES};
 
@@ -1309,10 +1309,10 @@ fn check_node(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
         }
         return Err(format!("{path} matches no declared variant: {first_error}"));
     }
-    if let Some(expected) = schema.get("enum").and_then(Value::as_array) {
-        if !expected.contains(value) {
-            return Err(format!("{path} is not one of the declared values"));
-        }
+    if let Some(expected) = schema.get("enum").and_then(Value::as_array)
+        && !expected.contains(value)
+    {
+        return Err(format!("{path} is not one of the declared values"));
     }
     if let Some(minimum) = schema.get("minLength").and_then(Value::as_u64) {
         let length = value.as_str().map(str::len).unwrap_or(usize::MAX);
@@ -1465,10 +1465,12 @@ mod tests {
             assert!(binding.declaration.request_schema.is_object());
             assert!(binding.declaration.success_result_schema.is_object());
             assert_eq!(binding.declaration.refusal_envelope, "Refusal");
-            assert!(binding
-                .declaration
-                .required_facets
-                .contains(Facet::Observation));
+            assert!(
+                binding
+                    .declaration
+                    .required_facets
+                    .contains(Facet::Observation)
+            );
         }
     }
 
@@ -1550,11 +1552,13 @@ mod tests {
         };
         let call =
             ProductOperationCall::mint(&mut scope, FacetSet::of(&[Facet::Observation]), false);
-        assert!(handle_inspect(
-            call,
-            ClosedJsonRequest(json!({"target": {"documentId": "x"}})),
-        )
-        .is_err());
+        assert!(
+            handle_inspect(
+                call,
+                ClosedJsonRequest(json!({"target": {"documentId": "x"}})),
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1631,11 +1635,10 @@ mod tests {
             .expect("failed envelope matches its schema");
         let mut invalid = result.clone();
         invalid["code"] = json!("nonvisual.provider_failed");
-        assert!(validate_result_against_schema(
-            &invalid,
-            &evaluate.declaration.success_result_schema,
-        )
-        .is_err());
+        assert!(
+            validate_result_against_schema(&invalid, &evaluate.declaration.success_result_schema,)
+                .is_err()
+        );
     }
 
     #[test]
