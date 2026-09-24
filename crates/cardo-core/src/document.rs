@@ -414,7 +414,7 @@ impl<D: Domain> Document<D> {
     ) -> Result<Stage<D::Edit>, Refusal> {
         let mut candidate = self.doms.candidate();
         self.domain.apply(&mut candidate, &edits, context)?;
-        candidate.validate(context)?;
+        candidate.validate_incremental(context)?;
         self.domain
             .validate_staged(candidate.nodes(), candidate.changes(), context)?;
         let changes = candidate.changes();

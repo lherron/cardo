@@ -473,7 +473,26 @@ impl Candidate {
         Ok(())
     }
     pub fn validate(&self, context: &Context) -> Result<(), Refusal> {
+        self.validate_selected(context, false)
+    }
+
+    /// A candidate starts from a fully admitted Doms. When nothing was
+    /// deleted, an edit can invalidate only the nodes it created or changed:
+    /// node types are immutable, and existing inbound links therefore keep
+    /// their previously admitted targets. Deletion still checks the whole
+    /// graph for inbound references and children.
+    pub fn validate_incremental(&self, context: &Context) -> Result<(), Refusal> {
+        self.validate_selected(context, self.changes.deleted.is_empty())
+    }
+
+    fn validate_selected(&self, context: &Context, changed_only: bool) -> Result<(), Refusal> {
         for (id, node) in &self.nodes {
+            if changed_only
+                && !self.changes.created.contains(id)
+                && !self.changes.changed.contains(id)
+            {
+                continue;
+            }
             if node.id != *id {
                 return Err(err("identity_mismatch", id));
             }
@@ -520,6 +539,12 @@ impl Candidate {
             }
         }
         for (id, node) in &self.nodes {
+            if changed_only
+                && !self.changes.created.contains(id)
+                && !self.changes.changed.contains(id)
+            {
+                continue;
+            }
             for name in node.hierarchies.keys() {
                 let mut seen = BTreeSet::new();
                 let mut at = id.as_str();

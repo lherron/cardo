@@ -122,6 +122,100 @@ fn seeded(policy: HistoryPolicy, ctx: &Context) -> Document<CoreDomain> {
 }
 
 #[test]
+fn incremental_candidate_validation_agrees_with_full_for_changed_nodes_and_deletion() {
+    let ctx = registry().context();
+    let doc = seeded(HistoryPolicy::None, &ctx);
+    let cases: Vec<(&str, Box<dyn Fn(&mut Candidate)>)> = vec![
+        (
+            "valid payload",
+            Box::new(|candidate| {
+                candidate
+                    .set_field(
+                        "a",
+                        NodeLayer::Payload,
+                        "width",
+                        json!(2),
+                        &registry().context(),
+                    )
+                    .unwrap();
+            }),
+        ),
+        (
+            "bad payload",
+            Box::new(|candidate| {
+                candidate
+                    .set_field(
+                        "a",
+                        NodeLayer::Payload,
+                        "width",
+                        json!("bad"),
+                        &registry().context(),
+                    )
+                    .unwrap();
+            }),
+        ),
+        (
+            "missing reference",
+            Box::new(|candidate| {
+                candidate
+                    .set_field(
+                        "a",
+                        NodeLayer::Payload,
+                        "needs",
+                        json!("gone"),
+                        &registry().context(),
+                    )
+                    .unwrap();
+            }),
+        ),
+        (
+            "cycle",
+            Box::new(|candidate| {
+                candidate
+                    .set_link(
+                        "a",
+                        "group",
+                        Link {
+                            parent: Some("b".into()),
+                            order: None,
+                        },
+                        &registry().context(),
+                    )
+                    .unwrap();
+                candidate
+                    .set_link(
+                        "b",
+                        "group",
+                        Link {
+                            parent: Some("a".into()),
+                            order: None,
+                        },
+                        &registry().context(),
+                    )
+                    .unwrap();
+            }),
+        ),
+        (
+            "delete",
+            Box::new(|candidate| {
+                candidate
+                    .delete(&["a".into()], &registry().context())
+                    .unwrap();
+            }),
+        ),
+    ];
+    for (label, mutate) in cases {
+        let mut candidate = doc.doms().candidate();
+        mutate(&mut candidate);
+        assert_eq!(
+            candidate.validate_incremental(&ctx).map_err(rule),
+            candidate.validate(&ctx).map_err(rule),
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn fence_refuses_wrong_document_stale_session_and_stale_revision_with_no_change() {
     let ctx = registry().context();
     let mut doc = seeded(HistoryPolicy::Full, &ctx);
