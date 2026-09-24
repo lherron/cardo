@@ -1,14 +1,15 @@
 //! Product-neutral, single-owner application runtime.
 //!
-//! The service module is deliberately the complete public API.  Products inject
-//! an adapter and an executor; neither a kernel session nor product vocabulary
-//! can cross this crate's boundary.
+//! The service owns admission and ordered publication; [`core_adapter`] binds
+//! core documents and operations to that existing owner thread.
+
+pub mod core_adapter;
 
 pub mod service {
     use crossbeam_channel::{Receiver, Sender, TrySendError};
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::{BTreeMap, HashMap, VecDeque};
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
@@ -93,6 +94,16 @@ pub mod service {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct CancelRequest {
         pub target_command_id: CommandId,
+        #[serde(skip)]
+        preempted: bool,
+    }
+    impl CancelRequest {
+        pub fn new(target_command_id: CommandId) -> Self {
+            Self {
+                target_command_id,
+                preempted: false,
+            }
+        }
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub enum Request {
@@ -200,6 +211,10 @@ pub mod service {
         TrialRetired,
         AvailabilityChanged,
         ActorReset,
+        DocumentOpened,
+        DocumentClosed,
+        Receipt,
+        ResultSettled,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AdapterChange {
@@ -208,6 +223,8 @@ pub mod service {
         pub persistence: Option<PersistenceReadback>,
         pub registry_generation: Option<RegistryGeneration>,
         pub job: Option<JobReadback>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub detail: Option<Value>,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ServiceChange {
@@ -218,7 +235,7 @@ pub mod service {
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AdapterSnapshot {
-        pub document: Option<DocumentReadback>,
+        pub documents: BTreeMap<String, DocumentReadback>,
         pub persistence: Option<PersistenceReadback>,
         pub registry_generation: RegistryGeneration,
         pub jobs: Vec<JobReadback>,
@@ -228,7 +245,7 @@ pub mod service {
         pub cursor: ServiceSeq,
         pub host_incarnation: u64,
         pub availability: Availability,
-        pub document: Option<DocumentReadback>,
+        pub documents: BTreeMap<String, DocumentReadback>,
         pub persistence: Option<PersistenceReadback>,
         pub registry_generation: RegistryGeneration,
         pub jobs: Vec<JobReadback>,
@@ -291,6 +308,10 @@ pub mod service {
         pub changes: Vec<AdapterChange>,
     }
     pub trait DispatchAdapter: Send + 'static {
+        /// Optional out-of-band interruption for a blocking worker call.
+        fn interrupt_handle(&self) -> Option<Arc<dyn Fn(CommandId) -> bool + Send + Sync>> {
+            None
+        }
         fn apply_shutdown_policy(
             &mut self,
             command_id: CommandId,
@@ -391,7 +412,9 @@ pub mod service {
     impl Subscription {
         #[cfg(test)]
         pub(crate) fn try_recv_now(&mut self) -> Option<Observation> {
-            self.receiver.try_recv().ok()
+            let observation = self.receiver.try_recv().ok()?;
+            self.note(&observation);
+            Some(observation)
         }
         pub fn initial(&self) -> &ServiceSnapshot {
             &self.initial
@@ -400,10 +423,19 @@ pub mod service {
             self.cursor
         }
         pub fn recv(&mut self) -> Option<Observation> {
-            self.receiver.recv().ok()
+            let observation = self.receiver.recv().ok()?;
+            self.note(&observation);
+            Some(observation)
         }
-        pub fn resync(&self) -> Result<ServiceSnapshot, DispatchFailure> {
-            self.client.resync(self.id)
+        pub fn resync(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
+            let snapshot = self.client.resync(self.id)?;
+            self.cursor = snapshot.cursor;
+            Ok(snapshot)
+        }
+        fn note(&mut self, observation: &Observation) {
+            if let Observation::Change(change) = observation {
+                self.cursor = change.seq;
+            }
         }
     }
     impl Drop for Subscription {
@@ -420,15 +452,31 @@ pub mod service {
         client_id: ClientId,
         role: ClientRole,
         capacity: Arc<Capacity>,
+        interrupt: Option<Arc<dyn Fn(CommandId) -> bool + Send + Sync>>,
+        active_clients: Arc<Mutex<HashMap<CommandId, ClientId>>>,
     }
     impl KernelClient {
-        pub fn request(&self, request: Request) -> Result<SubmissionReceipt, AdmissionRefusal> {
+        pub fn request(&self, mut request: Request) -> Result<SubmissionReceipt, AdmissionRefusal> {
             let permit = self.capacity.acquire().ok_or_else(|| {
                 refusal(
                     "command_capacity",
                     "all command admission slots are occupied",
                 )
             })?;
+            if let Request::Cancel(cancel) = &mut request {
+                let owns_target = self.role == ClientRole::Owner
+                    || self
+                        .active_clients
+                        .lock()
+                        .expect("active clients lock")
+                        .get(&cancel.target_command_id)
+                        == Some(&self.client_id);
+                cancel.preempted = owns_target
+                    && self
+                        .interrupt
+                        .as_ref()
+                        .is_some_and(|interrupt| interrupt(cancel.target_command_id));
+            }
             let (response, received) = crossbeam_channel::bounded(1);
             match self.sender.try_send(OwnerMessage::Request {
                 client: self.client_id,
@@ -455,7 +503,7 @@ pub mod service {
             &self,
             target_command_id: CommandId,
         ) -> Result<SubmissionReceipt, AdmissionRefusal> {
-            self.request(Request::Cancel(CancelRequest { target_command_id }))
+            self.request(Request::Cancel(CancelRequest::new(target_command_id)))
         }
         pub fn subscribe(&self) -> Result<Subscription, AdmissionRefusal> {
             let (response, received) = crossbeam_channel::bounded(1);
@@ -524,6 +572,8 @@ pub mod service {
             lifecycle: Box<dyn LifecycleParticipant>,
             config: RuntimeConfig,
         ) -> Self {
+            let interrupt = adapter.interrupt_handle();
+            let active_clients = Arc::new(Mutex::new(HashMap::new()));
             let capacity = Arc::new(Capacity::new(config.command_capacity));
             let (sender, receiver) = crossbeam_channel::bounded(config.command_capacity.max(1));
             let owner_client = KernelClient {
@@ -531,9 +581,19 @@ pub mod service {
                 client_id: Uuid::new_v4(),
                 role: ClientRole::Owner,
                 capacity: capacity.clone(),
+                interrupt: interrupt.clone(),
+                active_clients: active_clients.clone(),
             };
             let join = thread::spawn(move || {
-                OwnerLoop::new(adapter, executor, lifecycle, config, receiver).run()
+                OwnerLoop::new(
+                    adapter,
+                    executor,
+                    lifecycle,
+                    config,
+                    receiver,
+                    active_clients,
+                )
+                .run()
             });
             Self {
                 client: owner_client,
@@ -546,6 +606,8 @@ pub mod service {
                 client_id: Uuid::new_v4(),
                 role,
                 capacity: self.client.capacity.clone(),
+                interrupt: self.client.interrupt.clone(),
+                active_clients: self.client.active_clients.clone(),
             }
         }
         pub fn request_actor_reset(&self) -> Result<SubmissionReceipt, AdmissionRefusal> {
@@ -738,6 +800,7 @@ pub mod service {
         lifecycle_tx: Sender<Result<LifecycleCompletion, LifecycleFailure>>,
         lifecycle_rx: Receiver<Result<LifecycleCompletion, LifecycleFailure>>,
         live: HashMap<CommandId, LiveCommand>,
+        active_clients: Arc<Mutex<HashMap<CommandId, ClientId>>>,
         tombstones: VecDeque<Tombstone>,
         subscribers: HashMap<Uuid, Subscriber>,
         seq: ServiceSeq,
@@ -754,6 +817,7 @@ pub mod service {
             lifecycle: Box<dyn LifecycleParticipant>,
             config: RuntimeConfig,
             input: Receiver<OwnerMessage>,
+            active_clients: Arc<Mutex<HashMap<CommandId, ClientId>>>,
         ) -> Self {
             let (work_tx, work_rx) = crossbeam_channel::unbounded();
             let (lifecycle_tx, lifecycle_rx) = crossbeam_channel::unbounded();
@@ -768,6 +832,7 @@ pub mod service {
                 lifecycle_tx,
                 lifecycle_rx,
                 live: HashMap::new(),
+                active_clients,
                 tombstones: VecDeque::new(),
                 subscribers: HashMap::new(),
                 seq: 0,
@@ -838,7 +903,17 @@ pub mod service {
                     permit,
                     response,
                 } => {
-                    let _ = response.send(self.admit(client, role, request, permit));
+                    match self.admit(client, &request, permit) {
+                        Ok(receipt) => {
+                            let command_id = receipt.command_id;
+                            // The caller can now cancel a blocking worker call.
+                            let _ = response.send(Ok(receipt));
+                            self.process_admitted(command_id, client, role, request);
+                        }
+                        Err(error) => {
+                            let _ = response.send(Err(error));
+                        }
+                    }
                 }
                 OwnerMessage::Subscribe { response } => {
                     let _ = response.send(self.subscribe());
@@ -868,8 +943,7 @@ pub mod service {
         fn admit(
             &mut self,
             client: ClientId,
-            role: ClientRole,
-            request: Request,
+            request: &Request,
             permit: Permit,
         ) -> Result<SubmissionReceipt, AdmissionRefusal> {
             if self.availability != Availability::Running {
@@ -878,7 +952,7 @@ pub mod service {
             let command_id = Uuid::new_v4();
             let admitted = self.next_seq();
             let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            let kind = match &request {
+            let kind = match request {
                 Request::Command(_) => LiveKind::Command,
                 Request::Cancel(_) => LiveKind::Cancel,
                 Request::ActorReset | Request::Shutdown(_) => LiveKind::Lifecycle,
@@ -894,10 +968,23 @@ pub mod service {
                     kind,
                 },
             );
+            self.active_clients
+                .lock()
+                .expect("active clients lock")
+                .insert(command_id, client);
             let receipt = SubmissionReceipt {
                 command_id,
                 reply: ReplyWaiter { receiver: reply_rx },
             };
+            Ok(receipt)
+        }
+        fn process_admitted(
+            &mut self,
+            command_id: CommandId,
+            client: ClientId,
+            role: ClientRole,
+            request: Request,
+        ) {
             match request {
                 Request::Command(command) => self.dispatch(command_id, command),
                 Request::Cancel(cancel) => self.cancel(command_id, client, role, cancel),
@@ -929,7 +1016,6 @@ pub mod service {
                     }
                 }
             }
-            Ok(receipt)
         }
         fn dispatch(&mut self, id: CommandId, request: CommandRequest) {
             let result = match request {
@@ -986,9 +1072,18 @@ pub mod service {
                     .tombstones
                     .iter()
                     .find(|t| t.client == client && t.command_id == target)
-                    .map(|t| CancelOutcome::AlreadyTerminal {
-                        command_id: target,
-                        terminal_seq: t.terminal,
+                    .map(|t| {
+                        if request.preempted {
+                            CancelOutcome::Suppressed {
+                                command_id: target,
+                                execution: ExecutionCancel::Requested,
+                            }
+                        } else {
+                            CancelOutcome::AlreadyTerminal {
+                                command_id: target,
+                                terminal_seq: t.terminal,
+                            }
+                        }
                     })
                     .unwrap_or(CancelOutcome::UnknownOrExpired { command_id: target });
                 self.terminalize(cancel_id, RequestOutcome::Cancel(outcome));
@@ -1183,6 +1278,7 @@ pub mod service {
                 AdapterChange {
                     kind: ChangeKind::AvailabilityChanged,
                     document: None,
+                    detail: None,
                     persistence: None,
                     registry_generation: None,
                     job: None,
@@ -1359,6 +1455,7 @@ pub mod service {
                             AdapterChange {
                                 kind: ChangeKind::ActorReset,
                                 document: None,
+                                detail: None,
                                 persistence: None,
                                 registry_generation: None,
                                 job: None,
@@ -1448,7 +1545,7 @@ pub mod service {
                 cursor: self.seq,
                 host_incarnation: self.incarnation,
                 availability: self.availability,
-                document: snapshot.document,
+                documents: snapshot.documents,
                 persistence: snapshot.persistence,
                 registry_generation: snapshot.registry_generation,
                 jobs: snapshot.jobs,
@@ -1500,6 +1597,23 @@ pub mod service {
         }
         fn terminalize(&mut self, id: CommandId, outcome: RequestOutcome) {
             if let Some(live) = self.live.remove(&id) {
+                self.active_clients
+                    .lock()
+                    .expect("active clients lock")
+                    .remove(&id);
+                if let Ok(detail) = serde_json::to_value(&outcome) {
+                    self.capture(
+                        AdapterChange {
+                            kind: ChangeKind::ResultSettled,
+                            document: None,
+                            persistence: None,
+                            registry_generation: None,
+                            job: None,
+                            detail: Some(detail),
+                        },
+                        Some(id),
+                    );
+                }
                 let terminal = self.next_seq();
                 let _ = live.reply.send(CorrelatedReply {
                     client_id: live.client,
@@ -1665,7 +1779,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],
@@ -1758,6 +1872,7 @@ pub mod service {
             AdapterChange {
                 kind: ChangeKind::AuthoredCommitted,
                 document: None,
+                detail: None,
                 persistence: None,
                 registry_generation: None,
                 job: None,
@@ -1838,7 +1953,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],
@@ -1915,7 +2030,7 @@ pub mod service {
         #[test]
         fn subscription_has_snapshot_and_resync() {
             let owner = runtime(2);
-            let sub = owner.client(ClientRole::Tui).subscribe().unwrap();
+            let mut sub = owner.client(ClientRole::Tui).subscribe().unwrap();
             assert_eq!(sub.cursor(), sub.initial().cursor);
             assert_eq!(sub.resync().unwrap().cursor, sub.cursor());
             let shutdown = owner
@@ -2183,6 +2298,7 @@ pub mod service {
                         changes: vec![AdapterChange {
                             kind: ChangeKind::JobChanged,
                             document: None,
+                            detail: None,
                             persistence: None,
                             registry_generation: Some(9),
                             job: None,
@@ -2192,7 +2308,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],
@@ -2292,7 +2408,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],
@@ -2470,7 +2586,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],
@@ -2708,7 +2824,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],
@@ -2914,7 +3030,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],
@@ -3058,7 +3174,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],
@@ -3321,7 +3437,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],
@@ -3551,7 +3667,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],
@@ -3681,7 +3797,7 @@ pub mod service {
             }
             fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
                 Ok(AdapterSnapshot {
-                    document: None,
+                    documents: BTreeMap::new(),
                     persistence: None,
                     registry_generation: 0,
                     jobs: vec![],

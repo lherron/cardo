@@ -11,6 +11,8 @@ description = "Neutral single-owner application runtime service"
 name = "cardo_runtime"
 
 [dependencies]
+cardo-core = { path = "../cardo-core" }
+cardo-execution = { path = "../cardo-execution" }
 crossbeam-channel.workspace = true
 serde.workspace = true
 serde_json.workspace = true

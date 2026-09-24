@@ -58,6 +58,8 @@ dependencies = [
 name = "cardo-runtime"
 version = "0.1.0"
 dependencies = [
+ "cardo-core",
+ "cardo-execution",
  "crossbeam-channel",
  "serde",
  "serde_json",
