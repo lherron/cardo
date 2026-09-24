@@ -15,11 +15,12 @@ Lance delegated simplification to clod and mable, and v1 builds only what arris 
 | Deferred | Spec | Until |
 |---|---|---|
 | Node-scoped fences, read predicates, children/type revisions, automatic read recording, general rebase | §4.1, §4.2 | Foundry adoption |
-| Per-document write lane. v1 uses a blocking worker call with a short timeout that refuses cleanly | §4.3 | **before T-08879 migrates any heavy verb** (layout, reroute, arrange) |
+| Per-document write lane | §4.3 | **Landed** (T-08888, 10d55ba) |
 | Natural keys and `upsert` | §2.11, §3.3 | Foundry adoption |
 | Rebuildable documents and durability `none` | §2.12, §8.1 | Foundry adoption |
 | Non-file Store interface | §8.1 | Foundry adoption |
 | Write-lane bounds (Daedalus F3) | §4.3 | a real backlog, after the lane exists |
+| A separate asset store for large binaries. v1 embeds each asset as an `asset` node (media type plus base64 data), so a document stays one self-contained file | §2.7 | a document's size demands it (mable, T-08875) |
 
 ## 0. Scope
 
