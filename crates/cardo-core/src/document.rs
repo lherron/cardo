@@ -368,7 +368,10 @@ impl<D: Domain> Document<D> {
     }
 
     /// Checked in every build. Order: document id, session, revision.
-    fn check_target(&self, target: &Target) -> Result<FenceForm, Refusal> {
+    /// Public so a runtime can judge a request's fence before work that must
+    /// not start against a stale target; stage, undo, redo and trials call it
+    /// again themselves.
+    pub fn check_target(&self, target: &Target) -> Result<FenceForm, Refusal> {
         let Target::Fence(Fence::WholeDocument(fence)) = target else {
             return Ok(FenceForm::Current);
         };
