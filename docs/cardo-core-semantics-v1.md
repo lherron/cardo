@@ -1,7 +1,7 @@
 # cardo-core semantics v1: documents, `doms`, transactions and the Registry
 
-Status: **draft for an ad-hoc Daedalus consult**, 2026-09-24. Task T-08874, campaign P-00545 (`arris/cardo-core-extraction`).
-Each decision is marked **RULED**, meaning Lance has ruled and the ruling is recorded on T-08874 with a comment id, or **PROPOSED**, meaning a recommendation Lance has reviewed but not yet ruled on.
+Status: **ruled by Lance; out for an ad-hoc Daedalus consult**, 2026-09-24. Task T-08874, campaign P-00545 (`arris/cardo-core-extraction`).
+Every decision is ruled. Each carries the T-08874 comment id where it was recorded. C-24854 accepts every decision this draft first marked as a recommendation.
 Daedalus's findings on this draft are advisory. Lance and clod review them together and decide whether to adopt them.
 
 ## 0. Scope
@@ -40,7 +40,7 @@ cardo-runtime    owner & admission · operations · events                     d
 cardo-wire       protocol & discovery                                        depends on runtime
 ```
 
-**PROPOSED.** This is the target dependency order. Today `cardo-execution` and `cardo-runtime` do not depend on `cardo-core`, and `cardo-wire` does not exist. `cardo-core` must never depend on a product, on Python, on a GUI, or on an agent runtime.
+**RULED (C-24854).** This is the target dependency order. Today `cardo-execution` and `cardo-runtime` do not depend on `cardo-core`, and `cardo-wire` does not exist. `cardo-core` must never depend on a product, on Python, on a GUI, or on an agent runtime.
 
 ## 2. `doms`: the document model
 
@@ -93,10 +93,10 @@ Field mapping for arris (RULED, C-24852):
 - Ids are stable across save and load.
 - Composite ids (`box-1.caption`) are a naming convention only. The kernel gives dots no meaning.
 - **`ids.provision(document_id, count, prefix?)`** returns ids that are unique in the document and were never issued, used or deleted in the current session. How the client uses them is up to the client. Unused provisioned ids expire with the session. "Never reused" is a property of provisioned ids, not a rule enforced on client-authored ids.
-- **PROPOSED:** a new session, started by load or reset, begins a fresh issued set that always excludes ids present in the loaded document. Ids deleted in an earlier session may be provisioned again. This is safe because history is cleared on load.
-- **PROPOSED:** copy-with-remap is a generic operation. It provisions new ids and rewrites every reference inside the copied subtree using the declared reference fields.
+- **RULED (C-24854):** a new session, started by load or reset, begins a fresh issued set that always excludes ids present in the loaded document. Ids deleted in an earlier session may be provisioned again. This is safe because history is cleared on load.
+- **RULED (C-24854):** copy-with-remap is a generic operation. It provisions new ids and rewrites every reference inside the copied subtree using the declared reference fields.
 
-### 2.5 Payload representation (PROPOSED; ruling direction C-24851: Rust-typed if feasible, otherwise JSON)
+### 2.5 Payload representation (RULED C-24851, C-24854)
 
 Domain attributes and extension payloads are stored as **JSON values in `doms`**, with **typed views** that Rust domains decode on access and cache per node revision.
 
@@ -106,7 +106,7 @@ Reasons:
 
 We revisit this only if the performance budget (§11.2) shows decode cost matters.
 
-### 2.6 Derived data never enters `doms` (RULED direction, C-24851; PROPOSED invariants)
+### 2.6 Derived data never enters `doms` (RULED C-24851, C-24854)
 
 1. `doms` holds only authored values.
 2. Evaluation never writes to `doms`. Results live in cardo-execution, keyed by node id, document revision and registry generation.
@@ -126,7 +126,7 @@ Staging copies and history entries must share structure: persistent maps and sha
 
 ## 3. Registry and schemas
 
-### 3.1 The Registry is data (PROPOSED)
+### 3.1 The Registry is data (RULED C-24854)
 
 The Registry holds declarations and handler identities. It runs nothing.
 
@@ -138,13 +138,13 @@ The Registry holds declarations and handler identities. It runs nothing.
 
 "Catalogue" (today's arris `TypeCatalogue`, `EdgeCatalogue` and `TreatmentCatalogue`) and core's static `ComposedRegistry` are both replaced by this one Registry.
 
-### 3.2 The Context (PROPOSED, A2)
+### 3.2 The Context (RULED C-24854, A2)
 
 - Every domain call (`apply`, `validate`) receives the **Context**: the immutable Registry snapshot at generation *g*.
 - A Stage records *g*. Commit refuses if the current generation differs (`registry_generation_moved`).
 - Undo and redo restore state **verbatim** and never re-validate. Nodes that the current snapshot cannot interpret become unavailable content (§8.2).
 
-### 3.3 Schema content model v1 (PROPOSED)
+### 3.3 Schema content model v1 (RULED C-24854)
 
 **Field kinds:**
 
@@ -176,7 +176,7 @@ The Registry holds declarations and handler identities. It runs nothing.
 
 ## 4. The Document guard
 
-### 4.1 Fence (PROPOSED, A3)
+### 4.1 Fence (RULED C-24854, A3)
 
 `Fence { document_id, session, revision }`, checked in **every build**. Today's release-build hole (a `debug_assert` only) is closed.
 
@@ -191,7 +191,7 @@ The Registry holds declarations and handler identities. It runs nothing.
 
 - The host incarnation is not part of the fence; it belongs to cardo-runtime.
 - The session is a fence, not a credential.
-- **Fence on writes (PROPOSED, A3 #5):**
+- **Fence on writes (RULED C-24854, A3 #5):**
   - Wire clients (agents, sockets, extension operations) must present a fence.
   - In-process clients such as the GUI may pass an explicit `target: current`; the receipt records the revision the edit landed on.
   - Omitting the fence never means last-write-wins.
@@ -209,7 +209,7 @@ The Registry holds declarations and handler identities. It runs nothing.
 
 A batch targets **exactly one document** (RULED, C-24850). A batch is atomic: one revision, or nothing.
 
-### 4.3 Asynchronous extension checks: the per-document write lane (PROPOSED, B1)
+### 4.3 Asynchronous extension checks: the per-document write lane (RULED C-24854, B1)
 
 - Steps 1–6 run synchronously on the owner.
 - If extension checks are needed, the stage is **parked** and the checks run in the worker.
@@ -220,7 +220,7 @@ A batch targets **exactly one document** (RULED, C-24850). A batch is atomic: on
 
 Rationale: letting other writes interleave would repeatedly refuse slow-check batches behind fast ones (starvation). The lane keeps the fence re-check trivial and the model simple.
 
-### 4.4 History (PROPOSED, B2)
+### 4.4 History (RULED C-24854, B2)
 
 - The policy is declared per document when it is opened: `none` | `bounded(n)` | `full`.
 - Entries are structurally shared before/after snapshots. They are in memory only, cleared on load, and never persisted.
@@ -228,7 +228,7 @@ Rationale: letting other writes interleave would repeatedly refuse slow-check ba
 - A new edit after an undo discards the redo branch.
 - Expected policies: arris full, HRCMac bounded, Foundry none (its durable configuration audit lives in its own store).
 
-### 4.5 Receipts (PROPOSED, B3)
+### 4.5 Receipts (RULED C-24854, B3)
 
 Every commit, undo and redo returns a receipt and emits it as an event (§7.3). Fields:
 - `receipt_id`, `document_id`
@@ -240,7 +240,7 @@ Every commit, undo and redo returns a receipt and emits it as an event (§7.3). 
 
 Receipts are not durable in core; see the Journal (§12).
 
-### 4.6 Trials (PROPOSED, B4)
+### 4.6 Trials (RULED C-24854, B4)
 
 - `trial.begin` retains a stage (steps 1–6) under a trial id.
 - `trial.inspect` returns the candidate. Evaluation may run against it; the results are keyed to the trial and never current for the document.
@@ -261,7 +261,7 @@ Rule of thumb: a rule the schema can express is declared, not coded. A rule abou
 
 ## 6. Operations
 
-### 6.1 Operation binding (PROPOSED; lifts nonvisual's `OperationBinding`)
+### 6.1 Operation binding (RULED C-24854; lifts nonvisual's `OperationBinding`)
 
 An operation is a declaration plus exactly one handler.
 - The declaration gives: name, input schema, output schema, and required facets (observation, transaction, history, evaluation, persistence).
@@ -282,7 +282,7 @@ Rust domains keep registering operations through operation binding.
 
 ## 7. Runtime rules the core depends on
 
-### 7.1 Ownership (PROPOSED, A4 base)
+### 7.1 Ownership (RULED C-24854, A4 base)
 
 - One owner thread in cardo-runtime owns every open document.
 - `Document` is plain synchronous data with no locks and no async.
@@ -302,7 +302,7 @@ Every commit, undo, redo and settled result is published in order to subscribers
 
 ## 8. Persistence and unavailable content
 
-### 8.1 Durability modes (PROPOSED, C1)
+### 8.1 Durability modes (RULED C-24854, C1)
 
 Each document declares one durability mode when it is opened:
 
@@ -315,7 +315,7 @@ Both use one atomic write routine: temporary file in the destination directory, 
 - `doms` defines one generic native codec. Domains own only their format identity and version.
 - **No migration (RULED, C-24851):** cardo-based arris starts a fresh native format. v1–v10 documents are read with an old binary.
 
-### 8.2 Unavailable content (PROPOSED, C2)
+### 8.2 Unavailable content (RULED C-24854, C2)
 
 A node whose type or `schema_version` is absent from the Context:
 - is **kept**, **saved verbatim** and **inspectable**;
@@ -380,17 +380,17 @@ The spec's thresholds are set from that measurement, with a target of interactiv
 | A1.a | Hierarchies declared; arris `group` + `owner`; three node layers; field mapping | RULED C-24852 |
 | A1.b | Symbols under a `defs` root; planes as a domain attribute with hierarchy sort keys | RULED C-24852 |
 | A1.c | Identity reuses arris rules; `ids.provision`; no extra gates | RULED C-24852 |
-| A1.d | JSON payloads with typed views | PROPOSED (direction RULED C-24851) |
-| A1.e | Structural sharing; no migration; derived data never in `doms`; non-node data | RULED C-24851 (invariants PROPOSED) |
-| A2 | Immutable Context per generation; generation re-checked at commit; verbatim undo | PROPOSED |
-| A3 | `{document_id, session, revision}` in every build; load restores revision; explicit `current` only in-process | PROPOSED |
-| A4 | One owner thread, synchronous data, `Send` not `Sync` | PROPOSED |
+| A1.d | JSON payloads with typed views | RULED C-24851, C-24854 |
+| A1.e | Structural sharing; no migration; derived data never in `doms`; non-node data | RULED C-24851, C-24854 |
+| A2 | Immutable Context per generation; generation re-checked at commit; verbatim undo | RULED C-24854 |
+| A3 | `{document_id, session, revision}` in every build; load restores revision; explicit `current` only in-process | RULED C-24854 |
+| A4 | One owner thread, synchronous data, `Send` not `Sync` | RULED C-24854 |
 | A4.a | Many documents per runtime; no cross-document batches | RULED C-24850 |
-| B1 | Per-document write lane for asynchronous extension checks | PROPOSED |
-| B2 | Per-document history policy; structurally shared; in memory | PROPOSED |
-| B3 | Receipt fields; emitted as events | PROPOSED |
-| B4 | Trials as retained stages with full re-check | PROPOSED |
-| C1 | Per-commit or explicit-save durability; one atomic write routine; independent documents | PROPOSED |
-| C2 | Per-node unavailable content, extended over required references | PROPOSED |
+| B1 | Per-document write lane for asynchronous extension checks | RULED C-24854 |
+| B2 | Per-document history policy; structurally shared; in memory | RULED C-24854 |
+| B3 | Receipt fields; emitted as events | RULED C-24854 |
+| B4 | Trials as retained stages with full re-check | RULED C-24854 |
+| C1 | Per-commit or explicit-save durability; one atomic write routine; independent documents | RULED C-24854 |
+| C2 | Per-node unavailable content, extended over required references | RULED C-24854 |
 | D1 | Extension operations return proposed edits | RULED C-24849 |
-| D2 | Keyed Registry families; declarations carry schemas; snapshot per generation; content model v1 | PROPOSED |
+| D2 | Keyed Registry families; declarations carry schemas; snapshot per generation; content model v1 | RULED C-24854 |
