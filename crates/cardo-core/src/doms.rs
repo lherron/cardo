@@ -401,28 +401,35 @@ impl Candidate {
             available(node, context)?;
             self.require_dependencies(id, context)?;
         }
-        loop {
+        let (child, clears) = loop {
             let mut expanded = false;
+            let mut child = None;
+            let mut clears: BTreeMap<String, Vec<Reference>> = BTreeMap::new();
             for (holder_id, holder) in &self.nodes {
                 if doomed.contains(holder_id) {
                     continue;
                 }
                 for (name, link) in &holder.hierarchies {
-                    if link
+                    if !link
                         .parent
                         .as_ref()
                         .is_some_and(|parent| doomed.contains(parent))
-                        && context
-                            .registry()
-                            .hierarchies()
-                            .get(name)
-                            .is_some_and(|entry| {
-                                entry.declaration.on_delete == HierarchyOnDelete::Cascade
-                            })
+                    {
+                        continue;
+                    }
+                    if context
+                        .registry()
+                        .hierarchies()
+                        .get(name)
+                        .is_some_and(|entry| {
+                            entry.declaration.on_delete == HierarchyOnDelete::Cascade
+                        })
                     {
                         available(holder, context)?;
                         doomed.insert(holder_id.clone());
                         expanded = true;
+                    } else if child.is_none() {
+                        child = Some(holder_id.clone());
                     }
                 }
                 for held in references(holder, context) {
@@ -443,23 +450,17 @@ impl Candidate {
                         }
                         OnDelete::Clear => {
                             available(holder, context)?;
+                            clears.entry(holder_id.clone()).or_default().push(held);
                         }
                     }
                 }
             }
             if !expanded {
-                break;
+                break (child, clears);
             }
-        }
-        for (holder_id, holder) in &self.nodes {
-            if doomed.contains(holder_id) {
-                continue;
-            }
-            for link in holder.hierarchies.values() {
-                if link.parent.as_ref().is_some_and(|p| doomed.contains(p)) {
-                    return Err(err("delete_has_child", holder_id));
-                }
-            }
+        };
+        if let Some(child) = child {
+            return Err(err("delete_has_child", &child));
         }
         let mut replacement = self.clone();
         for id in &doomed {
@@ -469,27 +470,17 @@ impl Candidate {
             }
             replacement.changes.changed.remove(id);
         }
-        for (id, original) in &self.nodes {
-            if doomed.contains(id) {
-                continue;
-            }
-            let clears: Vec<_> = references(original, context)
-                .into_iter()
-                .rev()
-                .filter(|held| doomed.contains(&held.target) && held.on_delete == OnDelete::Clear)
-                .collect();
-            if clears.is_empty() {
-                continue;
-            }
+        for (id, clears) in clears {
+            let original = self.nodes.get(&id).expect("holder collected from nodes");
             let mut node = (**original).clone();
-            for held in clears {
+            for held in clears.into_iter().rev() {
                 let root = layer_value(&mut node, held.layer);
                 clear_reference(root, &held.path, held.cardinality);
             }
             node.updated_revision = self.base_revision + 1;
             replacement.nodes.insert(id.clone(), Arc::new(node));
-            if !replacement.changes.created.contains(id) {
-                replacement.changes.changed.insert(id.clone());
+            if !replacement.changes.created.contains(&id) {
+                replacement.changes.changed.insert(id);
             }
         }
         *self = replacement;
