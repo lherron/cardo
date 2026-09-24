@@ -687,6 +687,17 @@ impl Schema {
         }
     }
 
+    /// Whether any value of this schema can hold a reference. Walks the
+    /// declaration only; it allocates nothing.
+    pub fn may_hold_references(&self) -> bool {
+        match self {
+            Self::Reference(_) | Self::ReferenceOrLiteral(_) | Self::PortReference(_) => true,
+            Self::Object(o) => o.fields.values().any(Schema::may_hold_references),
+            Self::Array(a) => a.items.may_hold_references(),
+            _ => false,
+        }
+    }
+
     /// Every reference `value` holds. Assumes `value` passed [`Schema::check`];
     /// a malformed slot is skipped, never guessed at.
     pub fn held_references<'a>(&'a self, value: &Value) -> Vec<HeldReference<'a>> {
@@ -745,6 +756,9 @@ impl Schema {
             Self::Object(o) => {
                 let Some(map) = value.as_object() else { return };
                 for (name, field) in &o.fields {
+                    if !field.may_hold_references() {
+                        continue;
+                    }
                     if let Some(child) = map.get(name) {
                         path.push(PathSegment::Key(name.clone()));
                         field.walk_held(child, path, out);
@@ -756,6 +770,9 @@ impl Schema {
                 let Some(items) = value.as_array() else {
                     return;
                 };
+                if !a.items.may_hold_references() {
+                    return;
+                }
                 for (index, item) in items.iter().enumerate() {
                     path.push(PathSegment::Index(index));
                     a.items.walk_held(item, path, out);

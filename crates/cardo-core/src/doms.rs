@@ -440,22 +440,17 @@ impl Candidate {
                             .registry()
                             .node_type(&holder.type_name, holder.schema_version)
                             .is_some_and(|entry| {
-                                !entry.declaration.payload.declared_references().is_empty()
+                                entry.declaration.payload.may_hold_references()
                                     || context
                                         .registry()
                                         .domain_attributes(&holder.type_name)
-                                        .is_some_and(|schema| {
-                                            !schema.declared_references().is_empty()
-                                        })
+                                        .is_some_and(Schema::may_hold_references)
                             })
                     });
                 if !has_reference_fields {
                     continue;
                 }
-                for held in references(holder, context) {
-                    if !doomed.contains(&held.target) {
-                        continue;
-                    }
+                for held in references_to(holder, context, |target| doomed.contains(target)) {
                     match held.on_delete {
                         OnDelete::Refuse => {
                             return Err(err(
@@ -825,6 +820,12 @@ struct Reference {
     required: bool,
 }
 fn references(node: &Node, context: &Context) -> Vec<Reference> {
+    references_to(node, context, |_| true)
+}
+
+/// The references `node` holds whose target `wanted` accepts. Only those are
+/// rendered into a full [`Reference`].
+fn references_to(node: &Node, context: &Context, wanted: impl Fn(&str) -> bool) -> Vec<Reference> {
     let Some(entry) = context
         .registry()
         .node_type(&node.type_name, node.schema_version)
@@ -846,6 +847,9 @@ fn references(node: &Node, context: &Context) -> Vec<Reference> {
     ] {
         if let Some(schema) = schema {
             for held in schema.held_references(value) {
+                if !wanted(&held.target) {
+                    continue;
+                }
                 out.push(Reference {
                     layer,
                     display: crate::schema::render_path(&node.id, &held.path),
