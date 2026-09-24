@@ -317,6 +317,27 @@ impl Candidate {
         self.nodes.insert(node.id.clone(), Arc::new(node));
         Ok(())
     }
+    /// Replace a node with a new incarnation under the same id, possibly of
+    /// another type: a delete and a create in one step, without the delete's
+    /// inbound-reference handling, because holders now name the new node.
+    /// Incremental validation re-checks every holder while a replacement is
+    /// staged.
+    pub fn replace(&mut self, mut node: Node, context: &Context) -> Result<(), Refusal> {
+        let original = self
+            .nodes
+            .get(&node.id)
+            .ok_or_else(|| err("node_missing", &node.id))?;
+        available(original, context)?;
+        node.created_revision = self.base_revision + 1;
+        node.updated_revision = self.base_revision + 1;
+        if !self.changes.created.contains(&node.id) {
+            self.changes.deleted.insert(node.id.clone());
+            self.changes.created.insert(node.id.clone());
+        }
+        self.changes.changed.remove(&node.id);
+        self.nodes.insert(node.id.clone(), Arc::new(node));
+        Ok(())
+    }
     fn edit(
         &mut self,
         id: &str,
@@ -510,7 +531,14 @@ impl Candidate {
     /// existing inbound links keep their admitted targets. `delete` checks
     /// inbound references and children, then marks any cleared holder changed.
     pub fn validate_incremental(&self, context: &Context) -> Result<(), Refusal> {
-        self.validate_selected(context, true)
+        // A replaced node may be of another type, so any holder may now name
+        // a target its declaration refuses: judge them all.
+        let replaced = self
+            .changes
+            .created
+            .iter()
+            .any(|id| self.changes.deleted.contains(id));
+        self.validate_selected(context, !replaced)
     }
 
     fn validate_selected(&self, context: &Context, changed_only: bool) -> Result<(), Refusal> {

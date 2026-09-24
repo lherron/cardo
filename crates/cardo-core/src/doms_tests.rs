@@ -402,3 +402,35 @@ fn create_then_delete_is_net_empty_but_provisioner_remembers_id() {
     doc.install(c).unwrap();
     assert_ne!(doc.provision(1, Some("n")), vec!["n-1"]);
 }
+
+#[test]
+fn replace_is_a_new_incarnation_and_rechecks_holders() {
+    let ctx = context("authored");
+    let base = Doms::from_nodes(
+        "d",
+        1,
+        vec![
+            node("t", json!({}), None, None),
+            node("holder", json!({"ref": "t", "clear": "t"}), None, None),
+        ],
+    )
+    .unwrap();
+    // Same type: the holder's references keep naming the new incarnation.
+    let mut c = base.candidate();
+    c.replace(node("t", json!({"name": "again"}), None, None), &ctx)
+        .unwrap();
+    c.validate_incremental(&ctx).unwrap();
+    assert_eq!(c.get("holder").unwrap().payload["clear"], json!("t"));
+    assert!(c.changes().created.contains("t") && c.changes().deleted.contains("t"));
+    assert_eq!(c.get("t").unwrap().created_revision, 2);
+    // Another type: the untouched holder's `ref` may only name an `item`.
+    let mut c = base.candidate();
+    let mut other = node("t", json!({"required_ref": "holder"}), None, None);
+    other.type_name = "required".into();
+    c.replace(other, &ctx).unwrap();
+    check_rule(
+        c.validate_incremental(&ctx).unwrap_err(),
+        "reference_target",
+    );
+    check_rule(c.validate(&ctx).unwrap_err(), "reference_target");
+}
