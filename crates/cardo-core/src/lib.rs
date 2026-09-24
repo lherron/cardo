@@ -6,6 +6,7 @@
 
 pub mod document;
 pub mod doms;
+pub mod persist;
 pub mod registry;
 pub mod schema;
 
@@ -13,6 +14,7 @@ pub use document::{
     CommitStore, CoreDomain, CoreEdit, Document, Domain, FenceForm, HistoryPolicy, Origin, Receipt,
     ReceiptKind, Stage,
 };
+pub use persist::{FileStore, Format};
 pub use registry::{
     Context, EditKindDeclaration, Entry, ErrorDeclaration, HierarchyDeclaration, HierarchyOnDelete,
     Layer, NamedSchema, NodeFamilyDeclaration, NodeTypeDeclaration, OperationDeclaration,
@@ -81,6 +83,12 @@ pub enum Refusal {
         rule: &'static str,
         message: String,
     },
+    /// A durable write failed (the destination is unchanged), or a saved
+    /// file could not be read or decoded.
+    Persistence {
+        rule: &'static str,
+        message: String,
+    },
 }
 
 impl Refusal {
@@ -110,7 +118,9 @@ impl fmt::Display for Refusal {
                 write_violations(f, violations)
             }
             Self::InvalidCandidate { rule, message } => write!(f, "{rule}: {message}"),
-            Self::Guard { rule, message } => write!(f, "{rule}: {message}"),
+            Self::Guard { rule, message } | Self::Persistence { rule, message } => {
+                write!(f, "{rule}: {message}")
+            }
         }
     }
 }

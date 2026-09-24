@@ -13,7 +13,8 @@ name = "cardo_core"
 im.workspace = true
 regex.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# raw_value only adds a type; the codec needs it to parse numbers exactly.
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
 rpds = "1.2.1"

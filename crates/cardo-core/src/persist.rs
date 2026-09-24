@@ -1,0 +1,346 @@
+//! Persistence (spec §8.1, §8.2): the generic native `doms` codec and the
+//! one durable write routine behind both durability modes.
+//!
+//! - Per-commit: attach a `FileStore` to the `Document`; every commit, undo
+//!   and redo writes before the swap, and a failed write refuses it.
+//! - Explicit save: `save` on demand.
+//!
+//! A saved file restores its revision: `load` returns the `Doms`, and
+//! `Document::open`/`load` validates it, starts a new session and keeps the
+//! document id. Unavailable nodes load, and save again byte for byte.
+
+use crate::Refusal;
+use crate::doms::{Doms, Link, Node};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
+use serde_json::{Map, Number, Value};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The version of the generic envelope below, owned by cardo.
+const CODEC_VERSION: u64 = 1;
+
+/// A domain's file format: the only thing a domain contributes to the codec.
+/// A file whose identity or version differs is refused.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Format {
+    pub identity: String,
+    pub version: u64,
+}
+
+impl Format {
+    pub fn new(identity: impl Into<String>, version: u64) -> Self {
+        Self {
+            identity: identity.into(),
+            version,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct FileOut<'a> {
+    cardo_doms: u64,
+    format: &'a str,
+    format_version: u64,
+    document_id: &'a str,
+    revision: u64,
+    nodes: Vec<&'a Node>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileIn {
+    cardo_doms: u64,
+    format: String,
+    format_version: u64,
+    document_id: String,
+    revision: u64,
+    nodes: Vec<NodeIn>,
+}
+
+/// `Node`'s wire form with its two JSON layers kept as text, so they can be
+/// parsed exactly (see `exact`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeIn {
+    id: String,
+    #[serde(rename = "type")]
+    type_name: String,
+    schema_version: u64,
+    provider: String,
+    created_revision: u64,
+    updated_revision: u64,
+    #[serde(default)]
+    hierarchies: BTreeMap<String, Link>,
+    domain_attributes: Box<RawValue>,
+    payload: Box<RawValue>,
+}
+
+/// Encode a document: nodes in id order, pretty JSON, trailing newline.
+/// Session state (issued ids) is not saved.
+pub fn encode(doms: &Doms, format: &Format) -> Vec<u8> {
+    let file = FileOut {
+        cardo_doms: CODEC_VERSION,
+        format: &format.identity,
+        format_version: format.version,
+        document_id: doms.document_id(),
+        revision: doms.revision(),
+        nodes: doms.nodes().values().map(|node| node.as_ref()).collect(),
+    };
+    let mut bytes = serde_json::to_vec_pretty(&file).expect("doms is plain JSON");
+    bytes.push(b'\n');
+    bytes
+}
+
+/// Decode a file of the declared format. Structural and codec errors refuse;
+/// node types are not consulted, so an unavailable type never does.
+pub fn decode(bytes: &[u8], format: &Format) -> Result<Doms, Refusal> {
+    let file: FileIn =
+        serde_json::from_slice(bytes).map_err(|e| persistence("codec_invalid", e.to_string()))?;
+    if file.cardo_doms != CODEC_VERSION {
+        return Err(persistence(
+            "format_unsupported",
+            format!("cardo_doms {} is not {CODEC_VERSION}", file.cardo_doms),
+        ));
+    }
+    if file.format != format.identity || file.format_version != format.version {
+        return Err(persistence(
+            "format_unsupported",
+            format!(
+                "{:?} version {} is not the declared {:?} version {}",
+                file.format, file.format_version, format.identity, format.version
+            ),
+        ));
+    }
+    let nodes = file
+        .nodes
+        .into_iter()
+        .map(|raw| {
+            let mut node = Node::new(
+                raw.id,
+                raw.type_name,
+                raw.schema_version,
+                raw.provider,
+                exact(&raw.payload)?,
+            );
+            node.created_revision = raw.created_revision;
+            node.updated_revision = raw.updated_revision;
+            node.hierarchies = raw.hierarchies;
+            node.domain_attributes = exact(&raw.domain_attributes)?;
+            Ok(node)
+        })
+        .collect::<Result<Vec<_>, serde_json::Error>>()
+        .map_err(|e| persistence("codec_invalid", e.to_string()))?;
+    Doms::from_nodes(file.document_id, file.revision, nodes)
+}
+
+/// Explicit save: encode and run the durable write routine.
+pub fn save(doms: &Doms, path: &Path, format: &Format) -> Result<(), Refusal> {
+    write_durable(path, &encode(doms, format)).map_err(|e| write_failed(path, e))
+}
+
+/// Read and decode a saved document. Temporary files are never read.
+pub fn load(path: &Path, format: &Format) -> Result<Doms, Refusal> {
+    let bytes = fs::read(path)
+        .map_err(|e| persistence("load_read_failed", format!("{}: {e}", path.display())))?;
+    decode(&bytes, format)
+}
+
+/// Per-commit durability: a `CommitStore` that saves every next state with
+/// the durable write routine before the Document swaps it in.
+pub struct FileStore {
+    path: PathBuf,
+    format: Format,
+    observer: Option<Box<dyn FnMut(DurableStep) + Send>>,
+}
+
+impl FileStore {
+    pub fn new(path: impl Into<PathBuf>, format: Format) -> Self {
+        Self {
+            path: path.into(),
+            format,
+            observer: None,
+        }
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    /// Crash tests only: called at each step of the durable write routine.
+    #[doc(hidden)]
+    pub fn observed(mut self, observer: Box<dyn FnMut(DurableStep) + Send>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+}
+
+impl crate::CommitStore for FileStore {
+    fn write(&mut self, next: &Doms) -> Result<(), Refusal> {
+        let bytes = encode(next, &self.format);
+        match &mut self.observer {
+            Some(observer) => write_durable_observed(&self.path, &bytes, observer.as_mut()),
+            None => write_durable(&self.path, &bytes),
+        }
+        .map_err(|e| write_failed(&self.path, e))
+    }
+}
+
+/// The three crash points of the durable write routine.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DurableStep {
+    /// The temporary file is written and fully synced; not yet renamed.
+    TempSynced,
+    /// Renamed over the destination; the directory is not yet synced.
+    Renamed,
+    /// The directory is synced; not yet acknowledged.
+    DirectorySynced,
+}
+
+/// The one durable write routine (spec §8.1). Write a temporary file in the
+/// destination directory, full-sync it (`File::sync_all` is `F_FULLFSYNC` on
+/// Apple platforms), rename it over the destination, sync the directory, and
+/// only then return. A failure before the rename leaves the destination
+/// unchanged and removes the temporary file.
+pub fn write_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_durable_observed(path, bytes, &mut |_| {})
+}
+
+#[doc(hidden)]
+pub fn write_durable_observed(
+    path: &Path,
+    bytes: &[u8],
+    observe: &mut dyn FnMut(DurableStep),
+) -> io::Result<()> {
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "destination has no file name")
+    })?;
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let prefix = format!(".{}.cardo-tmp.", name.to_string_lossy());
+    remove_stale_temps(dir, &prefix);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let temp = dir.join(format!("{prefix}{}.{nanos:x}", std::process::id()));
+    let staged = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| {
+            observe(DurableStep::TempSynced);
+            fs::rename(&temp, path)
+        });
+    if let Err(error) = staged {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    observe(DurableStep::Renamed);
+    File::open(dir)?.sync_all()?;
+    observe(DurableStep::DirectorySynced);
+    Ok(())
+}
+
+/// Temporary files left by a crashed write. Each document has one owner
+/// thread (§7.1), so no live write to this destination can own one.
+fn remove_stale_temps(dir: &Path, prefix: &str) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(prefix) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn persistence(rule: &'static str, message: String) -> Refusal {
+    Refusal::Persistence { rule, message }
+}
+
+fn write_failed(path: &Path, error: io::Error) -> Refusal {
+    persistence("store_write_failed", format!("{}: {error}", path.display()))
+}
+
+/// Parse a JSON layer with exact numbers. serde_json's default float parse is
+/// best-effort (the workspace deliberately omits `float_roundtrip`, T-08873),
+/// and about one computed f64 in ten would change text on every load and
+/// save. Do not replace this with `serde_json::from_str`: unavailable layers
+/// must save verbatim (§8.2). Numbers go through std's correct parser.
+fn exact(raw: &RawValue) -> Result<Value, serde_json::Error> {
+    let text = raw.get();
+    match text.as_bytes().first() {
+        Some(b'{' | b'[') => serde_json::from_str::<Exact>(text).map(|exact| exact.0),
+        Some(b'-' | b'0'..=b'9') => number(text),
+        _ => serde_json::from_str(text),
+    }
+}
+
+fn number(text: &str) -> Result<Value, serde_json::Error> {
+    if !text.contains(['.', 'e', 'E']) {
+        if let Ok(value) = text.parse::<u64>() {
+            return Ok(value.into());
+        }
+        if let Ok(value) = text.parse::<i64>() {
+            return Ok(value.into());
+        }
+    }
+    text.parse::<f64>()
+        .ok()
+        .and_then(Number::from_f64)
+        .map(Value::Number)
+        .ok_or_else(|| de::Error::custom(format!("number out of range: {text}")))
+}
+
+/// A container whose members are read as raw text and parsed by `exact`.
+struct Exact(Value);
+
+impl<'de> Deserialize<'de> for Exact {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ExactVisitor).map(Exact)
+    }
+}
+
+struct ExactVisitor;
+
+struct ExactMember;
+
+impl<'de> DeserializeSeed<'de> for ExactMember {
+    type Value = Value;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        exact(&raw).map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Visitor<'de> for ExactVisitor {
+    type Value = Value;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object or array")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut object = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            object.insert(key, map.next_value_seed(ExactMember)?);
+        }
+        Ok(Value::Object(object))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut array = Vec::new();
+        while let Some(value) = seq.next_element_seed(ExactMember)? {
+            array.push(value);
+        }
+        Ok(Value::Array(array))
+    }
+}

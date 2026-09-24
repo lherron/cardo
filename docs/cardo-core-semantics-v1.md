@@ -405,6 +405,22 @@ A failure leaves the existing destination unchanged. Only per-commit mode claims
 - `doms` defines one generic native codec. Domains own only their format identity and version.
 - **No migration (RULED, C-24851):** cardo-based arris starts a fresh native format. v1–v10 documents are read with an old binary.
 
+**Built (T-08886), `cardo_core::persist`:**
+- **Per-commit:** attach `FileStore::new(path, format)` with `Document::set_store`. Commit, undo and redo each write before the swap.
+- **Explicit save:** `save(doms, path, format)`.
+- **Load:** `load(path, format)` returns the `Doms`, and `Document::open` or `load` admits it. The document keeps its id and revision and starts a new session.
+- **The routine** is `write_durable(path, bytes)`.
+  - Its temp file is `.<name>.cardo-tmp.<pid>.<nanos>`, created with `create_new`, then full-synced with `File::sync_all`. On Apple platforms std implements that as `fcntl(F_FULLFSYNC)`.
+  - A failure before the rename removes the temp file.
+  - Load never reads temp files. The next write removes stale ones; one owner thread per document (§7.1) means no live write owns them.
+  - A directory-sync error after the rename is returned unacknowledged. A per-commit write then refuses while the file already holds the new revision. Reopening yields the new revision, which is still "old or new".
+- **The file:** pretty JSON with nodes in id order and a trailing newline:
+  `{"cardo_doms": 1, "format": <identity>, "format_version": <n>, "document_id", "revision", "nodes": [<node>]}`.
+  - Unknown top-level or node keys are refused (`codec_invalid`), as are a format or format version other than the declared one and any `cardo_doms` other than 1 (`format_unsupported`). Truncated or malformed JSON and duplicate node ids are refused too.
+  - Session state (issued ids) is not saved.
+- **Numbers are parsed exactly.** serde_json's default float parse is best-effort, and the workspace deliberately omits `float_roundtrip` (T-08873). Without an exact parse, about one computed f64 in ten would change text on every load and save, so unavailable layers would not be saved verbatim. So the codec reads each layer as raw text (serde_json's additive `raw_value` feature) and parses numbers with std. Do not "simplify" `decode` back to `serde_json::from_slice`: `tests/persist.rs` fails if you do.
+- **Crash proof:** `tests/crash.rs` SIGKILLs a real child process in three places: before the rename, after the rename, and after the directory sync but before the acknowledgement. Reopening yields exactly the old or the new revision.
+
 ### 8.2 Unavailable content (RULED C-24854, C2)
 
 A node whose type or `schema_version` is absent from the Context:

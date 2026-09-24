@@ -1,0 +1,346 @@
+//! Persistence tests, written from spec §8.1 and §8.2: the codec, the
+//! durable write routine and both durability modes.
+use cardo_core::doms::{Doms, Link, Node, NodeLayer};
+use cardo_core::persist::{self, decode, encode, write_durable};
+use cardo_core::{
+    Context, CoreDomain, CoreEdit, Document, FileStore, Format, HistoryPolicy, Origin,
+    ProviderDeclarations, Refusal, Registry, Target,
+};
+use serde_json::{Value, json};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn context() -> Context {
+    let provider: ProviderDeclarations = serde_json::from_value(json!({
+        "provider": "p", "version": "1",
+        "hierarchies": [{"name": "group"}],
+        "node_types": [
+            {"name": "item", "schema_version": 1, "root": true, "parents": {"group": {}},
+             "payload": {"kind": "object", "fields": {
+                "width": {"kind": "number"},
+                "samples": {"kind": "array", "items": {"kind": "number"}}
+             }}}
+        ]
+    }))
+    .unwrap();
+    let mut registry = Registry::new();
+    registry.enable(provider).unwrap();
+    registry.context()
+}
+
+fn format() -> Format {
+    Format::new("test.doms", 3)
+}
+
+fn dir() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "persist-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn node(id: &str, type_name: &str, schema_version: u64, payload: Value) -> Node {
+    let mut node = Node::new(id, type_name, schema_version, "p", payload);
+    node.hierarchies.insert(
+        "group".into(),
+        Link {
+            parent: None,
+            order: None,
+        },
+    );
+    node
+}
+
+/// Floats that serde_json's default best-effort parser gets wrong.
+fn computed_floats() -> Vec<f64> {
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut floats = vec![0.1 + 0.2, -0.0, 1e21, 5e-324, f64::MAX, 1.0 / 3.0];
+    for _ in 0..500 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        floats.push((x >> 11) as f64 / (1u64 << 53) as f64 * 1e6);
+    }
+    floats
+}
+
+/// Revision 7: an available item, an unknown type and an unknown version,
+/// each unavailable node carrying layers the Context cannot interpret.
+fn mixed() -> Doms {
+    let mut ghost = node(
+        "ghost",
+        "retired",
+        1,
+        json!({"z": [1, {"deep": computed_floats()}], "a": "text", "n": null, "big": u64::MAX, "neg": -5}),
+    );
+    ghost.domain_attributes = json!({"transform": [1.5, 0.30000000000000004], "flag": true});
+    ghost.created_revision = 2;
+    ghost.updated_revision = 6;
+    Doms::from_nodes(
+        "doc-1",
+        7,
+        [
+            node(
+                "a",
+                "item",
+                1,
+                json!({"width": 2.5, "samples": computed_floats()}),
+            ),
+            ghost,
+            node("future", "item", 9, json!({"unknown_field": 1e-7})),
+        ],
+    )
+    .unwrap()
+}
+
+fn rule(refusal: Refusal) -> String {
+    match refusal {
+        Refusal::Persistence { rule, .. } | Refusal::Guard { rule, .. } => rule.into(),
+        Refusal::InvalidCandidate { rule, .. } => rule,
+        other => format!("{other}"),
+    }
+}
+
+#[test]
+fn save_and_load_restore_the_revision_under_a_new_session() {
+    let ctx = context();
+    let dir = dir();
+    let path = dir.join("doc.json");
+    let doc = Document::open(CoreDomain, mixed(), HistoryPolicy::Full, &ctx).unwrap();
+    let session = doc.session().to_string();
+    persist::save(doc.doms(), &path, &format()).unwrap();
+    assert_eq!(
+        (doc.session(), doc.revision()),
+        (session.as_str(), 7),
+        "save changes nothing"
+    );
+
+    let reopened = Document::open(
+        CoreDomain,
+        persist::load(&path, &format()).unwrap(),
+        HistoryPolicy::Full,
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(reopened.document_id(), "doc-1");
+    assert_eq!(reopened.revision(), 7, "the revision is restored");
+    assert_ne!(reopened.session(), session, "load starts a new session");
+    for id in ["a", "ghost", "future"] {
+        let (before, after) = (
+            doc.doms().get(id).unwrap(),
+            reopened.doms().get(id).unwrap(),
+        );
+        assert_eq!(before.payload, after.payload, "{id} payload exact");
+        assert_eq!(before.domain_attributes, after.domain_attributes);
+        assert_eq!(
+            (
+                before.created_revision,
+                before.updated_revision,
+                &before.hierarchies
+            ),
+            (
+                after.created_revision,
+                after.updated_revision,
+                &after.hierarchies
+            )
+        );
+    }
+}
+
+#[test]
+fn unavailable_content_round_trips_byte_for_byte() {
+    let saved = encode(&mixed(), &format());
+    let loaded = decode(&saved, &format()).unwrap();
+    assert!(loaded.get("ghost").is_some() && loaded.get("future").is_some());
+    let text = String::from_utf8(saved.clone()).unwrap();
+    assert!(text.contains("0.30000000000000004"));
+    assert_eq!(
+        encode(&loaded, &format()),
+        saved,
+        "save of a load is identical"
+    );
+}
+
+#[test]
+fn numbers_parse_exactly() {
+    let floats = computed_floats();
+    let doms =
+        Doms::from_nodes("d", 1, [node("a", "item", 1, json!({"samples": floats}))]).unwrap();
+    let loaded = decode(&encode(&doms, &format()), &format()).unwrap();
+    let samples: Vec<f64> = loaded.get("a").unwrap().payload["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    assert_eq!(
+        samples.iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
+        floats.iter().map(|f| f.to_bits()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn codec_and_format_errors_fail_the_load() {
+    let good: Value = serde_json::from_slice(&encode(&mixed(), &format())).unwrap();
+    let with = |edit: &dyn Fn(&mut Value)| {
+        let mut file = good.clone();
+        edit(&mut file);
+        decode(&serde_json::to_vec(&file).unwrap(), &format()).map(drop)
+    };
+    let saved = encode(&mixed(), &format());
+    for cut in [0, 1, saved.len() / 2, saved.len() - 3] {
+        assert_eq!(
+            rule(decode(&saved[..cut], &format()).unwrap_err()),
+            "codec_invalid"
+        );
+    }
+    assert_eq!(
+        rule(with(&|f| f["extra"] = json!(1)).unwrap_err()),
+        "codec_invalid",
+        "unknown top-level key"
+    );
+    assert_eq!(
+        rule(with(&|f| f["nodes"][0]["extra"] = json!(1)).unwrap_err()),
+        "codec_invalid",
+        "unknown node key"
+    );
+    assert_eq!(
+        rule(with(&|f| f["format_version"] = json!(4)).unwrap_err()),
+        "format_unsupported"
+    );
+    assert_eq!(
+        rule(with(&|f| f["format"] = json!("other.doms")).unwrap_err()),
+        "format_unsupported"
+    );
+    assert_eq!(
+        rule(with(&|f| f["cardo_doms"] = json!(2)).unwrap_err()),
+        "format_unsupported"
+    );
+    assert_eq!(
+        rule(
+            with(&|f| {
+                let first = f["nodes"][0].clone();
+                f["nodes"].as_array_mut().unwrap().push(first);
+            })
+            .unwrap_err()
+        ),
+        "duplicate_id"
+    );
+    let missing = dir().join("absent.json");
+    assert_eq!(
+        rule(persist::load(&missing, &format()).unwrap_err()),
+        "load_read_failed"
+    );
+}
+
+#[test]
+fn a_failed_write_leaves_the_destination_unchanged() {
+    let dir = dir();
+    let path = dir.join("doc.json");
+    write_durable(&path, b"old").unwrap();
+
+    // Missing directory: nothing is created.
+    let orphan = dir.join("missing").join("doc.json");
+    assert!(write_durable(&orphan, b"new").is_err());
+    assert!(!dir.join("missing").exists());
+
+    // Rename failure: the destination is a directory.
+    let blocked = dir.join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("inside"), b"kept").unwrap();
+    assert!(write_durable(&blocked, b"new").is_err());
+    assert_eq!(fs::read(blocked.join("inside")).unwrap(), b"kept");
+
+    // Temp creation failure (the write-error path, as disk full takes).
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = write_durable(&path, b"new");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(refused.is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+
+    let mut names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["blocked", "doc.json"], "no temporary file remains");
+}
+
+#[test]
+fn a_stale_temp_file_is_ignored_and_then_removed() {
+    let dir = dir();
+    let path = dir.join("doc.json");
+    persist::save(&mixed(), &path, &format()).unwrap();
+    let stale = dir.join(".doc.json.cardo-tmp.1.dead");
+    fs::write(&stale, b"{\"torn").unwrap();
+    assert_eq!(persist::load(&path, &format()).unwrap().revision(), 7);
+    write_durable(&path, &encode(&mixed(), &format())).unwrap();
+    assert!(!stale.exists());
+}
+
+#[test]
+fn per_commit_writes_before_the_swap_and_refuses_on_failure() {
+    let ctx = context();
+    let dir = dir();
+    let path = dir.join("doc.json");
+    let mut doc = Document::create(CoreDomain, "doc-1", HistoryPolicy::Full);
+    doc.set_store(Some(Box::new(FileStore::new(&path, format()))));
+    let commit = |doc: &mut Document<CoreDomain>, edit: CoreEdit| {
+        let stage = doc
+            .stage(
+                &doc.fence().into(),
+                vec![edit],
+                Origin::new("t", "agent"),
+                &ctx,
+            )
+            .unwrap();
+        doc.commit(stage, &ctx)
+    };
+    commit(
+        &mut doc,
+        CoreEdit::Create(node("a", "item", 1, json!({"width": 1}))),
+    )
+    .unwrap();
+    commit(
+        &mut doc,
+        CoreEdit::SetField {
+            id: "a".into(),
+            layer: NodeLayer::Payload,
+            field: "width".into(),
+            value: json!(2),
+        },
+    )
+    .unwrap();
+    let on_disk = |path: &PathBuf| {
+        let doms = persist::load(path, &format()).unwrap();
+        (
+            doms.revision(),
+            doms.get("a").unwrap().payload["width"].clone(),
+        )
+    };
+    assert_eq!(on_disk(&path), (2, json!(2)));
+    doc.undo(&Target::Current, "gui", &ctx).unwrap();
+    assert_eq!(on_disk(&path), (3, json!(1)), "undo is a durable revision");
+
+    fs::remove_dir_all(&dir).unwrap();
+    let refused = commit(
+        &mut doc,
+        CoreEdit::SetField {
+            id: "a".into(),
+            layer: NodeLayer::Payload,
+            field: "width".into(),
+            value: json!(9),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(rule(refused), "store_write_failed");
+    assert_eq!(doc.revision(), 3, "a refused store write changes nothing");
+    assert_eq!(doc.doms().get("a").unwrap().payload["width"], json!(1));
+}
