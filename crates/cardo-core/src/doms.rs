@@ -42,6 +42,8 @@ pub struct Node {
     domain_cache: OnceLock<ViewCache>,
     #[serde(skip)]
     payload_cache: OnceLock<ViewCache>,
+    #[serde(skip)]
+    derived_cache: OnceLock<ViewCache>,
 }
 
 impl Clone for Node {
@@ -58,6 +60,7 @@ impl Clone for Node {
             payload: self.payload.clone(),
             domain_cache: OnceLock::new(),
             payload_cache: OnceLock::new(),
+            derived_cache: OnceLock::new(),
         }
     }
 }
@@ -82,6 +85,7 @@ impl Node {
             payload,
             domain_cache: OnceLock::new(),
             payload_cache: OnceLock::new(),
+            derived_cache: OnceLock::new(),
         }
     }
     pub fn domain_view<T: DeserializeOwned + Send + Sync + 'static>(
@@ -97,6 +101,24 @@ impl Node {
         &self,
     ) -> Result<Arc<T>, serde_json::Error> {
         decode_cached(&self.payload, &self.payload_cache, self.updated_revision)
+    }
+    /// Cache a domain's immutable projection of this complete node. Derived
+    /// values live on the node, so a changed node gets a fresh cache while
+    /// an unchanged shared node can be decoded once across stages.
+    pub fn derived_view<T: Send + Sync + 'static, E>(
+        &self,
+        build: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
+        let cache = self
+            .derived_cache
+            .get_or_init(|| Mutex::new(HashMap::new()));
+        let mut cache = cache.lock().expect("typed-view cache poisoned");
+        if let Some(cached) = cache.get(&TypeId::of::<T>()) {
+            return Ok(Arc::downcast::<T>(cached.clone()).expect("type id identifies cached value"));
+        }
+        let value = Arc::new(build(self)?);
+        cache.insert(TypeId::of::<T>(), value.clone());
+        Ok(value)
     }
 }
 
@@ -476,13 +498,12 @@ impl Candidate {
         self.validate_selected(context, false)
     }
 
-    /// A candidate starts from a fully admitted Doms. When nothing was
-    /// deleted, an edit can invalidate only the nodes it created or changed:
-    /// node types are immutable, and existing inbound links therefore keep
-    /// their previously admitted targets. Deletion still checks the whole
-    /// graph for inbound references and children.
+    /// A candidate starts from a fully admitted Doms. An edit can invalidate
+    /// only the nodes it created or changed: node types are immutable, and
+    /// existing inbound links keep their admitted targets. `delete` checks
+    /// inbound references and children, then marks any cleared holder changed.
     pub fn validate_incremental(&self, context: &Context) -> Result<(), Refusal> {
-        self.validate_selected(context, self.changes.deleted.is_empty())
+        self.validate_selected(context, true)
     }
 
     fn validate_selected(&self, context: &Context, changed_only: bool) -> Result<(), Refusal> {
