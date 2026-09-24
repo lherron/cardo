@@ -1,0 +1,396 @@
+# cardo-core semantics v1: documents, `doms`, transactions and the Registry
+
+Status: **draft for an ad-hoc Daedalus consult**, 2026-09-24. Task T-08874, campaign P-00545 (`arris/cardo-core-extraction`).
+Each decision is marked **RULED**, meaning Lance has ruled and the ruling is recorded on T-08874 with a comment id, or **PROPOSED**, meaning a recommendation Lance has reviewed but not yet ruled on.
+Daedalus's findings on this draft are advisory. Lance and clod review them together and decide whether to adopt them.
+
+## 0. Scope
+
+cardo is the shared kernel for Praesidium applications. It is **not an agent runtime**. This spec fixes the semantics of the document model and the transaction authority, plus the Registry they read. It covers:
+
+- `doms`, the document model
+- the Registry, schemas and the content model
+- the Document guard: fence, stage/commit, history, receipts, trials
+- validation layers and operations, including extension operations
+- runtime ownership rules that the core depends on
+- persistence ordering and unavailable content
+- the boundary with derived work
+- adoption gates and a performance budget plan
+
+Out of scope, each with its own task or spec:
+- the wire contract and conformance suite (T-08877)
+- moving arris client verbs into extension operations (T-08879)
+- arris adopting `doms` (T-08875) and reducing the arris host to a facade (T-08876)
+- Foundry's move to a Rust kernel child (Foundry T-08829)
+- the resident/agent layer and the Journal (deferred, see §12)
+
+Terms:
+- **Consumer / product:** arris, the drawing product (arris names only the product, never the kernel); Foundry; HRCMac; the nonvisual reference domain.
+- **Domain:** a product's Rust layer, holding its node families, edit kinds and rules.
+- **Extension:** a Python package running in a worker process that contributes node types, validation, evaluation and operations.
+- **Client:** anything that asks for a change: GUI, agent tool, CLI, socket, Python client.
+
+## 1. Layering
+
+```
+cardo-core       doms · Registry & schemas · Document (fence, stage/commit, history, receipts, trials)
+                 · persistence interface · id provisioning
+cardo-execution  jobs & currentness · providers & workers                    depends on core
+cardo-runtime    owner & admission · operations · events                     depends on core, execution
+cardo-wire       protocol & discovery                                        depends on runtime
+```
+
+**PROPOSED.** This is the target dependency order. Today `cardo-execution` and `cardo-runtime` do not depend on `cardo-core`, and `cardo-wire` does not exist. `cardo-core` must never depend on a product, on Python, on a GUI, or on an agent runtime.
+
+## 2. `doms`: the document model
+
+### 2.1 Every document is a `doms` graph (RULED, C-24851, C-24852, C-24853)
+
+Every consumer's document is a `doms`: a graph of **typed nodes** that link to each other through **declared reference fields**.
+- Some reference fields are declared as **hierarchies**. A hierarchy is single-valued, acyclic, and optionally ordered.
+- The kernel owns the *structure*. Node *meaning* stays opaque to it.
+- `doms` is required for every product. Foundry's is flat.
+- The name is `doms`, deliberately not "DOM": this is not a single browser tree. A product may declare zero, one or several hierarchies.
+- The earlier "opaque `D::State` plus optional forest" model (C-24848) is superseded. The forest's records, groups and bindings are subsumed by nodes, hierarchies and reference fields.
+
+### 2.2 The three layers of a node (RULED, C-24852)
+
+| Layer | Owned and checked by | Contents |
+|---|---|---|
+| Kernel attributes | cardo-core | `id`, `type`, `schema_version`, `provider`; for each declared hierarchy, the node's parent and (if the hierarchy is ordered) its order key |
+| Domain attributes | the domain, against its declared node-family schema | e.g. arris placement transform, plane/depth, attachment points, `display_name` |
+| Extension payload | the extension, against its declared payload schema | e.g. `arris.rectangle` width, height, fill, corner radius |
+
+References are typed fields in the domain-attribute or payload layers. The kernel finds them through the schemas (§3.3). Domains write no references hook and no payload hook.
+
+### 2.3 Hierarchies (RULED, C-24852)
+
+A hierarchy declaration gives:
+- a name,
+- whether it is ordered,
+- if ordered, its **sort key**.
+
+For every declared hierarchy, the kernel enforces: the parent exists, there is exactly one parent or the node is a root, and there are no cycles. It enforces nothing else.
+
+The arris mapping keeps today's structure unchanged:
+- `group` is logical membership, unordered. It replaces `parent_group`.
+- `owner` is visual containment, ordered. It replaces `placement.owner`, and its order key replaces `placement.order`.
+- **Planes (RULED):** plane stays a domain attribute. The `owner` hierarchy sorts page-level children by `(plane index, order)`, and ground-sorted surfaces sort by depth fields through a sort key the domain declares. There are no plane subtrees.
+- **Symbols (RULED):** definitions sit under a `defs` root in the `owner` hierarchy and are never painted directly. An instance is a placed node with a `definition` reference (on delete: refuse) and an overrides payload.
+
+Field mapping for arris (RULED, C-24852):
+- `parent_group` becomes the `group` parent.
+- `placement.owner` and `placement.order` become the `owner` parent and order key.
+- transform, plane and attachments become domain attributes.
+- `bindings` and `style_bindings` become reference fields.
+- edge `source` and `target` become **reference-or-literal** fields.
+
+### 2.4 Identity (RULED, C-24852)
+
+- Every node has an id. Ids are client-authored as today, or provisioned (below).
+- There is **one namespace per document** across every node type.
+- A create with a duplicate id is refused. No other identity gates are added.
+- Ids are stable across save and load.
+- Composite ids (`box-1.caption`) are a naming convention only. The kernel gives dots no meaning.
+- **`ids.provision(document_id, count, prefix?)`** returns ids that are unique in the document and were never issued, used or deleted in the current session. How the client uses them is up to the client. Unused provisioned ids expire with the session. "Never reused" is a property of provisioned ids, not a rule enforced on client-authored ids.
+- **PROPOSED:** a new session, started by load or reset, begins a fresh issued set that always excludes ids present in the loaded document. Ids deleted in an earlier session may be provisioned again. This is safe because history is cleared on load.
+- **PROPOSED:** copy-with-remap is a generic operation. It provisions new ids and rewrites every reference inside the copied subtree using the declared reference fields.
+
+### 2.5 Payload representation (PROPOSED; ruling direction C-24851: Rust-typed if feasible, otherwise JSON)
+
+Domain attributes and extension payloads are stored as **JSON values in `doms`**, with **typed views** that Rust domains decode on access and cache per node revision.
+
+Reasons:
+- Extension payload schemas are declared at runtime from Python, so they are dynamic anyway.
+- Making `doms` generic over each domain's Rust node enum would complicate the kernel for one consumer.
+
+We revisit this only if the performance budget (§11.2) shows decode cost matters.
+
+### 2.6 Derived data never enters `doms` (RULED direction, C-24851; PROPOSED invariants)
+
+1. `doms` holds only authored values.
+2. Evaluation never writes to `doms`. Results live in cardo-execution, keyed by node id, document revision and registry generation.
+3. Keeping a computed value requires an explicit edit, and that edit requires a *current* result. This generalizes arris's "materialise on detach" rule.
+4. Save never writes derived results.
+5. Load never requires evaluation.
+
+### 2.7 What is not a node (RULED, C-24851)
+
+- Large binary assets live in an asset store and are referenced from nodes.
+- Dense numeric data (points, strokes) stays inside a payload.
+- Ephemeral view state (focus, sidebar geometry, filter typing) stays outside the document. This is the HRCMac view-state split.
+
+### 2.8 Structural sharing (RULED, C-24851)
+
+Staging copies and history entries must share structure: persistent maps and shared node storage. Whole-document deep copies per stage are not acceptable (see §11.2).
+
+## 3. Registry and schemas
+
+### 3.1 The Registry is data (PROPOSED)
+
+The Registry holds declarations and handler identities. It runs nothing.
+
+- **Families**, keyed by name: node types, edit kinds, operations, errors, ports, hierarchies.
+- Each declaration carries its schema.
+- Rust domains declare statically. Extensions declare when activated. A name collision refuses the colliding provider's entire activation.
+- One **composed snapshot per generation**.
+- Any provider enable, disable or reload produces a **new** snapshot with a higher generation. A snapshot is never edited in place.
+
+"Catalogue" (today's arris `TypeCatalogue`, `EdgeCatalogue` and `TreatmentCatalogue`) and core's static `ComposedRegistry` are both replaced by this one Registry.
+
+### 3.2 The Context (PROPOSED, A2)
+
+- Every domain call (`apply`, `validate`) receives the **Context**: the immutable Registry snapshot at generation *g*.
+- A Stage records *g*. Commit refuses if the current generation differs (`registry_generation_moved`).
+- Undo and redo restore state **verbatim** and never re-validate. Nodes that the current snapshot cannot interpret become unavailable content (§8.2).
+
+### 3.3 Schema content model v1 (PROPOSED)
+
+**Field kinds:**
+
+| Kind | Options |
+|---|---|
+| `number`, `integer` | min, max, exclusive bounds, default, unit label |
+| `boolean` | default |
+| `string` | nonblank, pattern, max length |
+| `enum` | closed value list |
+| `object` | closed field list (unknown fields refused) |
+| `array` | item schema, max length |
+| `reference` | allowed target node types or capabilities; on delete of target: `refuse` \| `clear` \| `cascade`; cardinality one \| list |
+| `reference-or-literal` | a reference as above, or an inline value of a declared schema (arris edge endpoints) |
+| `port reference` | a reference plus a port name, where the port is declared by the target type |
+
+**A node-type declaration** gives:
+- the payload schema;
+- the domain-attribute schema, from the domain's family declaration;
+- capabilities, which are interface-like tags such as `placed` or `captionable`;
+- ports (name plus result schema);
+- the allowed parent types per hierarchy;
+- whether the type may be a root.
+
+**A hierarchy declaration** gives: its name; ordered or not; and its sort key, which is either the authored order key or a key the domain declares.
+
+**Excluded from v1:** inheritance and subtyping (capabilities cover the need), computed or derived fields, cross-field rules (they stay in extension `validate`), and selectors or queries.
+
+**Unchanged:** schemas describe payloads, domain attributes, edit wire shapes and operation inputs and outputs. Nothing declares a schema for a whole document; `doms` provides its structure.
+
+## 4. The Document guard
+
+### 4.1 Fence (PROPOSED, A3)
+
+`Fence { document_id, session, revision }`, checked in **every build**. Today's release-build hole (a `debug_assert` only) is closed.
+
+| Event | document_id | session | revision |
+|---|---|---|---|
+| create | new | new | 0 |
+| commit, undo, redo | same | same | +1; never goes backwards |
+| stale write (old session or revision) | refused, no change | | |
+| registry generation moved between stage and commit | refused, no change | | |
+| load / reset | same (or the loaded id) | **new** | **restored from the saved document** |
+| save | same | same | same |
+
+- The host incarnation is not part of the fence; it belongs to cardo-runtime.
+- The session is a fence, not a credential.
+- **Fence on writes (PROPOSED, A3 #5):**
+  - Wire clients (agents, sockets, extension operations) must present a fence.
+  - In-process clients such as the GUI may pass an explicit `target: current`; the receipt records the revision the edit landed on.
+  - Omitting the fence never means last-write-wins.
+
+### 4.2 Stage and commit
+
+1. **Fence check.** A stale target is refused.
+2. **Copy** the document (structurally shared).
+3. **Apply.** Edits are decoded into the domain's edit kinds and applied by the domain to the candidate only.
+4. **Schema checks.** Every created or changed node's payload and domain attributes are checked against their declared schemas. A type missing from the Context is refused at that node.
+5. **Structural checks.** Hierarchy invariants (§2.3), reference targets and cardinality (§3.3), and the identity namespace (§2.4).
+6. **Domain validate.** Whole-document rules, run on every stage, trial and load, including batches made only of core edits.
+7. **Extension checks.** Queued for each changed node whose type declares an extension `validate` (§4.3).
+8. **Commit.** Re-check the fence and the generation; push history; swap; issue a receipt.
+
+A batch targets **exactly one document** (RULED, C-24850). A batch is atomic: one revision, or nothing.
+
+### 4.3 Asynchronous extension checks: the per-document write lane (PROPOSED, B1)
+
+- Steps 1–6 run synchronously on the owner.
+- If extension checks are needed, the stage is **parked** and the checks run in the worker.
+- While a stage is parked, **other writes to the same document queue** behind it. Reads, and writes to other documents, continue.
+- When the checks complete, commit re-checks the generation (a provider may have reloaded) and commits or refuses.
+- Checks have a timeout. A timeout or a cancel refuses the batch with no change.
+- Extension operations (§6.2) use the same lane.
+
+Rationale: letting other writes interleave would repeatedly refuse slow-check batches behind fast ones (starvation). The lane keeps the fence re-check trivial and the model simple.
+
+### 4.4 History (PROPOSED, B2)
+
+- The policy is declared per document when it is opened: `none` | `bounded(n)` | `full`.
+- Entries are structurally shared before/after snapshots. They are in memory only, cleared on load, and never persisted.
+- Undo and redo restore captured state and **never re-run** an operation or a provider.
+- A new edit after an undo discards the redo branch.
+- Expected policies: arris full, HRCMac bounded, Foundry none (its durable configuration audit lives in its own store).
+
+### 4.5 Receipts (PROPOSED, B3)
+
+Every commit, undo and redo returns a receipt and emits it as an event (§7.3). Fields:
+- `receipt_id`, `document_id`
+- operation name, client role
+- session, registry generation
+- revision before → after
+- created, touched and deleted node ids
+- `redo_branch_discarded`, undo and redo depth
+
+Receipts are not durable in core; see the Journal (§12).
+
+### 4.6 Trials (PROPOSED, B4)
+
+- `trial.begin` retains a stage (steps 1–6) under a trial id.
+- `trial.inspect` returns the candidate. Evaluation may run against it; the results are keyed to the trial and never current for the document.
+- `trial.apply` goes through the write lane with a full re-check of fence and generation, then steps 7–8.
+- `trial.discard` drops it.
+- Trials expire on load or at session end, and the number open per document is capped.
+- The history capability is withheld inside a trial.
+
+## 5. Validation layers
+
+| Layer | Written by | Runs where | Sees | Catches |
+|---|---|---|---|---|
+| Schema checks | nobody: derived from declarations | kernel | one node's fields | kinds, ranges, enums, required and unknown fields, reference targets |
+| Extension `validate` | extension author (Python) | worker | one node of its own type, read-only | per-object rules a schema cannot state (e.g. corner radius ≤ ½ min(width, height)) |
+| Domain `validate` | product (Rust) | owner thread | the whole candidate | cross-node rules (e.g. edge endpoints attachable, style slots resolvable) |
+
+Rule of thumb: a rule the schema can express is declared, not coded. A rule about one object goes in the extension. A rule about relationships or the whole document goes in the domain.
+
+## 6. Operations
+
+### 6.1 Operation binding (PROPOSED; lifts nonvisual's `OperationBinding`)
+
+An operation is a declaration plus exactly one handler.
+- The declaration gives: name, input schema, output schema, and required facets (observation, transaction, history, evaluation, persistence).
+- The handler receives a call object that cannot be retained, minted only after the fence check, and exposing only the declared facets.
+- Discovery and agent tool surfaces are generated from these declarations.
+
+### 6.2 Extension operations (RULED, C-24849)
+
+Extensions may register operations. Such an operation:
+- is declared with schemas in the Registry and runs in the worker;
+- receives a read-only snapshot plus its arguments;
+- returns a **proposed edit batch** carrying the fence and generation it read at;
+- enters the write lane (§4.3) and is committed through the normal path;
+- never touches state directly;
+- is never re-run by undo.
+
+Rust domains keep registering operations through operation binding.
+
+## 7. Runtime rules the core depends on
+
+### 7.1 Ownership (PROPOSED, A4 base)
+
+- One owner thread in cardo-runtime owns every open document.
+- `Document` is plain synchronous data with no locks and no async.
+- Commands arrive as messages.
+- Documents must be `Send`, not `Sync`.
+
+### 7.2 Many documents (RULED, C-24850)
+
+- The owner holds `document_id → Document` and routes each request by the fence's `document_id`.
+- `document.open` and `document.close` are runtime operations.
+- Each document has its own session, revision, history, receipts, trials and id-provision set.
+- There are no cross-document batches.
+
+### 7.3 Events
+
+Every commit, undo, redo and settled result is published in order to subscribers, with a cursor and resync. A slow subscriber never stalls commands.
+
+## 8. Persistence and unavailable content
+
+### 8.1 Durability modes (PROPOSED, C1)
+
+Each document declares one durability mode when it is opened:
+
+- **Per-commit** (Foundry, HRCMac): the store write happens inside commit, after all checks and before the swap. A store failure refuses the commit and leaves state unchanged.
+- **Explicit save** (arris): commits live in memory until a `save` operation runs.
+
+Both use one atomic write routine: temporary file in the destination directory, fsync, rename. A failure leaves the existing destination unchanged.
+
+- Documents persist independently. There is no atomic save across documents.
+- `doms` defines one generic native codec. Domains own only their format identity and version.
+- **No migration (RULED, C-24851):** cardo-based arris starts a fresh native format. v1–v10 documents are read with an old binary.
+
+### 8.2 Unavailable content (PROPOSED, C2)
+
+A node whose type or `schema_version` is absent from the Context:
+- is **kept**, **saved verbatim** and **inspectable**;
+- refuses edits that touch it;
+- is skipped by evaluation, which reports an explicit `unavailable` result.
+
+The refusal also extends to nodes that depend on it through a **required** reference, found from the declared references. The rest of the document stays editable. This replaces arris's whole-document refusal. A load never fails because a type is unavailable; it fails only on structural or codec errors.
+
+## 9. Boundary with derived work
+
+cardo-execution owns jobs, currentness and results.
+- A job binds the document fence, the registry generation and the inputs it read.
+- An edit or a provider change makes older jobs obsolete immediately, and a late result is never published as current.
+- There is one currentness predicate. Consumers do not invent competing freshness rules (shadow-architecture §4).
+
+Foundry's persisted currentness (HEAD, config revision, entry version, handler digest) is the first requirement this boundary must satisfy. That design belongs to the execution spec, not this one.
+
+## 10. How each consumer maps
+
+| | arris | Foundry | HRCMac |
+|---|---|---|---|
+| `doms` shape | page/surface/defs roots; `group` + `owner` hierarchies; objects, edges, styles, symbols as nodes | flat: one `fitkit.project` node + one `fitkit.entry_config` node per check | workspace nodes; pane-layout split tree as children; plugin membership nodes |
+| revision | session-scoped today; persisted in the new format | persisted (`config_revision`) | persisted (`WorkspaceFile.revision`) |
+| history | full | none | bounded |
+| durability | explicit save | per-commit (SQLite) | per-commit (JSON) |
+| Context generation | provider generation | definitions digest | plugin inventory generation |
+| outside `doms` | evaluated geometry, render results | run ledger, findings | view state, plugin storage |
+
+## 11. Adoption and performance
+
+### 11.1 Positive adoption gate (required by T-08875)
+
+P-00520 extracted a core that its original product never adopted, and it passed on preservation alone. So T-08875 must pass a **positive** gate:
+- a source scan proving the arris domain declares no revision counter, undo stack or commit of its own, and that its document is a cardo `doms` document;
+- a **falsification**: restore a local undo stack and show the gate fail.
+
+Every consumer workspace adds an unused-dependency gate, because a declared-but-unused dependency is how P-00520's graph checks were satisfied.
+
+### 11.2 Performance budget (to be measured before build)
+
+Build a synthetic arris-shaped document with about 10,000 nodes (paintings reach this) and measure:
+- stage + commit latency for a one-node edit and a 100-node edit;
+- undo latency;
+- memory per history entry;
+- decode cost of typed views.
+
+The spec's thresholds are set from that measurement, with a target of interactive drag-commit latency. If the measurement fails the target, the JSON payload decision (§2.5) is revisited.
+
+## 12. Deferred and open
+
+- **Journal / evidence**: a durable accepted/committed/replied record. It is deferred. Receipts and events are cardo's evidence surface; product journals stay in the product.
+- **Selectors / queries** over `doms` for agents: deferred.
+- **Wire contract**: T-08877.
+- **Client verbs as extension operations**: T-08879.
+- **Toolchain**: the declared rust-version 1.84 is false, since the reference domain needs 1.86 or later. Decide together with the workspace edition.
+
+## 13. Decision log
+
+| Id | Decision | Status |
+|---|---|---|
+| A1 | Every document is a `doms` graph; node meaning opaque; required for every product | RULED C-24848, amended C-24851, named C-24853 |
+| A1.a | Hierarchies declared; arris `group` + `owner`; three node layers; field mapping | RULED C-24852 |
+| A1.b | Symbols under a `defs` root; planes as a domain attribute with hierarchy sort keys | RULED C-24852 |
+| A1.c | Identity reuses arris rules; `ids.provision`; no extra gates | RULED C-24852 |
+| A1.d | JSON payloads with typed views | PROPOSED (direction RULED C-24851) |
+| A1.e | Structural sharing; no migration; derived data never in `doms`; non-node data | RULED C-24851 (invariants PROPOSED) |
+| A2 | Immutable Context per generation; generation re-checked at commit; verbatim undo | PROPOSED |
+| A3 | `{document_id, session, revision}` in every build; load restores revision; explicit `current` only in-process | PROPOSED |
+| A4 | One owner thread, synchronous data, `Send` not `Sync` | PROPOSED |
+| A4.a | Many documents per runtime; no cross-document batches | RULED C-24850 |
+| B1 | Per-document write lane for asynchronous extension checks | PROPOSED |
+| B2 | Per-document history policy; structurally shared; in memory | PROPOSED |
+| B3 | Receipt fields; emitted as events | PROPOSED |
+| B4 | Trials as retained stages with full re-check | PROPOSED |
+| C1 | Per-commit or explicit-save durability; one atomic write routine; independent documents | PROPOSED |
+| C2 | Per-node unavailable content, extended over required references | PROPOSED |
+| D1 | Extension operations return proposed edits | RULED C-24849 |
+| D2 | Keyed Registry families; declarations carry schemas; snapshot per generation; content model v1 | PROPOSED |
