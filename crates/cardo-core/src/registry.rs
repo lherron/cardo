@@ -72,6 +72,10 @@ pub struct NodeTypeDeclaration {
     /// Whether the type may be a root in a hierarchy.
     #[serde(default)]
     pub root: bool,
+    /// The providing extension declares a `validate` for this type, so a
+    /// stage queues an extension check for each created or changed node.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub validate: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

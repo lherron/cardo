@@ -1,6 +1,8 @@
 //! Run with: cargo run --release --locked -p cardo-core --example perf
 use cardo_core::doms::{Doms, Link, Node, NodeLayer};
-use cardo_core::{ProviderDeclarations, Registry};
+use cardo_core::{
+    CoreDomain, CoreEdit, Document, HistoryPolicy, Origin, ProviderDeclarations, Registry, Target,
+};
 use im::OrdMap;
 use rpds::HashTrieMap;
 use serde::Deserialize;
@@ -62,54 +64,44 @@ fn main() {
         );
         nodes.push(node);
     }
-    let mut doc = Doms::from_nodes("bench", 0, nodes).unwrap();
+    let loaded = Doms::from_nodes("bench", 0, nodes).unwrap();
+    // Everything below the load runs through the Document guard: fence
+    // check, stage (copy, apply, full checks), commit with full history.
+    let mut doc = Document::open(CoreDomain, loaded, HistoryPolicy::Full, &context).unwrap();
+    let origin = || Origin::new("bench.edit", "bench");
+    let set_width = |i: usize, value: f64| CoreEdit::SetField {
+        id: format!("shape-{i}"),
+        layer: NodeLayer::Payload,
+        field: "width".into(),
+        value: json!(value),
+    };
     let start = Instant::now();
-    let mut one = doc.candidate();
-    one.set_field(
-        "shape-0",
-        NodeLayer::Payload,
-        "width",
-        json!(21.0),
-        &context,
-    )
-    .unwrap();
-    one.validate(&context).unwrap();
-    doc.install(one).unwrap();
+    let target = doc.fence().into();
+    let stage = doc
+        .stage(&target, vec![set_width(0, 21.0)], origin(), &context)
+        .unwrap();
+    doc.commit(stage, &context).unwrap();
     println!("stage_commit_1_us={}", start.elapsed().as_micros());
     let start = Instant::now();
-    let mut hundred = doc.candidate();
-    for i in 0..100 {
-        hundred
-            .set_field(
-                &format!("shape-{i}"),
-                NodeLayer::Payload,
-                "width",
-                json!(22.0),
-                &context,
-            )
-            .unwrap();
-    }
-    hundred.validate(&context).unwrap();
-    doc.install(hundred).unwrap();
+    let target = doc.fence().into();
+    let edits = (0..100).map(|i| set_width(i, 22.0)).collect();
+    let stage = doc.stage(&target, edits, origin(), &context).unwrap();
+    doc.commit(stage, &context).unwrap();
     println!("stage_commit_100_us={}", start.elapsed().as_micros());
-    let before = doc.clone();
-    let mut later = doc.candidate();
-    later
-        .set_field(
-            "shape-0",
-            NodeLayer::Payload,
-            "width",
-            json!(23.0),
+    let stage = doc
+        .stage(
+            &Target::Current,
+            vec![set_width(0, 23.0)],
+            origin(),
             &context,
         )
         .unwrap();
-    later.validate(&context).unwrap();
-    doc.install(later).unwrap();
+    doc.commit(stage, &context).unwrap();
     let start = Instant::now();
-    doc = before;
+    doc.undo(&Target::Current, "bench", &context).unwrap();
     black_box(&doc);
-    println!("undo_restore_us={}", start.elapsed().as_micros());
-    let view_nodes: Vec<_> = doc.nodes().values().take(1000).cloned().collect();
+    println!("undo_us={}", start.elapsed().as_micros());
+    let view_nodes: Vec<_> = doc.doms().nodes().values().take(1000).cloned().collect();
     let start = Instant::now();
     for node in &view_nodes {
         let view = node.payload_view::<View>().unwrap();
@@ -129,22 +121,19 @@ fn main() {
         start.elapsed().as_nanos() / view_nodes.len() as u128
     );
     let base_rss = rss_kib();
-    let mut history = Vec::with_capacity(1000);
     for i in 0..1000 {
-        history.push(doc.clone());
-        let mut candidate = doc.candidate();
-        candidate
-            .set_field(
-                &format!("shape-{}", i % 10_000),
-                NodeLayer::Payload,
-                "width",
-                json!(i as f64),
+        let stage = doc
+            .stage(
+                &Target::Current,
+                vec![set_width(i % 10_000, i as f64)],
+                origin(),
                 &context,
             )
             .unwrap();
-        doc.install(candidate).unwrap();
+        doc.commit(stage, &context).unwrap();
     }
-    black_box(&history);
+    // Retained history is the guard's own undo stack (policy full).
+    black_box(&doc);
     println!(
         "history_bytes_per_entry_approx={}",
         (rss_kib().saturating_sub(base_rss) * 1024) / 1000

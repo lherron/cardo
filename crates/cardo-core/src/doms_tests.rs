@@ -1,5 +1,5 @@
-use cardo_core::doms::{Doms, Link, Node, NodeLayer};
-use cardo_core::{Context, ProviderDeclarations, Registry};
+use super::{Doms, Link, Node, NodeLayer};
+use crate::{Context, ProviderDeclarations, Registry};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -70,9 +70,9 @@ fn node(id: &str, payload: Value, parent: Option<&str>, order: Option<&str>) -> 
     );
     node
 }
-fn check_rule(error: cardo_core::Refusal, rule: &str) {
+fn check_rule(error: crate::Refusal, rule: &str) {
     assert!(
-        matches!(error, cardo_core::Refusal::InvalidCandidate { rule: found, .. } if found == rule),
+        matches!(error, crate::Refusal::InvalidCandidate { rule: found, .. } if found == rule),
         "expected {rule}"
     );
 }
@@ -304,7 +304,7 @@ fn public_api_has_no_derived_result_channel() {
 
 #[test]
 fn fractional_order_keys_insert_without_renumbering() {
-    use cardo_core::doms::order_between;
+    use super::order_between;
     let left = "a";
     let right = "a0x";
     let middle = order_between(Some(left), Some(right)).unwrap();

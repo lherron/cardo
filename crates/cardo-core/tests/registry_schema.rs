@@ -396,6 +396,7 @@ fn node_type(name: &str, payload: Schema) -> NodeTypeDeclaration {
         ports: BTreeMap::new(),
         parents: BTreeMap::new(),
         root: true,
+        validate: false,
     }
 }
 

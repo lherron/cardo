@@ -223,6 +223,7 @@ The Registry holds declarations and handler identities. It runs nothing.
 - ports (name plus result schema);
 - the allowed parent types per hierarchy;
 - whether the type may be a root;
+- `validate`: whether its extension declares a `validate`, so each created or changed node of the type queues an extension check (§4.2 step 7; T-08884);
 - an optional **natural key** (§2.11).
 
 **A hierarchy declaration** gives: its name; ordered or not; and its sort key, which is either the authored order key or a key the domain declares.
@@ -263,6 +264,7 @@ The Registry holds declarations and handler identities. It runs nothing.
   - The whole-document fence stays the default.
   - Domain `validate` still runs on the whole candidate, so cross-node rules hold regardless of how narrow the fence is.
   - The receipt records which fence form was used.
+- **Wire form (T-08884).** A write names a `Target`: `"current"`, or `{"fence": {"kind": "whole_document", "document_id", "session", "revision"}}`. The `kind` tag leaves room for the node-scoped variant; unknown keys and kinds are refused. Sessions are minted from wall-clock nanoseconds, process id and a process counter, so a session held from before a restart or a load never matches.
 - The host incarnation is not part of the fence; it belongs to cardo-runtime.
 - The session is a fence, not a credential.
 - **Fence on writes (RULED C-24854, A3 #5):**
@@ -445,6 +447,8 @@ Every consumer workspace adds an unused-dependency gate, because a declared-but-
 ### 11.2 Performance budget (T-08882 measurement)
 
 A reproducible release example (`cargo run --release --locked -p cardo-core --example perf`) exercises a 10,000-node synthetic document with `group` and ordered `owner` links, JSON payloads, and declared references. On arm64 / Rust 1.98.1, as medians of five runs, stage + commit (copy, apply, full checks, install) took 5.73 ms for one node and 4.74 ms for 100 nodes. Restoring a shared snapshot took 3 µs; retained history cost was approximately 13 KiB per entry, measured by RSS delta across 1,000 entries. Typed-view decode averaged 0.201 µs cold and 0.016 µs cached across 1,000 nodes.
+
+Through the Document guard (T-08884: fence check, stage, full checks, commit with full history), medians of five runs were 4.9 ms for one node and 6.4 ms for 100 nodes, undo about 1 µs and about 13.5 KiB per retained history entry, all within the thresholds below.
 
 Proposed v1 thresholds on this fixture: one-node stage + commit <16 ms, 100-node <20 ms, undo <1 ms, history <32 KiB/entry, cold typed-view decode <20 µs, cached <2 µs. A miss reopens only the typed-view cache of §2.5. The JSON layers stay serializable as authored. `im::OrdMap` was selected over `rpds::HashTrieMap`: 1,000 clone-and-edit operations on 10,000 keys took 297 µs versus 353 µs in a small local comparison, and `im` provides deterministic ordered iteration. Full measurements and method: `var/wrkq-artifacts/T-08882/PERF.md`.
 

@@ -209,9 +209,10 @@ impl Doms {
         }
         result
     }
-    /// Guard uses this after checking the fence. The candidate is a shared
-    /// snapshot; swap does not deep-copy the document.
-    pub fn install(&mut self, candidate: Candidate) -> Result<(), Refusal> {
+    /// Only the Document guard installs, after checking the fence; outside
+    /// this crate a new state is reachable only through `Document`. The
+    /// candidate is a shared snapshot; swap does not deep-copy the document.
+    pub(crate) fn install(&mut self, candidate: Candidate) -> Result<(), Refusal> {
         if candidate.base_revision != self.revision {
             return Err(err("stale_candidate", &self.document_id));
         }
@@ -225,6 +226,11 @@ impl Doms {
         self.nodes = candidate.nodes;
         self.revision += 1;
         Ok(())
+    }
+    /// Undo and redo: restore captured nodes verbatim as a new revision.
+    pub(crate) fn restore(&mut self, nodes: OrdMap<String, Arc<Node>>) {
+        self.nodes = nodes;
+        self.revision += 1;
     }
     pub fn children(
         &self,
@@ -940,3 +946,7 @@ fn compare_sort_values(a: Option<&Value>, b: Option<&Value>) -> Ordering {
         (Some(a), Some(b)) => a.to_string().cmp(&b.to_string()),
     }
 }
+
+#[cfg(test)]
+#[path = "doms_tests.rs"]
+mod tests;

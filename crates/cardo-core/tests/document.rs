@@ -1,0 +1,787 @@
+//! Document guard tests, written from spec §4 and §8.2.
+use cardo_core::doms::{Doms, Link, Node, NodeLayer};
+use cardo_core::{
+    CommitStore, Context, CoreDomain, CoreEdit, Document, Domain, Fence, FenceForm, HistoryPolicy,
+    Origin, ProviderDeclarations, ReceiptKind, Refusal, Registry, Target, WholeDocumentFence,
+};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+fn core_provider() -> ProviderDeclarations {
+    serde_json::from_value(json!({
+        "provider": "core-test", "version": "1",
+        "hierarchies": [{"name": "group"}],
+        "node_types": [
+            {"name": "item", "schema_version": 1, "root": true, "parents": {"group": {}},
+             "payload": {"kind": "object", "fields": {
+                "width": {"kind": "number"},
+                "needs": {"kind": "reference", "on_delete": "refuse"}
+             }}},
+            {"name": "checked", "schema_version": 1, "root": true, "validate": true,
+             "parents": {"group": {}},
+             "payload": {"kind": "object", "fields": {"width": {"kind": "number"}}}},
+            {"name": "dependent", "schema_version": 1, "root": true, "parents": {"group": {}},
+             "payload": {"kind": "object", "required": ["needs"], "fields": {
+                "needs": {"kind": "reference", "on_delete": "refuse"},
+                "width": {"kind": "number"}
+             }}}
+        ]
+    }))
+    .unwrap()
+}
+
+fn ext_provider() -> ProviderDeclarations {
+    serde_json::from_value(json!({
+        "provider": "ext", "version": "1",
+        "node_types": [
+            {"name": "ext_item", "schema_version": 1, "root": true, "parents": {"group": {}},
+             "payload": {"kind": "object", "fields": {"width": {"kind": "number"}}}}
+        ]
+    }))
+    .unwrap()
+}
+
+fn registry() -> Registry {
+    let mut registry = Registry::new();
+    registry.enable(core_provider()).unwrap();
+    registry.enable(ext_provider()).unwrap();
+    registry
+}
+
+fn node(id: &str, type_name: &str, payload: Value) -> Node {
+    let provider = if type_name == "ext_item" {
+        "ext"
+    } else {
+        "core-test"
+    };
+    let mut node = Node::new(id, type_name, 1, provider, payload);
+    node.hierarchies.insert(
+        "group".into(),
+        Link {
+            parent: None,
+            order: None,
+        },
+    );
+    node
+}
+
+fn create(id: &str) -> CoreEdit {
+    CoreEdit::Create(node(id, "item", json!({"width": 1})))
+}
+
+fn width(id: &str, value: i64) -> CoreEdit {
+    CoreEdit::SetField {
+        id: id.into(),
+        layer: NodeLayer::Payload,
+        field: "width".into(),
+        value: json!(value),
+    }
+}
+
+fn origin() -> Origin {
+    Origin::new("test.edit", "agent")
+}
+
+fn fenced(doc: &Document<CoreDomain>) -> Target {
+    doc.fence().into()
+}
+
+fn rule(refusal: Refusal) -> String {
+    match refusal {
+        Refusal::Guard { rule, .. } => rule.to_string(),
+        Refusal::InvalidCandidate { rule, .. } => rule,
+        other => format!("{other}"),
+    }
+}
+
+fn commit(
+    doc: &mut Document<CoreDomain>,
+    target: &Target,
+    edits: Vec<CoreEdit>,
+    ctx: &Context,
+) -> Result<cardo_core::Receipt, Refusal> {
+    let stage = doc.stage(target, edits, origin(), ctx)?;
+    doc.commit(stage, ctx)
+}
+
+fn width_of(doc: &Document<CoreDomain>, id: &str) -> Value {
+    doc.doms().get(id).unwrap().payload["width"].clone()
+}
+
+/// A document at revision 1 holding items a and b.
+fn seeded(policy: HistoryPolicy, ctx: &Context) -> Document<CoreDomain> {
+    let mut doc = Document::create(CoreDomain, "doc", policy);
+    commit(
+        &mut doc,
+        &Target::Current,
+        vec![create("a"), create("b")],
+        ctx,
+    )
+    .unwrap();
+    doc
+}
+
+#[test]
+fn fence_refuses_wrong_document_stale_session_and_stale_revision_with_no_change() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let good = doc.fence();
+    let wrong_doc = WholeDocumentFence {
+        document_id: "other".into(),
+        ..good.clone()
+    };
+    let wrong_session = WholeDocumentFence {
+        session: "s-old".into(),
+        ..good.clone()
+    };
+    let wrong_revision = WholeDocumentFence {
+        revision: 0,
+        ..good.clone()
+    };
+    for (fence, expected) in [
+        (wrong_doc, "document_mismatch"),
+        (wrong_session, "stale_session"),
+        (wrong_revision, "stale_revision"),
+    ] {
+        let refused = commit(&mut doc, &fence.into(), vec![width("a", 5)], &ctx).unwrap_err();
+        assert_eq!(rule(refused), expected);
+        assert_eq!(doc.revision(), 1);
+        assert_eq!(width_of(&doc, "a"), json!(1));
+        assert_eq!(doc.undo_depth(), 1);
+    }
+    let receipt = commit(&mut doc, &good.into(), vec![width("a", 5)], &ctx).unwrap();
+    assert_eq!(receipt.fence, FenceForm::WholeDocument);
+    assert_eq!((receipt.revision_before, receipt.revision_after), (1, 2));
+}
+
+#[test]
+fn a_session_from_before_a_load_is_stale_and_sessions_never_repeat() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let before = doc.fence();
+    let saved = doc.doms().clone();
+    doc.load(saved.clone(), &ctx).unwrap();
+    let first_load = doc.session().to_string();
+    doc.load(saved, &ctx).unwrap();
+    assert_ne!(first_load, doc.session());
+    assert_ne!(before.session, first_load);
+    assert_eq!(
+        doc.revision(),
+        before.revision,
+        "load restores the revision"
+    );
+    let refused = commit(&mut doc, &before.into(), vec![width("a", 2)], &ctx).unwrap_err();
+    assert_eq!(rule(refused), "stale_session");
+}
+
+#[test]
+fn a_stage_is_never_swapped_after_another_commit() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let old = doc
+        .stage(&Target::Current, vec![width("a", 7)], origin(), &ctx)
+        .unwrap();
+    commit(&mut doc, &Target::Current, vec![width("b", 9)], &ctx).unwrap();
+    assert_eq!(rule(doc.commit(old, &ctx).unwrap_err()), "stale_revision");
+    assert_eq!(width_of(&doc, "b"), json!(9));
+    assert_eq!(width_of(&doc, "a"), json!(1));
+    assert_eq!(doc.revision(), 2);
+}
+
+#[test]
+fn a_stage_from_a_previous_session_is_refused() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let stage = doc
+        .stage(&Target::Current, vec![width("a", 7)], origin(), &ctx)
+        .unwrap();
+    doc.load(doc.doms().clone(), &ctx).unwrap();
+    assert_eq!(rule(doc.commit(stage, &ctx).unwrap_err()), "stale_session");
+}
+
+#[test]
+fn commit_refuses_when_the_registry_generation_moved_after_staging() {
+    let mut registry = registry();
+    let ctx = registry.context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let stage = doc
+        .stage(&Target::Current, vec![width("a", 3)], origin(), &ctx)
+        .unwrap();
+    assert_eq!(stage.generation(), ctx.generation());
+    registry.reload(core_provider()).unwrap();
+    let moved = registry.context();
+    let refused = doc.commit(stage, &moved).unwrap_err();
+    assert_eq!(rule(refused), "registry_generation_moved");
+    assert_eq!(doc.revision(), 1);
+    assert_eq!(width_of(&doc, "a"), json!(1));
+}
+
+#[test]
+fn extension_checks_are_listed_and_block_commit_until_passed() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let edits = vec![
+        CoreEdit::Create(node("c", "checked", json!({"width": 1}))),
+        width("a", 2),
+    ];
+    let stage = doc
+        .stage(&Target::Current, edits.clone(), origin(), &ctx)
+        .unwrap();
+    assert_eq!(
+        stage.extension_checks().iter().collect::<Vec<_>>(),
+        ["c"],
+        "only nodes whose type declares validate"
+    );
+    assert_eq!(
+        rule(doc.commit(stage, &ctx).unwrap_err()),
+        "extension_checks_pending"
+    );
+    assert_eq!(doc.revision(), 1);
+    let mut stage = doc.stage(&Target::Current, edits, origin(), &ctx).unwrap();
+    stage.extension_checks_passed();
+    doc.commit(stage, &ctx).unwrap();
+    assert!(doc.doms().get("c").is_some());
+}
+
+struct FlakyStore {
+    fail: Arc<Mutex<bool>>,
+    written: Arc<Mutex<Vec<u64>>>,
+}
+
+impl CommitStore for FlakyStore {
+    fn write(&mut self, next: &Doms) -> Result<(), Refusal> {
+        if *self.fail.lock().unwrap() {
+            return Err(Refusal::invalid("store_failed", "disk full"));
+        }
+        self.written.lock().unwrap().push(next.revision());
+        Ok(())
+    }
+}
+
+#[test]
+fn a_store_failure_refuses_commit_undo_and_redo_with_no_change() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let fail = Arc::new(Mutex::new(false));
+    let written = Arc::new(Mutex::new(Vec::new()));
+    doc.set_store(Some(Box::new(FlakyStore {
+        fail: fail.clone(),
+        written: written.clone(),
+    })));
+    commit(&mut doc, &Target::Current, vec![width("a", 2)], &ctx).unwrap();
+    doc.undo(&Target::Current, "gui", &ctx).unwrap();
+    assert_eq!(*written.lock().unwrap(), [2, 3], "written before the swap");
+    let trial = doc
+        .trial_begin(&Target::Current, vec![width("b", 4)], origin(), &ctx)
+        .unwrap();
+    *fail.lock().unwrap() = true;
+    let snapshot = (doc.revision(), doc.undo_depth(), doc.redo_depth());
+    assert_eq!(
+        rule(commit(&mut doc, &Target::Current, vec![width("a", 9)], &ctx).unwrap_err()),
+        "store_failed"
+    );
+    assert_eq!(
+        rule(doc.redo(&Target::Current, "gui", &ctx).unwrap_err()),
+        "store_failed"
+    );
+    assert_eq!(
+        rule(doc.undo(&Target::Current, "gui", &ctx).unwrap_err()),
+        "store_failed"
+    );
+    let stage = doc.trial_stage(&trial, &Target::Current, &ctx).unwrap();
+    assert_eq!(rule(doc.commit(stage, &ctx).unwrap_err()), "store_failed");
+    assert_eq!(
+        snapshot,
+        (doc.revision(), doc.undo_depth(), doc.redo_depth())
+    );
+    assert_eq!(width_of(&doc, "a"), json!(1));
+    assert!(doc.trial(&trial).is_ok(), "a refused apply keeps the trial");
+    *fail.lock().unwrap() = false;
+    doc.redo(&Target::Current, "gui", &ctx).unwrap();
+    assert_eq!(width_of(&doc, "a"), json!(2));
+}
+
+struct NoWideItems;
+
+impl Domain for NoWideItems {
+    type Edit = CoreEdit;
+    fn apply(
+        &self,
+        candidate: &mut cardo_core::doms::Candidate,
+        edits: &[CoreEdit],
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        CoreDomain.apply(candidate, edits, context)
+    }
+    fn validate(
+        &self,
+        nodes: &im::OrdMap<String, Arc<Node>>,
+        _context: &Context,
+    ) -> Result<(), Refusal> {
+        let total: f64 = nodes
+            .values()
+            .filter_map(|n| n.payload["width"].as_f64())
+            .sum();
+        if total > 100.0 {
+            return Err(Refusal::invalid("too_wide", format!("{total}")));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn apply_schema_structural_and_domain_refusals_leave_nothing() {
+    let ctx = registry().context();
+    let mut doc = Document::create(NoWideItems, "doc", HistoryPolicy::Full);
+    let stage = doc
+        .stage(&Target::Current, vec![create("a")], origin(), &ctx)
+        .unwrap();
+    doc.commit(stage, &ctx).unwrap();
+    let cases: Vec<(Vec<CoreEdit>, &str)> = vec![
+        (vec![width("missing", 1)], "node_missing"),
+        (
+            vec![CoreEdit::SetField {
+                id: "a".into(),
+                layer: NodeLayer::Payload,
+                field: "width".into(),
+                value: json!("wide"),
+            }],
+            "schema refused",
+        ),
+        (
+            vec![CoreEdit::SetField {
+                id: "a".into(),
+                layer: NodeLayer::Payload,
+                field: "needs".into(),
+                value: json!("ghost"),
+            }],
+            "reference_missing",
+        ),
+        (vec![create("b"), width("b", 500)], "too_wide"),
+    ];
+    for (edits, expected) in cases {
+        let refused = doc
+            .stage(&Target::Current, edits, origin(), &ctx)
+            .unwrap_err();
+        assert!(
+            rule(refused.clone()).starts_with(expected),
+            "{expected}: {refused}"
+        );
+        assert_eq!(doc.revision(), 1);
+        assert_eq!(doc.doms().nodes().len(), 1);
+        assert_eq!(doc.undo_depth(), 1);
+    }
+}
+
+#[test]
+fn f2_a_trial_applied_after_an_unrelated_commit_keeps_that_commit() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let trial = doc
+        .trial_begin(&fenced(&doc), vec![width("a", 40)], origin(), &ctx)
+        .unwrap();
+    assert_eq!(doc.revision(), 1, "a trial commits nothing");
+    assert_eq!(
+        doc.trial(&trial)
+            .unwrap()
+            .candidate()
+            .get("a")
+            .unwrap()
+            .payload["width"],
+        json!(40)
+    );
+    let target = fenced(&doc);
+    commit(&mut doc, &target, vec![width("b", 77)], &ctx).unwrap();
+    let stale = WholeDocumentFence {
+        revision: 1,
+        ..doc.fence()
+    };
+    assert_eq!(
+        rule(doc.trial_stage(&trial, &stale.into(), &ctx).unwrap_err()),
+        "stale_revision",
+        "a whole-document fence must still be current at apply"
+    );
+    let stage = doc.trial_stage(&trial, &fenced(&doc), &ctx).unwrap();
+    assert!(stage.rebased());
+    let receipt = doc.commit(stage, &ctx).unwrap();
+    assert!(receipt.rebased);
+    assert_eq!(receipt.trial_id.as_deref(), Some(trial.as_str()));
+    assert_eq!(width_of(&doc, "a"), json!(40));
+    assert_eq!(
+        width_of(&doc, "b"),
+        json!(77),
+        "the unrelated commit survives"
+    );
+    assert_eq!(doc.revision(), 3);
+    assert_eq!(rule(doc.trial(&trial).unwrap_err()), "trial_unknown");
+}
+
+#[test]
+fn an_unmoved_trial_reuses_its_candidate_and_a_discarded_one_is_gone() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let trial = doc
+        .trial_begin(&Target::Current, vec![width("a", 5)], origin(), &ctx)
+        .unwrap();
+    let stage = doc.trial_stage(&trial, &Target::Current, &ctx).unwrap();
+    assert!(!stage.rebased());
+    let receipt = doc.commit(stage, &ctx).unwrap();
+    assert!(!receipt.rebased);
+    assert_eq!(receipt.fence, FenceForm::Current);
+    let other = doc
+        .trial_begin(&Target::Current, vec![width("b", 5)], origin(), &ctx)
+        .unwrap();
+    let stage = doc.trial_stage(&other, &Target::Current, &ctx).unwrap();
+    doc.trial_discard(&other).unwrap();
+    assert_eq!(rule(doc.commit(stage, &ctx).unwrap_err()), "trial_unknown");
+    assert_eq!(width_of(&doc, "b"), json!(1));
+}
+
+#[test]
+fn a_trial_that_no_longer_restages_refuses_and_stays_retained() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let trial = doc
+        .trial_begin(&Target::Current, vec![width("a", 5)], origin(), &ctx)
+        .unwrap();
+    commit(
+        &mut doc,
+        &Target::Current,
+        vec![CoreEdit::Delete(vec!["a".into()])],
+        &ctx,
+    )
+    .unwrap();
+    let refused = doc.trial_stage(&trial, &Target::Current, &ctx).unwrap_err();
+    assert_eq!(rule(refused), "node_missing");
+    assert!(doc.trial(&trial).is_ok());
+    doc.trial_discard(&trial).unwrap();
+}
+
+#[test]
+fn trials_expire_on_load() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let trial = doc
+        .trial_begin(&Target::Current, vec![width("a", 5)], origin(), &ctx)
+        .unwrap();
+    doc.load(doc.doms().clone(), &ctx).unwrap();
+    assert_eq!(
+        rule(doc.trial_stage(&trial, &Target::Current, &ctx).unwrap_err()),
+        "trial_unknown"
+    );
+}
+
+#[test]
+fn a_trial_restages_when_only_the_generation_moved() {
+    let mut registry = registry();
+    let ctx = registry.context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let trial = doc
+        .trial_begin(&Target::Current, vec![width("a", 5)], origin(), &ctx)
+        .unwrap();
+    registry.reload(core_provider()).unwrap();
+    let moved = registry.context();
+    let stage = doc.trial_stage(&trial, &Target::Current, &moved).unwrap();
+    assert_eq!(stage.generation(), moved.generation());
+    assert!(!stage.rebased(), "the document did not move");
+    doc.commit(stage, &moved).unwrap();
+}
+
+#[test]
+fn undo_and_redo_restore_verbatim_and_advance_the_revision() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let first = commit(&mut doc, &Target::Current, vec![width("a", 2)], &ctx).unwrap();
+    let undo = doc.undo(&fenced(&doc), "gui", &ctx).unwrap();
+    assert_eq!(undo.kind, ReceiptKind::Undo);
+    assert_eq!((undo.revision_before, undo.revision_after), (2, 3));
+    assert_eq!(
+        undo.restores_receipt_id.as_deref(),
+        Some(first.receipt_id.as_str())
+    );
+    assert_eq!(undo.touched.iter().collect::<Vec<_>>(), ["a"]);
+    assert_eq!((undo.undo_depth, undo.redo_depth), (1, 1));
+    assert_eq!(width_of(&doc, "a"), json!(1));
+    let redo = doc.redo(&Target::Current, "gui", &ctx).unwrap();
+    assert_eq!(redo.revision_after, 4, "the revision never goes backwards");
+    assert_eq!(width_of(&doc, "a"), json!(2));
+    // Undoing a create deletes it; the receipt says so.
+    doc.undo(&Target::Current, "gui", &ctx).unwrap();
+    let undo_create = doc.undo(&Target::Current, "gui", &ctx).unwrap();
+    assert_eq!(undo_create.deleted.len(), 2);
+    assert!(doc.doms().nodes().is_empty());
+    assert_eq!(
+        rule(doc.undo(&Target::Current, "gui", &ctx).unwrap_err()),
+        "history_unavailable"
+    );
+    let stale = WholeDocumentFence {
+        revision: 1,
+        ..doc.fence()
+    };
+    assert_eq!(
+        rule(doc.redo(&stale.into(), "gui", &ctx).unwrap_err()),
+        "stale_revision"
+    );
+}
+
+#[test]
+fn a_new_edit_after_undo_discards_the_redo_branch() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    commit(&mut doc, &Target::Current, vec![width("a", 2)], &ctx).unwrap();
+    commit(&mut doc, &Target::Current, vec![width("a", 3)], &ctx).unwrap();
+    doc.undo(&Target::Current, "gui", &ctx).unwrap();
+    doc.undo(&Target::Current, "gui", &ctx).unwrap();
+    let receipt = commit(&mut doc, &Target::Current, vec![width("b", 5)], &ctx).unwrap();
+    assert_eq!(receipt.redo_branch_discarded, 2);
+    assert_eq!(receipt.redo_depth, 0);
+    assert_eq!(
+        rule(doc.redo(&Target::Current, "gui", &ctx).unwrap_err()),
+        "history_unavailable"
+    );
+}
+
+#[test]
+fn history_policies_none_bounded_and_full() {
+    let ctx = registry().context();
+    let mut none = seeded(HistoryPolicy::None, &ctx);
+    commit(&mut none, &Target::Current, vec![width("a", 2)], &ctx).unwrap();
+    assert_eq!(
+        rule(none.undo(&Target::Current, "gui", &ctx).unwrap_err()),
+        "history_unavailable"
+    );
+    let mut bounded = seeded(HistoryPolicy::Bounded(2), &ctx);
+    for w in 2..6 {
+        commit(&mut bounded, &Target::Current, vec![width("a", w)], &ctx).unwrap();
+    }
+    assert_eq!(bounded.undo_depth(), 2);
+    bounded.undo(&Target::Current, "gui", &ctx).unwrap();
+    bounded.undo(&Target::Current, "gui", &ctx).unwrap();
+    assert_eq!(
+        width_of(&bounded, "a"),
+        json!(3),
+        "the oldest entries dropped"
+    );
+    let mut full = seeded(HistoryPolicy::Full, &ctx);
+    for w in 2..6 {
+        commit(&mut full, &Target::Current, vec![width("a", w)], &ctx).unwrap();
+    }
+    assert_eq!(full.undo_depth(), 5);
+    let history: Vec<_> = full
+        .history()
+        .map(|r| (r.operation.as_str(), r.revision_before, r.revision_after))
+        .collect();
+    assert_eq!(history.len(), 5);
+    assert_eq!(history[4], ("test.edit", 4, 5));
+}
+
+#[test]
+fn history_is_cleared_on_load() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    doc.load(doc.doms().clone(), &ctx).unwrap();
+    assert_eq!(
+        rule(doc.undo(&Target::Current, "gui", &ctx).unwrap_err()),
+        "history_unavailable"
+    );
+}
+
+#[test]
+fn receipts_carry_the_spec_fields() {
+    let ctx = registry().context();
+    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let stage = doc
+        .stage(
+            &Target::Current,
+            vec![create("a"), create("b")],
+            Origin::new("shape.add", "gui"),
+            &ctx,
+        )
+        .unwrap();
+    let receipt = doc.commit(stage, &ctx).unwrap();
+    let wire = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "receipt_id": receipt.receipt_id,
+            "kind": "commit",
+            "document_id": "doc",
+            "operation": "shape.add",
+            "client_role": "gui",
+            "session": doc.session(),
+            "registry_generation": ctx.generation(),
+            "fence": "current",
+            "revision_before": 0,
+            "revision_after": 1,
+            "created": ["a", "b"],
+            "touched": [],
+            "deleted": [],
+            "redo_branch_discarded": 0,
+            "undo_depth": 1,
+            "redo_depth": 0,
+            "rebased": false
+        })
+    );
+    let receipt = commit(
+        &mut doc,
+        &Target::Current,
+        vec![width("a", 3), CoreEdit::Delete(vec!["b".into()])],
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(receipt.touched.iter().collect::<Vec<_>>(), ["a"]);
+    assert_eq!(receipt.deleted.iter().collect::<Vec<_>>(), ["b"]);
+    assert_ne!(receipt.receipt_id, wire["receipt_id"]);
+}
+
+#[test]
+fn the_target_is_a_tagged_wire_type_and_refuses_unknown_keys() {
+    let fence = WholeDocumentFence {
+        document_id: "doc".into(),
+        session: "s-1".into(),
+        revision: 4,
+    };
+    let target: Target = fence.clone().into();
+    let wire = serde_json::to_value(&target).unwrap();
+    assert_eq!(
+        wire,
+        json!({"fence": {"kind": "whole_document", "document_id": "doc", "session": "s-1", "revision": 4}})
+    );
+    assert_eq!(serde_json::from_value::<Target>(wire).unwrap(), target);
+    assert_eq!(
+        serde_json::to_value(Target::Current).unwrap(),
+        json!("current")
+    );
+    assert_eq!(
+        serde_json::from_value::<Target>(json!("current")).unwrap(),
+        Target::Current
+    );
+    for bad in [
+        json!({"fence": {"kind": "whole_document", "document_id": "doc", "session": "s", "revision": 1, "extra": 1}}),
+        json!({"fence": {"kind": "node_scoped", "document_id": "doc"}}),
+        json!({"fence": {"document_id": "doc", "session": "s", "revision": 1}}),
+        json!(null),
+    ] {
+        assert!(
+            serde_json::from_value::<Target>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(matches!(target, Target::Fence(Fence::WholeDocument(f)) if f == fence));
+}
+
+fn with_unavailable(ctx: &Context) -> (Registry, Document<CoreDomain>) {
+    let mut registry = registry();
+    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    commit(
+        &mut doc,
+        &Target::Current,
+        vec![
+            create("plain"),
+            CoreEdit::Create(node("x", "ext_item", json!({"width": 1}))),
+            CoreEdit::Create(node("dep", "dependent", json!({"needs": "x"}))),
+            CoreEdit::Create(node("loose", "item", json!({"needs": "x"}))),
+        ],
+        ctx,
+    )
+    .unwrap();
+    registry.disable("ext").unwrap();
+    (registry, doc)
+}
+
+#[test]
+fn unavailable_nodes_refuse_edits_and_extend_over_required_references_only() {
+    let ctx = registry().context();
+    let (registry, mut doc) = with_unavailable(&ctx);
+    let ctx = registry.context();
+    assert_eq!(
+        rule(commit(&mut doc, &Target::Current, vec![width("x", 2)], &ctx).unwrap_err()),
+        "node_unavailable"
+    );
+    assert_eq!(
+        rule(commit(&mut doc, &Target::Current, vec![width("dep", 2)], &ctx).unwrap_err()),
+        "required_target_unavailable"
+    );
+    commit(&mut doc, &Target::Current, vec![width("loose", 2)], &ctx).unwrap();
+    commit(&mut doc, &Target::Current, vec![width("plain", 2)], &ctx).unwrap();
+    assert_eq!(doc.doms().get("x").unwrap().payload, json!({"width": 1}));
+}
+
+#[test]
+fn load_never_fails_on_an_unavailable_type_and_keeps_it_verbatim() {
+    let full = registry().context();
+    let (registry, doc) = with_unavailable(&full);
+    let ctx = registry.context();
+    let saved: Vec<Value> = doc
+        .doms()
+        .nodes()
+        .values()
+        .map(|n| serde_json::to_value(n.as_ref()).unwrap())
+        .collect();
+    let nodes = saved
+        .iter()
+        .map(|v| serde_json::from_value::<Node>(v.clone()).unwrap());
+    let loaded = Doms::from_nodes("doc", doc.revision(), nodes).unwrap();
+    let reopened = Document::open(CoreDomain, loaded, HistoryPolicy::Full, &ctx).unwrap();
+    let resaved: Vec<Value> = reopened
+        .doms()
+        .nodes()
+        .values()
+        .map(|n| serde_json::to_value(n.as_ref()).unwrap())
+        .collect();
+    assert_eq!(saved, resaved, "unavailable content round-trips verbatim");
+    assert_eq!(reopened.revision(), doc.revision());
+    assert!(
+        registry
+            .context()
+            .registry()
+            .node_type("ext_item", 1)
+            .is_none()
+    );
+}
+
+#[test]
+fn undo_after_a_provider_disable_restores_verbatim_without_revalidation() {
+    let mut registry = registry();
+    let ctx = registry.context();
+    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    commit(
+        &mut doc,
+        &Target::Current,
+        vec![CoreEdit::Create(node("x", "ext_item", json!({"width": 1})))],
+        &ctx,
+    )
+    .unwrap();
+    commit(
+        &mut doc,
+        &Target::Current,
+        vec![CoreEdit::Delete(vec!["x".into()])],
+        &ctx,
+    )
+    .unwrap();
+    registry.disable("ext").unwrap();
+    let ctx = registry.context();
+    let receipt = doc.undo(&Target::Current, "gui", &ctx).unwrap();
+    assert_eq!(receipt.created.iter().collect::<Vec<_>>(), ["x"]);
+    assert_eq!(receipt.registry_generation, ctx.generation());
+    assert!(doc.doms().get("x").is_some(), "restored, now unavailable");
+    assert_eq!(
+        rule(commit(&mut doc, &Target::Current, vec![width("x", 2)], &ctx).unwrap_err()),
+        "node_unavailable"
+    );
+}
+
+#[test]
+fn provisioned_ids_are_usable_through_the_guard() {
+    let ctx = registry().context();
+    let mut doc = seeded(HistoryPolicy::Full, &ctx);
+    let ids = doc.provision(2, Some("p"));
+    commit(&mut doc, &Target::Current, vec![create(&ids[0])], &ctx).unwrap();
+    assert!(!doc.provision(10, Some("p")).contains(&ids[1]));
+}
+
+#[test]
+fn document_is_send() {
+    fn send<T: Send>() {}
+    send::<Document<CoreDomain>>();
+}

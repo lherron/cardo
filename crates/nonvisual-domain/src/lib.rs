@@ -361,6 +361,7 @@ pub fn contribution() -> ProviderDeclarations {
             ports: BTreeMap::new(),
             parents: BTreeMap::new(),
             root: true,
+            validate: false,
         })
         .collect();
     declarations.edit_kinds = vec![
