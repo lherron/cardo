@@ -401,6 +401,7 @@ impl Candidate {
             available(node, context)?;
             self.require_dependencies(id, context)?;
         }
+        let mut may_hold_references: HashMap<(&str, u64), bool> = HashMap::new();
         let (child, clears) = loop {
             let mut expanded = false;
             let mut child = None;
@@ -431,6 +432,25 @@ impl Candidate {
                     } else if child.is_none() {
                         child = Some(holder_id.clone());
                     }
+                }
+                let has_reference_fields = *may_hold_references
+                    .entry((&holder.type_name, holder.schema_version))
+                    .or_insert_with(|| {
+                        context
+                            .registry()
+                            .node_type(&holder.type_name, holder.schema_version)
+                            .is_some_and(|entry| {
+                                !entry.declaration.payload.declared_references().is_empty()
+                                    || context
+                                        .registry()
+                                        .domain_attributes(&holder.type_name)
+                                        .is_some_and(|schema| {
+                                            !schema.declared_references().is_empty()
+                                        })
+                            })
+                    });
+                if !has_reference_fields {
+                    continue;
                 }
                 for held in references(holder, context) {
                     if !doomed.contains(&held.target) {
