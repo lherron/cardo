@@ -1,7 +1,7 @@
 # cardo-core semantics v1: documents, `doms`, transactions and the Registry
 
 Status: **ruled by Lance; out for an ad-hoc Daedalus consult**, 2026-09-24. Task T-08874, campaign P-00545 (`arris/cardo-core-extraction`).
-Every decision is ruled. Each carries the T-08874 comment id where it was recorded. C-24854 accepts every decision this draft first marked as a recommendation. C-24855 adds the Foundry situational model, observations, mirror vs owned nodes, node-scoped fences, upsert by natural key and rebuildable documents.
+Every decision is ruled. Each carries the T-08874 comment id where it was recorded. C-24854 accepts every decision this draft first marked as a recommendation. C-24855 adds the Foundry situational model, observations, node-scoped fences, upsert by natural key and rebuildable documents. C-24856 disposes of the Daedalus consult (EN-17050): F1, F2 and F5 adopted; F3 deferred; F4 rejected. The same pass removed security theater: mirror authority enforcement, operation facets and the trial cap.
 Daedalus's findings on this draft are advisory. Lance and clod review them together and decide whether to adopt them.
 
 ## 0. Scope
@@ -138,13 +138,12 @@ Observation nodes are allowed in `doms`. Their types declare three provenance do
 
 A reader can therefore judge whether an observation still applies, for example whether it is still about HEAD. Currentness of observations is a product rule; the kernel does not interpret provenance.
 
-### 2.10 Mirror and owned nodes (RULED C-24855)
+### 2.10 Mirrored data (RULED C-24855, C-24856)
 
-Every node type declares its **authority**:
-- **mirror(source):** a read-only projection of a system that owns the fact (wrkq tasks, HRC sessions, git, `just` runs). Only a client admitted with the ingest role for that source may create, change or delete mirror nodes of that source; cardo-runtime admission refuses everyone else. To change a mirrored fact, a client acts on the owning system, and the change returns through ingest.
-- **owned:** the product's own facts and judgments, editable by any admitted writer.
-
-"Every mutable fact has one owner" (shadow architecture §1) holds: `doms` never becomes a second, editable copy of another system's data.
+Much of a situational document **mirrors** facts owned elsewhere: wrkq tasks, HRC sessions, git, `just` runs.
+- An ingest adapter keeps these nodes current.
+- To change such a fact, a client acts on the system that owns it, and the change returns through ingest.
+- This is a convention and a product responsibility. The kernel does not enforce who may write which node (C-24856: enforcement was rejected as security theater). Writers are trusted local code.
 
 ### 2.11 Upsert by natural key: current situation, not a ledger (RULED C-24855)
 
@@ -158,7 +157,7 @@ Every node type declares its **authority**:
 
 ### 2.12 Rebuildable documents (RULED C-24855)
 
-A document containing only mirror and observation nodes may be declared **rebuildable**. On loss or corruption it is re-created empty and re-ingested from its sources rather than restored. Its durability mode may therefore be `explicit save` or `none` (§8.1).
+A document containing only mirrored and observation nodes may be declared **rebuildable**. On loss or corruption it is re-created empty and re-ingested from its sources rather than restored. Its durability mode may therefore be `explicit save` or `none` (§8.1).
 
 ## 3. Registry and schemas
 
@@ -203,7 +202,6 @@ The Registry holds declarations and handler identities. It runs nothing.
 - ports (name plus result schema);
 - the allowed parent types per hierarchy;
 - whether the type may be a root;
-- its **authority**, `mirror(source)` or `owned` (§2.10);
 - an optional **natural key** (§2.11).
 
 **A hierarchy declaration** gives: its name; ordered or not; and its sort key, which is either the authored order key or a key the domain declares.
@@ -227,8 +225,19 @@ The Registry holds declarations and handler identities. It runs nothing.
 | load / reset | same (or the loaded id) | **new** | **restored from the saved document** |
 | save | same | same | same |
 
-- **Node-scoped fence (RULED C-24855).** Instead of the whole-document revision, a write may present `{document_id, session, reads}`, where `reads` lists `(node_id, updated_revision)` for every node the writer based its edit on.
-  - It is refused as stale only if a listed node changed or was deleted.
+- **Node-scoped fence (RULED C-24855, C-24856).** Instead of the whole-document revision, a write may present `{document_id, session, reads}`. `reads` is a set of **read predicates** stating every premise the writer based its edit on, including premises about absence and collections:
+
+  | Predicate | Holds when |
+  |---|---|
+  | `node(X) @ r` | node X exists with `updated_revision` r |
+  | `absent(X)` | no node with id X exists |
+  | `key(T, K) absent` / `key(T, K) = X` | no node of type T has natural key K / the node with that key is X |
+  | `children(P, H) @ c` | parent P's child set and order in hierarchy H is unchanged since children-revision c |
+  | `all(T) @ t` | the set of nodes of type T is unchanged since type-revision t |
+
+  - The kernel keeps a **children-revision** per parent per hierarchy (bumped when membership or order changes) and a **type-revision** per node type (bumped when a node of that type is created, changed or deleted).
+  - The write is refused as stale if any predicate no longer holds.
+  - **Extension operations get their predicates recorded automatically** from what they read through their read-only snapshot, so they cannot under-declare. Wire clients declare their own; soundness is relative to what they declare.
   - Commits to unrelated nodes (an ingest adapter's observations, or another client editing a different box) no longer invalidate it.
   - The whole-document fence stays the default.
   - Domain `validate` still runs on the whole candidate, so cross-node rules hold regardless of how narrow the fence is.
@@ -251,6 +260,11 @@ The Registry holds declarations and handler identities. It runs nothing.
 7. **Extension checks.** Queued for each changed node whose type declares an extension `validate` (§4.3).
 8. **Commit.** Re-check the fence and the generation; push history; swap; issue a receipt.
 
+**Never swap a stale candidate (RULED C-24856).** Swapping in a candidate is allowed only if the document is still at the revision the candidate was staged from.
+- If the document has moved on and the fence still holds (possible with node-scoped fences), commit **re-stages**: it re-applies the batch's edits to the live state and re-runs steps 3–7. Extension checks re-run only for nodes whose inputs changed.
+- The receipt records `rebased: true`.
+- A retained candidate can therefore never erase a commit made after it was staged.
+
 A batch targets **exactly one document** (RULED, C-24850). A batch is atomic: one revision, or nothing.
 
 ### 4.3 Asynchronous extension checks: the per-document write lane (RULED C-24854, B1)
@@ -260,6 +274,7 @@ A batch targets **exactly one document** (RULED, C-24850). A batch is atomic: on
 - While a stage is parked, **other writes to the same document queue** behind it. Reads, and writes to other documents, continue.
 - When the checks complete, commit re-checks the generation (a provider may have reloaded) and commits or refuses.
 - Checks have a timeout. A timeout or a cancel refuses the batch with no change.
+- Queue capacity, queue-wait deadlines and fairness guarantees (Daedalus F3) are **deferred** until the rest of the spec is settled and a real backlog is observed (C-24856).
 - Extension operations (§6.2) use the same lane.
 
 Rationale: letting other writes interleave would repeatedly refuse slow-check batches behind fast ones (starvation). The lane keeps the fence re-check trivial and the model simple.
@@ -288,10 +303,10 @@ Receipts are not durable in core; see the Journal (§12).
 
 - `trial.begin` retains a stage (steps 1–6) under a trial id.
 - `trial.inspect` returns the candidate. Evaluation may run against it; the results are keyed to the trial and never current for the document.
-- `trial.apply` goes through the write lane with a full re-check of fence and generation, then steps 7–8.
+- `trial.apply` goes through the write lane with a full re-check of fence and generation. If the document has moved on since `trial.begin`, the trial's edits are re-staged against live state (§4.2), never swapped in as retained.
 - `trial.discard` drops it.
-- Trials expire on load or at session end, and the number open per document is capped.
-- The history capability is withheld inside a trial.
+- Trials expire on load or at session end.
+- Undo and redo are not available inside a trial; they act on the document, not on a candidate.
 
 ## 5. Validation layers
 
@@ -308,8 +323,8 @@ Rule of thumb: a rule the schema can express is declared, not coded. A rule abou
 ### 6.1 Operation binding (RULED C-24854; lifts nonvisual's `OperationBinding`)
 
 An operation is a declaration plus exactly one handler.
-- The declaration gives: name, input schema, output schema, and required facets (observation, transaction, history, evaluation, persistence).
-- The handler receives a call object that cannot be retained, minted only after the fence check, and exposing only the declared facets.
+- The declaration gives: name, input schema, output schema.
+- The handler runs on the owner, after the fence check, with access to the document and the kernel services. There is no per-operation capability scoping; handlers are trusted code (C-24856).
 - Discovery and agent tool surfaces are generated from these declarations.
 
 ### 6.2 Extension operations (RULED, C-24849)
@@ -354,7 +369,14 @@ Each document declares one durability mode when it is opened:
 - **Explicit save** (arris): commits live in memory until a `save` operation runs.
 - **None** (rebuildable documents only, §2.12): never persisted; re-ingested on start.
 
-Both use one atomic write routine: temporary file in the destination directory, fsync, rename. A failure leaves the existing destination unchanged.
+All modes that write use one routine (RULED C-24856):
+1. Write a temporary file in the destination directory.
+2. **Full-sync** the file. On macOS that means `F_FULLFSYNC`; plain `fsync` does not flush the drive cache.
+3. Rename it over the destination.
+4. **Sync the directory**, so the rename itself survives a crash.
+5. Only then acknowledge.
+
+A failure leaves the existing destination unchanged. Only per-commit mode claims crash durability for every acknowledged commit; explicit save claims it for the save alone.
 
 - Documents persist independently. There is no atomic save across documents.
 - `doms` defines one generic native codec. Domains own only their format identity and version.
@@ -441,7 +463,11 @@ The spec's thresholds are set from that measurement, with a target of interactiv
 | D2 | Keyed Registry families; declarations carry schemas; snapshot per generation; content model v1 | RULED C-24854 |
 | F1 | Foundry's document is the project situational model; fitkit config outside `doms` | RULED C-24855 |
 | F2 | Observations with provenance allowed in `doms` | RULED C-24855 |
-| F3 | Node authority: mirror(source), writable only by that source's ingest role, vs owned | RULED C-24855 |
-| F4 | Node-scoped fences (A3 extension); whole-document fence stays the default | RULED C-24855 |
+| F3 | Mirrored data is a convention; no kernel write-authority enforcement | RULED C-24855, amended C-24856 |
+| F4 | Node-scoped fences (A3 extension) with read predicates (node, absence, natural key, children, type set); automatic reads for extension operations | RULED C-24855, C-24856 |
 | F5 | Upsert by natural key; current situation only, never a ledger | RULED C-24855 |
 | F6 | Rebuildable documents; durability `none` allowed for them | RULED C-24855 |
+| R1 | Never swap a stale candidate; re-stage against live state (trials included) | RULED C-24856 (Daedalus F2) |
+| R2 | Durable write: full sync, rename, directory sync, then ack | RULED C-24856 (Daedalus F5) |
+| R3 | Write-lane bounds (capacity, wait deadline, fairness) | DEFERRED C-24856 (Daedalus F3) |
+| R4 | No security theater: no mirror authority enforcement, no operation facets, no trial cap | RULED C-24856 (Daedalus F4 rejected) |
