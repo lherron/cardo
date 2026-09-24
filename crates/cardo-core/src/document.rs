@@ -243,6 +243,11 @@ impl<E> Stage<E> {
     pub fn trial_id(&self) -> Option<&str> {
         self.trial_id.as_deref()
     }
+    /// The domain edits this stage applied (a re-staged trial's are the
+    /// ones applied against live state).
+    pub fn edits(&self) -> &[E] {
+        &self.edits
+    }
     pub fn extension_checks(&self) -> &BTreeSet<String> {
         &self.extension_checks
     }
