@@ -18,13 +18,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use cardo_core::doms::{Doms, Node};
 use cardo_core::schema::{
     ArraySchema, EnumSchema, JsonSchema, NumberSchema, ObjectSchema, StringSchema,
 };
 use cardo_core::{
-    CandidateState, CandidateView, ChangeSet, Context, DomainModel, EditContext,
     EditKindDeclaration, ErrorDeclaration, NamedSchema, NodeTypeDeclaration, OperationDeclaration,
-    PortDeclaration, ProviderDeclarations, Refusal, Registry, Reparented, Schema,
+    PortDeclaration, ProviderDeclarations, Refusal, Registry, Schema,
 };
 use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
@@ -57,48 +57,12 @@ pub enum NonvisualEdit {
     },
 }
 
-/// Nonvisual authored state: records by id.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct NonvisualState {
-    pub records: BTreeMap<String, NonvisualRecord>,
-}
-
-/// The core domain model. Records carry families the codec already closed;
-/// the candidate validator refuses unknown families and unknown record ids
-/// on remove.
+/// Decode the closed nonvisual edit vocabulary. The authored document itself is `doms`.
 #[derive(Clone, Debug, Default)]
 pub struct NonvisualModel;
 
-impl DomainModel for NonvisualModel {
-    type Record = NonvisualRecord;
-    type State = NonvisualState;
-    type Edit = NonvisualEdit;
-
-    fn record_fields() -> &'static [&'static str] {
-        &["id", "family", "value"]
-    }
-
-    fn decode_record(fields: &Map<String, Value>) -> Result<Self::Record, Refusal> {
-        decode_record(fields)
-    }
-
-    fn reparent(
-        _state: &mut Self::State,
-        _node_id: &str,
-        _parent: Option<&str>,
-        _next_revision: u64,
-    ) -> Result<Reparented, Refusal> {
-        Err(Refusal::invalid(
-            "reparent_unsupported",
-            "nonvisual records have no parent links",
-        ))
-    }
-
-    fn node_families() -> &'static [&'static str] {
-        RECORD_FAMILIES
-    }
-
-    fn decode_edit(kind: &str, wire: &Value) -> Result<Option<Self::Edit>, Refusal> {
+impl NonvisualModel {
+    pub fn decode_edit(kind: &str, wire: &Value) -> Result<Option<NonvisualEdit>, Refusal> {
         match kind {
             "nonvisual.upsert" => {
                 let id = wire
@@ -130,43 +94,8 @@ impl DomainModel for NonvisualModel {
             _ => Ok(None),
         }
     }
-
-    fn apply_edit(
-        _registry: &Context,
-        candidate: &mut CandidateState<Self>,
-        edit: &Self::Edit,
-        context: &mut EditContext,
-    ) -> Result<(), Refusal> {
-        match edit {
-            NonvisualEdit::Upsert { id, family, value } => {
-                candidate.domain.records.insert(
-                    id.clone(),
-                    NonvisualRecord {
-                        id: id.clone(),
-                        family: family.clone(),
-                        value: value.clone(),
-                    },
-                );
-                context.changes.touched("record", id.clone());
-            }
-            NonvisualEdit::Remove { id } => {
-                candidate.domain.records.remove(id).ok_or_else(|| {
-                    Refusal::invalid("edit_rejected", format!("unknown record {id:?}"))
-                })?;
-                context.changes.deleted("record", id.clone());
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_candidate(
-        _registry: &Context,
-        _view: CandidateView<'_, Self>,
-        _changes: &ChangeSet,
-    ) -> Result<(), Refusal> {
-        Ok(())
-    }
 }
+
 /// Closed codec: JSON record admission. Unknown families and missing ids are
 /// refused, never repaired.
 pub fn decode_record(fields: &Map<String, Value>) -> Result<NonvisualRecord, Refusal> {
@@ -193,6 +122,27 @@ pub fn decode_record(fields: &Map<String, Value>) -> Result<NonvisualRecord, Ref
 
 pub fn encode_record(record: &NonvisualRecord) -> Value {
     json!({"id": record.id, "family": record.family, "value": record.value})
+}
+
+/// Admit the closed nonvisual record codec into the shared authored document.
+/// The operation adapter will use this model when its full port lands.
+pub fn document_from_records(
+    document_id: impl Into<String>,
+    records: impl IntoIterator<Item = NonvisualRecord>,
+    context: &cardo_core::Context,
+) -> Result<Doms, Refusal> {
+    let nodes = records.into_iter().map(|record| {
+        Node::new(
+            record.id,
+            record.family,
+            1,
+            "nonvisual",
+            json!({"value": record.value}),
+        )
+    });
+    let document = Doms::from_nodes(document_id, 0, nodes)?;
+    document.validate_loaded(context)?;
+    Ok(document)
 }
 
 /// The product profile: which families one resident context serves, plus
@@ -968,57 +918,19 @@ mod tests {
     }
 
     #[test]
-    fn model_stages_commits_and_undoes_through_the_core() {
-        use cardo_core::{Document, StagedEdit};
+    fn model_uses_doms_for_authored_records() {
         let context = registry().expect("registry composes").context();
-        let mut document = Document::<NonvisualModel>::default();
-        let staged = document
-            .stage(
-                &context,
-                &[StagedEdit::Domain(NonvisualEdit::Upsert {
-                    id: "r-1".into(),
-                    family: "metric".into(),
-                    value: json!({"n": 1}),
-                })],
-            )
-            .expect("upsert stages");
-        document.commit(staged);
-        assert_eq!(document.revision(), 1);
-        let staged = document
-            .stage(
-                &context,
-                &[StagedEdit::Domain(NonvisualEdit::Remove {
-                    id: "r-1".into(),
-                })],
-            )
-            .expect("remove stages");
-        document.commit(staged);
-        assert_eq!(document.revision(), 2);
-        // Undo is a new revision that restores the earlier state, not a
-        // counter rollback: the record removed at revision 2 is back and
-        // removable again.
-        document.undo().expect("undo works");
-        assert_eq!(document.revision(), 3);
-        assert!(
-            document
-                .stage(
-                    &context,
-                    &[StagedEdit::Domain(NonvisualEdit::Remove {
-                        id: "r-1".into()
-                    })]
-                )
-                .is_ok()
+        let record = NonvisualRecord {
+            id: "r-1".into(),
+            family: "metric".into(),
+            value: json!({"n":1}),
+        };
+        let document = document_from_records("nonvisual", [record.clone()], &context).unwrap();
+        assert_eq!(
+            document.get("r-1").unwrap().payload,
+            json!({"value":{"n":1}})
         );
-        assert!(
-            document
-                .stage(
-                    &context,
-                    &[StagedEdit::Domain(NonvisualEdit::Remove {
-                        id: "missing".into()
-                    })]
-                )
-                .is_err()
-        );
+        assert!(document_from_records("nonvisual", [record.clone(), record], &context).is_err());
     }
 
     #[test]

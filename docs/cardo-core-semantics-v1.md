@@ -85,9 +85,10 @@ References are typed fields in the domain-attribute or payload layers. The kerne
 A hierarchy declaration gives:
 - a name,
 - whether it is ordered,
-- if ordered, its **sort key**.
+- if ordered, its **sort key**;
+- its parent deletion policy: `refuse` (default) or `cascade`.
 
-For every declared hierarchy, the kernel enforces: the parent exists, there is exactly one parent or the node is a root, and there are no cycles. It enforces nothing else.
+For every declared hierarchy, the kernel enforces: the parent exists, there is exactly one parent or the node is a root, and there are no cycles. Deleting a parent refuses while dependent children remain unless the same batch deletes or reparents them, or that hierarchy declares `cascade`; cascading deletion names the children in the candidate change set. The `order_between` helper generates variable-length base-62 authored keys, so inserting between siblings does not renumber them. A domain sort key names one or more domain-attribute paths; the kernel compares their JSON scalar values and breaks ties by id.
 
 The arris mapping keeps today's structure unchanged:
 - `group` is logical membership, unordered. It replaces `parent_group`.
@@ -441,15 +442,11 @@ P-00520 extracted a core that its original product never adopted, and it passed 
 
 Every consumer workspace adds an unused-dependency gate, because a declared-but-unused dependency is how P-00520's graph checks were satisfied.
 
-### 11.2 Performance budget (to be measured before build)
+### 11.2 Performance budget (T-08882 measurement)
 
-Build a synthetic arris-shaped document with about 10,000 nodes (paintings reach this) and measure:
-- stage + commit latency for a one-node edit and a 100-node edit;
-- undo latency;
-- memory per history entry;
-- decode cost of typed views.
+A reproducible release example (`cargo run --release --locked -p cardo-core --example perf`) exercises a 10,000-node synthetic document with `group` and ordered `owner` links, JSON payloads, and declared references. On arm64 / Rust 1.98.1, as medians of five runs, stage + commit (copy, apply, full checks, install) took 5.73 ms for one node and 4.74 ms for 100 nodes. Restoring a shared snapshot took 3 µs; retained history cost was approximately 13 KiB per entry, measured by RSS delta across 1,000 entries. Typed-view decode averaged 0.201 µs cold and 0.016 µs cached across 1,000 nodes.
 
-The spec's thresholds are set from that measurement, with a target of interactive drag-commit latency. If the measurement fails the target, the JSON payload decision (§2.5) is revisited.
+Proposed v1 thresholds on this fixture: one-node stage + commit <16 ms, 100-node <20 ms, undo <1 ms, history <32 KiB/entry, cold typed-view decode <20 µs, cached <2 µs. A miss reopens only the typed-view cache of §2.5. The JSON layers stay serializable as authored. `im::OrdMap` was selected over `rpds::HashTrieMap`: 1,000 clone-and-edit operations on 10,000 keys took 297 µs versus 353 µs in a small local comparison, and `im` provides deterministic ordered iteration. Full measurements and method: `var/wrkq-artifacts/T-08882/PERF.md`.
 
 ## 12. Deferred and open
 

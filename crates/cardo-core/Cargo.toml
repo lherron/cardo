@@ -10,6 +10,10 @@ publish.workspace = true
 name = "cardo_core"
 
 [dependencies]
+im.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+rpds = "1.2.1"

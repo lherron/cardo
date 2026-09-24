@@ -83,6 +83,18 @@ pub enum SortKey {
     Domain(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HierarchyOnDelete {
+    #[default]
+    Refuse,
+    Cascade,
+}
+
+fn hierarchy_refuses(policy: &HierarchyOnDelete) -> bool {
+    *policy == HierarchyOnDelete::Refuse
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HierarchyDeclaration {
@@ -92,6 +104,9 @@ pub struct HierarchyDeclaration {
     /// Required when ordered, refused when not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_key: Option<SortKey>,
+    /// Deleting a parent refuses while children remain, unless cascading is declared.
+    #[serde(default, skip_serializing_if = "hierarchy_refuses")]
+    pub on_delete: HierarchyOnDelete,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

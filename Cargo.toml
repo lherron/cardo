@@ -17,6 +17,7 @@ publish = false
 
 [workspace.dependencies]
 crossbeam-channel = "0.5"
+im = "15"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 # No float_roundtrip here: a library feature is forced on every consumer through
