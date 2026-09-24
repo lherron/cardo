@@ -1,18 +1,20 @@
 //! Core documents and operation bindings on the existing service owner.
-//! The adapter is synchronous; its only extension boundary is `WorkerCall`.
+//! Extension calls leave the owner through a per-document write lane.
 
 use crate::service::*;
-use cardo_core::document::{Document, Domain, HistoryPolicy, Origin};
+use cardo_core::document::{Document, Domain, HistoryPolicy, Origin, Stage};
 use cardo_core::doms::Node;
 use cardo_core::persist::{self, FileStore, Format};
-use cardo_core::{Context, Fence, ProviderDeclarations, Receipt, Refusal, Registry, Target};
+use cardo_core::{Context, Fence, ProviderDeclarations, Refusal, Registry, Target};
 use cardo_execution::worker::{WorkerAbort, WorkerBackend};
+use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 /// One replaceable, bounded extension call. The process backend kills a timed
@@ -90,13 +92,39 @@ where
     domain: Arc<dyn Fn() -> D + Send + Sync>,
     decode_edits: Arc<dyn Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync>,
     bindings: BTreeMap<String, OperationBinding<D>>,
-    workers: BTreeMap<String, Box<dyn WorkerCall>>,
+    workers: BTreeMap<String, Arc<Mutex<Box<dyn WorkerCall>>>>,
     timeout: Duration,
     format: Option<Format>,
     explicit_paths: BTreeMap<String, PathBuf>,
     explicit_documents: BTreeSet<String>,
-    current_command: Option<CommandId>,
-    active_call: Arc<Mutex<Option<(CommandId, WorkerAbort, Arc<AtomicBool>)>>>,
+    active_call: Arc<Mutex<BTreeMap<CommandId, (WorkerAbort, Arc<AtomicBool>)>>>,
+    pending: BTreeMap<WorkId, Pending<D::Edit>>,
+    lanes: BTreeMap<String, CommandId>,
+    queued: BTreeMap<String, VecDeque<WorkId>>,
+    completion: Option<Sender<WorkCompletion>>,
+}
+
+enum Pending<E> {
+    Queued {
+        document_id: String,
+        command_id: CommandId,
+        fence: Option<TargetFence>,
+        command: KernelCommand,
+    },
+    Operation {
+        document_id: String,
+        target: Target,
+        operation: String,
+        generation: u64,
+        output: cardo_core::Schema,
+    },
+    Check {
+        document_id: String,
+        stage: Stage<E>,
+        checks: Vec<String>,
+        index: usize,
+        value: Option<Value>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -160,8 +188,11 @@ where
             format: None,
             explicit_paths: BTreeMap::new(),
             explicit_documents: BTreeSet::new(),
-            current_command: None,
-            active_call: Arc::new(Mutex::new(None)),
+            active_call: Arc::new(Mutex::new(BTreeMap::new())),
+            pending: BTreeMap::new(),
+            lanes: BTreeMap::new(),
+            queued: BTreeMap::new(),
+            completion: None,
         }
     }
     pub fn with_format(mut self, format: Format) -> Self {
@@ -177,7 +208,8 @@ where
         Ok(())
     }
     pub fn worker(&mut self, provider: impl Into<String>, worker: Box<dyn WorkerCall>) {
-        self.workers.insert(provider.into(), worker);
+        self.workers
+            .insert(provider.into(), Arc::new(Mutex::new(worker)));
     }
     pub fn discovery(&self) -> Value {
         json!(
@@ -302,78 +334,237 @@ where
     fn context(&self) -> Context {
         self.registry.context()
     }
-    fn call_worker(
+    fn worker_request(
         &mut self,
+        command_id: CommandId,
         provider: &str,
         operation: &str,
         input: Value,
-    ) -> Result<Value, DispatchFailure> {
-        let worker = self
-            .workers
-            .get_mut(provider)
-            .ok_or_else(|| failure("worker_unknown", provider))?;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        if let (Some(id), Some(abort)) = (self.current_command, worker.abort_handle()) {
-            *self.active_call.lock().expect("active call lock") =
-                Some((id, abort, cancelled.clone()));
+        pending: Pending<D::Edit>,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        if !self.workers.contains_key(provider) {
+            return Err(failure("worker_unknown", provider));
         }
-        let result = worker.call(operation, input, self.timeout);
-        *self.active_call.lock().expect("active call lock") = None;
-        if cancelled.load(Ordering::SeqCst) {
-            return Err(failure("cancelled", "worker call cancelled"));
-        }
-        result
+        let work = WorkRequest {
+            work_id: uuid::Uuid::new_v4(),
+            command_id,
+            kind: "core.worker".into(),
+            input: json!({"provider": provider, "operation": operation, "input": input}),
+            fence: None,
+        };
+        self.pending.insert(work.work_id, pending);
+        Ok(AdapterDispatchReport {
+            disposition: AdapterDisposition::Pending(work),
+            changes: vec![],
+            shutdown_persistence: None,
+        })
     }
-    fn check_stage(
+    fn check_request(
         &mut self,
-        stage: &mut cardo_core::Stage<D::Edit>,
-        document_id: &str,
-    ) -> Result<(), DispatchFailure> {
-        if stage.extension_checks().is_empty() {
-            return Ok(());
-        }
+        command_id: CommandId,
+        document_id: String,
+        stage: Stage<D::Edit>,
+        checks: Vec<String>,
+        index: usize,
+        value: Option<Value>,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        let id = &checks[index];
+        let node = stage
+            .candidate()
+            .get(id)
+            .ok_or_else(|| failure("extension_check_missing", id))?;
+        let provider = node.provider.clone();
+        let input = json!({"document_id": document_id, "generation": stage.generation(), "node": node.as_ref()});
+        self.worker_request(
+            command_id,
+            &provider,
+            "validate",
+            input,
+            Pending::Check {
+                document_id,
+                stage,
+                checks,
+                index,
+                value,
+            },
+        )
+    }
+    fn commit_stage(
+        &mut self,
+        command_id: CommandId,
+        id: &str,
+        mut stage: Stage<D::Edit>,
+        value: Option<Value>,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let checks: Vec<_> = stage.extension_checks().iter().cloned().collect();
-        for id in checks {
-            let node = stage
-                .candidate()
-                .get(&id)
-                .ok_or_else(|| failure("extension_check_missing", &id))?;
-            let reply = self.call_worker(&node.provider, "validate", json!({
-                "document_id": document_id, "generation": stage.generation(), "node": node.as_ref()
-            }))?;
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Check {
-                valid: bool,
-            }
-            let check: Check = serde_json::from_value(reply)
-                .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
-            if !check.valid {
-                return Err(failure("extension_validation_refused", &id));
-            }
+        if !checks.is_empty() {
+            return self.check_request(command_id, id.into(), stage, checks, 0, value);
         }
         stage.extension_checks_passed();
-        Ok(())
+        let context = self.context();
+        let receipt = self
+            .documents
+            .get_mut(id)
+            .expect("checked document")
+            .commit(stage, &context)
+            .map_err(refused)?;
+        let receipt_value = json!(receipt);
+        let change = Self::change(
+            ChangeKind::Receipt,
+            Some(self.document(id)?),
+            Some(receipt_value.clone()),
+            None,
+        );
+        Ok(AdapterDispatchReport {
+            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                value: value.unwrap_or(receipt_value),
+            }),
+            changes: vec![change],
+            shutdown_persistence: None,
+        })
     }
-    fn commit_edits(
+    fn stage_edits(
         &mut self,
+        command_id: CommandId,
         id: &str,
         target: Target,
         edits: Vec<D::Edit>,
         operation: &str,
-    ) -> Result<Receipt, DispatchFailure> {
+        value: Value,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let context = self.context();
-        let mut stage = self
+        let stage = self
             .document(id)?
             .stage(&target, edits, Origin::new(operation, "runtime"), &context)
             .map_err(refused)?;
-        self.check_stage(&mut stage, id)?;
-        let context = self.context();
-        self.documents
-            .get_mut(id)
-            .expect("checked document")
-            .commit(stage, &context)
-            .map_err(refused)
+        self.commit_stage(command_id, id, stage, Some(value))
+    }
+    fn release_lane(&mut self, id: &str) {
+        self.lanes.remove(id);
+        if let Some(queue) = self.queued.get_mut(id) {
+            if let Some(work_id) = queue.pop_front()
+                && let Some(Pending::Queued { command_id, .. }) = self.pending.get(&work_id)
+            {
+                let command_id = *command_id;
+                self.lanes.insert(id.into(), command_id);
+                if let Some(sender) = &self.completion {
+                    let _ = sender.send(WorkCompletion {
+                        work_id,
+                        command_id,
+                        result: Ok(Value::Null),
+                    });
+                }
+            }
+            if queue.is_empty() {
+                self.queued.remove(id);
+            }
+        }
+    }
+    fn complete_core_work(
+        &mut self,
+        completion: WorkCompletion,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        let pending = self
+            .pending
+            .remove(&completion.work_id)
+            .ok_or_else(|| failure("unexpected_work", "work is no longer pending"))?;
+        match pending {
+            Pending::Queued { fence, command, .. } => {
+                self.dispatch_inner(completion.command_id, fence, command)
+            }
+            Pending::Operation {
+                document_id,
+                target,
+                operation,
+                generation,
+                output,
+                ..
+            } => {
+                let reply = completion.result?;
+                if generation != self.registry.generation() {
+                    return Err(failure(
+                        "registry_generation_moved",
+                        "provider generation changed during operation",
+                    ));
+                }
+                let proposed: ProposedBatch = serde_json::from_value(reply)
+                    .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
+                output
+                    .check(&proposed.value, "output")
+                    .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
+                if proposed.generation != generation {
+                    return Err(failure(
+                        "registry_generation_moved",
+                        "worker proposal generation differs",
+                    ));
+                }
+                let proposal_target = Target::Fence(proposed.fence);
+                if matches!(target, Target::Fence(_)) && proposal_target != target {
+                    return Err(failure("stale_target", "worker proposal fence differs"));
+                }
+                self.check_target(&document_id, &proposal_target)?;
+                let edits = (self.decode_edits)(proposed.edits).map_err(refused)?;
+                self.stage_edits(
+                    completion.command_id,
+                    &document_id,
+                    proposal_target,
+                    edits,
+                    &operation,
+                    proposed.value,
+                )
+            }
+            Pending::Check {
+                document_id,
+                mut stage,
+                checks,
+                index,
+                value,
+            } => {
+                let reply = completion.result?;
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Check {
+                    valid: bool,
+                }
+                let check: Check = serde_json::from_value(reply)
+                    .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
+                if !check.valid {
+                    return Err(failure("extension_validation_refused", &checks[index]));
+                }
+                if index + 1 < checks.len() {
+                    return self.check_request(
+                        completion.command_id,
+                        document_id,
+                        stage,
+                        checks,
+                        index + 1,
+                        value,
+                    );
+                }
+                stage.extension_checks_passed();
+                let context = self.context();
+                let receipt = self
+                    .documents
+                    .get_mut(&document_id)
+                    .expect("checked document")
+                    .commit(stage, &context)
+                    .map_err(refused)?;
+                let receipt_value = json!(receipt);
+                let change = Self::change(
+                    ChangeKind::Receipt,
+                    Some(self.document(&document_id)?),
+                    Some(receipt_value.clone()),
+                    None,
+                );
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                        value: value.unwrap_or(receipt_value),
+                    }),
+                    changes: vec![change],
+                    shutdown_persistence: None,
+                })
+            }
+        }
     }
     fn dispatch_inner(
         &mut self,
@@ -381,13 +572,66 @@ where
         fence: Option<TargetFence>,
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.current_command = Some(command_id);
-        let result = self.dispatch_command(fence, command);
-        self.current_command = None;
+        let document_id = fence
+            .as_ref()
+            .and_then(|f| f.document_id.clone())
+            .or_else(|| {
+                command
+                    .arguments
+                    .get("document_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+        if let Some(id) = document_id.as_ref()
+            && self
+                .lanes
+                .get(id)
+                .is_some_and(|active| *active != command_id)
+        {
+            let work = WorkRequest {
+                work_id: uuid::Uuid::new_v4(),
+                command_id,
+                kind: "core.queued".into(),
+                input: Value::Null,
+                fence: None,
+            };
+            self.pending.insert(
+                work.work_id,
+                Pending::Queued {
+                    document_id: id.clone(),
+                    command_id,
+                    fence,
+                    command,
+                },
+            );
+            self.queued
+                .entry(id.clone())
+                .or_default()
+                .push_back(work.work_id);
+            return Ok(AdapterDispatchReport {
+                disposition: AdapterDisposition::Pending(work),
+                changes: vec![],
+                shutdown_persistence: None,
+            });
+        }
+        let result = self.dispatch_command(command_id, fence, command);
+        if let Some(id) = document_id {
+            match &result {
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Pending(_),
+                    ..
+                }) => {
+                    self.lanes.insert(id, command_id);
+                }
+                _ if self.lanes.get(&id) == Some(&command_id) => self.release_lane(&id),
+                _ => {}
+            }
+        }
         result
     }
     fn dispatch_command(
         &mut self,
+        command_id: CommandId,
         fence: Option<TargetFence>,
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
@@ -598,25 +842,11 @@ where
                     let args: Apply = serde_json::from_value(arguments)
                         .map_err(|e| failure("invalid_input", &e.to_string()))?;
                     let context = self.context();
-                    let mut stage = self
+                    let stage = self
                         .document(&id)?
                         .trial_stage(&args.trial_id, &target, &context)
                         .map_err(refused)?;
-                    self.check_stage(&mut stage, &id)?;
-                    let context = self.context();
-                    let receipt = self
-                        .documents
-                        .get_mut(&id)
-                        .expect("checked document")
-                        .commit(stage, &context)
-                        .map_err(refused)?;
-                    changes.push(Self::change(
-                        ChangeKind::Receipt,
-                        Some(self.document(&id)?),
-                        Some(json!(receipt)),
-                        None,
-                    ));
-                    json!(receipt)
+                    return self.commit_stage(command_id, &id, stage, None);
                 } else if operation == "trial.discard" {
                     #[derive(Deserialize)]
                     #[serde(deny_unknown_fields)]
@@ -674,13 +904,14 @@ where
                             .check(&result.value, "output")
                             .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
                         if let Some(edits) = result.edits {
-                            let receipt = self.commit_edits(&id, target, edits, &operation)?;
-                            changes.push(Self::change(
-                                ChangeKind::Receipt,
-                                Some(self.document(&id)?),
-                                Some(json!(receipt)),
-                                None,
-                            ));
+                            return self.stage_edits(
+                                command_id,
+                                &id,
+                                target,
+                                edits,
+                                &operation,
+                                result.value,
+                            );
                         }
                         result.value
                     } else {
@@ -690,38 +921,19 @@ where
                             generation: context.generation(),
                             nodes: doc.doms().nodes().values().map(AsRef::as_ref).collect(),
                         };
-                        let reply = self.call_worker(
+                        return self.worker_request(
+                            command_id,
                             &provider,
                             &operation,
                             json!({"snapshot": snapshot, "arguments": arguments}),
-                        )?;
-                        let proposed: ProposedBatch = serde_json::from_value(reply)
-                            .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
-                        entry
-                            .declaration
-                            .output
-                            .check(&proposed.value, "output")
-                            .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
-                        if proposed.generation != context.generation() {
-                            return Err(failure(
-                                "registry_generation_moved",
-                                "worker proposal generation differs",
-                            ));
-                        }
-                        let proposal_target = Target::Fence(proposed.fence);
-                        if matches!(target, Target::Fence(_)) && proposal_target != target {
-                            return Err(failure("stale_target", "worker proposal fence differs"));
-                        }
-                        self.check_target(&id, &proposal_target)?;
-                        let edits = (self.decode_edits)(proposed.edits).map_err(refused)?;
-                        let receipt = self.commit_edits(&id, proposal_target, edits, &operation)?;
-                        changes.push(Self::change(
-                            ChangeKind::Receipt,
-                            Some(self.document(&id)?),
-                            Some(json!(receipt)),
-                            None,
-                        ));
-                        proposed.value
+                            Pending::Operation {
+                                document_id: id,
+                                target,
+                                operation: operation.clone(),
+                                generation: context.generation(),
+                                output: entry.declaration.output.clone(),
+                            },
+                        );
                     }
                 }
             }
@@ -738,13 +950,60 @@ impl<D: Domain + Send + 'static> DispatchAdapter for CoreAdapter<D>
 where
     D::Edit: Send,
 {
+    fn cancelled_command_outcome(&self) -> CommandOutcome {
+        CommandOutcome::Refused {
+            failure: failure("cancelled", "worker call cancelled"),
+        }
+    }
+    fn start_work(
+        &mut self,
+        work: WorkRequest,
+        completion: Sender<WorkCompletion>,
+        _: &dyn WorkExecutor,
+    ) -> Result<(), ExecutorFailure> {
+        self.completion = Some(completion.clone());
+        if work.kind == "core.queued" {
+            return Ok(());
+        }
+        let provider = work.input["provider"].as_str().expect("internal provider");
+        let operation = work.input["operation"]
+            .as_str()
+            .expect("internal operation")
+            .to_owned();
+        let input = work.input["input"].clone();
+        let worker = self.workers.get(provider).expect("checked worker").clone();
+        let active = self.active_call.clone();
+        let timeout = self.timeout;
+        thread::spawn(move || {
+            let mut worker = worker.lock().expect("worker lock");
+            let cancelled = Arc::new(AtomicBool::new(false));
+            if let Some(abort) = worker.abort_handle() {
+                active
+                    .lock()
+                    .expect("active call lock")
+                    .insert(work.command_id, (abort, cancelled.clone()));
+            }
+            let mut result = worker.call(&operation, input, timeout);
+            if cancelled.load(Ordering::SeqCst) {
+                result = Err(failure("cancelled", "worker call cancelled"));
+            }
+            active
+                .lock()
+                .expect("active call lock")
+                .remove(&work.command_id);
+            let _ = completion.send(WorkCompletion {
+                work_id: work.work_id,
+                command_id: work.command_id,
+                result,
+            });
+        });
+        Ok(())
+    }
     fn interrupt_handle(&self) -> Option<Arc<dyn Fn(CommandId) -> bool + Send + Sync>> {
         let active = self.active_call.clone();
         Some(Arc::new(move |id| {
             let active = active.lock().expect("active call lock");
-            if let Some((running, abort, cancelled)) = active.as_ref()
-                && *running == id
-            {
+            if let Some((abort, cancelled)) = active.get(&id) {
                 cancelled.store(true, Ordering::SeqCst);
                 let _ = abort.kill();
                 return true;
@@ -782,15 +1041,71 @@ where
     }
     fn complete_work(
         &mut self,
-        _: WorkCompletion,
+        completion: WorkCompletion,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Err(failure("unexpected_work", "core adapter has no async work"))
+        let (id, queued) = match self.pending.get(&completion.work_id) {
+            Some(Pending::Queued { document_id, .. }) => (document_id.clone(), true),
+            Some(Pending::Operation { document_id, .. } | Pending::Check { document_id, .. }) => {
+                (document_id.clone(), false)
+            }
+            None => return Err(failure("unexpected_work", "work is no longer pending")),
+        };
+        let result = self.complete_core_work(completion);
+        if !queued
+            && !matches!(
+                result,
+                Ok(AdapterDispatchReport {
+                    disposition: AdapterDisposition::Pending(_),
+                    ..
+                })
+            )
+        {
+            self.release_lane(&id);
+        }
+        Ok(match result {
+            Ok(report) => report,
+            Err(failure) => AdapterDispatchReport {
+                disposition: AdapterDisposition::Complete(CommandOutcome::Refused { failure }),
+                changes: vec![],
+                shutdown_persistence: None,
+            },
+        })
     }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Err(failure(
-            "not_cancellable",
-            "blocking worker call already settled",
-        ))
+    fn cancel_work(&mut self, work_id: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+        if let Some(pending) = self.pending.remove(&work_id) {
+            match pending {
+                Pending::Queued {
+                    document_id,
+                    command_id,
+                    ..
+                } => {
+                    if let Some(queue) = self.queued.get_mut(&document_id) {
+                        queue.retain(|item| *item != work_id);
+                    }
+                    if self.lanes.get(&document_id) == Some(&command_id) {
+                        self.release_lane(&document_id);
+                    }
+                }
+                Pending::Operation { document_id, .. } | Pending::Check { document_id, .. } => {
+                    let id = document_id;
+                    if let Some(command_id) = self.lanes.get(&id)
+                        && let Some((abort, cancelled)) = self
+                            .active_call
+                            .lock()
+                            .expect("active call lock")
+                            .get(command_id)
+                    {
+                        cancelled.store(true, Ordering::SeqCst);
+                        let _ = abort.kill();
+                    }
+                    self.release_lane(&id);
+                }
+            }
+        }
+        Ok(AdapterCancelReport {
+            disposition: AdapterCancelDisposition::Suppressed,
+            changes: vec![],
+        })
     }
     fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
         Ok(AdapterPollReport { changes: vec![] })
@@ -808,8 +1123,8 @@ where
         })
     }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
-        for worker in self.workers.values_mut() {
-            worker.shutdown();
+        for worker in self.workers.values() {
+            worker.lock().expect("worker lock").shutdown();
         }
         Ok(vec![])
     }

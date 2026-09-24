@@ -521,3 +521,262 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     drop(subscription);
     owner.join().expect("owner joins");
 }
+
+fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
+    let mut adapter = CoreAdapter::<CoreDomain>::new(
+        || CoreDomain,
+        |wire| {
+            if wire == json!([]) {
+                Ok(Vec::<CoreEdit>::new())
+            } else {
+                Err(Refusal::invalid("edits_invalid", "expected empty edits"))
+            }
+        },
+        Duration::from_secs(2),
+    );
+    adapter
+        .bind(OperationBinding {
+            name: "demo.native".into(),
+            provider: "demo".into(),
+            handler: Box::new(|doc, _, _| {
+                Ok(OperationResult::write(
+                    json!({"before": doc.revision()}),
+                    vec![],
+                ))
+            }),
+        })
+        .unwrap();
+    adapter
+        .bind(OperationBinding {
+            name: "demo.create".into(),
+            provider: "demo".into(),
+            handler: Box::new(|_, _, args| {
+                Ok(OperationResult::write(
+                    json!({}),
+                    vec![CoreEdit::Create(Node::new(
+                        "slow-node",
+                        "demo.node",
+                        1,
+                        "demo",
+                        args,
+                    ))],
+                ))
+            }),
+        })
+        .unwrap();
+    let worker_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let (worker, _) = WorkerRuntime::start(
+        &WorkerConfiguration {
+            executable: "python3".into(),
+            module: "cardo_test_worker".into(),
+            python_path: worker_dir.to_string_lossy().into_owned(),
+        },
+        &[],
+    )
+    .unwrap();
+    adapter.worker("demo", Box::new(worker));
+    let owner = RuntimeOwner::start(
+        adapter,
+        Arc::new(NoWork),
+        Box::new(Lifecycle),
+        RuntimeConfig {
+            command_capacity: 32,
+            subscription_capacity: 32,
+            terminal_tombstone_capacity: NonZeroUsize::new(32).unwrap(),
+            control_poll_millis: 1,
+        },
+    );
+    let client = owner.client(ClientRole::Tui);
+    let mut provider = ProviderDeclarations::new("demo", "1");
+    provider.node_types.push(NodeTypeDeclaration {
+        name: "demo.node".into(),
+        schema_version: 1,
+        family: None,
+        payload: object(&[
+            ("pause", Schema::Boolean(Default::default())),
+            ("marker", Schema::String(Default::default())),
+        ]),
+        capabilities: vec![],
+        ports: BTreeMap::new(),
+        parents: BTreeMap::new(),
+        root: true,
+        validate: true,
+    });
+    provider.operations = vec![
+        OperationDeclaration {
+            name: "demo.native".into(),
+            input: object(&[]),
+            output: object(&[("before", Schema::Integer(Default::default()))]),
+        },
+        OperationDeclaration {
+            name: "demo.create".into(),
+            input: object(&[
+                ("pause", Schema::Boolean(Default::default())),
+                ("marker", Schema::String(Default::default())),
+            ]),
+            output: object(&[]),
+        },
+        OperationDeclaration {
+            name: "demo.extension".into(),
+            input: object(&[
+                ("pause", Schema::Boolean(Default::default())),
+                ("marker", Schema::String(Default::default())),
+            ]),
+            output: object(&[]),
+        },
+    ];
+    value(call(&client, "registry.enable", provider.to_json()));
+    for id in ["A", "B"] {
+        value(call(
+            &client,
+            "document.open",
+            json!({"document_id": id, "durability": {"mode": "explicit_save"}}),
+        ));
+    }
+    (owner, client, provider)
+}
+
+fn wait_for_marker(path: &std::path::Path) {
+    for _ in 0..1000 {
+        if path.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("process worker did not start: {}", path.display());
+}
+
+fn receipt_latency(subscription: &mut Subscription, started: std::time::Instant) -> Duration {
+    loop {
+        match subscription.recv().expect("event") {
+            Observation::Change(change) if change.change.kind == ChangeKind::Receipt => {
+                return started.elapsed();
+            }
+            Observation::Lagged { .. } => panic!("unexpected event lag"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn parked_lane_keeps_other_document_live_and_reloads_refuse() {
+    use std::time::Instant;
+    let (owner, client, mut provider) = lane_runtime();
+    let mut baseline_events = client.subscribe().unwrap();
+    let baseline_start = Instant::now();
+    value(call(
+        &client,
+        "demo.native",
+        json!({"document_id":"B", "target":"current"}),
+    ));
+    let idle_commit = baseline_start.elapsed();
+    let idle_event = receipt_latency(&mut baseline_events, baseline_start);
+    drop(baseline_events);
+
+    let marker = std::env::temp_dir().join(format!("cardo-lane-{}.txt", uuid::Uuid::new_v4()));
+    let a = client
+        .request(command(
+            "demo.create",
+            json!({"document_id":"A", "target":"current", "pause":true, "marker":marker}),
+        ))
+        .unwrap();
+    wait_for_marker(&marker);
+    let mut events = client.subscribe().unwrap();
+    let b_start = Instant::now();
+    value(call(
+        &client,
+        "demo.native",
+        json!({"document_id":"B", "target":"current"}),
+    ));
+    let parked_commit = b_start.elapsed();
+    let parked_event = receipt_latency(&mut events, b_start);
+    assert!(
+        parked_commit < Duration::from_millis(300),
+        "B commit blocked by A: {parked_commit:?}"
+    );
+    assert!(
+        parked_event < Duration::from_millis(300),
+        "B event blocked by A: {parked_event:?}"
+    );
+    let same_provider_start = Instant::now();
+    let b_extension = client
+        .request(command(
+            "demo.extension",
+            json!({"document_id":"B", "target":"current"}),
+        ))
+        .unwrap();
+    let current = client
+        .request(command(
+            "demo.native",
+            json!({"document_id":"A", "target":"current"}),
+        ))
+        .unwrap();
+    let stale = client
+        .request(Request::Command(CommandRequest::Guarded {
+            fence: TargetFence {
+                document_id: Some("A".into()),
+                session_token: Some(
+                    client.snapshot().unwrap().documents["A"]
+                        .session_token
+                        .clone(),
+                ),
+                expected_revision: Some(0),
+                host_incarnation: client.snapshot().unwrap().host_incarnation,
+            },
+            command: KernelCommand {
+                operation: "demo.native".into(),
+                arguments: json!({}),
+                persistence: None,
+            },
+        }))
+        .unwrap();
+    assert!(matches!(
+        b_extension.reply.recv().unwrap().outcome,
+        RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+    ));
+    let same_provider = same_provider_start.elapsed();
+    assert!(
+        same_provider > Duration::from_millis(500),
+        "same provider was not serialized: {same_provider:?}"
+    );
+    assert!(matches!(
+        a.reply.recv().unwrap().outcome,
+        RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+    ));
+    assert!(matches!(
+        current.reply.recv().unwrap().outcome,
+        RequestOutcome::Command(CommandOutcome::Succeeded { .. })
+    ));
+    assert!(
+        matches!(stale.reply.recv().unwrap().outcome, RequestOutcome::Command(CommandOutcome::Refused { failure }) if failure.code == "stale_revision")
+    );
+    assert_eq!(client.snapshot().unwrap().documents["A"].revision, 2);
+    std::fs::remove_file(&marker).unwrap();
+
+    let marker = std::env::temp_dir().join(format!("cardo-reload-{}.txt", uuid::Uuid::new_v4()));
+    let before = client.snapshot().unwrap().documents["A"].revision;
+    let mut reload_events = client.subscribe().unwrap();
+    let operation = client
+        .request(command(
+            "demo.extension",
+            json!({"document_id":"A", "target":"current", "pause":true, "marker":marker}),
+        ))
+        .unwrap();
+    wait_for_marker(&marker);
+    provider.version = "2".into();
+    value(call(&client, "registry.reload", provider.to_json()));
+    assert!(
+        matches!(operation.reply.recv().unwrap().outcome, RequestOutcome::Command(CommandOutcome::Refused { failure }) if failure.code == "registry_generation_moved")
+    );
+    assert_eq!(client.snapshot().unwrap().documents["A"].revision, before);
+    for expected in [ChangeKind::RegistryChanged, ChangeKind::ResultSettled] {
+        assert!(
+            matches!(reload_events.recv(), Some(Observation::Change(change)) if change.change.kind == expected)
+        );
+    }
+    std::fs::remove_file(&marker).unwrap();
+    println!(
+        "idle B commit={idle_commit:?} event={idle_event:?}; parked B commit={parked_commit:?} event={parked_event:?}; same-provider B extension={same_provider:?}; reload refused without receipt"
+    );
+    owner.join().unwrap();
+}

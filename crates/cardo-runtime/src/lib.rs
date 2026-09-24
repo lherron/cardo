@@ -308,6 +308,19 @@ pub mod service {
         pub changes: Vec<AdapterChange>,
     }
     pub trait DispatchAdapter: Send + 'static {
+        fn cancelled_command_outcome(&self) -> CommandOutcome {
+            CommandOutcome::Unavailable {
+                failure: dispatch_failure("cancelled", "work was suppressed by cancellation"),
+            }
+        }
+        fn start_work(
+            &mut self,
+            work: WorkRequest,
+            completion: Sender<WorkCompletion>,
+            executor: &dyn WorkExecutor,
+        ) -> Result<(), ExecutorFailure> {
+            executor.start(work, completion)
+        }
         /// Optional out-of-band interruption for a blocking worker call.
         fn interrupt_handle(&self) -> Option<Arc<dyn Fn(CommandId) -> bool + Send + Sync>> {
             None
@@ -1042,7 +1055,11 @@ pub mod service {
                             if let Some(live) = self.live.get_mut(&id) {
                                 live.pending = Some(work.work_id);
                             }
-                            if let Err(error) = self.executor.start(work, self.work_tx.clone()) {
+                            if let Err(error) = self.adapter.start_work(
+                                work,
+                                self.work_tx.clone(),
+                                self.executor.as_ref(),
+                            ) {
                                 self.terminalize(
                                     id,
                                     RequestOutcome::Command(CommandOutcome::Unavailable {
@@ -1128,12 +1145,9 @@ pub mod service {
                                     });
                                 self.terminalize(
                                     target,
-                                    RequestOutcome::Command(CommandOutcome::Unavailable {
-                                        failure: dispatch_failure(
-                                            "cancelled",
-                                            "work was suppressed by cancellation",
-                                        ),
-                                    }),
+                                    RequestOutcome::Command(
+                                        self.adapter.cancelled_command_outcome(),
+                                    ),
                                 );
                                 self.terminalize(
                                     cancel_id,
@@ -1420,7 +1434,23 @@ pub mod service {
                             AdapterDisposition::Complete(outcome) => {
                                 self.terminalize(command_id, RequestOutcome::Command(outcome))
                             }
-                            AdapterDisposition::Pending(_) => {}
+                            AdapterDisposition::Pending(work) => {
+                                if let Some(live) = self.live.get_mut(&command_id) {
+                                    live.pending = Some(work.work_id);
+                                }
+                                if let Err(error) = self.adapter.start_work(
+                                    work,
+                                    self.work_tx.clone(),
+                                    self.executor.as_ref(),
+                                ) {
+                                    self.terminalize(
+                                        command_id,
+                                        RequestOutcome::Command(CommandOutcome::Unavailable {
+                                            failure: dispatch_failure(&error.code, &error.message),
+                                        }),
+                                    );
+                                }
+                            }
                         }
                     }
                     Err(failure) => {

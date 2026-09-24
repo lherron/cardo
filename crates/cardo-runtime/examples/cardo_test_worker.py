@@ -13,11 +13,11 @@ for line in sys.stdin:
     if op == "demo.crash":
         os._exit(2)
     if op in ("demo.extension", "demo.cancel"):
-        if op == "demo.cancel" and args["arguments"].get("marker"):
+        if args["arguments"].get("marker"):
             with open(args["arguments"]["marker"], "w", encoding="utf-8") as marker:
                 marker.write("running")
         if args["arguments"].get("pause"):
-            time.sleep(0.3)
+            time.sleep(1.0)
         snapshot = args["snapshot"]
         result = {
             "fence": {"kind": "whole_document", **snapshot["fence"]},
@@ -26,6 +26,11 @@ for line in sys.stdin:
             "value": {},
         }
     elif op == "validate":
+        if args["node"]["payload"].get("marker"):
+            with open(args["node"]["payload"]["marker"], "w", encoding="utf-8") as marker:
+                marker.write("running")
+        if args["node"]["payload"].get("pause"):
+            time.sleep(1.0)
         result = {"valid": not args["node"]["payload"].get("reject", False)}
     elif op == "worker.activate":
         result = {"activated": []}
