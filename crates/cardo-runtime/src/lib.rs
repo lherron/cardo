@@ -4,6 +4,7 @@
 //! core documents and operations to that existing owner thread.
 
 pub mod core_adapter;
+pub mod lane;
 pub mod operation;
 
 pub mod service {

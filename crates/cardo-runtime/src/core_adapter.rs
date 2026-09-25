@@ -1,6 +1,7 @@
 //! Core documents and operation bindings on the existing service owner.
 //! Extension calls leave the owner through a per-document write lane.
 
+use crate::lane::{QUEUED_WORK_KIND, WriteLanes};
 pub use crate::operation::OperationBinding;
 use crate::operation::OperationBindings;
 use crate::service::*;
@@ -12,7 +13,7 @@ use cardo_execution::worker::{WorkerAbort, WorkerBackend};
 use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -91,18 +92,11 @@ where
     explicit_documents: BTreeSet<String>,
     active_call: Arc<Mutex<BTreeMap<CommandId, (WorkerAbort, Arc<AtomicBool>)>>>,
     pending: BTreeMap<WorkId, Pending<D::Edit>>,
-    lanes: BTreeMap<String, CommandId>,
-    queued: BTreeMap<String, VecDeque<WorkId>>,
+    lanes: WriteLanes<(Option<TargetFence>, KernelCommand)>,
     completion: Option<Sender<WorkCompletion>>,
 }
 
 enum Pending<E> {
-    Queued {
-        document_id: String,
-        command_id: CommandId,
-        fence: Option<TargetFence>,
-        command: KernelCommand,
-    },
     Operation {
         document_id: String,
         target: Target,
@@ -182,8 +176,7 @@ where
             explicit_documents: BTreeSet::new(),
             active_call: Arc::new(Mutex::new(BTreeMap::new())),
             pending: BTreeMap::new(),
-            lanes: BTreeMap::new(),
-            queued: BTreeMap::new(),
+            lanes: WriteLanes::default(),
             completion: None,
         }
     }
@@ -433,38 +426,25 @@ where
         self.commit_stage(command_id, id, stage, Some(value))
     }
     fn release_lane(&mut self, id: &str) {
-        self.lanes.remove(id);
-        if let Some(queue) = self.queued.get_mut(id) {
-            if let Some(work_id) = queue.pop_front()
-                && let Some(Pending::Queued { command_id, .. }) = self.pending.get(&work_id)
-            {
-                let command_id = *command_id;
-                self.lanes.insert(id.into(), command_id);
-                if let Some(sender) = &self.completion {
-                    let _ = sender.send(WorkCompletion {
-                        work_id,
-                        command_id,
-                        result: Ok(Value::Null),
-                    });
-                }
-            }
-            if queue.is_empty() {
-                self.queued.remove(id);
-            }
+        if let Some(resume) = self.lanes.release(id)
+            && let Some(sender) = &self.completion
+        {
+            let _ = sender.send(resume);
         }
     }
     fn complete_core_work(
         &mut self,
         completion: WorkCompletion,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        if let Some(parked) = self.lanes.take(&completion.work_id) {
+            let (fence, command) = parked.command;
+            return self.dispatch_inner(completion.command_id, fence, command);
+        }
         let pending = self
             .pending
             .remove(&completion.work_id)
             .ok_or_else(|| failure("unexpected_work", "work is no longer pending"))?;
         match pending {
-            Pending::Queued { fence, command, .. } => {
-                self.dispatch_inner(completion.command_id, fence, command)
-            }
             Pending::Operation {
                 document_id,
                 target,
@@ -576,31 +556,9 @@ where
                     .map(str::to_owned)
             });
         if let Some(id) = document_id.as_ref()
-            && self
-                .lanes
-                .get(id)
-                .is_some_and(|active| *active != command_id)
+            && self.lanes.blocks(id, command_id)
         {
-            let work = WorkRequest {
-                work_id: uuid::Uuid::new_v4(),
-                command_id,
-                kind: "core.queued".into(),
-                input: Value::Null,
-                fence: None,
-            };
-            self.pending.insert(
-                work.work_id,
-                Pending::Queued {
-                    document_id: id.clone(),
-                    command_id,
-                    fence,
-                    command,
-                },
-            );
-            self.queued
-                .entry(id.clone())
-                .or_default()
-                .push_back(work.work_id);
+            let work = self.lanes.park(id, command_id, (fence, command));
             return Ok(AdapterDispatchReport {
                 disposition: AdapterDisposition::Pending(work),
                 changes: vec![],
@@ -614,9 +572,9 @@ where
                     disposition: AdapterDisposition::Pending(_),
                     ..
                 }) => {
-                    self.lanes.insert(id, command_id);
+                    self.lanes.hold(&id, command_id);
                 }
-                _ if self.lanes.get(&id) == Some(&command_id) => self.release_lane(&id),
+                _ if self.lanes.holder(&id) == Some(command_id) => self.release_lane(&id),
                 _ => {}
             }
         }
@@ -921,7 +879,7 @@ where
         _: &dyn WorkExecutor,
     ) -> Result<(), ExecutorFailure> {
         self.completion = Some(completion.clone());
-        if work.kind == "core.queued" {
+        if work.kind == QUEUED_WORK_KIND {
             return Ok(());
         }
         let provider = work.input["provider"].as_str().expect("internal provider");
@@ -1002,15 +960,19 @@ where
         &mut self,
         completion: WorkCompletion,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        let (id, queued) = match self.pending.get(&completion.work_id) {
-            Some(Pending::Queued { document_id, .. }) => (document_id.clone(), true),
-            Some(Pending::Operation { document_id, .. } | Pending::Check { document_id, .. }) => {
-                (document_id.clone(), false)
+        // A parked command resumes through dispatch, which owns its lane.
+        let lane = if self.lanes.is_parked(&completion.work_id) {
+            None
+        } else {
+            match self.pending.get(&completion.work_id) {
+                Some(
+                    Pending::Operation { document_id, .. } | Pending::Check { document_id, .. },
+                ) => Some(document_id.clone()),
+                None => return Err(failure("unexpected_work", "work is no longer pending")),
             }
-            None => return Err(failure("unexpected_work", "work is no longer pending")),
         };
         let result = self.complete_core_work(completion);
-        if !queued
+        if let Some(id) = lane
             && !matches!(
                 result,
                 Ok(AdapterDispatchReport {
@@ -1031,23 +993,17 @@ where
         })
     }
     fn cancel_work(&mut self, work_id: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        if let Some(pending) = self.pending.remove(&work_id) {
+        if let Some((_, resume)) = self.lanes.cancel(&work_id) {
+            if let Some(resume) = resume
+                && let Some(sender) = &self.completion
+            {
+                let _ = sender.send(resume);
+            }
+        } else if let Some(pending) = self.pending.remove(&work_id) {
             match pending {
-                Pending::Queued {
-                    document_id,
-                    command_id,
-                    ..
-                } => {
-                    if let Some(queue) = self.queued.get_mut(&document_id) {
-                        queue.retain(|item| *item != work_id);
-                    }
-                    if self.lanes.get(&document_id) == Some(&command_id) {
-                        self.release_lane(&document_id);
-                    }
-                }
                 Pending::Operation { document_id, .. } | Pending::Check { document_id, .. } => {
                     let id = document_id;
-                    if let Some(command_id) = self.lanes.get(&id)
+                    if let Some(command_id) = self.lanes.holder(&id).as_ref()
                         && let Some((abort, cancelled)) = self
                             .active_call
                             .lock()
