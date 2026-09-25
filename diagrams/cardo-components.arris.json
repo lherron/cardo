@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-components",
-  "revision": 8,
+  "revision": 10,
   "nodes": [
     {
       "id": "clients",
@@ -353,7 +353,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": null
@@ -386,8 +386,8 @@
           "subtitle": "diagram.subtitle",
           "title": "diagram.title"
         },
-        "subtitle": "to-be · the four cardo columns together are the kernel · amber = not in the cardo repo yet",
-        "title": "cardo — components and what each owns"
+        "subtitle": "Built: green · approved and in build: amber · deferred: grey. Ingest v1 and socket subscription are not landed yet.",
+        "title": "cardo — components and ownership"
       }
     },
     {
@@ -396,7 +396,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": null
@@ -428,7 +428,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 15.0,
-        "text": "to-be · the four cardo columns together are the kernel · amber = not in the cardo repo yet"
+        "text": "Built: green · approved and in build: amber · deferred: grey. Ingest v1 and socket subscription are not landed yet."
       }
     },
     {
@@ -437,7 +437,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": null
@@ -469,7 +469,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 30.0,
-        "text": "cardo — components and what each owns"
+        "text": "cardo — components and ownership"
       }
     },
     {
@@ -478,7 +478,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 7,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "dom.group"
@@ -503,7 +503,7 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "Every document is a graph of typed nodes. Nodes link through declared reference fields; some links are declared hierarchies (arris: logical groups and visual owner). Provisions session-unique ids on request.",
+        "body": "Required typed-node graph with declared references and hierarchies; core owns structure and identity. Built. Natural keys and upsert are in build.",
         "name": "doms",
         "presentation": {
           "caption": "dom.caption",
@@ -511,7 +511,7 @@
           "shape": "dom.shape"
         },
         "style": {
-          "fill": "#fef3c7"
+          "fill": "#e8f7ef"
         }
       }
     },
@@ -521,7 +521,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 7,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "dom.group"
@@ -570,7 +570,7 @@
           }
         ],
         "size": 12.0,
-        "text": "doms\nEvery document is a graph of typed nodes. Nodes link through declared reference fields; some links are declared hierarchies (arris: logical groups and visual owner). Provisions session-unique ids on request.",
+        "text": "doms\nRequired typed-node graph with declared references and hierarchies; core owns structure and identity. Built. Natural keys and upsert are in build.",
         "vertical_align": "center"
       }
     },
@@ -580,7 +580,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 7,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -602,7 +602,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 7,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "dom.group"
@@ -628,7 +628,7 @@
       },
       "payload": {
         "corner_radius": 8.0,
-        "fill": "#fef3c7",
+        "fill": "#e8f7ef",
         "height": 137.10000000000002,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
@@ -803,7 +803,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "events.group"
@@ -813,7 +813,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Events",
+        "display_name": "In-process events",
         "order": 29,
         "order_authored": true,
         "placement": {
@@ -828,8 +828,8 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "Tells every attached client what just happened, in order: each commit and each finished result, so the GUI and the agent see each other's changes without polling.",
-        "name": "Events",
+        "body": "Ordered receipts and settled results reach subscribers with cursor and resync. Built; socket subscription is in build.",
+        "name": "In-process events",
         "presentation": {
           "caption": "events.caption",
           "group": "events.group",
@@ -843,7 +843,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "events.group"
@@ -884,7 +884,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 6,
+            "end": 17,
             "face": "sans.bold",
             "fill": "#1d7a5f",
             "size": 15.0,
@@ -892,7 +892,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Events\nTells every attached client what just happened, in order: each commit and each finished result, so the GUI and the agent see each other's changes without polling.",
+        "text": "In-process events\nOrdered receipts and settled results reach subscribers with cursor and resync. Built; socket subscription is in build.",
         "vertical_align": "center"
       }
     },
@@ -902,7 +902,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "runtime.group"
@@ -912,7 +912,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Events",
+        "display_name": "In-process events",
         "order": 0,
         "plane_index": 0
       },
@@ -924,7 +924,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "events.group"
@@ -934,7 +934,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Events",
+        "display_name": "In-process events",
         "order": 27,
         "order_authored": true,
         "placement": {
@@ -1280,12 +1280,177 @@
       }
     },
     {
+      "id": "ingest",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 9,
+      "updated_revision": 9,
+      "hierarchies": {
+        "group": {
+          "parent": "ingest.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Ingest runtime · in build",
+        "order": 65,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Bindings, cursor-fenced runs, wake coalescing, scheduler, source lifecycle and status. Approved ingest v1.",
+        "name": "Ingest runtime · in build",
+        "presentation": {
+          "caption": "ingest.caption",
+          "group": "ingest.group",
+          "shape": "ingest.shape"
+        },
+        "style": {
+          "fill": "#fff2cf",
+          "stroke": "#d19a40"
+        }
+      }
+    },
+    {
+      "id": "ingest.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 9,
+      "updated_revision": 9,
+      "hierarchies": {
+        "group": {
+          "parent": "ingest.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "ingest.shape"
+          }
+        ],
+        "display_name": "ingest.caption",
+        "order": 64,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 25,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Ingest runtime · in build\nBindings, cursor-fenced runs, wake coalescing, scheduler, source lifecycle and status. Approved ingest v1.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "ingest.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 9,
+      "updated_revision": 9,
+      "hierarchies": {
+        "group": {
+          "parent": "runtime.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Ingest runtime · in build",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "ingest.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 9,
+      "updated_revision": 9,
+      "hierarchies": {
+        "group": {
+          "parent": "ingest.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Ingest runtime · in build",
+        "order": 63,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              830.0,
+              812.91
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#fff2cf",
+        "height": 105.9,
+        "opacity": 1.0,
+        "stroke": "#d19a40",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
       "id": "jobs",
       "type": "architecture.component",
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "jobs.group"
@@ -1310,12 +1475,15 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "Runs derived work such as rendering or checks, and decides whether a result is still current or was overtaken by a newer edit.",
+        "body": "Evaluation jobs and revision-bound results. Built.",
         "name": "Jobs & currentness",
         "presentation": {
           "caption": "jobs.caption",
           "group": "jobs.group",
           "shape": "jobs.shape"
+        },
+        "style": {
+          "fill": "#e8f7ef"
         }
       }
     },
@@ -1325,7 +1493,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "jobs.group"
@@ -1374,7 +1542,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Jobs & currentness\nRuns derived work such as rendering or checks, and decides whether a result is still current or was overtaken by a newer edit.",
+        "text": "Jobs & currentness\nEvaluation jobs and revision-bound results. Built.",
         "vertical_align": "center"
       }
     },
@@ -1384,7 +1552,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "exec.group"
@@ -1406,7 +1574,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "jobs.group"
@@ -1432,7 +1600,7 @@
       },
       "payload": {
         "corner_radius": 8.0,
-        "fill": "#e3f2ec",
+        "fill": "#e8f7ef",
         "height": 105.9,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
@@ -1446,7 +1614,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 2,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "journal.group"
@@ -1456,7 +1624,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Journal / evidence · candidate",
+        "display_name": "Journal / evidence · deferred",
         "order": 59,
         "order_authored": true,
         "placement": {
@@ -1471,15 +1639,16 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "A durable record of what was accepted, committed and replied. Undecided whether it belongs in the kernel or stays in the agent layer.",
-        "name": "Journal / evidence · candidate",
+        "body": "Durable accepted / committed / replied journal is deferred. Commit receipts and events are the current evidence surface.",
+        "name": "Journal / evidence · deferred",
         "presentation": {
           "caption": "journal.caption",
           "group": "journal.group",
           "shape": "journal.shape"
         },
         "style": {
-          "fill": "#f1f5f9"
+          "fill": "#eef1f4",
+          "stroke": "#a6b2bf"
         }
       }
     },
@@ -1489,7 +1658,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 2,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "journal.group"
@@ -1530,7 +1699,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 30,
+            "end": 29,
             "face": "sans.bold",
             "fill": "#1d7a5f",
             "size": 15.0,
@@ -1538,7 +1707,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Journal / evidence · candidate\nA durable record of what was accepted, committed and replied. Undecided whether it belongs in the kernel or stays in the agent layer.",
+        "text": "Journal / evidence · deferred\nDurable accepted / committed / replied journal is deferred. Commit receipts and events are the current evidence surface.",
         "vertical_align": "center"
       }
     },
@@ -1548,7 +1717,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 2,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "runtime.group"
@@ -1558,7 +1727,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Journal / evidence · candidate",
+        "display_name": "Journal / evidence · deferred",
         "order": 0,
         "plane_index": 0
       },
@@ -1570,7 +1739,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 2,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "journal.group"
@@ -1580,7 +1749,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Journal / evidence · candidate",
+        "display_name": "Journal / evidence · deferred",
         "order": 57,
         "order_authored": true,
         "placement": {
@@ -1596,10 +1765,10 @@
       },
       "payload": {
         "corner_radius": 8.0,
-        "fill": "#f1f5f9",
+        "fill": "#eef1f4",
         "height": 125.4,
         "opacity": 1.0,
-        "stroke": "#8cc3a8",
+        "stroke": "#a6b2bf",
         "stroke_width": 1.5,
         "width": 250.0
       }
@@ -1610,7 +1779,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 10,
       "hierarchies": {
         "group": {
           "parent": "ops.group"
@@ -1635,7 +1804,7 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "The table of named operations and their handlers. Finds the Rust domain function or the Python extension that performs an operation and runs it after the fence check.",
+        "body": "Registry declarations bind Rust operations or provider workers. Generation and target fences protect commits. Built.",
         "name": "Operations",
         "presentation": {
           "caption": "ops.caption",
@@ -1643,7 +1812,7 @@
           "shape": "ops.shape"
         },
         "style": {
-          "fill": "#fef3c7"
+          "fill": "#e8f7ef"
         }
       }
     },
@@ -1653,7 +1822,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "ops.group"
@@ -1702,7 +1871,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Operations\nThe table of named operations and their handlers. Finds the Rust domain function or the Python extension that performs an operation and runs it after the fence check.",
+        "text": "Operations\nRegistry declarations bind Rust operations or provider workers. Generation and target fences protect commits. Built.",
         "vertical_align": "center"
       }
     },
@@ -1712,7 +1881,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "runtime.group"
@@ -1734,7 +1903,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 10,
       "hierarchies": {
         "group": {
           "parent": "ops.group"
@@ -1760,7 +1929,7 @@
       },
       "payload": {
         "corner_radius": 8.0,
-        "fill": "#fef3c7",
+        "fill": "#e8f7ef",
         "height": 121.5,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
@@ -1934,7 +2103,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "owner.group"
@@ -1959,12 +2128,15 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "The one thread that owns every open document. Admits requests from GUI, agents and sockets, routes each to its document, and keeps old processes from acting after a restart.",
+        "body": "One owner thread admits commands and owns open documents. Built. Ingest bindings, wakes, coalescing and scheduling are approved and in build.",
         "name": "Owner & admission",
         "presentation": {
           "caption": "owner.caption",
           "group": "owner.group",
           "shape": "owner.shape"
+        },
+        "style": {
+          "fill": "#e8f7ef"
         }
       }
     },
@@ -1974,7 +2146,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "owner.group"
@@ -2023,7 +2195,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Owner & admission\nThe one thread that owns every open document. Admits requests from GUI, agents and sockets, routes each to its document, and keeps old processes from acting after a restart.",
+        "text": "Owner & admission\nOne owner thread admits commands and owns open documents. Built. Ingest bindings, wakes, coalescing and scheduling are approved and in build.",
         "vertical_align": "center"
       }
     },
@@ -2033,7 +2205,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "runtime.group"
@@ -2055,7 +2227,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "owner.group"
@@ -2081,7 +2253,7 @@
       },
       "payload": {
         "corner_radius": 8.0,
-        "fill": "#e3f2ec",
+        "fill": "#e8f7ef",
         "height": 121.5,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
@@ -2095,7 +2267,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 0,
-      "updated_revision": 0,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2106,7 +2278,7 @@
       },
       "domain_attributes": {
         "fill": "#ffffff",
-        "height": 882.0,
+        "height": 981.0,
         "order": 0,
         "plane_index": 0,
         "width": 2294.0
@@ -2119,7 +2291,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "persist.group"
@@ -2129,7 +2301,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Persistence boundary",
+        "display_name": "Persistence",
         "order": 38,
         "order_authored": true,
         "placement": {
@@ -2144,15 +2316,15 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "Writes committed state to disk safely: saved before it becomes live, never half-written, and keeping content whose extension is missing instead of dropping it.",
-        "name": "Persistence boundary",
+        "body": "Native doms format, explicit save and per-commit file store. Built. Rebuildable durability none is in build.",
+        "name": "Persistence",
         "presentation": {
           "caption": "persist.caption",
           "group": "persist.group",
           "shape": "persist.shape"
         },
         "style": {
-          "fill": "#fef3c7"
+          "fill": "#e8f7ef"
         }
       }
     },
@@ -2162,7 +2334,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "persist.group"
@@ -2203,7 +2375,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 20,
+            "end": 11,
             "face": "sans.bold",
             "fill": "#1d7a5f",
             "size": 15.0,
@@ -2211,7 +2383,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Persistence boundary\nWrites committed state to disk safely: saved before it becomes live, never half-written, and keeping content whose extension is missing instead of dropping it.",
+        "text": "Persistence\nNative doms format, explicit save and per-commit file store. Built. Rebuildable durability none is in build.",
         "vertical_align": "center"
       }
     },
@@ -2221,7 +2393,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -2231,7 +2403,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Persistence boundary",
+        "display_name": "Persistence",
         "order": 0,
         "plane_index": 0
       },
@@ -2243,7 +2415,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "persist.group"
@@ -2253,7 +2425,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Persistence boundary",
+        "display_name": "Persistence",
         "order": 36,
         "order_authored": true,
         "placement": {
@@ -2269,7 +2441,7 @@
       },
       "payload": {
         "corner_radius": 8.0,
-        "fill": "#fef3c7",
+        "fill": "#e8f7ef",
         "height": 121.5,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
@@ -2403,7 +2575,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "product.group"
@@ -2430,7 +2602,7 @@
       "payload": {
         "corner_radius": 12.0,
         "fill": "#eef3f4",
-        "height": 440.35,
+        "height": 455.95,
         "opacity": 1.0,
         "stroke": "#c3cfd4",
         "stroke_width": 1.2,
@@ -2443,7 +2615,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "protocol.group"
@@ -2468,7 +2640,7 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "How the outside world talks to the kernel: the message framing, the uniform refusal format, and the discovery calls that let GUIs and agents learn what they may do.",
+        "body": "JSON Lines wire, strict schemas, refusal codes and operation discovery. Built. Socket events.subscribe is approved and in build.",
         "name": "Protocol & discovery",
         "presentation": {
           "caption": "protocol.caption",
@@ -2476,7 +2648,7 @@
           "shape": "protocol.shape"
         },
         "style": {
-          "fill": "#fef3c7"
+          "fill": "#e8f7ef"
         }
       }
     },
@@ -2486,7 +2658,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "protocol.group"
@@ -2535,7 +2707,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Protocol & discovery\nHow the outside world talks to the kernel: the message framing, the uniform refusal format, and the discovery calls that let GUIs and agents learn what they may do.",
+        "text": "Protocol & discovery\nJSON Lines wire, strict schemas, refusal codes and operation discovery. Built. Socket events.subscribe is approved and in build.",
         "vertical_align": "center"
       }
     },
@@ -2545,7 +2717,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "wire.group"
@@ -2567,7 +2739,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "protocol.group"
@@ -2593,7 +2765,7 @@
       },
       "payload": {
         "corner_radius": 8.0,
-        "fill": "#fef3c7",
+        "fill": "#e8f7ef",
         "height": 121.5,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
@@ -2607,7 +2779,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "providers.group"
@@ -2632,7 +2804,7 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "Loads extension packages, starts them in a separate worker process, and replaces a worker that crashes or is cancelled without disturbing the document.",
+        "body": "Process workers execute extension operations and validation. Built; ingest source workers are in build.",
         "name": "Providers & workers",
         "presentation": {
           "caption": "providers.caption",
@@ -2640,7 +2812,7 @@
           "shape": "providers.shape"
         },
         "style": {
-          "fill": "#fef3c7"
+          "fill": "#e8f7ef"
         }
       }
     },
@@ -2650,7 +2822,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "providers.group"
@@ -2699,7 +2871,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Providers & workers\nLoads extension packages, starts them in a separate worker process, and replaces a worker that crashes or is cancelled without disturbing the document.",
+        "text": "Providers & workers\nProcess workers execute extension operations and validation. Built; ingest source workers are in build.",
         "vertical_align": "center"
       }
     },
@@ -2709,7 +2881,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "exec.group"
@@ -2731,7 +2903,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "providers.group"
@@ -2757,7 +2929,7 @@
       },
       "payload": {
         "corner_radius": 8.0,
-        "fill": "#fef3c7",
+        "fill": "#e8f7ef",
         "height": 121.5,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
@@ -2771,7 +2943,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "registry.group"
@@ -2796,7 +2968,7 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "The catalogue of everything products have declared: types, edit kinds, operations, errors and their schemas. Pure data, versioned so a stale edit can be refused after an extension reloads.",
+        "body": "Versioned node families, operations, schemas and providers. Built.",
         "name": "Registry & schemas",
         "presentation": {
           "caption": "registry.caption",
@@ -2804,7 +2976,7 @@
           "shape": "registry.shape"
         },
         "style": {
-          "fill": "#fef3c7"
+          "fill": "#e8f7ef"
         }
       }
     },
@@ -2814,7 +2986,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "registry.group"
@@ -2863,7 +3035,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Registry & schemas\nThe catalogue of everything products have declared: types, edit kinds, operations, errors and their schemas. Pure data, versioned so a stale edit can be refused after an extension reloads.",
+        "text": "Registry & schemas\nVersioned node families, operations, schemas and providers. Built.",
         "vertical_align": "center"
       }
     },
@@ -2873,7 +3045,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -2895,7 +3067,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "registry.group"
@@ -2921,7 +3093,7 @@
       },
       "payload": {
         "corner_radius": 8.0,
-        "fill": "#fef3c7",
+        "fill": "#e8f7ef",
         "height": 137.10000000000002,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
@@ -3055,7 +3227,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "runtime.group"
@@ -3082,7 +3254,7 @@
       "payload": {
         "corner_radius": 12.0,
         "fill": "#eef3f4",
-        "height": 664.15,
+        "height": 806.05,
         "opacity": 1.0,
         "stroke": "#c3cfd4",
         "stroke_width": 1.2,
@@ -3095,7 +3267,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "store.group"
@@ -3105,7 +3277,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": ".arris.json on disk",
+        "display_name": "arris native on disk",
         "order": 56,
         "order_authored": true,
         "placement": {
@@ -3120,8 +3292,8 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "The saved drawing file.",
-        "name": ".arris.json on disk",
+        "body": "cardo doms file; format: arris, version 1.",
+        "name": "arris native on disk",
         "presentation": {
           "caption": "store.caption",
           "group": "store.group",
@@ -3135,7 +3307,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "store.group"
@@ -3176,7 +3348,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 19,
+            "end": 20,
             "face": "sans.bold",
             "fill": "#1c2b36",
             "size": 15.0,
@@ -3184,7 +3356,7 @@
           }
         ],
         "size": 12.0,
-        "text": ".arris.json on disk\nThe saved drawing file.",
+        "text": "arris native on disk\ncardo doms file; format: arris, version 1.",
         "vertical_align": "center"
       }
     },
@@ -3194,7 +3366,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "product.group"
@@ -3204,7 +3376,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": ".arris.json on disk",
+        "display_name": "arris native on disk",
         "order": 0,
         "plane_index": 0
       },
@@ -3216,7 +3388,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "store.group"
@@ -3226,13 +3398,13 @@
         }
       },
       "domain_attributes": {
-        "display_name": ".arris.json on disk",
+        "display_name": "arris native on disk",
         "order": 54,
         "order_authored": true,
         "placement": {
           "transform": {
             "translate": [
-              2019.18,
+              1982.0,
               494.01
             ]
           }
@@ -3243,11 +3415,11 @@
       "payload": {
         "corner_radius": 3.0,
         "fill": "#ffffff",
-        "height": 59.1,
+        "height": 74.7,
         "opacity": 1.0,
         "stroke": "#94a3b8",
         "stroke_width": 1.5,
-        "width": 175.64794921875
+        "width": 250.0
       }
     },
     {
@@ -3256,7 +3428,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "txn.group"
@@ -3266,7 +3438,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Transactions",
+        "display_name": "Transactions & fence",
         "order": 32,
         "order_authored": true,
         "placement": {
@@ -3281,12 +3453,15 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "The guard around each document. Every change is tried on a copy, validated as a whole, then committed as one new revision or refused with nothing changed. Keeps undo and returns a receipt.",
-        "name": "Transactions",
+        "body": "Whole-document fence, candidate staging, validation, atomic commit, undo / redo and receipts. Built. Node-scoped fence is in build.",
+        "name": "Transactions & fence",
         "presentation": {
           "caption": "txn.caption",
           "group": "txn.group",
           "shape": "txn.shape"
+        },
+        "style": {
+          "fill": "#e8f7ef"
         }
       }
     },
@@ -3296,7 +3471,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "txn.group"
@@ -3337,7 +3512,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 12,
+            "end": 20,
             "face": "sans.bold",
             "fill": "#1d7a5f",
             "size": 15.0,
@@ -3345,7 +3520,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Transactions\nThe guard around each document. Every change is tried on a copy, validated as a whole, then committed as one new revision or refused with nothing changed. Keeps undo and returns a receipt.",
+        "text": "Transactions & fence\nWhole-document fence, candidate staging, validation, atomic commit, undo / redo and receipts. Built. Node-scoped fence is in build.",
         "vertical_align": "center"
       }
     },
@@ -3355,7 +3530,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -3365,7 +3540,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Transactions",
+        "display_name": "Transactions & fence",
         "order": 0,
         "plane_index": 0
       },
@@ -3377,7 +3552,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "txn.group"
@@ -3387,7 +3562,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Transactions",
+        "display_name": "Transactions & fence",
         "order": 30,
         "order_authored": true,
         "placement": {
@@ -3403,7 +3578,7 @@
       },
       "payload": {
         "corner_radius": 8.0,
-        "fill": "#e3f2ec",
+        "fill": "#e8f7ef",
         "height": 137.10000000000002,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
@@ -3537,7 +3712,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "wire.group"
@@ -3564,11 +3739,176 @@
       "payload": {
         "corner_radius": 12.0,
         "fill": "#eef3f4",
-        "height": 187.75,
+        "height": 298.45,
         "opacity": 1.0,
         "stroke": "#c3cfd4",
         "stroke_width": 1.2,
         "width": 294.0
+      }
+    },
+    {
+      "id": "wire_subscribe",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 9,
+      "updated_revision": 9,
+      "hierarchies": {
+        "group": {
+          "parent": "wire_subscribe.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "events.subscribe · in build",
+        "order": 62,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Socket event subscription; approved in ingest v1 §7.1.",
+        "name": "events.subscribe · in build",
+        "presentation": {
+          "caption": "wire_subscribe.caption",
+          "group": "wire_subscribe.group",
+          "shape": "wire_subscribe.shape"
+        },
+        "style": {
+          "fill": "#fff2cf",
+          "stroke": "#d19a40"
+        }
+      }
+    },
+    {
+      "id": "wire_subscribe.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 9,
+      "updated_revision": 9,
+      "hierarchies": {
+        "group": {
+          "parent": "wire_subscribe.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "wire_subscribe.shape"
+          }
+        ],
+        "display_name": "wire_subscribe.caption",
+        "order": 61,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 27,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "events.subscribe · in build\nSocket event subscription; approved in ingest v1 §7.1.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "wire_subscribe.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 9,
+      "updated_revision": 9,
+      "hierarchies": {
+        "group": {
+          "parent": "wire.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "events.subscribe · in build",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "wire_subscribe.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 9,
+      "updated_revision": 9,
+      "hierarchies": {
+        "group": {
+          "parent": "wire_subscribe.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "events.subscribe · in build",
+        "order": 60,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              446.0,
+              336.51
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#fff2cf",
+        "height": 74.7,
+        "opacity": 1.0,
+        "stroke": "#d19a40",
+        "stroke_width": 1.5,
+        "width": 250.0
       }
     }
   ]

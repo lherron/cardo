@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-worked-edit",
-  "revision": 1,
+  "revision": 2,
   "nodes": [
     {
       "id": "agent",
@@ -318,7 +318,7 @@
       "schema_version": 1,
       "provider": "arris.flowchart",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 2,
       "hierarchies": {
         "group": {
           "parent": "apply.group"
@@ -343,7 +343,7 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "move box-1 on the candidate only",
+        "body": "move box-1 in the candidate doms",
         "name": "3. Domain apply",
         "presentation": {
           "caption": "apply.caption",
@@ -360,7 +360,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 2,
       "hierarchies": {
         "group": {
           "parent": "apply.group"
@@ -409,7 +409,7 @@
           }
         ],
         "size": 11.5,
-        "text": "3. Domain apply\nmove box-1 on the candidate only",
+        "text": "3. Domain apply\nmove box-1 in the candidate doms",
         "vertical_align": "center"
       }
     },
@@ -419,7 +419,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 2,
       "hierarchies": {
         "group": {
           "parent": null
@@ -441,7 +441,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 2,
       "hierarchies": {
         "group": {
           "parent": "apply.group"
@@ -610,7 +610,7 @@
       "schema_version": 1,
       "provider": "arris.flowchart",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 2,
       "hierarchies": {
         "group": {
           "parent": "copy.group"
@@ -620,7 +620,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "2. Copy D::State",
+        "display_name": "2. Copy doms",
         "order": 12,
         "order_authored": true,
         "placement": {
@@ -636,7 +636,7 @@
       },
       "payload": {
         "body": "candidate = the drawing at r41",
-        "name": "2. Copy D::State",
+        "name": "2. Copy doms",
         "presentation": {
           "caption": "copy.caption",
           "group": "copy.group",
@@ -652,7 +652,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 2,
       "hierarchies": {
         "group": {
           "parent": "copy.group"
@@ -693,7 +693,7 @@
         "padding": 10.0,
         "runs": [
           {
-            "end": 16,
+            "end": 12,
             "face": "sans.bold",
             "fill": "#1f2937",
             "size": 13.0,
@@ -701,7 +701,7 @@
           }
         ],
         "size": 11.5,
-        "text": "2. Copy D::State\ncandidate = the drawing at r41",
+        "text": "2. Copy doms\ncandidate = the drawing at r41",
         "vertical_align": "center"
       }
     },
@@ -711,7 +711,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 2,
       "hierarchies": {
         "group": {
           "parent": null
@@ -721,7 +721,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "2. Copy D::State",
+        "display_name": "2. Copy doms",
         "order": 0,
         "plane_index": 0
       },
@@ -733,7 +733,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 2,
       "hierarchies": {
         "group": {
           "parent": "copy.group"
@@ -751,7 +751,7 @@
           },
           "ports": []
         },
-        "display_name": "2. Copy D::State",
+        "display_name": "2. Copy doms",
         "order": 10,
         "order_authored": true,
         "placement": {

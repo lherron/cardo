@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-core-fence",
-  "revision": 4,
+  "revision": 5,
   "nodes": [
     {
       "id": "agent",
@@ -132,7 +132,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "agent.group"
@@ -157,7 +157,7 @@
           "transform": {
             "translate": [
               50.44,
-              789.58
+              407.22
             ]
           }
         },
@@ -220,7 +220,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -254,7 +254,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.3341,
+              "fraction": 0.2669,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -280,15 +280,15 @@
           "waypoints": [
             {
               "point": [
-                349.91,
-                819.13
+                313.91,
+                436.77
               ],
               "space": "page"
             },
             {
               "point": [
-                349.91,
-                837.03
+                313.91,
+                431.72
               ],
               "space": "page"
             }
@@ -461,7 +461,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "apply.group"
@@ -485,8 +485,8 @@
         "placement": {
           "transform": {
             "translate": [
-              2180.8,
-              558.77
+              2035.08,
+              681.5
             ]
           }
         },
@@ -547,7 +547,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -583,15 +583,15 @@
           "waypoints": [
             {
               "point": [
-                2455.85,
-                588.32
+                2310.13,
+                711.05
               ],
               "space": "page"
             },
             {
               "point": [
-                2455.85,
-                514.67
+                2310.13,
+                637.4
               ],
               "space": "page"
             }
@@ -764,7 +764,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "cli.group"
@@ -789,7 +789,7 @@
           "transform": {
             "translate": [
               40.0,
-              884.68
+              502.32
             ]
           }
         },
@@ -852,7 +852,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -886,7 +886,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.2035,
+              "fraction": 0.2085,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -912,15 +912,15 @@
           "waypoints": [
             {
               "point": [
-                313.91,
-                914.23
+                325.91,
+                531.87
               ],
               "space": "page"
             },
             {
               "point": [
-                313.91,
-                860.91
+                325.91,
+                455.6
               ],
               "space": "page"
             }
@@ -1095,7 +1095,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -1111,7 +1111,7 @@
         "placement": {
           "transform": {
             "translate": [
-              848.73,
+              812.73,
               135.41
             ]
           }
@@ -1122,11 +1122,11 @@
       "payload": {
         "corner_radius": 12.0,
         "fill": "#eef3f4",
-        "height": 535.45,
+        "height": 570.55,
         "opacity": 1.0,
         "stroke": "#c3cfd4",
         "stroke_width": 1.2,
-        "width": 822.87
+        "width": 713.15
       }
     },
     {
@@ -1135,7 +1135,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "ctx.group"
@@ -1145,7 +1145,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Context (A2)",
+        "display_name": "Registry snapshot (A2)",
         "order": 46,
         "order_authored": true,
         "placement": {
@@ -1160,8 +1160,8 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "Admitted registry snapshot of providers + types, generation g. Stage records g; commit refuses if g moved.",
-        "name": "Context (A2)",
+        "body": "Admitted provider and type generation. A moved generation refuses commit.",
+        "name": "Registry snapshot (A2)",
         "presentation": {
           "caption": "ctx.caption",
           "group": "ctx.group",
@@ -1175,7 +1175,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "ctx.group"
@@ -1216,7 +1216,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 12,
+            "end": 22,
             "face": "sans.bold",
             "fill": "#1c2b36",
             "size": 15.0,
@@ -1224,7 +1224,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Context (A2)\nAdmitted registry snapshot of providers + types, generation g. Stage records g; commit refuses if g moved.",
+        "text": "Registry snapshot (A2)\nAdmitted provider and type generation. A moved generation refuses commit.",
         "vertical_align": "center"
       }
     },
@@ -1234,7 +1234,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "domain.group"
@@ -1244,7 +1244,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Context (A2)",
+        "display_name": "Registry snapshot (A2)",
         "order": 0,
         "plane_index": 0
       },
@@ -1256,7 +1256,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "ctx.group"
@@ -1274,14 +1274,14 @@
           },
           "ports": []
         },
-        "display_name": "Context (A2)",
+        "display_name": "Registry snapshot (A2)",
         "order": 44,
         "order_authored": true,
         "placement": {
           "transform": {
             "translate": [
-              1800.19,
-              475.27
+              1654.48,
+              598.0
             ]
           }
         },
@@ -1344,7 +1344,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1404,15 +1404,15 @@
           "waypoints": [
             {
               "point": [
-                2164.8,
-                545.87
+                2019.08,
+                668.6
               ],
               "space": "page"
             },
             {
               "point": [
-                2164.8,
-                578.47
+                2019.08,
+                701.2
               ],
               "space": "page"
             }
@@ -1504,7 +1504,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1564,29 +1564,29 @@
           "waypoints": [
             {
               "point": [
-                2140.8,
-                510.57
+                1995.08,
+                633.3
               ],
               "space": "page"
             },
             {
               "point": [
-                2140.8,
-                499.02
+                1995.08,
+                621.75
               ],
               "space": "page"
             },
             {
               "point": [
-                2443.85,
-                499.02
+                2298.13,
+                621.75
               ],
               "space": "page"
             },
             {
               "point": [
-                2443.85,
-                494.97
+                2298.13,
+                617.7
               ],
               "space": "page"
             }
@@ -1659,7 +1659,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1690,7 +1690,7 @@
           "subtitle": "diagram.subtitle",
           "title": "diagram.title"
         },
-        "subtitle": "Core owns identity, fence, history and receipts. The domain owns what the state means. Every write presents the fence {document_id, session, revision}.",
+        "subtitle": "Core owns doms, identity, whole-document fence, history and receipts. Domains own edit meaning. Every write presents {document_id, session, revision}.",
         "title": "cardo-core: one transaction authority per document"
       }
     },
@@ -1700,7 +1700,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1732,7 +1732,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 15.0,
-        "text": "Core owns identity, fence, history and receipts. The domain owns what the state means. Every write presents the fence {document_id, session, revision}."
+        "text": "Core owns doms, identity, whole-document fence, history and receipts. Domains own edit meaning. Every write presents {document_id, session, revision}."
       }
     },
     {
@@ -1741,7 +1741,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1782,7 +1782,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "doc.group"
@@ -1792,7 +1792,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Document<D>",
+        "display_name": "Document<Domain>",
         "order": 28,
         "order_authored": true,
         "placement": {
@@ -1807,8 +1807,8 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "Plain synchronous data. stage(ctx, target, edits), commit(ctx, stage), undo, redo.",
-        "name": "Document<D>",
+        "body": "Core transaction authority: stage(ctx, target, edits), validate, commit(ctx, stage), undo and redo.",
+        "name": "Document<Domain>",
         "presentation": {
           "caption": "doc.caption",
           "group": "doc.group",
@@ -1822,7 +1822,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "doc.group"
@@ -1863,7 +1863,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 11,
+            "end": 16,
             "face": "sans.bold",
             "fill": "#1d7a5f",
             "size": 15.0,
@@ -1871,7 +1871,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Document<D>\nPlain synchronous data. stage(ctx, target, edits), commit(ctx, stage), undo, redo.",
+        "text": "Document<Domain>\nCore transaction authority: stage(ctx, target, edits), validate, commit(ctx, stage), undo and redo.",
         "vertical_align": "center"
       }
     },
@@ -1881,7 +1881,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -1891,7 +1891,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Document<D>",
+        "display_name": "Document<Domain>",
         "order": 0,
         "plane_index": 0
       },
@@ -1903,7 +1903,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "doc.group"
@@ -1921,14 +1921,14 @@
           },
           "ports": []
         },
-        "display_name": "Document<D>",
+        "display_name": "Document<Domain>",
         "order": 26,
         "order_authored": true,
         "placement": {
           "transform": {
             "translate": [
-              870.73,
-              308.88
+              834.73,
+              420.11
             ]
           }
         },
@@ -1991,7 +1991,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2025,7 +2025,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.5051,
+              "fraction": 0.4449,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -2051,43 +2051,43 @@
           "waypoints": [
             {
               "point": [
-                1347.59,
-                384.13
+                1213.87,
+                495.36
               ],
               "space": "page"
             },
             {
               "point": [
-                1347.59,
-                757.56
+                1213.87,
+                765.71
               ],
               "space": "page"
             },
             {
               "point": [
-                1756.19,
-                757.56
+                1610.48,
+                765.71
               ],
               "space": "page"
             },
             {
               "point": [
-                1756.19,
-                681.87
+                1610.48,
+                804.6
               ],
               "space": "page"
             },
             {
               "point": [
-                2152.8,
-                681.87
+                2007.08,
+                804.6
               ],
               "space": "page"
             },
             {
               "point": [
-                2152.8,
-                598.17
+                2007.08,
+                720.9
               ],
               "space": "page"
             }
@@ -2179,7 +2179,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2212,8 +2212,8 @@
               "text": "check target"
             },
             "placement": {
-              "anchor": "center",
-              "fraction": 0.252,
+              "anchor": "left",
+              "fraction": 0.5575,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -2239,15 +2239,15 @@
           "waypoints": [
             {
               "point": [
-                1359.59,
-                369.08
+                1189.87,
+                435.16
               ],
               "space": "page"
             },
             {
               "point": [
-                1359.59,
-                564.14
+                1189.87,
+                242.36
               ],
               "space": "page"
             }
@@ -2272,7 +2272,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.6666666666666665,
+            "fraction": 0.1666666666666668,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -2288,7 +2288,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.1999999999999995,
+            "fraction": 0.5000000000000001,
             "kind": "side",
             "offset": 0.0,
             "side": "left"
@@ -2341,7 +2341,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2377,15 +2377,15 @@
           "waypoints": [
             {
               "point": [
-                1287.59,
-                323.93
+                1201.87,
+                450.21
               ],
               "space": "page"
             },
             {
               "point": [
-                1287.59,
-                224.81
+                1201.87,
+                386.21
               ],
               "space": "page"
             }
@@ -2406,7 +2406,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.1666666666666668,
+            "fraction": 0.333333333333333,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -2477,7 +2477,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2510,8 +2510,8 @@
               "text": "on commit"
             },
             "placement": {
-              "anchor": "left",
-              "fraction": 0.7789,
+              "anchor": "center",
+              "fraction": 0.3694,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -2537,15 +2537,15 @@
           "waypoints": [
             {
               "point": [
-                1383.59,
-                338.98
+                1237.87,
+                465.26
               ],
               "space": "page"
             },
             {
               "point": [
-                1383.59,
-                343.31
+                1237.87,
+                504.71
               ],
               "space": "page"
             }
@@ -2566,7 +2566,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.3333333333333336,
+            "fraction": 0.4999999999999998,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -2635,7 +2635,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2671,15 +2671,15 @@
           "waypoints": [
             {
               "point": [
-                1371.59,
-                354.03
+                1225.87,
+                480.31
               ],
               "space": "page"
             },
             {
               "point": [
-                1371.59,
-                446.76
+                1225.87,
+                631.01
               ],
               "space": "page"
             }
@@ -2700,7 +2700,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.4999999999999998,
+            "fraction": 0.6666666666666665,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -2716,7 +2716,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.3333333333333323,
+            "fraction": 0.5000000000000004,
             "kind": "side",
             "offset": 0.0,
             "side": "left"
@@ -2854,7 +2854,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "domain.group"
@@ -2870,8 +2870,8 @@
         "placement": {
           "transform": {
             "translate": [
-              1778.19,
-              431.02
+              1632.48,
+              553.75
             ]
           }
         },
@@ -2894,7 +2894,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "fence.group"
@@ -2904,7 +2904,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Fence (A3)",
+        "display_name": "Whole-document fence (A3)",
         "order": 31,
         "order_authored": true,
         "placement": {
@@ -2919,8 +2919,8 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "document_id: survives save + reopen. session: minted on create + load. revision: +1 per commit, undo, redo; never goes back.",
-        "name": "Fence (A3)",
+        "body": "document_id survives save / reopen; session remints on load; revision advances on commit, undo and redo.",
+        "name": "Whole-document fence (A3)",
         "presentation": {
           "caption": "fence.caption",
           "group": "fence.group",
@@ -2934,7 +2934,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "fence.group"
@@ -2975,7 +2975,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 10,
+            "end": 25,
             "face": "sans.bold",
             "fill": "#b85c38",
             "size": 15.0,
@@ -2983,7 +2983,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Fence (A3)\ndocument_id: survives save + reopen. session: minted on create + load. revision: +1 per commit, undo, redo; never goes back.",
+        "text": "Whole-document fence (A3)\ndocument_id survives save / reopen; session remints on load; revision advances on commit, undo and redo.",
         "vertical_align": "center"
       }
     },
@@ -2993,7 +2993,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -3003,7 +3003,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Fence (A3)",
+        "display_name": "Whole-document fence (A3)",
         "order": 0,
         "plane_index": 0
       },
@@ -3015,7 +3015,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "fence.group"
@@ -3033,14 +3033,14 @@
           },
           "ports": []
         },
-        "display_name": "Fence (A3)",
+        "display_name": "Whole-document fence (A3)",
         "order": 29,
         "order_authored": true,
         "placement": {
           "transform": {
             "translate": [
-              1399.59,
-              542.96
+              1253.87,
+              179.66
             ]
           }
         },
@@ -3050,345 +3050,12 @@
       "payload": {
         "corner_radius": 8.0,
         "fill": "#fbece6",
-        "height": 105.9,
+        "height": 125.4,
         "opacity": 1.0,
         "stroke": "#d9a08a",
         "stroke_width": 1.5,
         "width": 250.0
       }
-    },
-    {
-      "id": "forest",
-      "type": "architecture.extension",
-      "schema_version": 1,
-      "provider": "arris.architecture",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "forest.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "cardo_core::forest",
-        "order": 43,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
-      },
-      "payload": {
-        "body": "Optional component: records, groups, bindings. Today hard-wired and unused.",
-        "name": "cardo_core::forest",
-        "presentation": {
-          "caption": "forest.caption",
-          "group": "forest.group",
-          "shape": "forest.shape"
-        }
-      }
-    },
-    {
-      "id": "forest.caption",
-      "type": "arris.styled_text",
-      "schema_version": 1,
-      "provider": "arris.reference-core",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "forest.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "forest.shape"
-          }
-        ],
-        "display_name": "forest.caption",
-        "order": 42,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
-      },
-      "payload": {
-        "align": "left",
-        "face": "sans.regular",
-        "fill": "#334155",
-        "line_height": 1.3,
-        "max_height": 0.0,
-        "max_width": 0.0,
-        "padding": 12.0,
-        "runs": [
-          {
-            "end": 18,
-            "face": "sans.bold",
-            "fill": "#7a4a93",
-            "size": 15.0,
-            "start": 0
-          }
-        ],
-        "size": 12.0,
-        "text": "cardo_core::forest\nOptional component: records, groups, bindings. Today hard-wired and unused.",
-        "vertical_align": "center"
-      }
-    },
-    {
-      "id": "forest.group",
-      "type": "arris.group",
-      "schema_version": 1,
-      "provider": "arris",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "core.group"
-        },
-        "owner": {
-          "parent": null
-        }
-      },
-      "domain_attributes": {
-        "display_name": "cardo_core::forest",
-        "order": 0,
-        "plane_index": 0
-      },
-      "payload": {}
-    },
-    {
-      "id": "forest.shape",
-      "type": "arris.box",
-      "schema_version": 1,
-      "provider": "arris.reference-core",
-      "created_revision": 1,
-      "updated_revision": 4,
-      "hierarchies": {
-        "group": {
-          "parent": "forest.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "cardo_core::forest",
-        "order": 41,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              870.73,
-              435.18
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
-      },
-      "payload": {
-        "corner_radius": 8.0,
-        "fill": "#f1e8f5",
-        "height": 90.3,
-        "opacity": 1.0,
-        "stroke": "#b9a0cc",
-        "stroke_width": 1.5,
-        "width": 250.0
-      }
-    },
-    {
-      "id": "forest__state",
-      "type": "architecture.dependency",
-      "schema_version": 1,
-      "provider": "arris.architecture",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": null
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "forest__state",
-        "order": 84,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
-      },
-      "payload": {
-        "from": "forest",
-        "label": "embedded by a domain",
-        "presentation": {
-          "edge": "forest__state.edge",
-          "label": "label"
-        },
-        "to": "state"
-      }
-    },
-    {
-      "id": "forest__state.edge",
-      "type": "arris.edge",
-      "schema_version": 1,
-      "provider": "arris",
-      "created_revision": 1,
-      "updated_revision": 4,
-      "hierarchies": {
-        "group": {
-          "parent": null
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "embedded by a domain",
-        "edge_order": 83,
-        "end": {
-          "parameters": {
-            "length": 8.0,
-            "width": 7.0
-          },
-          "schema_version": 1,
-          "type": "arris.filled"
-        },
-        "labels": [
-          {
-            "clearance": 4.0,
-            "label_id": "label",
-            "parameters": {
-              "align": "left",
-              "face": "sans.regular",
-              "fill": "#64748b",
-              "line_height": 1.25,
-              "size": 11.0,
-              "text": "embedded by a domain"
-            },
-            "placement": {
-              "anchor": "left",
-              "fraction": 0.3177,
-              "kind": "route-fraction",
-              "offset": [
-                0.0,
-                0.0
-              ]
-            },
-            "schema_version": 1,
-            "type": "arris.label"
-          }
-        ],
-        "order": 83,
-        "plane_index": 0,
-        "route": {
-          "corner_radius": 0.0,
-          "obstacles": {
-            "mode": "none"
-          },
-          "strategy": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.polyline"
-          },
-          "waypoints": [
-            {
-              "point": [
-                1299.59,
-                480.33
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1299.59,
-                476.86
-              ],
-              "space": "page"
-            }
-          ]
-        },
-        "shaft": {
-          "dash": [
-            5.0,
-            4.0
-          ],
-          "dash_offset": 0.0,
-          "stroke": "#64748b",
-          "width": 1.6
-        },
-        "source": {
-          "ref": "forest.shape"
-        },
-        "source_detail": {
-          "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.500000000000001,
-            "kind": "side",
-            "offset": 0.0,
-            "side": "right"
-          }
-        },
-        "target": {
-          "ref": "state.shape"
-        },
-        "target_detail": {
-          "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.6666666666666672,
-            "kind": "side",
-            "offset": 0.0,
-            "side": "left"
-          }
-        }
-      },
-      "payload": {}
     },
     {
       "id": "gui",
@@ -3517,7 +3184,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "gui.group"
@@ -3542,7 +3209,7 @@
           "transform": {
             "translate": [
               58.87,
-              694.48
+              312.12
             ]
           }
         },
@@ -3605,7 +3272,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -3639,7 +3306,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.2788,
+              "fraction": 0.3022,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -3666,14 +3333,14 @@
             {
               "point": [
                 361.91,
-                724.03
+                341.67
               ],
               "space": "page"
             },
             {
               "point": [
                 361.91,
-                813.15
+                407.84
               ],
               "space": "page"
             }
@@ -3725,7 +3392,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "history.group"
@@ -3735,7 +3402,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "History<D::State>",
+        "display_name": "History<doms>",
         "order": 34,
         "order_authored": true,
         "placement": {
@@ -3750,8 +3417,8 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "Policy none / bounded / full. Undo + redo restore verbatim, no re-validation.",
-        "name": "History<D::State>",
+        "body": "Policy none / bounded / full. Undo and redo restore committed state and advance revision.",
+        "name": "History<doms>",
         "presentation": {
           "caption": "history.caption",
           "group": "history.group",
@@ -3765,7 +3432,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "history.group"
@@ -3806,7 +3473,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 17,
+            "end": 13,
             "face": "sans.bold",
             "fill": "#1c2b36",
             "size": 15.0,
@@ -3814,7 +3481,7 @@
           }
         ],
         "size": 12.0,
-        "text": "History<D::State>\nPolicy none / bounded / full. Undo + redo restore verbatim, no re-validation.",
+        "text": "History<doms>\nPolicy none / bounded / full. Undo and redo restore committed state and advance revision.",
         "vertical_align": "center"
       }
     },
@@ -3824,7 +3491,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -3834,7 +3501,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "History<D::State>",
+        "display_name": "History<doms>",
         "order": 0,
         "plane_index": 0
       },
@@ -3846,7 +3513,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "history.group"
@@ -3864,14 +3531,14 @@
           },
           "ports": []
         },
-        "display_name": "History<D::State>",
+        "display_name": "History<doms>",
         "order": 32,
         "order_authored": true,
         "placement": {
           "transform": {
             "translate": [
-              1399.59,
-              179.66
+              1253.87,
+              341.06
             ]
           }
         },
@@ -4015,7 +3682,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "ledger.group"
@@ -4040,7 +3707,7 @@
           "transform": {
             "translate": [
               405.91,
-              996.18
+              561.36
             ]
           }
         },
@@ -4063,7 +3730,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "owner.group"
@@ -4073,7 +3740,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Owner thread + command queue",
+        "display_name": "Runtime owner + queue",
         "order": 25,
         "order_authored": true,
         "placement": {
@@ -4088,8 +3755,8 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "One owner per document. Commands arrive as messages. Host incarnation lives here, not in the fence.",
-        "name": "Owner thread + command queue",
+        "body": "One owner admits commands; host incarnation is checked at runtime, outside the core fence.",
+        "name": "Runtime owner + queue",
         "presentation": {
           "caption": "owner.caption",
           "group": "owner.group",
@@ -4103,7 +3770,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "owner.group"
@@ -4144,7 +3811,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 28,
+            "end": 21,
             "face": "sans.bold",
             "fill": "#b85c38",
             "size": 15.0,
@@ -4152,7 +3819,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Owner thread + command queue\nOne owner per document. Commands arrive as messages. Host incarnation lives here, not in the fence.",
+        "text": "Runtime owner + queue\nOne owner admits commands; host incarnation is checked at runtime, outside the core fence.",
         "vertical_align": "center"
       }
     },
@@ -4162,7 +3829,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "runtime.group"
@@ -4172,7 +3839,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Owner thread + command queue",
+        "display_name": "Runtime owner + queue",
         "order": 0,
         "plane_index": 0
       },
@@ -4184,7 +3851,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "owner.group"
@@ -4202,14 +3869,14 @@
           },
           "ports": []
         },
-        "display_name": "Owner thread + command queue",
+        "display_name": "Runtime owner + queue",
         "order": 23,
         "order_authored": true,
         "placement": {
           "transform": {
             "translate": [
               405.91,
-              783.27
+              377.96
             ]
           }
         },
@@ -4232,7 +3899,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 0,
-      "updated_revision": 0,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -4243,10 +3910,10 @@
       },
       "domain_attributes": {
         "fill": "#ffffff",
-        "height": 1111.0,
+        "height": 866.0,
         "order": 0,
         "plane_index": 0,
-        "width": 2727.0
+        "width": 2581.0
       },
       "payload": {}
     },
@@ -4256,7 +3923,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "receipts.group"
@@ -4281,7 +3948,7 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "One per commit, carrying the new fence.",
+        "body": "One per commit with new fence and changed nodes.",
         "name": "Receipts",
         "presentation": {
           "caption": "receipts.caption",
@@ -4296,7 +3963,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "receipts.group"
@@ -4345,7 +4012,7 @@
           }
         ],
         "size": 12.0,
-        "text": "Receipts\nOne per commit, carrying the new fence.",
+        "text": "Receipts\nOne per commit with new fence and changed nodes.",
         "vertical_align": "center"
       }
     },
@@ -4355,7 +4022,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -4377,7 +4044,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "receipts.group"
@@ -4401,8 +4068,8 @@
         "placement": {
           "transform": {
             "translate": [
-              1399.59,
-              305.96
+              1253.87,
+              467.36
             ]
           }
         },
@@ -4548,7 +4215,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "runtime.group"
@@ -4565,7 +4232,7 @@
           "transform": {
             "translate": [
               383.91,
-              739.02
+              333.71
             ]
           }
         },
@@ -4628,7 +4295,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -4662,7 +4329,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.539,
+              "fraction": 0.5,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -4685,22 +4352,7 @@
             "schema_version": 1,
             "type": "arris.polyline"
           },
-          "waypoints": [
-            {
-              "point": [
-                790.73,
-                845.97
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                790.73,
-                354.03
-              ],
-              "space": "page"
-            }
-          ]
+          "waypoints": []
         },
         "shaft": {
           "dash": [
@@ -4721,7 +4373,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.4999999999999999,
+            "fraction": 0.5980861244019139,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -4737,7 +4389,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.4999999999999998,
+            "fraction": 0.363787375415282,
             "kind": "side",
             "offset": 0.0,
             "side": "left"
@@ -4752,7 +4404,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "state.group"
@@ -4762,7 +4414,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "D::State (A1)",
+        "display_name": "doms (A1)",
         "order": 40,
         "order_authored": true,
         "placement": {
@@ -4777,8 +4429,8 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "body": "Opaque to core. arris: nine maps. nonvisual: record map. Foundry: fitkit config.",
-        "name": "D::State (A1)",
+        "body": "Required typed-node graph. Core checks structure; domain attributes and extension payloads carry product meaning.",
+        "name": "doms (A1)",
         "presentation": {
           "caption": "state.caption",
           "group": "state.group",
@@ -4792,7 +4444,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "state.group"
@@ -4833,7 +4485,7 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 13,
+            "end": 9,
             "face": "sans.bold",
             "fill": "#1c2b36",
             "size": 15.0,
@@ -4841,7 +4493,7 @@
           }
         ],
         "size": 12.0,
-        "text": "D::State (A1)\nOpaque to core. arris: nine maps. nonvisual: record map. Foundry: fitkit config.",
+        "text": "doms (A1)\nRequired typed-node graph. Core checks structure; domain attributes and extension payloads carry product meaning.",
         "vertical_align": "center"
       }
     },
@@ -4851,7 +4503,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -4861,7 +4513,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "D::State (A1)",
+        "display_name": "doms (A1)",
         "order": 0,
         "plane_index": 0
       },
@@ -4873,7 +4525,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "state.group"
@@ -4891,14 +4543,14 @@
           },
           "ports": []
         },
-        "display_name": "D::State (A1)",
+        "display_name": "doms (A1)",
         "order": 38,
         "order_authored": true,
         "placement": {
           "transform": {
             "translate": [
-              1399.59,
-              416.66
+              1253.87,
+              578.06
             ]
           }
         },
@@ -4908,1215 +4560,11 @@
       "payload": {
         "corner_radius": 3.0,
         "fill": "#ffffff",
-        "height": 90.3,
+        "height": 105.9,
         "opacity": 1.0,
         "stroke": "#94a3b8",
         "stroke_width": 1.5,
         "width": 250.0
-      }
-    },
-    {
-      "id": "t_arris",
-      "type": "architecture.component",
-      "schema_version": 1,
-      "provider": "arris.architecture",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "t_arris.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "arris Document",
-        "order": 61,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
-      },
-      "payload": {
-        "body": "document_id, session_token, identity_sequence; own engine outside core",
-        "name": "arris Document",
-        "presentation": {
-          "caption": "t_arris.caption",
-          "group": "t_arris.group",
-          "shape": "t_arris.shape"
-        }
-      }
-    },
-    {
-      "id": "t_arris.caption",
-      "type": "arris.styled_text",
-      "schema_version": 1,
-      "provider": "arris.reference-core",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "t_arris.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "t_arris.shape"
-          }
-        ],
-        "display_name": "t_arris.caption",
-        "order": 60,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
-      },
-      "payload": {
-        "align": "left",
-        "face": "sans.regular",
-        "fill": "#334155",
-        "line_height": 1.3,
-        "max_height": 0.0,
-        "max_width": 0.0,
-        "padding": 12.0,
-        "runs": [
-          {
-            "end": 14,
-            "face": "sans.bold",
-            "fill": "#1d7a5f",
-            "size": 15.0,
-            "start": 0
-          }
-        ],
-        "size": 12.0,
-        "text": "arris Document\ndocument_id, session_token, identity_sequence; own engine outside core",
-        "vertical_align": "center"
-      }
-    },
-    {
-      "id": "t_arris.group",
-      "type": "arris.group",
-      "schema_version": 1,
-      "provider": "arris",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "today.group"
-        },
-        "owner": {
-          "parent": null
-        }
-      },
-      "domain_attributes": {
-        "display_name": "arris Document",
-        "order": 0,
-        "plane_index": 0
-      },
-      "payload": {}
-    },
-    {
-      "id": "t_arris.shape",
-      "type": "arris.box",
-      "schema_version": 1,
-      "provider": "arris.reference-core",
-      "created_revision": 1,
-      "updated_revision": 4,
-      "hierarchies": {
-        "group": {
-          "parent": "t_arris.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "arris Document",
-        "order": 59,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              405.91,
-              495.62
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
-      },
-      "payload": {
-        "corner_radius": 8.0,
-        "fill": "#e3f2ec",
-        "height": 90.3,
-        "opacity": 1.0,
-        "stroke": "#8cc3a8",
-        "stroke_width": 1.5,
-        "width": 250.0
-      }
-    },
-    {
-      "id": "t_arris__fence",
-      "type": "architecture.dependency",
-      "schema_version": 1,
-      "provider": "arris.architecture",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": null
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "t_arris__fence",
-        "order": 98,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
-      },
-      "payload": {
-        "from": "t_arris",
-        "label": "folds into",
-        "presentation": {
-          "edge": "t_arris__fence.edge",
-          "label": "label"
-        },
-        "to": "fence"
-      }
-    },
-    {
-      "id": "t_arris__fence.edge",
-      "type": "arris.edge",
-      "schema_version": 1,
-      "provider": "arris",
-      "created_revision": 1,
-      "updated_revision": 4,
-      "hierarchies": {
-        "group": {
-          "parent": null
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "folds into",
-        "edge_order": 97,
-        "end": {
-          "parameters": {
-            "length": 8.0,
-            "width": 7.0
-          },
-          "schema_version": 1,
-          "type": "arris.filled"
-        },
-        "labels": [
-          {
-            "clearance": 4.0,
-            "label_id": "label",
-            "parameters": {
-              "align": "left",
-              "face": "sans.regular",
-              "fill": "#64748b",
-              "line_height": 1.25,
-              "size": 11.0,
-              "text": "folds into"
-            },
-            "placement": {
-              "anchor": "left",
-              "fraction": 0.5608,
-              "kind": "route-fraction",
-              "offset": [
-                0.0,
-                0.0
-              ]
-            },
-            "schema_version": 1,
-            "type": "arris.label"
-          }
-        ],
-        "order": 97,
-        "plane_index": 0,
-        "route": {
-          "corner_radius": 0.0,
-          "obstacles": {
-            "mode": "none"
-          },
-          "strategy": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.polyline"
-          },
-          "waypoints": [
-            {
-              "point": [
-                814.73,
-                540.77
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                814.73,
-                814.11
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1323.59,
-                814.11
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1323.59,
-                606.5
-              ],
-              "space": "page"
-            }
-          ]
-        },
-        "shaft": {
-          "dash": [
-            5.0,
-            4.0
-          ],
-          "dash_offset": 0.0,
-          "stroke": "#64748b",
-          "width": 1.6
-        },
-        "source": {
-          "ref": "t_arris.shape"
-        },
-        "source_detail": {
-          "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.4999999999999998,
-            "kind": "side",
-            "offset": 0.0,
-            "side": "right"
-          }
-        },
-        "target": {
-          "ref": "fence.shape"
-        },
-        "target_detail": {
-          "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.5999999999999996,
-            "kind": "side",
-            "offset": 0.0,
-            "side": "left"
-          }
-        }
-      },
-      "payload": {}
-    },
-    {
-      "id": "t_core",
-      "type": "architecture.component",
-      "schema_version": 1,
-      "provider": "arris.architecture",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "t_core.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "core debug_assert",
-        "order": 58,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
-      },
-      "payload": {
-        "body": "Fence check only in debug builds: the hole",
-        "name": "core debug_assert",
-        "presentation": {
-          "caption": "t_core.caption",
-          "group": "t_core.group",
-          "shape": "t_core.shape"
-        }
-      }
-    },
-    {
-      "id": "t_core.caption",
-      "type": "arris.styled_text",
-      "schema_version": 1,
-      "provider": "arris.reference-core",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "t_core.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "t_core.shape"
-          }
-        ],
-        "display_name": "t_core.caption",
-        "order": 57,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
-      },
-      "payload": {
-        "align": "left",
-        "face": "sans.regular",
-        "fill": "#334155",
-        "line_height": 1.3,
-        "max_height": 0.0,
-        "max_width": 0.0,
-        "padding": 12.0,
-        "runs": [
-          {
-            "end": 17,
-            "face": "sans.bold",
-            "fill": "#1d7a5f",
-            "size": 15.0,
-            "start": 0
-          }
-        ],
-        "size": 12.0,
-        "text": "core debug_assert\nFence check only in debug builds: the hole",
-        "vertical_align": "center"
-      }
-    },
-    {
-      "id": "t_core.group",
-      "type": "arris.group",
-      "schema_version": 1,
-      "provider": "arris",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "today.group"
-        },
-        "owner": {
-          "parent": null
-        }
-      },
-      "domain_attributes": {
-        "display_name": "core debug_assert",
-        "order": 0,
-        "plane_index": 0
-      },
-      "payload": {}
-    },
-    {
-      "id": "t_core.shape",
-      "type": "arris.box",
-      "schema_version": 1,
-      "provider": "arris.reference-core",
-      "created_revision": 1,
-      "updated_revision": 4,
-      "hierarchies": {
-        "group": {
-          "parent": "t_core.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "core debug_assert",
-        "order": 56,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              405.91,
-              384.92
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
-      },
-      "payload": {
-        "corner_radius": 8.0,
-        "fill": "#e3f2ec",
-        "height": 74.7,
-        "opacity": 1.0,
-        "stroke": "#8cc3a8",
-        "stroke_width": 1.5,
-        "width": 250.0
-      }
-    },
-    {
-      "id": "t_core__fence",
-      "type": "architecture.dependency",
-      "schema_version": 1,
-      "provider": "arris.architecture",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": null
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "t_core__fence",
-        "order": 96,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
-      },
-      "payload": {
-        "from": "t_core",
-        "label": "folds into",
-        "presentation": {
-          "edge": "t_core__fence.edge",
-          "label": "label"
-        },
-        "to": "fence"
-      }
-    },
-    {
-      "id": "t_core__fence.edge",
-      "type": "arris.edge",
-      "schema_version": 1,
-      "provider": "arris",
-      "created_revision": 1,
-      "updated_revision": 4,
-      "hierarchies": {
-        "group": {
-          "parent": null
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "folds into",
-        "edge_order": 95,
-        "end": {
-          "parameters": {
-            "length": 8.0,
-            "width": 7.0
-          },
-          "schema_version": 1,
-          "type": "arris.filled"
-        },
-        "labels": [
-          {
-            "clearance": 4.0,
-            "label_id": "label",
-            "parameters": {
-              "align": "left",
-              "face": "sans.regular",
-              "fill": "#64748b",
-              "line_height": 1.25,
-              "size": 11.0,
-              "text": "folds into"
-            },
-            "placement": {
-              "anchor": "left",
-              "fraction": 0.603,
-              "kind": "route-fraction",
-              "offset": [
-                0.0,
-                0.0
-              ]
-            },
-            "schema_version": 1,
-            "type": "arris.label"
-          }
-        ],
-        "order": 95,
-        "plane_index": 0,
-        "route": {
-          "corner_radius": 0.0,
-          "obstacles": {
-            "mode": "none"
-          },
-          "strategy": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.polyline"
-          },
-          "waypoints": [
-            {
-              "point": [
-                826.73,
-                422.27
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                826.73,
-                730.61
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1311.59,
-                730.61
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1311.59,
-                585.32
-              ],
-              "space": "page"
-            }
-          ]
-        },
-        "shaft": {
-          "dash": [
-            5.0,
-            4.0
-          ],
-          "dash_offset": 0.0,
-          "stroke": "#64748b",
-          "width": 1.6
-        },
-        "source": {
-          "ref": "t_core.shape"
-        },
-        "source_detail": {
-          "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.5000000000000003,
-            "kind": "side",
-            "offset": 0.0,
-            "side": "right"
-          }
-        },
-        "target": {
-          "ref": "fence.shape"
-        },
-        "target_detail": {
-          "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.40000000000000013,
-            "kind": "side",
-            "offset": 0.0,
-            "side": "left"
-          }
-        }
-      },
-      "payload": {}
-    },
-    {
-      "id": "t_nv",
-      "type": "architecture.component",
-      "schema_version": 1,
-      "provider": "arris.architecture",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "t_nv.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "nonvisual WireTarget",
-        "order": 64,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
-      },
-      "payload": {
-        "body": "Its own target tuple",
-        "name": "nonvisual WireTarget",
-        "presentation": {
-          "caption": "t_nv.caption",
-          "group": "t_nv.group",
-          "shape": "t_nv.shape"
-        }
-      }
-    },
-    {
-      "id": "t_nv.caption",
-      "type": "arris.styled_text",
-      "schema_version": 1,
-      "provider": "arris.reference-core",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "t_nv.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "t_nv.shape"
-          }
-        ],
-        "display_name": "t_nv.caption",
-        "order": 63,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
-      },
-      "payload": {
-        "align": "left",
-        "face": "sans.regular",
-        "fill": "#334155",
-        "line_height": 1.3,
-        "max_height": 0.0,
-        "max_width": 0.0,
-        "padding": 12.0,
-        "runs": [
-          {
-            "end": 20,
-            "face": "sans.bold",
-            "fill": "#1d7a5f",
-            "size": 15.0,
-            "start": 0
-          }
-        ],
-        "size": 12.0,
-        "text": "nonvisual WireTarget\nIts own target tuple",
-        "vertical_align": "center"
-      }
-    },
-    {
-      "id": "t_nv.group",
-      "type": "arris.group",
-      "schema_version": 1,
-      "provider": "arris",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "today.group"
-        },
-        "owner": {
-          "parent": null
-        }
-      },
-      "domain_attributes": {
-        "display_name": "nonvisual WireTarget",
-        "order": 0,
-        "plane_index": 0
-      },
-      "payload": {}
-    },
-    {
-      "id": "t_nv.shape",
-      "type": "arris.box",
-      "schema_version": 1,
-      "provider": "arris.reference-core",
-      "created_revision": 1,
-      "updated_revision": 4,
-      "hierarchies": {
-        "group": {
-          "parent": "t_nv.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "nonvisual WireTarget",
-        "order": 62,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              429.0,
-              621.92
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
-      },
-      "payload": {
-        "corner_radius": 8.0,
-        "fill": "#e3f2ec",
-        "height": 59.1,
-        "opacity": 1.0,
-        "stroke": "#8cc3a8",
-        "stroke_width": 1.5,
-        "width": 203.83154296875
-      }
-    },
-    {
-      "id": "t_nv__fence",
-      "type": "architecture.dependency",
-      "schema_version": 1,
-      "provider": "arris.architecture",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": null
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "t_nv__fence",
-        "order": 100,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
-      },
-      "payload": {
-        "from": "t_nv",
-        "label": "folds into",
-        "presentation": {
-          "edge": "t_nv__fence.edge",
-          "label": "label"
-        },
-        "to": "fence"
-      }
-    },
-    {
-      "id": "t_nv__fence.edge",
-      "type": "arris.edge",
-      "schema_version": 1,
-      "provider": "arris",
-      "created_revision": 1,
-      "updated_revision": 4,
-      "hierarchies": {
-        "group": {
-          "parent": null
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "folds into",
-        "edge_order": 99,
-        "end": {
-          "parameters": {
-            "length": 8.0,
-            "width": 7.0
-          },
-          "schema_version": 1,
-          "type": "arris.filled"
-        },
-        "labels": [
-          {
-            "clearance": 4.0,
-            "label_id": "label",
-            "parameters": {
-              "align": "left",
-              "face": "sans.regular",
-              "fill": "#64748b",
-              "line_height": 1.25,
-              "size": 11.0,
-              "text": "folds into"
-            },
-            "placement": {
-              "anchor": "left",
-              "fraction": 0.5321,
-              "kind": "route-fraction",
-              "offset": [
-                0.0,
-                0.0
-              ]
-            },
-            "schema_version": 1,
-            "type": "arris.label"
-          }
-        ],
-        "order": 99,
-        "plane_index": 0,
-        "route": {
-          "corner_radius": 0.0,
-          "obstacles": {
-            "mode": "none"
-          },
-          "strategy": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.polyline"
-          },
-          "waypoints": [
-            {
-              "point": [
-                802.73,
-                651.47
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                802.73,
-                897.61
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1335.59,
-                897.61
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1335.59,
-                627.68
-              ],
-              "space": "page"
-            }
-          ]
-        },
-        "shaft": {
-          "dash": [
-            5.0,
-            4.0
-          ],
-          "dash_offset": 0.0,
-          "stroke": "#64748b",
-          "width": 1.6
-        },
-        "source": {
-          "ref": "t_nv.shape"
-        },
-        "source_detail": {
-          "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.4999999999999992,
-            "kind": "side",
-            "offset": 0.0,
-            "side": "right"
-          }
-        },
-        "target": {
-          "ref": "fence.shape"
-        },
-        "target_detail": {
-          "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.7999999999999992,
-            "kind": "side",
-            "offset": 0.0,
-            "side": "left"
-          }
-        }
-      },
-      "payload": {}
-    },
-    {
-      "id": "today",
-      "type": "architecture.boundary",
-      "schema_version": 1,
-      "provider": "arris.architecture",
-      "created_revision": 1,
-      "updated_revision": 2,
-      "hierarchies": {
-        "group": {
-          "parent": "today.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "TODAY: the fence is split in three",
-        "order": 10,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
-      },
-      "payload": {
-        "hints": {
-          "tier": 1
-        },
-        "name": "TODAY: the fence is split in three",
-        "presentation": {
-          "caption": "today.caption",
-          "group": "today.group",
-          "shape": "today.shape"
-        }
-      }
-    },
-    {
-      "id": "today.caption",
-      "type": "arris.styled_text",
-      "schema_version": 1,
-      "provider": "arris.reference-core",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": "today.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "today.shape"
-          }
-        ],
-        "display_name": "today.caption",
-        "order": 9,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
-      },
-      "payload": {
-        "align": "left",
-        "face": "sans.regular",
-        "fill": "#1c2b36",
-        "line_height": 1.25,
-        "max_height": 0.0,
-        "max_width": 0.0,
-        "padding": 14.0,
-        "runs": [
-          {
-            "end": 34,
-            "face": "sans.bold",
-            "fill": "#1c2b36",
-            "size": 13.0,
-            "start": 0
-          }
-        ],
-        "size": 12.0,
-        "text": "TODAY: the fence is split in three",
-        "vertical_align": "top"
-      }
-    },
-    {
-      "id": "today.group",
-      "type": "arris.group",
-      "schema_version": 1,
-      "provider": "arris",
-      "created_revision": 1,
-      "updated_revision": 1,
-      "hierarchies": {
-        "group": {
-          "parent": null
-        },
-        "owner": {
-          "parent": null
-        }
-      },
-      "domain_attributes": {
-        "display_name": "TODAY: the fence is split in three",
-        "order": 0,
-        "plane_index": 0
-      },
-      "payload": {}
-    },
-    {
-      "id": "today.shape",
-      "type": "arris.box",
-      "schema_version": 1,
-      "provider": "arris.reference-core",
-      "created_revision": 1,
-      "updated_revision": 4,
-      "hierarchies": {
-        "group": {
-          "parent": "today.group"
-        },
-        "owner": {
-          "parent": "page-1"
-        }
-      },
-      "domain_attributes": {
-        "display_name": "TODAY: the fence is split in three",
-        "order": -40,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              383.91,
-              340.67
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
-      },
-      "payload": {
-        "corner_radius": 12.0,
-        "fill": "#eef3f4",
-        "height": 362.35,
-        "opacity": 1.0,
-        "stroke": "#c3cfd4",
-        "stroke_width": 1.2,
-        "width": 294.0
       }
     },
     {
@@ -6246,7 +4694,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "tool.group"
@@ -6271,7 +4719,7 @@
           "transform": {
             "translate": [
               58.87,
-              982.31
+              597.42
             ]
           }
         },
@@ -6334,7 +4782,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -6368,7 +4816,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.8494,
+              "fraction": 0.89,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -6394,15 +4842,15 @@
           "waypoints": [
             {
               "point": [
-                337.91,
-                1021.71
+                349.91,
+                636.82
               ],
               "space": "page"
             },
             {
               "point": [
-                337.91,
-                1033.53
+                349.91,
+                598.71
               ],
               "space": "page"
             }
@@ -6494,7 +4942,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -6528,7 +4976,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.1992,
+              "fraction": 0.2048,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -6554,15 +5002,15 @@
           "waypoints": [
             {
               "point": [
-                325.91,
-                1002.01
+                337.91,
+                617.12
               ],
               "space": "page"
             },
             {
               "point": [
-                325.91,
-                884.79
+                337.91,
+                479.48
               ],
               "space": "page"
             }
@@ -6735,7 +5183,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": "validate.group"
@@ -6759,8 +5207,8 @@
         "placement": {
           "transform": {
             "translate": [
-              2471.85,
-              475.27
+              2326.13,
+              598.0
             ]
           }
         },
