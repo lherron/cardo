@@ -1,10 +1,15 @@
+# clippy and test in `check` run on build1 through rbuild (installed by arris
+# `just install`) to keep that load off max3. rbuild runs them here when build1
+# is down and prints where each ran; without rbuild they run here unchanged.
+rbuild := `command -v rbuild || echo "sh -c 'echo \"rbuild not installed; running locally\" >&2; exec \"\$@\"' rbuild"`
+
 check:
     python3 scripts/check_layering.py
     python3 scripts/check_doms_adoption.py
     cargo fmt --check
     # The four named lints are present in the extracted Arris source; all others remain denied.
-    cargo clippy --workspace --all-targets -- -D warnings -A clippy::large_enum_variant -A clippy::type_complexity -A clippy::single_match -A clippy::cloned_ref_to_slice_refs
-    cargo test --workspace --locked
+    {{rbuild}} cargo clippy --workspace --all-targets -- -D warnings -A clippy::large_enum_variant -A clippy::type_complexity -A clippy::single_match -A clippy::cloned_ref_to_slice_refs
+    {{rbuild}} cargo test --workspace --locked
     cargo machete
 
 # Install the end-to-end proof driver (T-08887); run it as `cardo-proof [--out DIR]`.
