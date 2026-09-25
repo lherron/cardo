@@ -19,7 +19,7 @@ use cardo_core::{
     Format, NodeFamilyDeclaration, NodeTypeDeclaration, OperationDeclaration, OperationKind,
     ProviderDeclarations,
 };
-use cardo_execution::worker::{WorkerConfiguration, WorkerRuntime};
+use cardo_execution::worker::WorkerConfiguration;
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::service::*;
 use crossbeam_channel::Sender;
@@ -121,16 +121,14 @@ fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, Kern
         adapter.bind(binding).expect("nonvisual binding");
     }
     if let Some(dir) = worker_dir {
-        let (worker, _) = WorkerRuntime::start(
-            &WorkerConfiguration {
+        adapter.worker(
+            "nvext",
+            WorkerConfiguration {
                 executable: "python3".into(),
                 module: "nvext_worker".into(),
                 python_path: dir.to_string_lossy().into_owned(),
             },
-            &[],
-        )
-        .expect("nvext worker process starts");
-        adapter.worker("nvext", Box::new(worker));
+        );
         if ingest {
             adapter.source_worker(
                 "nvingest",
@@ -140,16 +138,14 @@ fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, Kern
                     python_path: dir.to_string_lossy().into_owned(),
                 },
             );
-            let (worker, _) = WorkerRuntime::start(
-                &WorkerConfiguration {
+            adapter.worker(
+                "nvingest",
+                WorkerConfiguration {
                     executable: "python3".into(),
                     module: "nvingest_worker".into(),
                     python_path: dir.to_string_lossy().into_owned(),
                 },
-                &[],
-            )
-            .expect("nvingest worker process starts");
-            adapter.worker("nvingest", Box::new(worker));
+            );
         }
     }
     let owner = RuntimeOwner::start(

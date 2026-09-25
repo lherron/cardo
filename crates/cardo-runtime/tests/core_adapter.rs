@@ -4,7 +4,7 @@ use cardo_core::schema::{BooleanSchema, ObjectSchema, Schema};
 use cardo_core::{
     Format, NodeTypeDeclaration, OperationDeclaration, OperationKind, ProviderDeclarations, Refusal,
 };
-use cardo_execution::worker::{WorkerConfiguration, WorkerRuntime};
+use cardo_execution::worker::WorkerConfiguration;
 use cardo_runtime::core_adapter::{CoreAdapter, OperationBinding, OperationResult};
 use cardo_runtime::service::*;
 use crossbeam_channel::Sender;
@@ -168,36 +168,16 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         })
         .expect("create binding");
     let worker_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
-    let (worker, _) = WorkerRuntime::start(
-        &WorkerConfiguration {
-            executable: "python3".into(),
-            module: "cardo_test_worker".into(),
-            python_path: worker_dir.to_string_lossy().into_owned(),
-        },
-        &[],
-    )
-    .expect("real worker started");
-    adapter.worker("demo", Box::new(worker));
-    let (crash_worker, _) = WorkerRuntime::start(
-        &WorkerConfiguration {
-            executable: "python3".into(),
-            module: "cardo_test_worker".into(),
-            python_path: worker_dir.to_string_lossy().into_owned(),
-        },
-        &[],
-    )
-    .expect("crash worker started");
-    adapter.worker("crash", Box::new(crash_worker));
-    let (cancel_worker, _) = WorkerRuntime::start(
-        &WorkerConfiguration {
-            executable: "python3".into(),
-            module: "cardo_test_worker".into(),
-            python_path: worker_dir.to_string_lossy().into_owned(),
-        },
-        &[],
-    )
-    .expect("cancel worker started");
-    adapter.worker("cancel", Box::new(cancel_worker));
+    for provider in ["demo", "crash", "cancel"] {
+        adapter.worker(
+            provider,
+            WorkerConfiguration {
+                executable: "python3".into(),
+                module: "cardo_test_worker".into(),
+                python_path: worker_dir.to_string_lossy().into_owned(),
+            },
+        );
+    }
     let owner = RuntimeOwner::start(
         adapter,
         Arc::new(NoWork),
@@ -592,16 +572,14 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         })
         .unwrap();
     let worker_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
-    let (worker, _) = WorkerRuntime::start(
-        &WorkerConfiguration {
+    adapter.worker(
+        "demo",
+        WorkerConfiguration {
             executable: "python3".into(),
             module: "cardo_test_worker".into(),
             python_path: worker_dir.to_string_lossy().into_owned(),
         },
-        &[],
-    )
-    .unwrap();
-    adapter.worker("demo", Box::new(worker));
+    );
     let owner = RuntimeOwner::start(
         adapter,
         Arc::new(NoWork),

@@ -13,7 +13,7 @@ use cardo_core::doms::Node;
 use cardo_core::persist::{self, FileStore, Format};
 use cardo_core::{Context, Fence, ProviderDeclarations, Refusal, Registry, Target};
 use cardo_execution::source::SourceProcess;
-use cardo_execution::worker::{WorkerAbort, WorkerBackend, WorkerConfiguration};
+use cardo_execution::worker::{WorkerAbort, WorkerBackend, WorkerConfiguration, WorkerRuntime};
 use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -89,7 +89,8 @@ where
     domain: Arc<dyn Fn() -> D + Send + Sync>,
     decode_edits: Arc<dyn Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync>,
     bindings: OperationBindings<Document<D>, Context, OperationResult<D::Edit>, Refusal>,
-    workers: BTreeMap<String, Arc<Mutex<Box<dyn WorkerCall>>>>,
+    worker_configs: BTreeMap<String, WorkerConfiguration>,
+    workers: BTreeMap<String, WorkerInstance>,
     source_workers: BTreeMap<String, WorkerConfiguration>,
     sources: BTreeMap<crate::ingest::BindingKey, SourceBinding>,
     timeout: Duration,
@@ -119,6 +120,11 @@ enum LaneWork {
 struct SourceBinding {
     provider: String,
     process: SourceProcess,
+}
+
+struct WorkerInstance {
+    call: Arc<Mutex<Box<dyn WorkerCall>>>,
+    abort: WorkerAbort,
 }
 
 enum Pending<E> {
@@ -201,6 +207,7 @@ where
             decode_edits: Arc::new(decode_edits),
             bindings: OperationBindings::default(),
             workers: BTreeMap::new(),
+            worker_configs: BTreeMap::new(),
             source_workers: BTreeMap::new(),
             sources: BTreeMap::new(),
             timeout,
@@ -230,9 +237,32 @@ where
             .bind(binding)
             .map_err(|duplicate| failure("duplicate_operation", &duplicate.0))
     }
-    pub fn worker(&mut self, provider: impl Into<String>, worker: Box<dyn WorkerCall>) {
-        self.workers
-            .insert(provider.into(), Arc::new(Mutex::new(worker)));
+    /// Register a provider's request worker configuration. The process is
+    /// created on enable and replaced when that provider reloads.
+    pub fn worker(&mut self, provider: impl Into<String>, config: WorkerConfiguration) {
+        self.worker_configs.insert(provider.into(), config);
+    }
+    fn start_worker(&self, provider: &str) -> Result<Option<WorkerInstance>, DispatchFailure> {
+        let Some(config) = self.worker_configs.get(provider) else {
+            return Ok(None);
+        };
+        let (worker, _) = WorkerRuntime::start(config, &[]).map_err(|error| DispatchFailure {
+            code: error.code,
+            message: error.message,
+            details: error.details,
+        })?;
+        Ok(Some(WorkerInstance {
+            abort: worker.abort_handle(),
+            call: Arc::new(Mutex::new(Box::new(worker))),
+        }))
+    }
+    fn retire_worker(worker: WorkerInstance) {
+        // A call may hold the lock. Kill it now so the owner never waits for
+        // the old generation, then reap on a separate thread after it exits.
+        let _ = worker.abort.kill();
+        thread::spawn(move || {
+            worker.call.lock().expect("worker lock").shutdown();
+        });
     }
     /// Product-supplied process environment used by declared source entries.
     pub fn source_worker(&mut self, provider: impl Into<String>, config: WorkerConfiguration) {
@@ -545,13 +575,13 @@ where
                 output,
                 ..
             } => {
-                let reply = completion.result?;
                 if generation != self.registry.generation() {
                     return Err(failure(
                         "registry_generation_moved",
                         "provider generation changed during operation",
                     ));
                 }
+                let reply = completion.result?;
                 let proposed: ProposedBatch = serde_json::from_value(reply)
                     .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
                 output
@@ -585,6 +615,12 @@ where
                 index,
                 value,
             } => {
+                if stage.generation() != self.registry.generation() {
+                    return Err(failure(
+                        "registry_generation_moved",
+                        "provider generation changed during operation",
+                    ));
+                }
                 let reply = completion.result?;
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -795,12 +831,28 @@ where
                 }
                 let declarations = ProviderDeclarations::from_json(&arguments).map_err(refused)?;
                 let provider = declarations.provider.clone();
+                if declarations.operations.iter().any(|operation| {
+                    self.bindings
+                        .get(&operation.name)
+                        .is_none_or(|binding| binding.provider != provider)
+                }) && !self.worker_configs.contains_key(&provider)
+                {
+                    return Err(failure("worker_configuration_missing", &provider));
+                }
+                // Start before publishing the new generation. A failed start
+                // leaves the old declarations and worker intact.
+                let replacement = self.start_worker(&provider)?;
                 let snapshot = if operation == "registry.enable" {
                     self.registry.enable(declarations)
                 } else {
                     self.registry.reload(declarations)
                 }
                 .map_err(refused)?;
+                if let Some(replacement) = replacement
+                    && let Some(old) = self.workers.insert(provider.clone(), replacement)
+                {
+                    Self::retire_worker(old);
+                }
                 changes.push(Self::change(
                     ChangeKind::RegistryChanged,
                     None,
@@ -831,6 +883,9 @@ where
                 let args: Disable = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
                 let snapshot = self.registry.disable(&args.provider).map_err(refused)?;
+                if let Some(old) = self.workers.remove(&args.provider) {
+                    Self::retire_worker(old);
+                }
                 self.stop_provider_sources(&args.provider);
                 changes.push(Self::change(
                     ChangeKind::RegistryChanged,
@@ -1045,7 +1100,12 @@ where
             .expect("internal operation")
             .to_owned();
         let input = work.input["input"].clone();
-        let worker = self.workers.get(provider).expect("checked worker").clone();
+        let worker = self
+            .workers
+            .get(provider)
+            .expect("checked worker")
+            .call
+            .clone();
         let active = self.active_call.clone();
         let timeout = self.timeout;
         thread::spawn(move || {
@@ -1196,8 +1256,8 @@ where
     }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
         self.sources.clear();
-        for worker in self.workers.values() {
-            worker.lock().expect("worker lock").shutdown();
+        for (_, worker) in std::mem::take(&mut self.workers) {
+            Self::retire_worker(worker);
         }
         Ok(vec![])
     }

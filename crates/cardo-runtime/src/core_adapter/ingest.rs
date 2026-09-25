@@ -482,7 +482,7 @@ where
             let worker = self
                 .workers
                 .get(&entry.provider)
-                .cloned()
+                .map(|worker| worker.call.clone())
                 .ok_or_else(|| failure("worker_unknown", &entry.provider))?;
             let read = document.doms().get(&cursor_id(&key.1)).map(|node| {
                 (
@@ -597,15 +597,15 @@ where
             code: code.into(),
             message: message.into(),
         };
-        let reply = match run.reply {
-            Ok(reply) => reply,
-            Err(failure) => return error(&failure.code, &failure.message),
-        };
         if self.registry.generation() != run.generation {
             return Settled::Discarded {
                 reason: "the registry generation moved during the call".into(),
             };
         }
+        let reply = match run.reply {
+            Ok(reply) => reply,
+            Err(failure) => return error(&failure.code, &failure.message),
+        };
         match self.documents.get(&run.key.0) {
             Some(document) if document.session() == run.session => {}
             _ => {
