@@ -386,7 +386,17 @@ fn answer(client: &KernelClient, events: &Events, line: &str) -> (Value, bool) {
             return (
                 match client.snapshot() {
                     Ok(snapshot) => {
-                        json!({"id": id, "ok": true, "result": {"cursor": snapshot.cursor, "documents": snapshot.documents}})
+                        let documents: BTreeMap<_, _> = snapshot
+                            .documents
+                            .iter()
+                            .map(|(key, readback)| {
+                                (
+                                    key.clone(),
+                                    document_result(readback, snapshot.registry_generation),
+                                )
+                            })
+                            .collect();
+                        json!({"id": id, "ok": true, "result": {"cursor": snapshot.cursor, "documents": documents}})
                     }
                     Err(failure) => error(id, &failure.code, &failure.message),
                 },
@@ -532,17 +542,41 @@ fn inspect(client: &KernelClient, id: Value, arguments: &Value) -> Value {
     let Some(readback) = snapshot.documents.get(document_id) else {
         return error(id, "document_unknown", document_id);
     };
-    let nodes = readback
-        .authored
-        .as_ref()
-        .ok()
-        .and_then(|authored| authored.get("nodes").cloned())
-        .unwrap_or_else(|| json!([]));
-    json!({"id": id, "ok": true, "result": {
+    match &readback.authored {
+        Ok(_) => {
+            json!({"id": id, "ok": true, "result": document_result(readback, snapshot.registry_generation)})
+        }
+        Err(failure) => json!({"id": id, "ok": false, "error": {
+            "code": failure.code, "message": failure.message, "details": failure.details}}),
+    }
+}
+
+fn document_result(readback: &DocumentReadback, registry_generation: u64) -> Value {
+    let base = json!({
         "document_id": readback.document_id,
         "session": readback.session_token,
         "revision": readback.revision,
-        "registry_generation": snapshot.registry_generation,
-        "nodes": nodes,
-    }})
+        "registry_generation": registry_generation,
+    });
+    let mut document = base
+        .as_object()
+        .expect("document readback is an object")
+        .clone();
+    match &readback.authored {
+        Ok(authored) => {
+            document.insert(
+                "nodes".into(),
+                authored.get("nodes").cloned().unwrap_or_else(|| json!([])),
+            );
+        }
+        Err(failure) => {
+            document.insert(
+                "error".into(),
+                json!({
+                    "code": failure.code, "message": failure.message, "details": failure.details,
+                }),
+            );
+        }
+    }
+    Value::Object(document)
 }
