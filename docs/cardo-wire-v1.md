@@ -68,7 +68,7 @@ Disabling a provider removes its declarations from discovery. Enabling it again 
 |---|---|
 | Receipts that separate accepted / committed / persisted / replied; journal event naming | The Journal is deferred (semantics §12). v1 grades the commit receipt and the revision only. |
 | Currentness fields on results | Semantics §9 gives currentness to cardo-execution, and the reference host has no evaluation surface on the wire. Arris's `result_not_current` is product behaviour for now. |
-| Event subscription over the socket | Neither socket streams events. Receipts are also emitted as events in process (semantics §7.3). |
+| Event subscription over the socket | Neither socket streams events yet. Receipts are also emitted as events in process (semantics §7.3). Specified for the ingest build in `cardo-ingest-v1.md` §7.1. |
 | Node-scoped fences, and upsert by natural key | Deferred until Foundry adopts cardo (the v1 build-scope table). The `kind` tag already leaves room for a node-scoped fence. |
 | Generation tags on each registration and result | v1 grades only the registry-wide generation (§7). |
 

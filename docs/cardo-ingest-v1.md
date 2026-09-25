@@ -1,6 +1,6 @@
 # cardo ingest v1
 
-Status: **draft for Lance's ruling** (mable, 2026-09-25). Nothing here is built. It builds on `cardo-core-semantics-v1.md` at 7555777 and changes none of its rulings. It builds four items that semantics defers "until Foundry adopts": natural keys and upsert (§2.11, §3.3), rebuildable documents and durability `none` (§2.12, §8.1), and the `node` and `absent` read predicates of the node-scoped fence (§4.1). Everything else here is new.
+Status: **draft, revision 2** (mable, 2026-09-25): Lance's answers of 2026-09-25 folded in; one advisory Daedalus pass, reviewed with Lance before any change. Nothing here is built. It builds on `cardo-core-semantics-v1.md` at 7555777 and changes none of its rulings. It builds four items that semantics defers "until Foundry adopts": natural keys and upsert (§2.11, §3.3), rebuildable documents and durability `none` (§2.12, §8.1), and the `node` and `absent` read predicates of the node-scoped fence (§4.1). Everything else here is new.
 
 ## 0. Why and scope
 
@@ -10,11 +10,10 @@ Foundry and HRCMac each keep a **situational document**: mirrored facts owned by
 - Every source is ours, so each one can offer a **cursor** and **replay**.
 - Both pull and push are supported.
 
-In scope: ingest bindings, ingest runs, wakes and coalescing, the scheduler, sources (long-lived watchers), status and events, and the core pieces they need.
+In scope: ingest bindings, ingest runs, wakes and coalescing, the scheduler, sources (long-lived watchers), status and events, **event subscription over cardo-wire** (§7.1), and the core pieces they need.
 
 Out of scope:
 - the adapters themselves: they are ordinary extension packages (§9);
-- event subscription over the socket (§10);
 - the `key`, `children` and `all` predicates, automatic read recording, and general rebase for arbitrary writes.
 
 ## 1. The model in one paragraph
@@ -127,7 +126,7 @@ A **source** is a long-lived watcher process, declared by the provider beside it
 
 ## 6. Scheduler
 
-- Every binding has a safety-net interval: `interval_ms`, default 60,000 ms, and never below 1,000 ms. The scheduler wakes the binding when the interval has passed since the binding's last settled run.
+- Every binding has a safety-net interval: `interval_ms`, default 60,000 ms, and never below 1,000 ms. The interval is measured **from the binding's last settled run, whatever woke it**. It is not a fixed clock: every settled run restarts it. A binding whose source keeps waking it never sees a scheduler tick, and a quiet binding sees one every 60 s.
 - A binding without a source is pure pull, and its interval is its latency. A binding with a source is near-realtime, and the interval only bounds the damage of a missed wake.
 - The scheduler is one timer thread in cardo-runtime that posts wakes to the owner. It never runs anything itself.
 
@@ -137,35 +136,48 @@ A **source** is a long-lived watcher process, declared by the provider beside it
   - This is how a reader answers "is this situation current?" without trusting the data blindly.
 - Every settled run publishes `ingest.settled {document_id, binding, receipt_id?, edits, cursor_changed, error?}` in order on the runtime event stream (semantics §7.3). Source restarts and protocol violations publish `ingest.source`.
 
-## 8. Near-realtime budget (measured, not promised)
+### 7.1 Event subscription over cardo-wire (new; lifts wire §8's deferral)
 
-The E2E suite measures **wake to commit**: a source emits a wake for a one-fact change, and the clock stops at the commit receipt. The proposed target is p50 under 100 ms and p95 under 500 ms on the reference host with a warm worker. A miss reopens only the worker call path, not the model.
+Near-realtime ingest is worth little if a reader outside the kernel process has to poll. The Foundry host, which steers seats on watched changes, and the HRCMac UI both read over the wire.
+
+- `events.subscribe {from?: cursor, documents?: [id], kinds?: [kind]}` turns **that connection** into an event stream. The response is `{ok: true, result: {cursor}}`, and every later line on the connection is `{"event": {cursor, kind, document_id?, ...}}`. The connection then accepts no more requests, so the one-response-per-request rule still holds on every request connection.
+- Kinds are the runtime's published events (semantics §7.3): `receipt`, `result.settled`, `ingest.settled`, `ingest.source`. The event body is exactly what the in-process subscriber sees.
+- `from` resumes after a cursor. A cursor older than the retained window, or a subscriber whose bounded queue overflows, gets `{"event": {kind: "lag"}}` and the stream closes. The client then calls `resync` on a request connection (current documents plus cursor) and subscribes again from that cursor. This is the in-process rule (semantics §7.3) on a socket. A slow subscriber never stalls commands.
+- Unknown filter keys or kinds are refused (`invalid_argument`), as for every wire input.
+
+## 8. Near-realtime latency (measured, no target)
+
+Lance has no strict latency requirement yet. The E2E suite still **records** wake to commit (a source wake for a one-fact change, stopped at the commit receipt) and commit to subscriber event, so there is a baseline for a regression to be seen against. Nothing passes or fails on the numbers.
 
 ## 9. Adapters are extensions, not cardo
 
-cardo ships the mechanism and knows no product. The wrkq, HRC, git and `just` adapters are ordinary extension packages (Python providers with an ingest operation, a source and observation node types). Foundry and HRCMac enable the same packages and attach their own bindings. Where that shared package lives is an open question (§11).
+cardo ships the mechanism and knows no product. The adapters are ordinary extension packages (Python providers with an ingest operation, a source and observation node types). **They live in Foundry for now** (Lance, 2026-09-25) and can move to a shared package when HRCMac adopts. Foundry and HRCMac then enable the same packages and attach their own bindings.
+
+- Every source must offer a cursor with replay. Confirming that for each source, and building the gaps, is a Foundry task.
+- `wrkp log --after CURSOR` is already one cursor-able, merged project timeline: wrkq mutations, git commits (`wrkp git` hooks), HRC `session.*` facts, and any fact posted with `wrkp post`. A source with no cursor of its own, such as `just`, is expected to post its facts to wrkp instead of getting a direct integration with the kernel (Lance's direction; to be settled in that task). One wrkp provider can then cover several sources with one cursor.
 
 ## 10. Deferred
 
 | Deferred | Trigger |
 |---|---|
-| Event subscription over cardo-wire (wire §8) | a near-realtime reader outside the kernel process, such as an HRCMac UI or a wire-attached agent. **Likely next**: near-realtime ingest is worth little if readers must poll |
 | `key`, `children`, `all` predicates; automatic read recording; general rebase | a decisions writer that contends |
 | Payloads on wakes (hints, event batches) | a source whose delta cannot be read back through its cursor |
 | Several workers per provider | a provider whose ingest calls queue behind each other |
 | Write-lane bounds (Daedalus F3) | a real backlog |
 
-## 11. Open questions for Lance
+## 11. Rulings (Lance, 2026-09-25)
 
-1. **Where the shared adapter package lives:** a new `praesidium-ingest` package, or alongside HRC in hrc-runtime? cardo stays product-free either way.
-2. **Default interval:** 60 s as the safety net for bindings with a source. Pure-pull bindings set their own.
+1. Adapters live in Foundry for now (§9).
+2. The safety-net interval defaults to 60 s since the last settled run (§6).
+3. Event subscription over the wire is in this build (§7.1).
+4. No latency target; the latency is measured and recorded (§8).
 
 ## 12. Build and grade
 
 - **Reference host:** `cardo-proof serve` gains an `nvingest` provider. It is a toy source over a local append-only file, with its cursor as a byte offset. It has an ingest operation, a source that watches the file, and one observation type with a natural key.
 - **Conformance** (`wire_suite.py`, new class `ingest`) covers:
   - attach bootstraps;
-  - an append plus a source wake commits within the budget;
+  - an append plus a source wake commits, and the latency is recorded;
   - a wake burst coalesces to at most two runs;
   - killing the source restarts it and loses no fact;
   - dropping all wakes still converges on the scheduler tick;
@@ -174,8 +186,9 @@ cardo ships the mechanism and knows no product. The wrkq, HRC, git and `just` ad
   - a `none` document reopened empty rebuilds to the same nodes;
   - removing a line's fact removes the node;
   - an ingest edit on an undeclared type is refused;
-  - an upsert key conflict is refused.
+  - an upsert key conflict is refused;
+  - an `events.subscribe` stream delivers the receipt and `ingest.settled` in cursor order, resumes from a cursor, and ends with `lag` then recovers through `resync` when overflowed.
 
   `break_proxy.py --mode ingest` must turn the class red.
 - **Unit coverage in core:** the natural-key index, upsert/remove idempotence, the `node`/`absent` predicates with rebase on commit, and `not_rebuildable`.
-- **Artifact:** the suite writes `var/ingest-e2e/<timestamp>.json` with each check and the measured wake-to-commit latencies.
+- **Artifact:** the suite writes `var/ingest-e2e/<timestamp>.json` with each check and the recorded latencies (wake to commit, commit to subscriber event).
