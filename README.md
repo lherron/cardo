@@ -22,3 +22,13 @@ It covers:
 - a per-commit save that survives SIGKILL mid-commit.
 
 It writes `transcript.jsonl` and the saved documents under `DIR` (default `~/praesidium/var/wrkq-artifacts/T-08887`). A failed claim exits non-zero. Sessions and the output path are replaced by placeholders, so rerunning the proof produces a byte-identical transcript.
+
+## Wire conformance
+
+`docs/cardo-wire-v1.md` is the socket contract any cardo host is graded against. `conformance/wire_suite.py` (Python stdlib, black-box over a Unix socket) grades it; `conformance/break_proxy.py` breaks one assertion class at a time to prove each can go red.
+
+```sh
+just conformance    # serves cardo-proof on a socket (`cardo-proof serve --socket PATH`) and runs the suite
+```
+
+arris runs the same suite against its installed `arris serve` with `just wire-conformance` in the arris repo.

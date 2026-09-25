@@ -786,6 +786,23 @@ where
                 json!({"document_id": args.document_id, "path": path})
             }
             _ => {
+                // Name the operation before reading a target, so an unknown
+                // name refuses as unknown rather than as a missing document.
+                let built_in = matches!(
+                    operation.as_str(),
+                    "ids.provision"
+                        | "trial.begin"
+                        | "trial.apply"
+                        | "trial.discard"
+                        | "document.undo"
+                        | "document.redo"
+                );
+                if !built_in {
+                    self.context()
+                        .registry()
+                        .require_operation(&operation)
+                        .map_err(refused)?;
+                }
                 let (id, target) = Self::target(fence.as_ref(), &mut arguments)?;
                 self.check_target(&id, &target)?;
                 if operation == "ids.provision" {

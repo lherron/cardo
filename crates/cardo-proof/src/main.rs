@@ -7,7 +7,10 @@
 //! replaced by placeholders, so a second run writes the same transcript.
 //!
 //! Usage: `cardo-proof [--out DIR]`. `--crash-child PATH` is the internal
-//! child the crash leg SIGKILLs mid-commit.
+//! child the crash leg SIGKILLs mid-commit. `cardo-proof serve --socket PATH`
+//! serves the same composition on the cardo wire (`serve.rs`, T-08877).
+
+mod serve;
 
 use cardo_core::schema::{BooleanSchema, NumberSchema, ObjectSchema, Schema, StringSchema};
 use cardo_core::{Format, NodeTypeDeclaration, OperationDeclaration, ProviderDeclarations};
@@ -42,8 +45,9 @@ fn main() {
         ["--crash-child", path] => crash_child(Path::new(path)),
         [] => run(default_out()),
         ["--out", out] => run(PathBuf::from(out)),
+        ["serve", "--socket", socket] => serve::serve(Path::new(socket)),
         _ => {
-            eprintln!("usage: cardo-proof [--out DIR]");
+            eprintln!("usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH");
             std::process::exit(2);
         }
     }

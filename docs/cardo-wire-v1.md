@@ -1,0 +1,112 @@
+# cardo wire contract v1
+
+Status: T-08877, campaign P-00545. Approved by mable (EN-17232). It builds on `docs/cardo-core-semantics-v1.md` at 44f6096 or later. The semantics spec is the authority on meaning. This document fixes only what a host has to show on a socket, so that a host written in any language can be graded against it.
+
+It is kept separate from the semantics spec for two reasons. The semantics spec names the wire contract as out of its scope (§0), and every decision in it is ruled. The wire is a projection of those decisions, and it has two things the semantics do not: an error vocabulary, and one projection per product.
+
+**The grader** is `conformance/wire_suite.py`. It uses only the Python standard library and talks to the host over a Unix socket, never through an in-process API. Each assertion class below is a function in it with the same name. Every class runs against every target. A target's *profile* may rename operations and codes, and may encode the fence its own way. It may never skip a class or loosen an assertion. The only target-specific checks are the named projection cells.
+
+```sh
+just conformance                    # cardo: builds cardo-proof, serves it, runs the suite
+python3 conformance/wire_suite.py --target arris --socket PATH --workdir DIR   # a running arris serve
+```
+
+## 1. Transport and envelope (class `envelope`)
+
+- The transport is a Unix socket carrying JSON Lines: one JSON object per line in each direction, one response per request, in order.
+- A request is `{"id", "op", "args"}`. `id` is any JSON value and is echoed verbatim. `args` defaults to `{}`.
+- A success is `{"id", "ok": true, "result"}`.
+  - A command that committed may add `"receipt"` beside `result`. The operation's declared output stays in `result`, and the receipt stays outside it.
+- A refusal is `{"id", "ok": false, "error": {"code", "message", "details"}}`, with exactly those three keys. `details` is an object.
+- A line that is not a JSON object answers `malformed_request` with `id: null`, and the session continues. So does a request with a field other than `id`, `op` or `args`, and so does a request without an `op`.
+- An operation that no one declares is refused with the profile's `unknown_operation` code. It is never reported as a missing argument.
+
+## 2. Discovery (class `discovery`)
+
+A discovery operation lists every declared operation once, by name, with its input declaration. Agent tool surfaces are generated from the same list (semantics §6.1). The document write operation must appear in it.
+
+## 3. Fence on writes (class `fence`)
+
+- Every write presents a fence. Semantics §4.1 defines the cardo wire form as `args.target = {"fence": {"kind": "whole_document", "document_id", "session", "revision"}}`:
+  - unknown keys and unknown kinds are refused (`invalid_target`);
+  - `"current"` is for in-process callers only, and the wire refuses it (`fence_required`).
+- A write is refused, **and nothing changes** (session, revision and nodes are compared before and after), when it has:
+  - an old or future revision (`stale_revision`);
+  - a session the document never had (`stale_session`);
+  - another document's id;
+  - no fence at all (a missing fence never means last-write-wins);
+  - an argument the operation does not declare. Unknown input is refused strictly on every envelope.
+- The session is a fence, not a credential.
+
+## 4. Revisions and history (class `revision`)
+
+- A created document starts at the profile's created revision.
+- A commit advances the revision by exactly one and carries its own receipt id. The readback then shows that revision and the committed nodes.
+- Undo and redo each advance the revision by exactly one, never backwards, and restore the authored nodes verbatim.
+- After a fresh edit, redo is refused (`history_unavailable`): the edit discarded the redo branch. Undo with nothing left to undo is refused the same way. Neither refusal changes anything.
+
+## 5. Atomic batches (class `atomicity`)
+
+A batch commits whole or not at all. The suite sends a batch whose second edit is invalid. The host must refuse it and leave the document unchanged, including the valid first edit.
+
+## 6. Persistence and sessions (class `persistence`)
+
+- Save writes cardo's doms file (semantics §8.1):
+  - exactly the keys `{cardo_doms: 1, format, format_version: 1, document_id, revision, nodes}`;
+  - nodes in id order, then a trailing newline;
+  - `revision` is the **core** revision.
+- Load restores the saved revision and nodes and mints a new session, whose token starts with `s-`. A write fenced by the session from before the load is refused as stale.
+- A file with another `format_version`, another `cardo_doms` or another `format` is refused with the profile's `format_unsupported` code, and the open document is untouched.
+
+## 7. Registry generation (class `generation`)
+
+Disabling a provider removes its declarations from discovery. Enabling it again restores them. Each change answers a generation strictly higher than the one before it.
+
+## 8. Trials (class `trial`)
+
+- Beginning a trial and discarding a trial change nothing.
+- A trial applied at its base revision commits exactly one revision holding the trial's edits.
+- What happens when the document moved between begin and apply is a projection cell (§10). No target may swap in a stale candidate.
+
+## 9. Deferred (not graded in v1)
+
+| Contract item (T-08877 scope list) | Why it is deferred |
+|---|---|
+| Receipts that separate accepted / committed / persisted / replied; journal event naming | The Journal is deferred (semantics §12). v1 grades the commit receipt and the revision only. |
+| Currentness fields on results | Semantics §9 gives currentness to cardo-execution, and the reference host has no evaluation surface on the wire. Arris's `result_not_current` is product behaviour for now. |
+| Event subscription over the socket | Neither socket streams events. Receipts are also emitted as events in process (semantics §7.3). |
+| Node-scoped fences, and upsert by natural key | Deferred until Foundry adopts cardo (the v1 build-scope table). The `kind` tag already leaves room for a node-scoped fence. |
+| Generation tags on each registration and result | v1 grades only the registry-wide generation (§7). |
+
+## 10. Product projections
+
+A profile is the one home of its product's wire projection. The code map, the load-receipt keys, the revision offset and the cells are listed in `conformance/wire_suite.py` (`CardoProfile`, `ArrisProfile`). They are not restated here.
+
+### cardo (the reference host)
+
+`cardo-proof serve --socket PATH` serves the nonvisual reference domain, plus the `nvext` worker provider, through `cardo-runtime`. Its codes are the runtime's own rule names. A committing command carries the core receipt as `"receipt"` (semantics §4.5). `document.inspect {document_id}` is the readback. It has one cell: **`cardo_restages_a_moved_trial`**. A trial applied after an unrelated commit re-stages against live state, and its receipt says `rebased: true` (semantics R1).
+
+### arris (the kernel attach socket of `arris serve --kernel-socket`)
+
+arris keeps the wire its Python client already speaks. The rules its profile encodes:
+
+- **Wire revision = core revision + 1.** This is an arris projection note, not a cardo rule. A created arris document is wire revision 1 and core revision 0. Every commit, undo and redo advances both. The saved file carries the core revision, as every doms file does. The translation lives in one place, `arris-kernel-arris-domain/src/revision.rs`. cardo's own wire carries the core revision unchanged.
+- **Guard refusals get legacy names.** cardo's guard rules come out under arris's closed error vocabulary, e.g. a stale revision is `revision_conflict`. `arris_document.rs::refusal` is the one mapping, and `ArrisProfile.codes` is the table the suite checks.
+- **The fence is flat.** It is spelled as the fields `document_id`, `session_token` and `expected_revision` in the arguments. A missing token refuses `session_mismatch`.
+- **Persisted format.** Arris natives are cardo doms files with `format: "arris"`, `format_version: 1`. Earlier `arris.prototype.document` v1–v10 natives are refused, and are read only by the standalone converter or an older build.
+- The cells, each named in `ArrisProfile.CELLS`:
+  - **a moved trial is refused.** arris refuses a trial whose document moved (`revision_conflict`), where cardo re-stages. Under the north-star rule this is accepted as arris behaviour. Whether it becomes a cardo-alignment item is mable's decision.
+  - **wire is core + 1**, checked against the saved file;
+  - **the load receipt has a fixed shape.** It always carries `edge_count`, `edges`, `unavailable_edge_requirements`, `surface_count` and `surfaces`, zero or empty when there are none;
+  - **cross-kind duplicate ids are refused.** A wire behaviour change: a group and a style sharing an id refuse `edit_rejected/duplicate_node_id`, with a `fix`;
+  - four load refusals that replaced envelope-only malformations:
+    - `edit_rejected/missing_parent_group`;
+    - `edit_rejected/unknown_owner`;
+    - `invalid_argument/native_invalid` for a duplicate node id;
+    - `invalid_argument/envelope_version_unsupported` with detail `{found_format, found_version, fix}`.
+
+**Known arris red.** Arris at 0eacdf3 is 15/16. The `fence` class is red because arris accepts an undeclared top-level argument on its fenced operations. mable ruled it a defect, fixed by T-08876, and the assertion stays as written.
+
+## 11. Proving the suite can fail
+
+`conformance/break_proxy.py --mode <class>` sits in front of a real host and breaks exactly one class; `cells` breaks the projection cells. Every class, run through its mode, goes red: the eight classes against the cardo reference host, and the cells against both targets. The hosts themselves carry no breakage switch.

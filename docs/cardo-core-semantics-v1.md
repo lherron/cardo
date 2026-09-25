@@ -474,7 +474,7 @@ Proposed v1 thresholds on this fixture: one-node stage + commit <16 ms, 100-node
 
 - **Journal / evidence**: a durable accepted/committed/replied record. It is deferred. Receipts and events are cardo's evidence surface; product journals stay in the product.
 - **Selectors / queries** over `doms` for agents: deferred.
-- **Wire contract**: T-08877.
+- **Wire contract**: T-08877, in `docs/cardo-wire-v1.md`, graded by `conformance/wire_suite.py`.
 - **Client verbs as extension operations**: T-08879.
 - **Toolchain**: the declared rust-version 1.84 is false, since the reference domain needs 1.86 or later. Decide together with the workspace edition.
 
