@@ -123,6 +123,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         .bind(OperationBinding {
             name: "demo.native".into(),
             provider: "demo".into(),
+            declaration: (),
             handler: Box::new(|doc, _, _| {
                 Ok(OperationResult::write(
                     json!({"before": doc.revision()}),
@@ -135,6 +136,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         .bind(OperationBinding {
             name: "demo.refuse".into(),
             provider: "demo".into(),
+            declaration: (),
             handler: Box::new(|_, _, _| {
                 Err(Refusal::invalid("handler_refused", "requested refusal"))
             }),
@@ -144,6 +146,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         .bind(OperationBinding {
             name: "demo.create".into(),
             provider: "demo".into(),
+            declaration: (),
             handler: Box::new(|_, _, args| {
                 let reject = args["reject"].as_bool().unwrap_or(false);
                 let node = Node::new(
@@ -539,6 +542,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         .bind(OperationBinding {
             name: "demo.native".into(),
             provider: "demo".into(),
+            declaration: (),
             handler: Box::new(|doc, _, _| {
                 Ok(OperationResult::write(
                     json!({"before": doc.revision()}),
@@ -551,6 +555,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         .bind(OperationBinding {
             name: "demo.create".into(),
             provider: "demo".into(),
+            declaration: (),
             handler: Box::new(|_, _, args| {
                 Ok(OperationResult::write(
                     json!({}),

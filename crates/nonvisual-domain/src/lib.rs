@@ -478,11 +478,13 @@ fn count_by_family<'a>(families: impl Iterator<Item = &'a str>) -> BTreeMap<Stri
 
 /// The runtime bindings for the declared nonvisual operations. Handlers read
 /// the document and propose edits; the runtime stages and commits them.
-pub fn bindings() -> Vec<OperationBinding<NonvisualDomain>> {
+pub fn bindings() -> Vec<
+    OperationBinding<Document<NonvisualDomain>, Context, OperationResult<NonvisualEdit>, Refusal>,
+> {
     let binding = |name: &str,
                    handler: Box<
         dyn Fn(
-                &Document<NonvisualDomain>,
+                &mut Document<NonvisualDomain>,
                 &Context,
                 Value,
             ) -> Result<OperationResult<NonvisualEdit>, Refusal>
@@ -490,6 +492,7 @@ pub fn bindings() -> Vec<OperationBinding<NonvisualDomain>> {
     >| OperationBinding {
         name: name.into(),
         provider: PROVIDER.into(),
+        declaration: (),
         handler,
     };
     vec![

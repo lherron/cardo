@@ -1,6 +1,8 @@
 //! Core documents and operation bindings on the existing service owner.
 //! Extension calls leave the owner through a per-document write lane.
 
+pub use crate::operation::OperationBinding;
+use crate::operation::OperationBindings;
 use crate::service::*;
 use cardo_core::document::{Document, Domain, HistoryPolicy, Origin, Stage};
 use cardo_core::doms::Node;
@@ -54,16 +56,6 @@ impl<T: WorkerBackend> WorkerCall for T {
     }
 }
 
-/// A Rust handler runs on the owner after the document fence and input schema
-/// checks. It reads the document and proposes edits; the adapter alone commits.
-pub struct OperationBinding<D: Domain> {
-    pub name: String,
-    pub provider: String,
-    pub handler: Box<
-        dyn Fn(&Document<D>, &Context, Value) -> Result<OperationResult<D::Edit>, Refusal> + Send,
-    >,
-}
-
 pub struct OperationResult<E> {
     pub value: Value,
     pub edits: Option<Vec<E>>,
@@ -91,7 +83,7 @@ where
     registry: Registry,
     domain: Arc<dyn Fn() -> D + Send + Sync>,
     decode_edits: Arc<dyn Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync>,
-    bindings: BTreeMap<String, OperationBinding<D>>,
+    bindings: OperationBindings<Document<D>, Context, OperationResult<D::Edit>, Refusal>,
     workers: BTreeMap<String, Arc<Mutex<Box<dyn WorkerCall>>>>,
     timeout: Duration,
     format: Option<Format>,
@@ -182,7 +174,7 @@ where
             registry: Registry::new(),
             domain: Arc::new(domain),
             decode_edits: Arc::new(decode_edits),
-            bindings: BTreeMap::new(),
+            bindings: OperationBindings::default(),
             workers: BTreeMap::new(),
             timeout,
             format: None,
@@ -200,12 +192,13 @@ where
         self
     }
 
-    pub fn bind(&mut self, binding: OperationBinding<D>) -> Result<(), DispatchFailure> {
-        if self.bindings.contains_key(&binding.name) {
-            return Err(failure("duplicate_operation", &binding.name));
-        }
-        self.bindings.insert(binding.name.clone(), binding);
-        Ok(())
+    pub fn bind(
+        &mut self,
+        binding: OperationBinding<Document<D>, Context, OperationResult<D::Edit>, Refusal>,
+    ) -> Result<(), DispatchFailure> {
+        self.bindings
+            .bind(binding)
+            .map_err(|duplicate| failure("duplicate_operation", &duplicate.0))
     }
     pub fn worker(&mut self, provider: impl Into<String>, worker: Box<dyn WorkerCall>) {
         self.workers
@@ -896,8 +889,12 @@ where
                         if binding.provider != provider {
                             return Err(failure("provider_mismatch", &operation));
                         }
-                        let result = (binding.handler)(self.document(&id)?, &context, arguments)
-                            .map_err(refused)?;
+                        let document = self
+                            .documents
+                            .get_mut(&id)
+                            .ok_or_else(|| failure("document_not_open", &id))?;
+                        let result =
+                            (binding.handler)(document, &context, arguments).map_err(refused)?;
                         entry
                             .declaration
                             .output
