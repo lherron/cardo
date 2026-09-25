@@ -1,6 +1,6 @@
 # cardo ingest v1
 
-Status: **draft, revision 2** (mable, 2026-09-25): Lance's answers of 2026-09-25 folded in; one advisory Daedalus pass, reviewed with Lance before any change. Nothing here is built. It builds on `cardo-core-semantics-v1.md` at 7555777 and changes none of its rulings. It builds four items that semantics defers "until Foundry adopts": natural keys and upsert (§2.11, §3.3), rebuildable documents and durability `none` (§2.12, §8.1), and the `node` and `absent` read predicates of the node-scoped fence (§4.1). Everything else here is new.
+Status: **draft, revision 3** (mable, 2026-09-25). Revision 3 adopts, with Lance, Daedalus's advisory findings 1–6 (R-00170, EN-17362). Nothing here is built. It builds on `cardo-core-semantics-v1.md` at 7555777. It changes one ruled rule, as a declared exception for Lance's ruling: the extension-operation lifecycle for ingest calls (§3.4). It builds four items that semantics defers "until Foundry adopts": natural keys and upsert (§2.11, §3.3), rebuildable documents and durability `none` (§2.12, §8.1), and the `node` and `absent` read predicates of the node-scoped fence (§4.1). Everything else here is new.
 
 ## 0. Why and scope
 
@@ -75,27 +75,44 @@ and returns:
 {"cursor": <json>, "edits": [<upsert | remove_by_key>], "more": <bool>}
 ```
 
-- `cursor: null` means **bootstrap**. The operation reads the source's current state, returns edits that describe it, and returns the source's current cursor. This is the "list" of list-and-watch: a rebuild never replays history from the beginning.
-- `more: true` means the batch hit `limit`. The runtime commits it and immediately runs again. Large catch-ups become a series of bounded commits rather than one huge batch.
-- The cursor is opaque JSON owned by the source. The kernel stores it and compares it only for equality.
+- **The cursor contract:** a stored cursor denotes **exactly the source state already emitted**, no more. Every rule below follows from it, and it is what makes "a lost wake costs latency, never data" true.
+- `cursor: null` means **bootstrap**, the "list" of list-and-watch, so a rebuild never replays history from the beginning. The provider:
+  1. captures the source's change cursor `C0` **before** reading anything;
+  2. lists the current state as edits;
+  3. when the listing is complete, returns `C0`, not the source's cursor at the end of the listing.
+
+  A change made during the listing is at or after `C0`, so the next run replays it. If the listing already included it, replaying it again is harmless, because upsert and remove-by-key are idempotent.
+- `more: true` means the batch hit `limit`. The runtime commits it and immediately runs again. A catch-up of any size becomes a series of bounded commits. A split **bootstrap** returns a provider-defined *listing* cursor that resumes the listing and carries `C0`, for example `{"listing_after": <last key>, "then": C0}`. The final batch of the listing returns `C0` itself. The source's live cursor is never stored before the listing is complete.
+- The cursor is opaque JSON owned by the provider. The kernel stores it and compares it only for equality. A provider that is handed a cursor it cannot interpret, for example after changing its cursor format, returns `{"reset": true}`. The runtime then removes the cursor and the binding bootstraps.
 - An ingest operation receives **no document snapshot**, only the cursor value the runtime read for it. It cannot read the document, so it cannot hold a stale premise about it. A source whose logic needs the document is not an ingest source.
 - Edits may only use upsert or remove-by-key, on the node types the operation declares (`ingest_edit_refused`).
 
 ### 3.2 Bindings
 
 - `ingest.attach {document_id, binding, operation, config, interval_ms?, source?: bool}` attaches a binding. `binding` is a name that is unique per document. It creates no nodes.
-- The cursor lives **in the document**, as the node type `cardo.ingest_cursor` with natural key `(binding)` and payload `{cursor, operation, generation}`. The cursor and the content it describes therefore persist, rebuild and roll back together, in one atomic commit.
-- `ingest.detach {document_id, binding}` stops the binding and its source. `document.close` detaches every binding on that document. Detaching leaves the cursor node in place, so a re-attach resumes.
+- The cursor lives **in the document**, as the node type `cardo.ingest_cursor` with natural key `(binding)` and payload `{cursor, operation, config}`. The cursor and the content it describes therefore persist, rebuild and roll back together, in one atomic commit.
+- The cursor node has a **fixed id**, `ingest-cursor:<binding>`, rather than a provisioned one. The first-run fence can therefore name it: `absent(ingest-cursor:<binding>)` is exactly "this binding has no cursor". This needs no `key` predicate.
+- `ingest.detach {document_id, binding}` stops the binding and its source. `document.close` detaches every binding on that document. Detaching leaves the cursor node in place.
+- **A cursor belongs to one stream definition.** On attach, if a cursor node exists and its stored `operation` and `config` equal the new ones (plain JSON equality), the binding resumes from it. Otherwise the runtime removes the cursor node and the binding bootstraps. A binding name reused for another stream, such as project A becoming project B, therefore never feeds A's cursor to B's stream. A provider **reload** keeps the cursor, because the stream definition hasn't changed, and a provider that can no longer read it returns `reset` (§3.1).
 - Bindings are runtime state, not persisted. A product re-attaches its bindings at startup. That list is product configuration.
 
 ### 3.3 One run
 
 1. The owner reads the binding's cursor node: its value and `updated_revision`, or its absence.
 2. The provider worker runs the ingest operation **outside the write lane**, so a slow source read never blocks other writers to the document.
-3. The runtime stages the returned edits plus an upsert of the cursor node, fenced `node(cursor) @ r`, or `absent(cursor)` when bootstrapping.
+3. The runtime stages the returned edits plus an upsert of the cursor node, fenced `node(ingest-cursor:<binding>) @ r`, or `absent(ingest-cursor:<binding>)` when bootstrapping. The staging and commit run inside the write lane.
 4. Stage, checks and commit follow semantics §4.2. Commits to other nodes in between rebase; they do not refuse.
 5. If the cursor predicate fails (the cursor moved or the document was reset), the batch is discarded without a receipt and the binding is marked dirty (§4). The next run reads the new cursor.
 6. A worker error, timeout or registry-generation change discards the batch as for any extension operation. The binding records the error and retries with backoff (1 s doubling to 60 s), and any wake resets the backoff.
+
+### 3.4 Declared exception: ingest calls run outside the write lane
+
+Ruled semantics §4.3 and §6.2 say an extension operation receives a snapshot and runs its worker call inside the per-document write lane. Today's CoreAdapter holds the lane for the whole pending worker operation. **Ingest operations are an exception, submitted for Lance's ruling:**
+- The provider call receives no snapshot and runs **outside** the lane. It does source I/O only, and holds no premise about the document other than the cursor value it was handed.
+- Only the commit enters the lane (`WriteLanes::blocks`/`park`, cardo 111fbaf). There it re-checks the cursor fence, then stages, checks and commits as usual.
+- Why: a slow source read would otherwise block every writer to the document for its whole duration, and near-realtime ingest for one source would starve the others.
+- Soundness: the provider reads nothing from the document, so the cursor fence is its complete premise. Rebasing upsert and remove-by-key batches onto live state is exact (§2.3).
+- Every other extension operation keeps the ruled lifecycle.
 
 ## 4. Wakes and coalescing
 
@@ -140,9 +157,15 @@ A **source** is a long-lived watcher process, declared by the provider beside it
 
 Near-realtime ingest is worth little if a reader outside the kernel process has to poll. The Foundry host, which steers seats on watched changes, and the HRCMac UI both read over the wire.
 
-- `events.subscribe {from?: cursor, documents?: [id], kinds?: [kind]}` turns **that connection** into an event stream. The response is `{ok: true, result: {cursor}}`, and every later line on the connection is `{"event": {cursor, kind, document_id?, ...}}`. The connection then accepts no more requests, so the one-response-per-request rule still holds on every request connection.
+- `events.subscribe {documents?: [id], kinds?: [kind]}` turns **that connection** into an event stream. It must be the **first request on its connection**; anywhere else it is refused (`invalid_argument`), and the connection carries on as a request connection. The response is the ordinary wire §1 success, `{id, ok: true, result: {cursor}}`, with `id` echoed. Every later line is `{"event": {cursor, kind, document_id?, ...}}`, covering events after `cursor`. The connection accepts no further requests; a request line sent on it is ignored, since it can have no response. One response per request holds on every connection.
 - Kinds are the runtime's published events (semantics §7.3): `receipt`, `result.settled`, `ingest.settled`, `ingest.source`. The event body is exactly what the in-process subscriber sees.
-- `from` resumes after a cursor. A cursor older than the retained window, or a subscriber whose bounded queue overflows, gets `{"event": {kind: "lag"}}` and the stream closes. The client then calls `resync` on a request connection (current documents plus cursor) and subscribes again from that cursor. This is the in-process rule (semantics §7.3) on a socket. A slow subscriber never stalls commands.
+- **No replay from a cursor.** The runtime keeps no event history; subscribing starts at the current cursor. A subscriber whose bounded queue overflows gets `{"event": {kind: "lag"}}` and the stream closes. After a lag or any disconnect, the client:
+  1. subscribes again;
+  2. calls `resync` on a request connection, which returns the current documents plus the cursor;
+  3. ignores streamed events whose cursor is at or before the resync cursor.
+
+  Subscribing first means nothing falls between the resync and the stream. This matches the in-process rule (semantics §7.3). A slow subscriber never stalls commands.
+- Replay from a cursor, which would need a retained event window, is deferred (§10) until a reader needs individual missed events rather than the current state.
 - Unknown filter keys or kinds are refused (`invalid_argument`), as for every wire input.
 
 ## 8. Near-realtime latency (measured, no target)
@@ -161,6 +184,7 @@ cardo ships the mechanism and knows no product. The adapters are ordinary extens
 | Deferred | Trigger |
 |---|---|
 | `key`, `children`, `all` predicates; automatic read recording; general rebase | a decisions writer that contends |
+| Event replay from a cursor (a retained event window) | a reader that needs individual missed events, not the current state |
 | Payloads on wakes (hints, event batches) | a source whose delta cannot be read back through its cursor |
 | Several workers per provider | a provider whose ingest calls queue behind each other |
 | Write-lane bounds (Daedalus F3) | a real backlog |
@@ -171,12 +195,14 @@ cardo ships the mechanism and knows no product. The adapters are ordinary extens
 2. The safety-net interval defaults to 60 s since the last settled run (§6).
 3. Event subscription over the wire is in this build (§7.1).
 4. No latency target; the latency is measured and recorded (§8).
+5. Revision 3 adopts Daedalus findings 1–5 as fixes (§3.1, §3.2, §3.3, §3.4, §7.1) and narrows finding 6 by dropping cursor replay (§7.1, §10). The §3.4 lane exception is agreed in direction and awaits the formal ruling.
 
 ## 12. Build and grade
 
 - **Reference host:** `cardo-proof serve` gains an `nvingest` provider. It is a toy source over a local append-only file, with its cursor as a byte offset. It has an ingest operation, a source that watches the file, and one observation type with a natural key.
 - **Conformance** (`wire_suite.py`, new class `ingest`) covers:
-  - attach bootstraps;
+  - attach bootstraps, including a split bootstrap (`limit` 1) with a source append during the listing, and no fact is lost;
+  - re-attaching with a changed config discards the old cursor and bootstraps; re-attaching with the same config resumes;
   - an append plus a source wake commits, and the latency is recorded;
   - a wake burst coalesces to at most two runs;
   - killing the source restarts it and loses no fact;
@@ -187,7 +213,7 @@ cardo ships the mechanism and knows no product. The adapters are ordinary extens
   - removing a line's fact removes the node;
   - an ingest edit on an undeclared type is refused;
   - an upsert key conflict is refused;
-  - an `events.subscribe` stream delivers the receipt and `ingest.settled` in cursor order, resumes from a cursor, and ends with `lag` then recovers through `resync` when overflowed.
+  - an `events.subscribe` stream delivers the receipt and `ingest.settled` in cursor order, resumes from a cursor, a subscribe that isn't the first request is refused, and an overflowed stream ends with `lag` and recovers through subscribe then `resync` with no gap.
 
   `break_proxy.py --mode ingest` must turn the class red.
 - **Unit coverage in core:** the natural-key index, upsert/remove idempotence, the `node`/`absent` predicates with rebase on commit, and `not_rebuildable`.
