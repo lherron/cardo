@@ -2337,27 +2337,38 @@ fn legacy_host_events_move_idempotently_to_the_separate_journal_on_reopen() {
 
 #[test]
 fn terminal_retirement_accepts_more_than_the_old_lifetime_limit() {
+    // The old host refused a new action once ACTION_RETENTION_LIMIT actions
+    // were retained. Retain exactly that many terminal actions (one real
+    // delivered action plus bulk copies of it, compact enough that the row
+    // ceiling, not the byte ceiling, governs), then invoke once more: it must
+    // deliver the action the old cap refused, and terminal retirement must
+    // bring the journal back within the row ceiling.
     let path = root("sustained-terminal-retirement");
     let calls = Arc::new(AtomicUsize::new(0));
     let host = executor(&path, Arc::new(PassingAdmission), calls.clone());
-    let mut last = None;
-    for _ in 0..(ACTION_RETENTION_LIMIT + 1) {
-        last = Some(host.invoke(proposal(), DeliveryDirective::Deliver).unwrap());
-    }
-    let last = last.unwrap();
-    assert_eq!(last.status, ActionStatus::Delivered);
-    assert_eq!(
-        calls.load(Ordering::Relaxed),
-        ACTION_RETENTION_LIMIT as usize + 1
-    );
+    let first = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    assert_eq!(first.status, ActionStatus::Delivered);
     let store = SqliteActionStore::open(&path).unwrap();
-    let connection = rusqlite::Connection::open(store.path()).unwrap();
-    let count: i64 = connection
-        .query_row("SELECT COUNT(*) FROM action_records", [], |row| row.get(0))
-        .unwrap();
+    let mut connection = rusqlite::Connection::open(store.path()).unwrap();
+    copy_terminal_action(
+        &mut connection,
+        first.action_id.as_str(),
+        ACTION_RETENTION_LIMIT - 1,
+    );
+    let records = |connection: &rusqlite::Connection| -> i64 {
+        connection
+            .query_row("SELECT COUNT(*) FROM action_records", [], |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(records(&connection), ACTION_RETENTION_LIMIT as i64);
+
+    let beyond = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    assert_eq!(beyond.status, ActionStatus::Delivered);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    let count = records(&connection);
     assert!(
         count <= ACTION_RETENTION_LIMIT as i64,
-        "the independent byte ceiling may retire below the row ceiling: {count}"
+        "terminal retirement must bring the journal back within the row ceiling: {count}"
     );
     let retired: i64 = connection
         .query_row("SELECT COUNT(*) FROM action_tombstones", [], |row| {
@@ -2370,6 +2381,91 @@ fn terminal_retirement_accepts_more_than_the_old_lifetime_limit() {
     );
     assert!(store.storage_bytes() <= ACTION_JOURNAL_LIMIT);
     fs::remove_dir_all(path).unwrap();
+}
+
+/// Adds `copies` terminal actions to the journal in one transaction, each a
+/// copy of `source`'s record and its latest journal event under a fresh action
+/// id and its own sequence, so a test can reach the retention limit without
+/// that many invokes.
+fn copy_terminal_action(connection: &mut rusqlite::Connection, source: &str, copies: u64) {
+    let tx = connection.transaction().unwrap();
+    let events: Vec<(i64, String, String, i64)> = {
+        let mut statement = tx
+            .prepare(
+                "SELECT record_version,status,record_json,created_at_ms FROM action_events WHERE action_id=?1 ORDER BY record_version DESC LIMIT 1",
+            )
+            .unwrap();
+        statement
+            .query_map([source], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let (version, status, created, updated, terminal, record): (
+        i64,
+        String,
+        i64,
+        i64,
+        Option<i64>,
+        String,
+    ) = tx
+        .query_row(
+            "SELECT record_version,status,created_at_ms,updated_at_ms,terminal_at_ms,record_json FROM action_records WHERE action_id=?1",
+            [source],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    let retarget = |json: &str, id: &str, sequence: i64| -> String {
+        if json == "{}" {
+            return json.to_owned();
+        }
+        let mut value: Value = serde_json::from_str(&json.replace(source, id)).unwrap();
+        value["sequence"] = json!(sequence);
+        value.to_string()
+    };
+    for _ in 0..copies {
+        let id = format!("action:{}", Uuid::new_v4().simple());
+        let mut sequence = 0;
+        for (event_version, event_status, json, at) in &events {
+            tx.execute(
+                "INSERT INTO action_events(action_id,record_version,status,record_json,created_at_ms) VALUES(?1,?2,?3,'{}',?4)",
+                rusqlite::params![id, event_version, event_status, at],
+            )
+            .unwrap();
+            sequence = tx.last_insert_rowid();
+            tx.execute(
+                "UPDATE action_events SET record_json=?1 WHERE sequence=?2",
+                rusqlite::params![retarget(json, &id, sequence), sequence],
+            )
+            .unwrap();
+        }
+        tx.execute(
+            "INSERT INTO action_records(action_id,record_version,sequence,status,created_at_ms,updated_at_ms,terminal_at_ms,record_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            rusqlite::params![
+                id,
+                version,
+                sequence,
+                status,
+                created,
+                updated,
+                terminal,
+                retarget(&record, &id, sequence)
+            ],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
 }
 
 #[test]
