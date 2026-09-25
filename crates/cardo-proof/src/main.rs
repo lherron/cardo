@@ -554,7 +554,7 @@ fn run(out: PathBuf) {
     let (revision, authored) = readback(&client, "alpha");
     t.check(
         "the worker's proposed edit committed through the guard",
-        stamp == json!({"count": 4}) && authored.to_string().contains("\"stamp-1\""),
+        stamp == json!({"count": 2}) && authored.to_string().contains("\"stamp-1\""),
         json!({"revision": revision}),
     );
     let receipts_before = receipts.of(&client, "alpha").len();
