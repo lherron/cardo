@@ -42,7 +42,11 @@ pub struct WireServer {
     events: Events,
     listener: UnixListener,
     socket: PathBuf,
+    current: Option<Current>,
 }
+
+/// The product's map from an op to the document it runs on at `"current"`.
+type Current = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Subscribes the receipt watcher, replaces a stale socket at `socket` and
 /// binds it. `client` is an already-composed owner client; the caller keeps
@@ -58,10 +62,30 @@ pub fn bind(client: KernelClient, socket: &Path) -> io::Result<WireServer> {
         events,
         listener,
         socket: socket.to_path_buf(),
+        current: None,
     })
 }
 
 impl WireServer {
+    /// Sets the product's `"current"` map. A request that names no
+    /// `args.target`, and whose op `current` maps to `Some(document_id)`, is
+    /// submitted in-process with `document_id` and `target: "current"`. A
+    /// client-sent `"current"` is still refused `fence_required`, and a
+    /// client-sent fence passes through untouched: the hook only fills in a
+    /// target the client left out.
+    ///
+    /// Mapping an op here is the product's declaration that the op is safe
+    /// without a client fence (a read, or a write outside the document).
+    /// cardo does not police it. Without a map, every request is served as
+    /// the wire contract states.
+    pub fn with_current(
+        mut self,
+        current: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.current = Some(Arc::new(current));
+        self
+    }
+
     /// Accepts connections, one thread each, until the listener fails. A
     /// failed connection drops only that connection; a transient accept
     /// failure is skipped; any other listener error is returned.
@@ -80,7 +104,8 @@ impl WireServer {
                 Err(failure) => return Err(failure),
             };
             let (client, events) = (self.client.clone(), self.events.clone());
-            std::thread::spawn(move || connection(stream, &client, &events));
+            let current = self.current.clone();
+            std::thread::spawn(move || connection(stream, &client, &events, current.as_deref()));
         }
         Ok(())
     }
@@ -128,7 +153,12 @@ fn watch(client: &KernelClient) -> io::Result<Events> {
     Ok(events)
 }
 
-fn connection(stream: UnixStream, client: &KernelClient, events: &Events) {
+fn connection(
+    stream: UnixStream,
+    client: &KernelClient,
+    events: &Events,
+    current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
+) {
     let Ok(reader) = stream.try_clone() else {
         return;
     };
@@ -170,7 +200,7 @@ fn connection(stream: UnixStream, client: &KernelClient, events: &Events) {
             }
         }
         first = false;
-        let (answer, detach) = answer(client, events, &line);
+        let (answer, detach) = answer(client, events, current, &line);
         if write_line(&mut writer, &answer).is_err() || detach {
             break;
         }
@@ -382,7 +412,12 @@ fn error(id: Value, code: &str, message: &str) -> Value {
     json!({"id": id, "ok": false, "error": {"code": code, "message": message, "details": {}}})
 }
 
-fn answer(client: &KernelClient, events: &Events, line: &str) -> (Value, bool) {
+fn answer(
+    client: &KernelClient,
+    events: &Events,
+    current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
+    line: &str,
+) -> (Value, bool) {
     let request: Map<String, Value> = match serde_json::from_str(line) {
         Ok(Value::Object(request)) => request,
         _ => {
@@ -458,6 +493,13 @@ fn answer(client: &KernelClient, events: &Events, line: &str) -> (Value, bool) {
         Ok(fence) => fence,
         Err((code, message)) => return (error(id, code, &message), false),
     };
+    if fence.is_none()
+        && let Some(document_id) = current.and_then(|current| current(operation))
+        && let Some(map) = arguments.as_object_mut()
+    {
+        map.insert("document_id".into(), json!(document_id));
+        map.insert("target".into(), json!("current"));
+    }
     let command = KernelCommand {
         operation: operation.into(),
         arguments,
