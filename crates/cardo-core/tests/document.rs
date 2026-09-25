@@ -807,3 +807,360 @@ fn document_is_send() {
     fn send<T: Send>() {}
     send::<Document<CoreDomain>>();
 }
+
+// Ingest v1 §2: natural keys, upsert, rebuildable documents, node-scoped fence.
+
+fn keyed_registry() -> Registry {
+    let mut registry = registry();
+    registry
+        .enable(
+            serde_json::from_value(json!({
+                "provider": "obs", "version": "1",
+                "node_types": [
+                    {"name": "obs", "schema_version": 1, "root": true, "observation": true,
+                     "natural_key": ["name"],
+                     "payload": {"kind": "object", "required": ["name"], "fields": {
+                        "name": {"kind": "string"}, "n": {"kind": "integer"}
+                     }}}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    registry
+        .enable_reserved(
+            serde_json::from_value(json!({
+                "provider": "cardo", "version": "1",
+                "node_types": [
+                    {"name": "cardo.ingest_cursor", "schema_version": 1, "root": true,
+                     "payload": {"kind": "object", "fields": {"cursor": {"kind": "json"}}}}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    registry
+}
+
+fn key(name: &str) -> serde_json::Map<String, Value> {
+    json!({"name": name}).as_object().unwrap().clone()
+}
+
+fn upsert(name: &str, n: i64) -> CoreEdit {
+    CoreEdit::Upsert {
+        type_name: "obs".into(),
+        key: key(name),
+        payload: json!({"name": name, "n": n}),
+        domain: json!({}),
+    }
+}
+
+fn remove_by_key(name: &str) -> CoreEdit {
+    CoreEdit::RemoveByKey {
+        type_name: "obs".into(),
+        key: key(name),
+    }
+}
+
+fn cursor(value: i64) -> CoreEdit {
+    CoreEdit::PutById {
+        id: "ingest-cursor:b".into(),
+        type_name: "cardo.ingest_cursor".into(),
+        payload: json!({"cursor": value}),
+        domain: json!({}),
+    }
+}
+
+fn core_commit(
+    doc: &mut Document<CoreDomain>,
+    target: &Target,
+    edits: Vec<CoreEdit>,
+    ctx: &Context,
+) -> Result<cardo_core::Receipt, Refusal> {
+    let stage = doc.stage_core(target, edits, origin(), ctx)?;
+    doc.commit(stage, ctx)
+}
+
+fn id_of(doc: &Document<CoreDomain>, name: &str) -> Option<String> {
+    doc.doms()
+        .nodes()
+        .values()
+        .find(|node| node.type_name == "obs" && node.payload["name"] == json!(name))
+        .map(|node| node.id.clone())
+}
+
+fn node_scoped(doc: &Document<CoreDomain>, reads: Value) -> Target {
+    serde_json::from_value(json!({"fence": {
+        "kind": "node_scoped", "document_id": doc.document_id(),
+        "session": doc.session(), "reads": reads
+    }}))
+    .unwrap()
+}
+
+#[test]
+fn natural_key_declarations_are_checked_and_the_cardo_prefix_is_reserved() {
+    let refused = |registry: &mut Registry, provider: Value| {
+        let error = registry
+            .enable(serde_json::from_value(provider).unwrap())
+            .unwrap_err();
+        match error {
+            Refusal::ActivationRefused { violations, .. } => violations[0].rule.to_string(),
+            other => panic!("{other}"),
+        }
+    };
+    let mut registry = registry();
+    let typed = |name: &str, key: Value, fields: Value| {
+        json!({"provider": "p", "version": "1", "node_types": [
+            {"name": name, "schema_version": 1, "natural_key": key,
+             "payload": {"kind": "object", "fields": fields}}]})
+    };
+    assert_eq!(
+        refused(
+            &mut registry,
+            typed("t", json!(["w"]), json!({"w": {"kind": "number"}}))
+        ),
+        "natural_key_field"
+    );
+    assert_eq!(
+        refused(&mut registry, typed("t", json!(["missing"]), json!({}))),
+        "natural_key_field"
+    );
+    assert_eq!(
+        refused(&mut registry, typed("cardo.x", json!([]), json!({}))),
+        "reserved_name"
+    );
+    registry
+        .enable(
+            serde_json::from_value(typed("t", json!(["w"]), json!({"w": {"kind": "string"}})))
+                .unwrap(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn natural_keys_are_unique_per_type_and_upsert_and_remove_are_idempotent() {
+    let ctx = keyed_registry().context();
+    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let obs = |id: &str, name: &str| {
+        let mut node = Node::new(id, "obs", 1, "obs", json!({"name": name}));
+        node.hierarchies.insert(
+            "group".into(),
+            Link {
+                parent: None,
+                order: None,
+            },
+        );
+        CoreEdit::Create(node)
+    };
+    let err = core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![obs("x", "a"), obs("y", "a")],
+        &ctx,
+    )
+    .unwrap_err();
+    assert_eq!(rule(err), "natural_key_conflict");
+
+    let first = core_commit(&mut doc, &Target::Current, vec![upsert("a", 1)], &ctx).unwrap();
+    assert_eq!(first.created.len(), 1);
+    let a = id_of(&doc, "a").unwrap();
+    assert!(a.starts_with("obs-"));
+    // Replaying the same upsert changes nothing but the revision.
+    let replay = core_commit(&mut doc, &Target::Current, vec![upsert("a", 1)], &ctx).unwrap();
+    assert!(replay.created.is_empty() && replay.touched.is_empty());
+    let changed = core_commit(&mut doc, &Target::Current, vec![upsert("a", 2)], &ctx).unwrap();
+    assert_eq!(changed.touched.iter().collect::<Vec<_>>(), vec![&a]);
+    assert_eq!(doc.doms().get(&a).unwrap().payload["n"], json!(2));
+
+    // A plain create of an existing key is a conflict, not a second node.
+    let err = core_commit(&mut doc, &Target::Current, vec![obs("z", "a")], &ctx).unwrap_err();
+    assert_eq!(rule(err), "natural_key_conflict");
+    let err = core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![CoreEdit::Upsert {
+            type_name: "obs".into(),
+            key: key("a"),
+            payload: json!({"name": "b"}),
+            domain: json!({}),
+        }],
+        &ctx,
+    )
+    .unwrap_err();
+    assert_eq!(rule(err), "natural_key_mismatch");
+    let err = core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![CoreEdit::RemoveByKey {
+            type_name: "item".into(),
+            key: key("a"),
+        }],
+        &ctx,
+    )
+    .unwrap_err();
+    assert_eq!(rule(err), "natural_key_undeclared");
+
+    // Two upserts of one key in a batch land on one node.
+    core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![upsert("c", 1), upsert("c", 3)],
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        doc.doms().get(&id_of(&doc, "c").unwrap()).unwrap().payload["n"],
+        json!(3)
+    );
+
+    let removed = core_commit(&mut doc, &Target::Current, vec![remove_by_key("a")], &ctx).unwrap();
+    assert_eq!(removed.deleted.iter().collect::<Vec<_>>(), vec![&a]);
+    let again = core_commit(&mut doc, &Target::Current, vec![remove_by_key("a")], &ctx).unwrap();
+    assert!(again.deleted.is_empty());
+    // The key is free again, and a recreated node never reuses the old id.
+    core_commit(&mut doc, &Target::Current, vec![upsert("a", 1)], &ctx).unwrap();
+    assert_ne!(id_of(&doc, "a").unwrap(), a);
+
+    // Undo restores verbatim, and the index follows it.
+    doc.undo(&Target::Current, "agent", &ctx).unwrap();
+    doc.undo(&Target::Current, "agent", &ctx).unwrap();
+    doc.undo(&Target::Current, "agent", &ctx).unwrap();
+    assert_eq!(id_of(&doc, "a").unwrap(), a);
+    let err = core_commit(&mut doc, &Target::Current, vec![obs("z", "a")], &ctx).unwrap_err();
+    assert_eq!(rule(err), "natural_key_conflict");
+}
+
+#[test]
+fn a_loaded_document_with_a_duplicate_key_is_refused() {
+    let ctx = keyed_registry().context();
+    let obs = |id: &str| {
+        let mut node = Node::new(id, "obs", 1, "obs", json!({"name": "same"}));
+        node.hierarchies.insert(
+            "group".into(),
+            Link {
+                parent: None,
+                order: None,
+            },
+        );
+        node
+    };
+    let doms = Doms::from_nodes("doc", 3, [obs("x"), obs("y")]).unwrap();
+    let err = Document::open(CoreDomain, doms, HistoryPolicy::None, &ctx)
+        .err()
+        .unwrap();
+    assert_eq!(rule(err), "natural_key_conflict");
+}
+
+#[test]
+fn node_scoped_fence_checks_node_and_absent_and_rebases_on_commit() {
+    let ctx = keyed_registry().context();
+    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    core_commit(&mut doc, &Target::Current, vec![upsert("other", 0)], &ctx).unwrap();
+
+    // First run: the cursor is absent.
+    let bootstrap = node_scoped(&doc, json!([{"kind": "absent", "id": "ingest-cursor:b"}]));
+    let stage = doc
+        .stage_core(&bootstrap, vec![upsert("a", 1), cursor(1)], origin(), &ctx)
+        .unwrap();
+    // Another writer commits to an unrelated node in between.
+    core_commit(&mut doc, &Target::Current, vec![upsert("other", 1)], &ctx).unwrap();
+    let receipt = doc.commit(stage, &ctx).unwrap();
+    assert!(receipt.rebased);
+    assert_eq!(receipt.fence, FenceForm::NodeScoped);
+    assert_eq!(json!(receipt)["rebased"], json!(true));
+    assert_eq!(
+        doc.doms()
+            .get(&id_of(&doc, "other").unwrap())
+            .unwrap()
+            .payload["n"],
+        json!(1)
+    );
+
+    // The same premise now fails: the cursor exists.
+    let err = core_commit(&mut doc, &bootstrap, vec![cursor(9)], &ctx).unwrap_err();
+    assert_eq!(rule(err), "stale_read");
+
+    // node(X)@r holds until X changes; an unmoved commit is not rebased.
+    let at = doc.doms().get("ingest-cursor:b").unwrap().updated_revision;
+    let next = node_scoped(
+        &doc,
+        json!([{"kind": "node", "id": "ingest-cursor:b", "revision": at}]),
+    );
+    let receipt = core_commit(&mut doc, &next, vec![upsert("a", 2), cursor(2)], &ctx).unwrap();
+    assert!(!receipt.rebased);
+    assert!(json!(receipt).get("rebased").is_none());
+
+    // A stage whose cursor moved before commit is discarded, never swapped.
+    let stale = node_scoped(
+        &doc,
+        json!([{"kind": "node", "id": "ingest-cursor:b", "revision": doc.revision()}]),
+    );
+    let stage = doc
+        .stage_core(&stale, vec![upsert("a", 3), cursor(3)], origin(), &ctx)
+        .unwrap();
+    core_commit(&mut doc, &Target::Current, vec![cursor(4)], &ctx).unwrap();
+    let before = doc.revision();
+    assert_eq!(rule(doc.commit(stage, &ctx).unwrap_err()), "stale_read");
+    assert_eq!(doc.revision(), before);
+    assert_eq!(
+        doc.doms().get("ingest-cursor:b").unwrap().payload["cursor"],
+        json!(4)
+    );
+
+    // Unknown predicate kinds (key, children, all) do not parse.
+    let deferred: Result<Target, _> = serde_json::from_value(json!({"fence": {
+        "kind": "node_scoped", "document_id": "doc", "session": doc.session(),
+        "reads": [{"kind": "all", "type": "obs", "revision": 1}]}}));
+    assert!(deferred.is_err());
+    // A stale session is refused as for any fence.
+    let other = serde_json::from_value(json!({"fence": {
+        "kind": "node_scoped", "document_id": "doc", "session": "s-old", "reads": []}}))
+    .unwrap();
+    assert_eq!(
+        rule(core_commit(&mut doc, &other, vec![], &ctx).unwrap_err()),
+        "stale_session"
+    );
+}
+
+#[test]
+fn concurrent_upserts_of_different_keys_both_commit_with_distinct_ids() {
+    let ctx = keyed_registry().context();
+    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::None);
+    let fence = node_scoped(&doc, json!([]));
+    let first = doc
+        .stage_core(&fence, vec![upsert("a", 1)], origin(), &ctx)
+        .unwrap();
+    let second = doc
+        .stage_core(&fence, vec![upsert("b", 1)], origin(), &ctx)
+        .unwrap();
+    let one = doc.commit(first, &ctx).unwrap();
+    let two = doc.commit(second, &ctx).unwrap();
+    assert!(!one.rebased && two.rebased);
+    assert_ne!(one.created, two.created);
+    assert_eq!(two.created.iter().next(), id_of(&doc, "b").as_ref());
+    assert_eq!(doc.doms().nodes().len(), 2);
+}
+
+#[test]
+fn a_rebuildable_document_admits_only_observations_and_the_cursor() {
+    let ctx = keyed_registry().context();
+    let mut doc = Document::create_rebuildable(CoreDomain, "doc", HistoryPolicy::None);
+    assert!(doc.is_rebuildable());
+    let err = core_commit(&mut doc, &Target::Current, vec![create("i")], &ctx).unwrap_err();
+    assert_eq!(rule(err), "not_rebuildable");
+    core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![upsert("a", 1), cursor(1)],
+        &ctx,
+    )
+    .unwrap();
+
+    let mut plain = Document::create(CoreDomain, "doc", HistoryPolicy::None);
+    core_commit(&mut plain, &Target::Current, vec![create("i")], &ctx).unwrap();
+    let err =
+        Document::open_rebuildable(CoreDomain, plain.doms().clone(), HistoryPolicy::None, &ctx)
+            .err()
+            .unwrap();
+    assert_eq!(rule(err), "not_rebuildable");
+}

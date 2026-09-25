@@ -76,7 +76,24 @@ pub struct NodeTypeDeclaration {
     /// stage queues an extension check for each created or changed node.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub validate: bool,
+    /// Payload or domain-attribute fields, in order, whose values identify a
+    /// node of this type within a document (spec §2.11). Each names a
+    /// `string`, `integer`, `enum` or `boolean` field of exactly one layer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub natural_key: Vec<String>,
+    /// The type records a fact about an external system (spec §2.9). Only
+    /// observation types may live in a rebuildable document (§2.12).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub observation: bool,
 }
+
+/// Type names with this prefix belong to cardo itself. Only
+/// [`Registry::enable_reserved`] may declare them.
+pub const RESERVED_TYPE_PREFIX: &str = "cardo.";
+
+/// The ingest runtime's cursor node type (ingest spec §3.2). It is the one
+/// non-observation type a rebuildable document admits.
+pub const INGEST_CURSOR_TYPE: &str = "cardo.ingest_cursor";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -633,6 +650,40 @@ impl RegistrySnapshot {
                     ),
                 ));
             }
+            let natural_key = &entry.declaration.natural_key;
+            for (index, field) in natural_key.iter().enumerate() {
+                if natural_key[..index].contains(field) {
+                    out.push(violation(
+                        &format!("{path}.natural_key"),
+                        "natural_key_field",
+                        format!("key field {field:?} is repeated"),
+                    ));
+                    continue;
+                }
+                let payload = object_field(&entry.declaration.payload, field);
+                let domain = snapshot
+                    .domain_attributes(name)
+                    .and_then(|schema| object_field(schema, field));
+                let rule = match (payload, domain) {
+                    (Some(_), Some(_)) => Some((
+                        "natural_key_ambiguous",
+                        "is a payload and a domain-attribute field",
+                    )),
+                    (None, None) => Some(("natural_key_field", "is not a declared field")),
+                    (Some(schema), None) | (None, Some(schema)) if !key_kind(schema) => Some((
+                        "natural_key_field",
+                        "is not a string, integer, enum or boolean field",
+                    )),
+                    _ => None,
+                };
+                if let Some((rule, message)) = rule {
+                    out.push(violation(
+                        &format!("{path}.natural_key"),
+                        rule,
+                        format!("key field {field:?} {message}"),
+                    ));
+                }
+            }
             for hierarchy in entry.declaration.parents.keys() {
                 if !snapshot.hierarchies.contains_key(hierarchy) {
                     out.push(violation(
@@ -652,6 +703,20 @@ impl RegistrySnapshot {
             Err(out)
         }
     }
+}
+
+fn object_field<'a>(schema: &'a Schema, field: &str) -> Option<&'a Schema> {
+    match schema {
+        Schema::Object(object) => object.fields.get(field),
+        _ => None,
+    }
+}
+
+fn key_kind(schema: &Schema) -> bool {
+    matches!(
+        schema,
+        Schema::String(_) | Schema::Integer(_) | Schema::Enum(_) | Schema::Boolean(_)
+    )
 }
 
 fn insert<T: Clone>(
@@ -706,8 +771,19 @@ impl Registry {
         Context::new(self.current.clone())
     }
 
-    /// Activates a provider that is not active yet.
+    /// Activates a provider that is not active yet. A provider may not
+    /// declare a type under the reserved `cardo.` prefix.
     pub fn enable(
+        &mut self,
+        declarations: ProviderDeclarations,
+    ) -> Result<Arc<RegistrySnapshot>, Refusal> {
+        reserved_types(&declarations)?;
+        self.enable_reserved(declarations)
+    }
+
+    /// `enable` for cardo's own runtime, which may declare `cardo.` types.
+    /// Never reachable from a wire or extension declaration.
+    pub fn enable_reserved(
         &mut self,
         declarations: ProviderDeclarations,
     ) -> Result<Arc<RegistrySnapshot>, Refusal> {
@@ -729,6 +805,7 @@ impl Registry {
         &mut self,
         declarations: ProviderDeclarations,
     ) -> Result<Arc<RegistrySnapshot>, Refusal> {
+        reserved_types(&declarations)?;
         if !self.providers.contains_key(&declarations.provider) {
             return Err(not_enabled(&declarations.provider));
         }
@@ -780,6 +857,26 @@ fn refused(provider: &str, violations: Vec<Violation>) -> Refusal {
     Refusal::ActivationRefused {
         provider: provider.into(),
         violations,
+    }
+}
+
+fn reserved_types(declarations: &ProviderDeclarations) -> Result<(), Refusal> {
+    let violations: Vec<_> = declarations
+        .node_types
+        .iter()
+        .filter(|node_type| node_type.name.starts_with(RESERVED_TYPE_PREFIX))
+        .map(|node_type| {
+            violation(
+                &format!("node_type:{}", node_type.name),
+                "reserved_name",
+                format!("the {RESERVED_TYPE_PREFIX:?} type prefix belongs to cardo"),
+            )
+        })
+        .collect();
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(refused(&declarations.provider, violations))
     }
 }
 

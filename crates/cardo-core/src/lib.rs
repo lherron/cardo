@@ -6,19 +6,21 @@
 
 pub mod document;
 pub mod doms;
+mod keys;
 pub mod persist;
 pub mod registry;
 pub mod schema;
 
 pub use document::{
     CommitStore, CoreDomain, CoreEdit, Document, Domain, FenceForm, HistoryPolicy, Origin, Receipt,
-    ReceiptKind, Stage,
+    ReceiptKind, Stage, decode_core_edit,
 };
 pub use persist::{FileStore, Format};
 pub use registry::{
     Context, EditKindDeclaration, Entry, ErrorDeclaration, HierarchyDeclaration, HierarchyOnDelete,
-    Layer, NamedSchema, NodeFamilyDeclaration, NodeTypeDeclaration, OperationDeclaration,
-    PortDeclaration, ProviderDeclarations, Registry, RegistrySnapshot, SortKey,
+    INGEST_CURSOR_TYPE, Layer, NamedSchema, NodeFamilyDeclaration, NodeTypeDeclaration,
+    OperationDeclaration, PortDeclaration, ProviderDeclarations, RESERVED_TYPE_PREFIX, Registry,
+    RegistrySnapshot, SortKey,
 };
 pub use schema::{Schema, Violation};
 
@@ -34,17 +36,39 @@ pub struct WholeDocumentFence {
     pub revision: u64,
 }
 
-/// A write's premise, tagged on the wire so node-scoped predicates can be
-/// added as another variant without breaking clients (spec §4.1).
+/// A node-scoped fence (spec §4.1): the write's premise is exactly its
+/// read predicates, so commits to other nodes do not make it stale.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeScopedFence {
+    pub document_id: String,
+    pub session: String,
+    pub reads: Vec<ReadPredicate>,
+}
+
+/// One premise of a node-scoped write. v1 builds `node` and `absent` only;
+/// `key`, `children` and `all` are deferred (ingest spec §2.3).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReadPredicate {
+    /// Node `id` exists with `updated_revision` equal to `revision`.
+    Node { id: String, revision: u64 },
+    /// No node with `id` exists.
+    Absent { id: String },
+}
+
+/// A write's premise, tagged on the wire (spec §4.1).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Fence {
     WholeDocument(WholeDocumentFence),
+    NodeScoped(NodeScopedFence),
 }
 
 /// What a write targets. There is no fence-less variant: in-process clients
 /// say `current` explicitly and the receipt records where the edit landed.
-/// Wire form: `"current"` or `{"fence": {"kind": "whole_document", ...}}`.
+/// Wire form: `"current"` or `{"fence": {"kind": "whole_document" |
+/// "node_scoped", ...}}`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {

@@ -221,6 +221,8 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         parents: BTreeMap::new(),
         root: true,
         validate: true,
+        natural_key: Vec::new(),
+        observation: false,
     });
     provider.operations = vec![
         OperationDeclaration {
@@ -309,6 +311,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         session_token: first["session"].as_str().map(str::to_owned),
         expected_revision: Some(0),
         host_incarnation: subscription.initial().host_incarnation,
+        reads: None,
     };
     assert_eq!(
         refusal_code(call_request(
@@ -607,6 +610,8 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         parents: BTreeMap::new(),
         root: true,
         validate: true,
+        natural_key: Vec::new(),
+        observation: false,
     });
     provider.operations = vec![
         OperationDeclaration {
@@ -728,6 +733,7 @@ fn parked_lane_keeps_other_document_live_and_reloads_refuse() {
                 ),
                 expected_revision: Some(0),
                 host_incarnation: client.snapshot().unwrap().host_incarnation,
+                reads: None,
             },
             command: KernelCommand {
                 operation: "demo.native".into(),

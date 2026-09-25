@@ -7,12 +7,14 @@
 //! `{"id","ok":false,"error":{"code","message","details"}}` out.
 //!
 //! A write presents `args.target = {"fence": {"kind": "whole_document",
-//! "document_id", "session", "revision"}}`, which becomes a guarded command.
+//! "document_id", "session", "revision"}}` or a `node_scoped` fence with
+//! `reads` in place of the revision, which becomes a guarded command.
 //! `"current"` is in-process only and is refused on the wire. A command that
 //! committed also carries its receipt, taken from the event stream: the
 //! runtime publishes a command's changes before its settled event and reply.
 
 use crate::{WORKER, expect_ok, nvext_declarations, send, start_runtime};
+use cardo_core::Fence;
 use cardo_runtime::service::*;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -451,8 +453,8 @@ fn answer(client: &KernelClient, events: &Events, line: &str) -> (Value, bool) {
     (line, false)
 }
 
-/// The wire fence: `args.target` is a tagged whole-document fence, strictly
-/// shaped, or absent. `"current"` never crosses the wire.
+/// The wire fence: `args.target` is a tagged whole-document or node-scoped
+/// fence, strictly shaped, or absent. `"current"` never crosses the wire.
 fn fence(
     client: &KernelClient,
     arguments: &mut Value,
@@ -474,35 +476,34 @@ fn fence(
         .as_object()
         .filter(|target| target.len() == 1)
         .and_then(|target| target.get("fence"))
-        .and_then(Value::as_object)
-        .ok_or_else(|| invalid("target is {\"fence\": {kind, document_id, session, revision}}"))?;
-    let keys: BTreeSet<&str> = fence.keys().map(String::as_str).collect();
-    if keys != BTreeSet::from(["kind", "document_id", "session", "revision"]) {
-        return Err(invalid(
-            "a whole_document fence has exactly kind, document_id, session and revision",
-        ));
-    }
-    if fence["kind"] != json!("whole_document") {
-        return Err(invalid("the only fence kind in v1 is whole_document"));
-    }
-    let (Some(document_id), Some(session), Some(revision)) = (
-        fence["document_id"].as_str(),
-        fence["session"].as_str(),
-        fence["revision"].as_u64(),
-    ) else {
-        return Err(invalid(
-            "document_id and session are strings; revision is an unsigned integer",
-        ));
-    };
+        .cloned()
+        .ok_or_else(|| invalid("target is {\"fence\": {kind, ...}}"))?;
+    // Strict: unknown kinds, unknown keys and unknown read predicates refuse.
+    let fence: Fence = serde_json::from_value(fence).map_err(|error| {
+        invalid(&format!(
+            "a fence is whole_document {{document_id, session, revision}} or \
+             node_scoped {{document_id, session, reads}}: {error}"
+        ))
+    })?;
     let host_incarnation = client
         .snapshot()
         .map_err(|failure| ("owner_unavailable", failure.message))?
         .host_incarnation;
-    Ok(Some(TargetFence {
-        document_id: Some(document_id.into()),
-        session_token: Some(session.into()),
-        expected_revision: Some(revision),
-        host_incarnation,
+    Ok(Some(match fence {
+        Fence::WholeDocument(fence) => TargetFence {
+            document_id: Some(fence.document_id),
+            session_token: Some(fence.session),
+            expected_revision: Some(fence.revision),
+            host_incarnation,
+            reads: None,
+        },
+        Fence::NodeScoped(fence) => TargetFence {
+            document_id: Some(fence.document_id),
+            session_token: Some(fence.session),
+            expected_revision: None,
+            host_incarnation,
+            reads: Some(fence.reads),
+        },
     }))
 }
 

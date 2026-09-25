@@ -14,10 +14,11 @@ Lance delegated simplification to clod and mable, and v1 builds only what arris 
 
 | Deferred | Spec | Until |
 |---|---|---|
-| Node-scoped fences, read predicates, children/type revisions, automatic read recording, general rebase | §4.1, §4.2 | Foundry adoption |
+| Node-scoped fences with the `node` and `absent` predicates, and rebase on commit | §4.1, §4.2 | **Landed** (ingest v1 §2.3, T-08919) |
+| The `key`, `children` and `all` predicates, children/type revisions, automatic read recording, general rebase for extension operations | §4.1, §4.2 | a decisions writer that contends |
 | Per-document write lane | §4.3 | **Landed** (T-08888, 10d55ba) |
-| Natural keys and `upsert` | §2.11, §3.3 | Foundry adoption |
-| Rebuildable documents and durability `none` | §2.12, §8.1 | Foundry adoption |
+| Natural keys, `upsert` and `remove_by_key` | §2.11, §3.3 | **Landed** (ingest v1 §2.1, T-08919) |
+| Rebuildable documents and durability `none` | §2.12, §8.1 | **Landed** (ingest v1 §2.2, T-08919) |
 | Non-file Store interface | §8.1 | Foundry adoption |
 | Write-lane bounds (Daedalus F3) | §4.3 | a real backlog, after the lane exists |
 | Trials (retained stages, re-stage on apply) | Retired §4.6 | Removed 2026-09-25 by Lance's ruling; no consumer. Trigger: a consumer needs evaluate-before-commit. Prior design: C-24854 B4, git history. |

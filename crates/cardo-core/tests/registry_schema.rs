@@ -417,6 +417,8 @@ fn node_type(name: &str, payload: Schema) -> NodeTypeDeclaration {
         parents: BTreeMap::new(),
         root: true,
         validate: false,
+        natural_key: Vec::new(),
+        observation: false,
     }
 }
 
@@ -565,7 +567,7 @@ fn provider_declaration_refusals() {
 
     // Unknown keys are refused anywhere in the wire.
     let mut wire = extension();
-    wire["node_types"][0]["natural_key"] = json!(["width"]);
+    wire["node_types"][0]["subtypes"] = json!(["width"]);
     assert!(matches!(
         ProviderDeclarations::from_json(&wire),
         Err(Refusal::ActivationRefused { ref provider, .. }) if provider == "ext"

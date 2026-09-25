@@ -173,6 +173,8 @@ fn nvext_declarations() -> ProviderDeclarations {
         parents: BTreeMap::new(),
         root: true,
         validate: false,
+        natural_key: Vec::new(),
+        observation: false,
     });
     provider.operations.push(OperationDeclaration {
         name: "nvext.stamp".into(),
@@ -240,6 +242,7 @@ fn fence(client: &KernelClient, document_id: &str, revision: Option<u64>) -> Tar
         session_token: Some(readback.session_token.clone()),
         expected_revision: Some(revision.unwrap_or(readback.revision)),
         host_incarnation: snapshot.host_incarnation,
+        reads: None,
     }
 }
 

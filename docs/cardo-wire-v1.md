@@ -27,7 +27,7 @@ A discovery operation lists every declared operation once, by name, with its inp
 
 ## 3. Fence on writes (class `fence`)
 
-- Every write presents a fence. Semantics §4.1 defines the cardo wire form as `args.target = {"fence": {"kind": "whole_document", "document_id", "session", "revision"}}`:
+- Every write presents a fence. Semantics §4.1 defines the cardo wire form as `args.target = {"fence": {"kind": "whole_document", "document_id", "session", "revision"}}`, or the node-scoped form in §3.1:
   - unknown keys and unknown kinds are refused (`invalid_target`);
   - `"current"` is for in-process callers only, and the wire refuses it (`fence_required`).
 - A write is refused, **and nothing changes** (session, revision and nodes are compared before and after), when it has:
@@ -37,6 +37,34 @@ A discovery operation lists every declared operation once, by name, with its inp
   - no fence at all (a missing fence never means last-write-wins);
   - an argument the operation does not declare. Unknown input is refused strictly on every envelope.
 - The session is a fence, not a credential.
+
+### 3.1 Node-scoped fences, natural keys and rebuildable documents (ingest v1 §2)
+
+These are built for the ingest runtime (`cardo-ingest-v1.md` §2) and carried by the cardo reference host. The seven classes do not grade them yet; the ingest class will (ingest §12).
+
+- **Node-scoped fence.** `args.target = {"fence": {"kind": "node_scoped", "document_id", "session", "reads": [...]}}`. A read is `{"kind": "node", "id", "revision"}` (the node exists with that `updated_revision`) or `{"kind": "absent", "id"}`. Unknown keys and unknown read kinds (`key`, `children` and `all` are deferred) are refused with `invalid_target`.
+  - A predicate that no longer holds refuses `stale_read`, and nothing changes. A stale session refuses `stale_session`, as for any fence.
+  - Commits to other nodes do not make it stale. If the document moved between stage and commit, commit re-applies the batch to live state and re-runs the checks, and the receipt carries `"rebased": true`. The key is omitted when false. The receipt's `fence` is `"node_scoped"`.
+  - Accepted for writes made of core or Rust-bound edits. An extension (worker) operation, undo and redo refuse it with `invalid_argument`, because their premise is the whole document.
+- **Edit kinds.** A domain's edit batch may carry the kernel kinds `{"kind": "upsert", "type", "key": {field: value}, "payload", "domain"?}` and `{"kind": "remove_by_key", "type", "key"}` (semantics §2.11). On the reference host they go in `nonvisual.apply_batch`'s `edits`.
+  - Upsert replaces the keyed node's payload and domain attributes and keeps its id, or creates the node with a minted id `<type>-<n>`. A created node is a root in every registered hierarchy. An identical upsert changes nothing. `remove_by_key` of an absent key does nothing. The receipt reports the created, touched and deleted ids.
+  - The runtime's put-by-id edit for the ingest cursor node is not a wire kind.
+- **Node-type declarations** may give `natural_key: [field]` (string, integer, enum or boolean fields of the payload or domain attributes) and `observation: true`. A type named `cardo.*` is reserved to cardo and refused on `registry.enable` and `registry.reload` (`activation_refused`, rule `reserved_name`).
+- **`document.open`** accepts `rebuildable: true` and `durability: {"mode": "none"}`. `none` without `rebuildable` refuses `not_rebuildable`; `none` with a `source` refuses `invalid_argument`. A `none` document opens empty every time and cannot be saved (`save_mode`).
+- **New refusal codes:**
+
+  | Code | When |
+  |---|---|
+  | `stale_read` | a node-scoped read predicate does not hold |
+  | `natural_key_conflict` | a commit would give two nodes of one type the same key |
+  | `natural_key_mismatch` | an upsert's key names other fields than the declared key, or a payload/domain key field differs from it |
+  | `natural_key_missing` | a node of a keyed type lacks a key field |
+  | `natural_key_undeclared` | `upsert`/`remove_by_key` on a type without a natural key |
+  | `not_rebuildable` | a rebuildable document would hold a type that is not `observation: true` (or `cardo.ingest_cursor`); or `none` durability without `rebuildable` |
+  | `node_type_mismatch` | put-by-id names an existing node of another type (runtime-internal) |
+  | `id_reissued` | a staged upsert minted an id that `ids.provision` issued before commit; stage again |
+
+  An upsert of an undeclared type refuses `unknown_declaration`.
 
 ## 4. Revisions and history (class `revision`)
 
@@ -68,7 +96,7 @@ Disabling a provider removes its declarations from discovery. Enabling it again 
 |---|---|
 | Receipts that separate accepted / committed / persisted / replied; journal event naming | The Journal is deferred (semantics §12). v1 grades the commit receipt and the revision only. |
 | Currentness fields on results | Semantics §9 gives currentness to cardo-execution, and the reference host has no evaluation surface on the wire. Arris's `result_not_current` is product behaviour for now. |
-| Node-scoped fences, and upsert by natural key | Deferred until Foundry adopts cardo (the v1 build-scope table). The `kind` tag already leaves room for a node-scoped fence. |
+| The `key`, `children` and `all` read predicates | Deferred until a writer that contends needs them (ingest v1 §10). `node`, `absent`, upsert and rebuildable documents are built (§3.1). |
 | Generation tags on each registration and result | v1 grades only the registry-wide generation (§7). |
 
 ## 9. Event subscription (cardo-proof)

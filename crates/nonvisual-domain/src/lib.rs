@@ -18,9 +18,9 @@ use cardo_core::schema::{
     ArraySchema, EnumSchema, JsonSchema, NumberSchema, ObjectSchema, StringSchema,
 };
 use cardo_core::{
-    Context, Document, Domain, EditKindDeclaration, ErrorDeclaration, NamedSchema,
+    Context, CoreEdit, Document, Domain, EditKindDeclaration, ErrorDeclaration, NamedSchema,
     NodeTypeDeclaration, OperationDeclaration, PortDeclaration, ProviderDeclarations, Refusal,
-    Registry, Schema,
+    Registry, Schema, decode_core_edit,
 };
 use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
@@ -54,6 +54,18 @@ pub enum NonvisualEdit {
         id: String,
         type_name: String,
         payload: Value,
+    },
+    /// The kernel's wire kinds `upsert` and `remove_by_key` (semantics
+    /// §2.11), carried for any keyed node type.
+    Upsert {
+        type_name: String,
+        key: Map<String, Value>,
+        payload: Value,
+        domain: Value,
+    },
+    RemoveByKey {
+        type_name: String,
+        key: Map<String, Value>,
     },
 }
 
@@ -105,6 +117,15 @@ impl Domain for NonvisualDomain {
                         entry.provider.clone(),
                         payload.clone(),
                     ))?;
+                }
+                NonvisualEdit::Upsert {
+                    type_name,
+                    key,
+                    payload,
+                    domain,
+                } => candidate.upsert(type_name, key, payload.clone(), domain.clone(), context)?,
+                NonvisualEdit::RemoveByKey { type_name, key } => {
+                    candidate.remove_by_key(type_name, key, context)?
                 }
             }
         }
@@ -168,6 +189,25 @@ fn decode_edit(wire: Value) -> Result<NonvisualEdit, Refusal> {
             "an edit needs a string kind",
         ));
     };
+    if let Some(core) = decode_core_edit(&kind, Value::Object(fields.clone())) {
+        return match core? {
+            CoreEdit::Upsert {
+                type_name,
+                key,
+                payload,
+                domain,
+            } => Ok(NonvisualEdit::Upsert {
+                type_name,
+                key,
+                payload,
+                domain,
+            }),
+            CoreEdit::RemoveByKey { type_name, key } => {
+                Ok(NonvisualEdit::RemoveByKey { type_name, key })
+            }
+            _ => unreachable!("decode_core_edit yields only wire kinds"),
+        };
+    }
     let schema = edit_kind_schemas()
         .get(&kind)
         .ok_or_else(|| Refusal::invalid("edit_rejected", format!("unknown edit kind {kind:?}")))?;
@@ -303,8 +343,11 @@ fn operations() -> Vec<OperationDeclaration> {
             "nonvisual.put".into(),
             "nonvisual.remove".into(),
             "nonvisual.create".into(),
+            "upsert".into(),
+            "remove_by_key".into(),
         ],
     });
+    // Each kind's own shape is checked when the batch is decoded.
     let wire_edit = object(
         vec![
             ("kind", edit_kinds),
@@ -313,8 +356,10 @@ fn operations() -> Vec<OperationDeclaration> {
             ("value", json_value()),
             ("type", id()),
             ("payload", json_value()),
+            ("key", json_value()),
+            ("domain", json_value()),
         ],
-        &["kind", "id"],
+        &["kind"],
     );
     let by_family = object(
         RECORD_FAMILIES
@@ -369,6 +414,8 @@ pub fn contribution() -> ProviderDeclarations {
             parents: BTreeMap::new(),
             root: true,
             validate: false,
+            natural_key: Vec::new(),
+            observation: false,
         })
         .collect();
     declarations.edit_kinds = vec![
@@ -513,6 +560,9 @@ pub fn bindings() -> Vec<
                         NonvisualEdit::Put { id, .. } | NonvisualEdit::Create { id, .. } => {
                             touched.push(id.clone())
                         }
+                        // Their ids are known only once staged; the receipt
+                        // reports them.
+                        NonvisualEdit::Upsert { .. } | NonvisualEdit::RemoveByKey { .. } => {}
                     }
                 }
                 Ok(OperationResult::write(

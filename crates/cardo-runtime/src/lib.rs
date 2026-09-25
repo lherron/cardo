@@ -84,6 +84,10 @@ pub mod service {
         pub session_token: Option<String>,
         pub expected_revision: Option<u64>,
         pub host_incarnation: u64,
+        /// A node-scoped fence's read predicates (semantics §4.1). When
+        /// present, `expected_revision` is absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub reads: Option<Vec<cardo_core::ReadPredicate>>,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub enum CommandRequest {
@@ -2149,6 +2153,7 @@ pub mod service {
                         session_token: None,
                         expected_revision: None,
                         host_incarnation: 2,
+                        reads: None,
                     },
                     command: KernelCommand {
                         operation: "test".into(),

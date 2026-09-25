@@ -3,6 +3,7 @@
 //! Callers may explicitly author any schema-admitted value through an edit.
 
 use crate::Refusal;
+use crate::keys::{self, KeyIndex};
 use crate::registry::{Context, HierarchyOnDelete, SortKey};
 use crate::schema::{Cardinality, OnDelete, PathSegment, Schema, Targets};
 use im::{OrdMap, OrdSet};
@@ -154,6 +155,7 @@ pub struct Doms {
     nodes: OrdMap<String, Arc<Node>>,
     issued: OrdSet<String>,
     next_id: u64,
+    keys: KeyIndex,
 }
 
 impl Doms {
@@ -164,6 +166,7 @@ impl Doms {
             nodes: OrdMap::new(),
             issued: OrdSet::new(),
             next_id: 0,
+            keys: KeyIndex::default(),
         }
     }
     pub fn from_nodes(
@@ -200,7 +203,20 @@ impl Doms {
             base_revision: self.revision,
             changes: Changes::default(),
             used_ids: BTreeSet::new(),
+            issued: self.issued.clone(),
+            next_id: self.next_id,
+            minted: BTreeSet::new(),
+            keys: self.keys.clone(),
+            unindexed: BTreeSet::new(),
         }
+    }
+    /// Build the natural-key index for a loaded document, refusing a key
+    /// held twice or a keyed node without its key fields.
+    pub(crate) fn index_keys(&mut self, context: &Context) -> Result<(), Refusal> {
+        let mut index = KeyIndex::default();
+        index.sync(&self.nodes, &mut BTreeSet::new(), context)?;
+        self.keys = index;
+        Ok(())
     }
     /// Load admission checks every available node's schema as well as all
     /// structure; unavailable nodes retain their original JSON unchanged.
@@ -238,6 +254,12 @@ impl Doms {
         if candidate.base_revision != self.revision {
             return Err(err("stale_candidate", &self.document_id));
         }
+        // An id the candidate minted may since have been provisioned to a
+        // client; committing it would issue it twice.
+        if let Some(id) = candidate.minted.iter().find(|id| self.issued.contains(*id)) {
+            return Err(err("id_reissued", id));
+        }
+        self.next_id = self.next_id.max(candidate.next_id);
         for id in candidate
             .used_ids
             .iter()
@@ -245,12 +267,18 @@ impl Doms {
         {
             self.issued.insert(id.clone());
         }
+        let mut keys = candidate.keys;
+        if !candidate.unindexed.is_empty() {
+            keys.invalidate();
+        }
+        self.keys = keys;
         self.nodes = candidate.nodes;
         self.revision += 1;
         Ok(())
     }
     /// Undo and redo: restore captured nodes verbatim as a new revision.
     pub(crate) fn restore(&mut self, nodes: OrdMap<String, Arc<Node>>) {
+        self.keys.invalidate();
         self.nodes = nodes;
         self.revision += 1;
     }
@@ -285,6 +313,14 @@ pub struct Candidate {
     base_revision: u64,
     changes: Changes,
     used_ids: BTreeSet<String>,
+    /// The document's issued ids and counter, so a stage can mint ids
+    /// (upsert) without reissuing one within the session.
+    issued: OrdSet<String>,
+    next_id: u64,
+    minted: BTreeSet<String>,
+    keys: KeyIndex,
+    /// Ids changed since the key index was last synced.
+    unindexed: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -314,6 +350,7 @@ impl Candidate {
         node.updated_revision = self.base_revision + 1;
         self.changes.created.insert(node.id.clone());
         self.used_ids.insert(node.id.clone());
+        self.unindexed.insert(node.id.clone());
         self.nodes.insert(node.id.clone(), Arc::new(node));
         Ok(())
     }
@@ -335,6 +372,7 @@ impl Candidate {
             self.changes.created.insert(node.id.clone());
         }
         self.changes.changed.remove(&node.id);
+        self.unindexed.insert(node.id.clone());
         self.nodes.insert(node.id.clone(), Arc::new(node));
         Ok(())
     }
@@ -351,6 +389,7 @@ impl Candidate {
         f(&mut node)?;
         node.updated_revision = self.base_revision + 1;
         self.nodes.insert(id.into(), Arc::new(node));
+        self.unindexed.insert(id.into());
         if !self.changes.created.contains(id) {
             self.changes.changed.insert(id.into());
         }
@@ -501,6 +540,7 @@ impl Candidate {
         let mut replacement = self.clone();
         for id in &doomed {
             replacement.nodes.remove(id);
+            replacement.unindexed.insert(id.clone());
             if !replacement.changes.created.remove(id) {
                 replacement.changes.deleted.insert(id.clone());
             }
@@ -515,6 +555,7 @@ impl Candidate {
             }
             node.updated_revision = self.base_revision + 1;
             replacement.nodes.insert(id.clone(), Arc::new(node));
+            replacement.unindexed.insert(id.clone());
             if !replacement.changes.created.contains(&id) {
                 replacement.changes.changed.insert(id);
             }
@@ -522,6 +563,121 @@ impl Candidate {
         *self = replacement;
         Ok(())
     }
+    /// Sync the natural-key index with this candidate's edits (stage step
+    /// 5): refuses `natural_key_conflict` and `natural_key_missing`.
+    pub fn sync_keys(&mut self, context: &Context) -> Result<(), Refusal> {
+        self.keys.sync(&self.nodes, &mut self.unindexed, context)
+    }
+
+    /// A new id, unique in the document and never issued in its session.
+    pub fn mint(&mut self, prefix: &str) -> String {
+        loop {
+            self.next_id += 1;
+            let id = format!("{prefix}-{}", self.next_id);
+            if !self.issued.contains(&id) && !self.nodes.contains_key(&id) {
+                self.issued.insert(id.clone());
+                self.minted.insert(id.clone());
+                return id;
+            }
+        }
+    }
+
+    /// The live node holding a natural key, if any.
+    pub fn find_by_key(
+        &mut self,
+        type_name: &str,
+        key: &Map<String, Value>,
+        context: &Context,
+    ) -> Result<Option<String>, Refusal> {
+        let key = keys::edit_key(type_name, key, context)?;
+        self.sync_keys(context)?;
+        Ok(self
+            .keys
+            .lookup(&key)
+            .and_then(|ids| ids.iter().next().cloned()))
+    }
+
+    /// Upsert by natural key (spec §2.11): replace the keyed node's payload
+    /// and domain attributes and keep its id, or create it with a minted id
+    /// (prefix: the type name). An identical replace changes nothing.
+    pub fn upsert(
+        &mut self,
+        type_name: &str,
+        key: &Map<String, Value>,
+        payload: Value,
+        domain: Value,
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        let found = self.find_by_key(type_name, key, context)?;
+        keys::check_key_fields(type_name, key, &payload, &domain)?;
+        let id = found.unwrap_or_else(|| self.mint(type_name));
+        self.put(&id, type_name, payload, domain, context)
+    }
+
+    /// Delete the node holding a natural key; nothing if none does.
+    /// Declared on-delete rules apply as for any delete.
+    pub fn remove_by_key(
+        &mut self,
+        type_name: &str,
+        key: &Map<String, Value>,
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        match self.find_by_key(type_name, key, context)? {
+            Some(id) => self.delete(&[id], context),
+            None => Ok(()),
+        }
+    }
+
+    /// Create a node of `type_name` under a fixed id, or replace an existing
+    /// one's payload and domain attributes. An identical replace changes
+    /// nothing. A created node is a root in every registered hierarchy, as
+    /// doms requires each node to be linked in each one; a type that may
+    /// not be a root is refused there.
+    pub fn put(
+        &mut self,
+        id: &str,
+        type_name: &str,
+        payload: Value,
+        domain: Value,
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        let entry = context.registry().require_node_type(type_name)?;
+        if let Some(node) = self.nodes.get(id) {
+            if node.type_name != type_name {
+                return Err(err(
+                    "node_type_mismatch",
+                    &format!("{id} is a {}, not a {type_name}", node.type_name),
+                ));
+            }
+            if node.payload == payload && node.domain_attributes == domain {
+                return Ok(());
+            }
+            return self.edit(id, context, |node| {
+                node.payload = payload;
+                node.domain_attributes = domain;
+                Ok(())
+            });
+        }
+        let mut node = Node::new(
+            id,
+            type_name,
+            entry.declaration.schema_version,
+            entry.provider.clone(),
+            payload,
+        );
+        node.domain_attributes = domain;
+        for hierarchy in context.registry().hierarchies().keys() {
+            node.hierarchies.insert(
+                hierarchy.clone(),
+                Link {
+                    parent: None,
+                    order: None,
+                },
+            );
+        }
+        self.create(node)
+    }
+
     pub fn validate(&self, context: &Context) -> Result<(), Refusal> {
         self.validate_selected(context, false)
     }

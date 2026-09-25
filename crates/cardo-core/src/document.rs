@@ -7,11 +7,11 @@
 //! nothing. Receipts are returned, never persisted here.
 
 use crate::doms::{Candidate, Changes, Doms, Link, Node, NodeLayer};
-use crate::registry::Context;
-use crate::{Fence, Refusal, Target, WholeDocumentFence};
+use crate::registry::{Context, INGEST_CURSOR_TYPE};
+use crate::{Fence, ReadPredicate, Refusal, Target, WholeDocumentFence};
 use im::OrdMap;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,6 +85,75 @@ pub enum CoreEdit {
         link: Link,
     },
     Delete(Vec<String>),
+    /// Upsert by natural key (spec §2.11). Wire kind `upsert`.
+    Upsert {
+        type_name: String,
+        key: Map<String, Value>,
+        payload: Value,
+        domain: Value,
+    },
+    /// Delete by natural key, or nothing. Wire kind `remove_by_key`.
+    RemoveByKey {
+        type_name: String,
+        key: Map<String, Value>,
+    },
+    /// Create or replace a node under a fixed id. Runtime-internal (the
+    /// ingest cursor node, ingest spec §3.2): no wire decoder produces it.
+    PutById {
+        id: String,
+        type_name: String,
+        payload: Value,
+        domain: Value,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpsertWire {
+    #[serde(rename = "type")]
+    type_name: String,
+    key: Map<String, Value>,
+    payload: Value,
+    #[serde(default = "empty_object")]
+    domain: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveByKeyWire {
+    #[serde(rename = "type")]
+    type_name: String,
+    key: Map<String, Value>,
+}
+
+fn empty_object() -> Value {
+    Value::Object(Map::new())
+}
+
+/// Decode a wire core edit: `upsert {type, key, payload, domain?}` or
+/// `remove_by_key {type, key}`, with `kind` already removed from `body`.
+/// `None` means the kind is not a core wire kind; unknown fields refuse.
+pub fn decode_core_edit(kind: &str, body: Value) -> Option<Result<CoreEdit, Refusal>> {
+    let malformed = |e: serde_json::Error| Refusal::invalid("edit_rejected", e.to_string());
+    Some(match kind {
+        "upsert" => serde_json::from_value(body).map_err(malformed).map(
+            |UpsertWire {
+                 type_name,
+                 key,
+                 payload,
+                 domain,
+             }| CoreEdit::Upsert {
+                type_name,
+                key,
+                payload,
+                domain,
+            },
+        ),
+        "remove_by_key" => serde_json::from_value(body)
+            .map_err(malformed)
+            .map(|RemoveByKeyWire { type_name, key }| CoreEdit::RemoveByKey { type_name, key }),
+        _ => return None,
+    })
 }
 
 impl CoreEdit {
@@ -109,6 +178,21 @@ impl CoreEdit {
                 link,
             } => candidate.set_link(id, hierarchy, link.clone(), context),
             Self::Delete(ids) => candidate.delete(ids, context),
+            Self::Upsert {
+                type_name,
+                key,
+                payload,
+                domain,
+            } => candidate.upsert(type_name, key, payload.clone(), domain.clone(), context),
+            Self::RemoveByKey { type_name, key } => {
+                candidate.remove_by_key(type_name, key, context)
+            }
+            Self::PutById {
+                id,
+                type_name,
+                payload,
+                domain,
+            } => candidate.put(id, type_name, payload.clone(), domain.clone(), context),
         }
     }
 }
@@ -161,6 +245,7 @@ impl Origin {
 #[serde(rename_all = "snake_case")]
 pub enum FenceForm {
     WholeDocument,
+    NodeScoped,
     Current,
 }
 
@@ -197,6 +282,10 @@ pub struct Receipt {
     /// For undo and redo: the commit receipt whose state was restored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restores_receipt_id: Option<String>,
+    /// The document moved after staging, the node-scoped fence still held,
+    /// and commit re-applied the batch to live state (spec §4.2).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rebased: bool,
 }
 
 /// A validated candidate (steps 1–6) that has not been committed.
@@ -213,6 +302,9 @@ pub struct Stage<E> {
     generation: u64,
     candidate: Candidate,
     edits: Vec<E>,
+    /// Kernel edits applied after `edits`, in the same batch (`stage_core`).
+    core: Vec<CoreEdit>,
+    target: Target,
     origin: Origin,
     fence: FenceForm,
     extension_checks: BTreeSet<String>,
@@ -267,6 +359,7 @@ pub struct Document<D: Domain> {
     redo: Vec<HistoryEntry>,
     next_receipt: u64,
     store: Option<Box<dyn CommitStore>>,
+    rebuildable: bool,
 }
 
 impl<D: Domain> Document<D> {
@@ -281,7 +374,33 @@ impl<D: Domain> Document<D> {
             redo: Vec::new(),
             next_receipt: 0,
             store: None,
+            rebuildable: false,
         }
+    }
+
+    /// A new empty rebuildable document (spec §2.12): it admits only node
+    /// types declared `observation: true`, plus the ingest cursor type.
+    /// Rebuildable is fixed when a document is created or opened.
+    pub fn create_rebuildable(
+        domain: D,
+        document_id: impl Into<String>,
+        policy: HistoryPolicy,
+    ) -> Self {
+        let mut document = Self::create(domain, document_id, policy);
+        document.rebuildable = true;
+        document
+    }
+
+    /// `open` for a rebuildable document; every loaded node must be admitted.
+    pub fn open_rebuildable(
+        domain: D,
+        doms: Doms,
+        policy: HistoryPolicy,
+        context: &Context,
+    ) -> Result<Self, Refusal> {
+        let mut document = Self::create_rebuildable(domain, doms.document_id(), policy);
+        document.load(doms, context)?;
+        Ok(document)
     }
 
     /// Open a loaded document: new session, revision restored from it. An
@@ -299,8 +418,10 @@ impl<D: Domain> Document<D> {
 
     /// Load or reset: a new session and history cleared, the revision
     /// taken from the loaded document. A refused load changes nothing.
-    pub fn load(&mut self, doms: Doms, context: &Context) -> Result<(), Refusal> {
+    pub fn load(&mut self, mut doms: Doms, context: &Context) -> Result<(), Refusal> {
         doms.validate_loaded(context)?;
+        doms.index_keys(context)?;
+        self.check_rebuildable(doms.nodes(), doms.nodes().keys(), context)?;
         self.domain.validate(doms.nodes(), context)?;
         self.doms = doms;
         self.session = mint_session();
@@ -326,6 +447,9 @@ impl<D: Domain> Document<D> {
     }
     pub fn revision(&self) -> u64 {
         self.doms.revision()
+    }
+    pub fn is_rebuildable(&self) -> bool {
+        self.rebuildable
     }
     pub fn history_policy(&self) -> HistoryPolicy {
         self.policy
@@ -354,13 +478,55 @@ impl<D: Domain> Document<D> {
     /// not start against a stale target; stage, undo and redo call it
     /// again themselves.
     pub fn check_target(&self, target: &Target) -> Result<FenceForm, Refusal> {
-        let Target::Fence(Fence::WholeDocument(fence)) = target else {
-            return Ok(FenceForm::Current);
+        match target {
+            Target::Current => Ok(FenceForm::Current),
+            Target::Fence(Fence::WholeDocument(fence)) => {
+                self.check_fence(&fence.document_id, &fence.session, fence.revision)?;
+                Ok(FenceForm::WholeDocument)
+            }
+            Target::Fence(Fence::NodeScoped(fence)) => {
+                self.check_session(&fence.document_id, &fence.session)?;
+                for read in &fence.reads {
+                    self.check_read(read)?;
+                }
+                Ok(FenceForm::NodeScoped)
+            }
+        }
+    }
+    fn check_read(&self, read: &ReadPredicate) -> Result<(), Refusal> {
+        let (holds, message) = match read {
+            ReadPredicate::Node { id, revision } => match self.doms.get(id) {
+                Some(node) if node.updated_revision == *revision => (true, String::new()),
+                Some(node) => (
+                    false,
+                    format!(
+                        "node {id:?} is at revision {}, not {revision}",
+                        node.updated_revision
+                    ),
+                ),
+                None => (false, format!("node {id:?} does not exist")),
+            },
+            ReadPredicate::Absent { id } => {
+                (self.doms.get(id).is_none(), format!("node {id:?} exists"))
+            }
         };
-        self.check_fence(&fence.document_id, &fence.session, fence.revision)?;
-        Ok(FenceForm::WholeDocument)
+        if holds {
+            Ok(())
+        } else {
+            Err(guard("stale_read", message))
+        }
     }
     fn check_fence(&self, document_id: &str, session: &str, revision: u64) -> Result<(), Refusal> {
+        self.check_session(document_id, session)?;
+        if revision != self.revision() {
+            return Err(guard(
+                "stale_revision",
+                format!("revision {revision} is not current {}", self.revision()),
+            ));
+        }
+        Ok(())
+    }
+    fn check_session(&self, document_id: &str, session: &str) -> Result<(), Refusal> {
         if document_id != self.document_id() {
             return Err(guard(
                 "document_mismatch",
@@ -371,12 +537,6 @@ impl<D: Domain> Document<D> {
             return Err(guard(
                 "stale_session",
                 format!("session {session:?} is not the document's current session"),
-            ));
-        }
-        if revision != self.revision() {
-            return Err(guard(
-                "stale_revision",
-                format!("revision {revision} is not current {}", self.revision()),
             ));
         }
         Ok(())
@@ -392,19 +552,45 @@ impl<D: Domain> Document<D> {
         context: &Context,
     ) -> Result<Stage<D::Edit>, Refusal> {
         let fence = self.check_target(target)?;
-        self.stage_live(fence, edits, origin, context)
+        self.stage_live(target.clone(), fence, edits, Vec::new(), origin, context)
+    }
+
+    /// Stage a batch of kernel edits for any domain, such as an ingest run's
+    /// upserts and removes plus its cursor `PutById` (ingest spec §3.3).
+    /// Domain rules still run on the candidate.
+    pub fn stage_core(
+        &self,
+        target: &Target,
+        core: Vec<CoreEdit>,
+        origin: Origin,
+        context: &Context,
+    ) -> Result<Stage<D::Edit>, Refusal> {
+        let fence = self.check_target(target)?;
+        self.stage_live(target.clone(), fence, Vec::new(), core, origin, context)
     }
 
     fn stage_live(
         &self,
+        target: Target,
         fence: FenceForm,
         edits: Vec<D::Edit>,
+        core: Vec<CoreEdit>,
         origin: Origin,
         context: &Context,
     ) -> Result<Stage<D::Edit>, Refusal> {
         let mut candidate = self.doms.candidate();
         self.domain.apply(&mut candidate, &edits, context)?;
+        for edit in &core {
+            edit.apply(&mut candidate, context)?;
+        }
+        candidate.sync_keys(context)?;
         candidate.validate_incremental(context)?;
+        let changes = candidate.changes();
+        self.check_rebuildable(
+            candidate.nodes(),
+            changes.created.iter().chain(&changes.changed),
+            context,
+        )?;
         self.domain
             .validate_staged(candidate.nodes(), candidate.changes(), context)?;
         let changes = candidate.changes();
@@ -429,15 +615,100 @@ impl<D: Domain> Document<D> {
             generation: context.generation(),
             candidate,
             edits,
+            core,
+            target,
             origin,
             fence,
             extension_checks,
         })
     }
 
+    /// A rebuildable document admits only observation types and the ingest
+    /// cursor type (`not_rebuildable`).
+    fn check_rebuildable<'a>(
+        &self,
+        nodes: &Nodes,
+        ids: impl IntoIterator<Item = &'a String>,
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        if !self.rebuildable {
+            return Ok(());
+        }
+        for id in ids {
+            let Some(node) = nodes.get(id) else { continue };
+            let admitted = node.type_name == INGEST_CURSOR_TYPE
+                || context
+                    .registry()
+                    .node_types()
+                    .get(&node.type_name)
+                    .is_some_and(|entry| entry.declaration.observation);
+            if !admitted {
+                return Err(Refusal::invalid(
+                    "not_rebuildable",
+                    format!(
+                        "{id} is a {}, not an observation type, in a rebuildable document",
+                        node.type_name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Commit found the document moved past a node-scoped stage: re-check
+    /// its predicates against live state and re-apply its edits there.
+    /// Extension checks already passed stand for nodes whose staged value
+    /// is unchanged; any other check refuses `extension_checks_pending`.
+    fn rebase(&self, stage: Stage<D::Edit>, context: &Context) -> Result<Stage<D::Edit>, Refusal> {
+        let fence = self.check_target(&stage.target)?;
+        let mut fresh = self.stage_live(
+            stage.target.clone(),
+            fence,
+            stage.edits.clone(),
+            stage.core.clone(),
+            stage.origin.clone(),
+            context,
+        )?;
+        let pending: BTreeSet<String> = fresh
+            .extension_checks
+            .iter()
+            .filter(
+                |id| match (stage.candidate.get(id), fresh.candidate.get(id)) {
+                    (Some(old), Some(new)) => !same_node(old, new),
+                    _ => true,
+                },
+            )
+            .cloned()
+            .collect();
+        if !pending.is_empty() {
+            return Err(guard(
+                "extension_checks_pending",
+                format!("rebase changed nodes needing extension checks: {pending:?}"),
+            ));
+        }
+        fresh.extension_checks.clear();
+        Ok(fresh)
+    }
+
     /// Step 8. Commits only if the document is still at the staged revision
-    /// in the same session and registry generation; there is no rebase.
-    pub fn commit(&mut self, stage: Stage<D::Edit>, context: &Context) -> Result<Receipt, Refusal> {
+    /// in the same session and registry generation. A node-scoped stage
+    /// whose document moved is rebased onto live state instead, and never
+    /// swapped in stale.
+    pub fn commit(
+        &mut self,
+        mut stage: Stage<D::Edit>,
+        context: &Context,
+    ) -> Result<Receipt, Refusal> {
+        let mut rebased = false;
+        if stage.fence == FenceForm::NodeScoped
+            && stage.base_revision != self.revision()
+            && stage.generation == context.generation()
+            && stage.extension_checks.is_empty()
+        {
+            self.check_session(&stage.document_id, &stage.session)?;
+            stage = self.rebase(stage, context)?;
+            rebased = true;
+        }
         self.check_fence(&stage.document_id, &stage.session, stage.base_revision)?;
         if stage.generation != context.generation() {
             return Err(guard(
@@ -486,6 +757,7 @@ impl<D: Domain> Document<D> {
             undo_depth: 0,
             redo_depth: 0,
             restores_receipt_id: None,
+            rebased,
         };
         self.push_history(HistoryEntry {
             receipt: receipt.clone(),
@@ -602,6 +874,7 @@ impl<D: Domain> Document<D> {
             undo_depth: 0,
             redo_depth: 0,
             restores_receipt_id: Some(entry.receipt.receipt_id.clone()),
+            rebased: false,
         }
     }
     fn with_depths(&self, mut receipt: Receipt) -> Receipt {
@@ -632,6 +905,15 @@ impl<D: Domain> Document<D> {
             }
         }
     }
+}
+
+/// The inputs an extension check judges: everything authored on the node.
+fn same_node(a: &Node, b: &Node) -> bool {
+    a.type_name == b.type_name
+        && a.schema_version == b.schema_version
+        && a.payload == b.payload
+        && a.domain_attributes == b.domain_attributes
+        && a.hierarchies == b.hierarchies
 }
 
 fn guard(rule: &'static str, message: String) -> Refusal {

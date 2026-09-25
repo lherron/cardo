@@ -122,6 +122,9 @@ struct OpenArgs {
     #[serde(default)]
     source: Option<PathBuf>,
     durability: Durability,
+    /// Admits only observation types (semantics §2.12, ingest spec §2.2).
+    #[serde(default)]
+    rebuildable: bool,
 }
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -133,6 +136,8 @@ enum Durability {
     PerCommit {
         path: PathBuf,
     },
+    /// Never persisted; the document opens empty (rebuildable only).
+    None,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -251,6 +256,13 @@ where
             .ok_or_else(|| failure("document_unknown", id))
     }
     fn check_target(&self, id: &str, target: &Target) -> Result<(), DispatchFailure> {
+        if let Target::Fence(Fence::NodeScoped(_)) = target {
+            return self
+                .document(id)?
+                .check_target(target)
+                .map(|_| ())
+                .map_err(refused);
+        }
         let current = self.document(id)?.fence();
         if let Target::Fence(Fence::WholeDocument(expected)) = target {
             if expected.document_id != current.document_id {
@@ -278,6 +290,34 @@ where
                 .session_token
                 .clone()
                 .ok_or_else(|| failure("session_required", "guarded command"))?;
+            if let Some(reads) = &fence.reads {
+                if fence.expected_revision.is_some() {
+                    return Err(failure(
+                        "invalid_target",
+                        "a node-scoped fence has reads, not a revision",
+                    ));
+                }
+                if arguments
+                    .get("document_id")
+                    .is_some_and(|v| v.as_str() != Some(&id))
+                {
+                    return Err(failure(
+                        "cross_document_batch",
+                        "argument and fence document differ",
+                    ));
+                }
+                if let Some(map) = arguments.as_object_mut() {
+                    map.remove("document_id");
+                }
+                return Ok((
+                    id.clone(),
+                    Target::Fence(Fence::NodeScoped(cardo_core::NodeScopedFence {
+                        document_id: id,
+                        session,
+                        reads: reads.clone(),
+                    })),
+                ));
+            }
             let revision = fence
                 .expected_revision
                 .ok_or_else(|| failure("revision_required", "guarded command"))?;
@@ -602,6 +642,20 @@ where
                 if self.documents.contains_key(&args.document_id) {
                     return Err(failure("document_open", "already open"));
                 }
+                if matches!(args.durability, Durability::None) {
+                    if !args.rebuildable {
+                        return Err(failure(
+                            "not_rebuildable",
+                            "durability none requires rebuildable: true",
+                        ));
+                    }
+                    if args.source.is_some() {
+                        return Err(failure(
+                            "invalid_argument",
+                            "a durability none document opens empty; it takes no source",
+                        ));
+                    }
+                }
                 let policy = args.history.unwrap_or(HistoryPolicy::Full);
                 let mut document = if let Some(source) = &args.source {
                     let format = self
@@ -615,8 +669,14 @@ where
                             "file and open argument differ",
                         ));
                     }
-                    Document::open((self.domain)(), doms, policy, &self.context())
-                        .map_err(refused)?
+                    if args.rebuildable {
+                        Document::open_rebuildable((self.domain)(), doms, policy, &self.context())
+                    } else {
+                        Document::open((self.domain)(), doms, policy, &self.context())
+                    }
+                    .map_err(refused)?
+                } else if args.rebuildable {
+                    Document::create_rebuildable((self.domain)(), &args.document_id, policy)
                 } else {
                     Document::create((self.domain)(), &args.document_id, policy)
                 };
@@ -634,6 +694,7 @@ where
                             .ok_or_else(|| failure("format_required", "per-commit document"))?;
                         document.set_store(Some(Box::new(FileStore::new(path, format))));
                     }
+                    Durability::None => {}
                 }
                 let value = json!(document.fence());
                 changes.push(Self::change(
@@ -775,6 +836,12 @@ where
                         .provision(args.count, args.prefix.as_deref());
                     json!({"ids": ids})
                 } else if operation == "document.undo" || operation == "document.redo" {
+                    if matches!(target, Target::Fence(Fence::NodeScoped(_))) {
+                        return Err(failure(
+                            "invalid_argument",
+                            "undo and redo restore the whole document; use a whole_document fence",
+                        ));
+                    }
                     if arguments != json!({}) {
                         return Err(failure("invalid_input", "unknown history arguments"));
                     }
@@ -832,6 +899,15 @@ where
                         }
                         result.value
                     } else {
+                        // A worker reads a whole snapshot, so read
+                        // predicates are not its complete premise (ingest
+                        // spec §3.4 excepts ingest calls only).
+                        if matches!(target, Target::Fence(Fence::NodeScoped(_))) {
+                            return Err(failure(
+                                "invalid_argument",
+                                "an extension operation takes a whole_document fence",
+                            ));
+                        }
                         let doc = self.document(&id)?;
                         let snapshot = Snapshot {
                             fence: doc.fence(),
