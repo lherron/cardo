@@ -161,8 +161,10 @@ pub struct Binding {
     consecutive_resets: u32,
     runs_started: u64,
     runs_settled: u64,
+    /// The in-flight run's start, until it settles.
     started_at_ms: Option<u64>,
-    last: Option<(u64, Settled)>,
+    /// The last settled run: its start, its settle and its outcome.
+    last: Option<(Option<u64>, u64, Settled)>,
     last_error: Option<Value>,
     generation: Option<u64>,
     source: Value,
@@ -305,6 +307,9 @@ impl Bindings {
     pub fn dropped(&mut self, key: &BindingKey) {
         if let Some(binding) = self.bindings.get_mut(key) {
             binding.runs_settled += 1;
+            if binding.runs_settled == binding.runs_started {
+                binding.started_at_ms = None;
+            }
         }
     }
 
@@ -361,7 +366,7 @@ impl Bindings {
             Settled::Discarded { .. } => binding.consecutive_resets,
             _ => 0,
         };
-        binding.last = Some((now_ms(), settled));
+        binding.last = Some((binding.started_at_ms.take(), now_ms(), settled));
         binding.state = if again {
             RunState::Running
         } else {
@@ -396,15 +401,18 @@ impl Bindings {
     ) -> Option<Value> {
         let binding = self.bindings.get(key)?;
         let now = Instant::now();
-        let last_run = binding.last.as_ref().map(|(settled_at_ms, settled)| {
-            let mut run = settled.event(&key.0, &key.1);
-            let run_map = run.as_object_mut().expect("event is an object");
-            run_map.remove("document_id");
-            run_map.remove("binding");
-            run_map.insert("started_at_ms".into(), json!(binding.started_at_ms));
-            run_map.insert("settled_at_ms".into(), json!(settled_at_ms));
-            run
-        });
+        let last_run = binding
+            .last
+            .as_ref()
+            .map(|(started_at_ms, settled_at_ms, settled)| {
+                let mut run = settled.event(&key.0, &key.1);
+                let run_map = run.as_object_mut().expect("event is an object");
+                run_map.remove("document_id");
+                run_map.remove("binding");
+                run_map.insert("started_at_ms".into(), json!(started_at_ms));
+                run_map.insert("settled_at_ms".into(), json!(settled_at_ms));
+                run
+            });
         let mut source = binding.source.clone();
         if let Some(retry) = binding.source_retry_at {
             source["backoff_ms"] = json!(retry.saturating_duration_since(now).as_millis() as u64);
@@ -422,6 +430,9 @@ impl Bindings {
             "cursor_revision": cursor.map(|(_, revision)| revision),
             "runs": {"started": binding.runs_started, "settled": binding.runs_settled},
             "last_run": last_run,
+            "current_run": binding
+                .started_at_ms
+                .map(|started_at_ms| json!({"started_at_ms": started_at_ms})),
             "last_error": binding.last_error,
             "backoff_ms": binding
                 .retry_at

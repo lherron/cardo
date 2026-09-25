@@ -17,6 +17,9 @@ Modes (the class each one breaks):
   generation   answers every registry change with generation 1
   cells        the named projection cells: blanks refusal reasons, drops
                surfaces from load receipts and saves one revision ahead
+  ingest       the ingest class: eats ingest.wake (answers a plausible ok
+               without forwarding it) and, on an events.subscribe connection,
+               drops every ingest.settled event from the stream
 """
 
 import argparse
@@ -51,6 +54,9 @@ def broken(mode, write_op, upstream, text):
             response["id"] = "0"
         return response
     op, args = request.get("op"), request.get("args") or {}
+    if mode == "ingest" and op == "ingest.wake":
+        return {"id": request.get("id"), "ok": True,
+                "result": {"document_id": args.get("document_id"), "binding": args.get("binding"), "state": "running"}}
     response = json.loads(upstream.send(text))
     ok, result, error = response.get("ok"), response.get("result"), response.get("error") or {}
     if mode == "discovery":
@@ -91,12 +97,37 @@ def broken(mode, write_op, upstream, text):
     return response
 
 
+def subscribed(client, reader, upstream, first):
+    """An events.subscribe connection: pump both ways, dropping settled runs."""
+    def events():
+        for line in upstream.file:
+            if json.loads(line).get("event", {}).get("kind") == "ingest.settled":
+                continue
+            try:
+                client.sendall(line.encode())
+            except OSError:
+                break
+        try:
+            client.shutdown(socket.SHUT_RDWR)  # the host closed the stream (lag)
+        except OSError:
+            pass
+    threading.Thread(target=events, daemon=True).start()
+    upstream.file.write(first)
+    upstream.file.flush()
+    for line in reader:
+        upstream.file.write(line)
+        upstream.file.flush()
+
+
 def serve_client(client, args):
     upstream = Upstream(args.upstream)
     reader = client.makefile("r", encoding="utf-8")
     for line in reader:
         if not line.strip():
             continue
+        if args.mode == "ingest" and '"events.subscribe"' in line:
+            subscribed(client, reader, upstream, line)
+            break
         response = broken(args.mode, args.write_op, upstream, line.rstrip("\n"))
         client.sendall((json.dumps(response) + "\n").encode())
     client.close()
@@ -108,7 +139,8 @@ def main():
     parser.add_argument("--listen", required=True)
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
-        "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells"])
+        "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
+        "ingest"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

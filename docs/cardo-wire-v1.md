@@ -40,7 +40,7 @@ A discovery operation lists every declared operation once, by name, with its inp
 
 ### 3.1 Node-scoped fences, natural keys and rebuildable documents (ingest v1 §2)
 
-These are built for the ingest runtime (`cardo-ingest-v1.md` §2) and carried by the cardo reference host. The seven classes do not grade them yet; the ingest class will (ingest §12).
+These are built for the ingest runtime (`cardo-ingest-v1.md` §2) and carried by the cardo reference host. The `ingest` class grades them (ingest §12, §10 below).
 
 - **Node-scoped fence.** `args.target = {"fence": {"kind": "node_scoped", "document_id", "session", "reads": [...]}}`. A read is `{"kind": "node", "id", "revision"}` (the node exists with that `updated_revision`) or `{"kind": "absent", "id"}`. Unknown keys and unknown read kinds (`key`, `children` and `all` are deferred) are refused with `invalid_target`.
   - A predicate that no longer holds refuses `stale_read`, and nothing changes. A stale session refuses `stale_session`, as for any fence.
@@ -105,7 +105,7 @@ Disabling a provider removes its declarations from discovery. Enabling it again 
 
 Success returns `{id, ok:true, result:{cursor}}`, then the connection emits `{event:{cursor,kind,document_id?,...}}` lines from the runtime subscription. The body carries the runtime change fields, including `detail`, without narrowing ingest fields. `documents` drops an event only when it has a `document_id` outside the list. `kinds` drops events outside the list. Events without a document id pass the document filter, and `lag` always passes both filters. Every later request line, including pipelined lines, gets an in-order `connection_subscribed` refusal. Event and refusal lines are serialized on the socket.
 
-The queue is bounded. On overflow the stream emits `{event:{kind:"lag"}}` and closes. There is no replay. On a separate request connection, `resync` takes no arguments and returns `{cursor,documents}` from one runtime snapshot. `documents` is keyed by document id. Each available entry has exactly the `document.inspect` result fields: `{document_id,session,revision,registry_generation,nodes}`. An unavailable entry has the same identity and revision fields, plus `error:{code,message,details}` in place of `nodes`; `document.inspect` refuses that document with the same error. The result contains no persistence or job fields. To recover, subscribe again, resync, then discard stream events at or before the resync cursor.
+The queue is bounded. On overflow the stream emits the events already queued, then `{event:{kind:"lag"}}`, and closes, even when no later change happens. There is no replay. On a separate request connection, `resync` takes no arguments and returns `{cursor,documents}` from one runtime snapshot. `documents` is keyed by document id. Each available entry has exactly the `document.inspect` result fields: `{document_id,session,revision,registry_generation,nodes}`. An unavailable entry has the same identity and revision fields, plus `error:{code,message,details}` in place of `nodes`; `document.inspect` refuses that document with the same error. The result contains no persistence or job fields. To recover, subscribe again, resync, then discard stream events at or before the resync cursor.
 
 ### 9.1 Ingest operations (cardo-proof, ingest v1 §3–§7)
 
@@ -122,7 +122,9 @@ A profile is the one home of its product's wire projection. The code map, the lo
 
 ### cardo (the reference host)
 
-`cardo-proof serve --socket PATH` serves the nonvisual reference domain, plus the `nvext` worker provider, through `cardo-runtime`. Its codes are the runtime's own rule names. A committing command carries the core receipt as `"receipt"` (semantics §4.5). `document.inspect {document_id}` is the readback. The seven shared classes are its complete v1 grade (`just conformance`: 7/7).
+`cardo-proof serve --socket PATH` serves the nonvisual reference domain, plus the `nvext` worker provider, through `cardo-runtime`. Its codes are the runtime's own rule names. A committing command carries the core receipt as `"receipt"` (semantics §4.5). `document.inspect {document_id}` is the readback. The seven shared classes plus the cardo-only `ingest` class (ingest v1 §12, below) are its complete grade (`just conformance`: 8/8).
+
+The `ingest` class (`CardoProfile.EXTRA`) runs named checks, one per §12 bullet: split bootstrap with an append mid-listing, with and without a source; reset vs resume; pipelined requests after subscribe; wake → commit with latency; burst coalescing; the scheduler tick with no wake; `ingest.wake` refusals; reload catch-up, with and without a live source; `none` rebuild; line removal; undeclared type; key conflict; coherent status mid-run; stream order; lag and recovery on a quiet host; source kill with no fact lost; and append → commit with no manual wake. `rebased: true` is recorded `unreachable_over_wire`, because the lane serializes an ingest run's stage and commit. Each run writes `var/ingest-e2e/<UTC timestamp>.json` (`--artifact-dir` overrides it) with every check's status and the recorded latencies: wake → commit, commit → subscriber event, and source wake → commit. They are recorded only; no threshold applies.
 
 ### arris (the kernel attach socket of `arris serve --kernel-socket`)
 
@@ -146,4 +148,4 @@ arris keeps the wire its Python client already speaks. The rules its profile enc
 
 ## 10. Proving the suite can fail
 
-`conformance/break_proxy.py --mode <class>` sits in front of a real host and breaks exactly one class; `cells` breaks the projection cells. Every class, run through its mode, goes red: the seven classes against the cardo reference host, and the cells against arris. The hosts themselves carry no breakage switch.
+`conformance/break_proxy.py --mode <class>` sits in front of a real host and breaks exactly one class; `cells` breaks the projection cells. Every class, run through its mode, goes red: the seven classes and `ingest` against the cardo reference host, and the cells against arris. `--mode ingest` eats `ingest.wake` (it answers a plausible ok without forwarding) and drops `ingest.settled` from subscribed streams. That turns wake_commit_latency, stream_order, burst, wake_over_wire, remove_line and undeclared_type red. The hosts themselves carry no breakage switch.

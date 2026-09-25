@@ -14,7 +14,7 @@ pub mod service {
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, HashMap, VecDeque};
     use std::num::NonZeroUsize;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
     use uuid::Uuid;
@@ -427,17 +427,30 @@ pub mod service {
             reason: CloseReason,
         },
     }
+    /// Set by the owner when a subscriber's queue overflows: the last seq
+    /// it was sent and the seq that did not fit.
+    type LagSlot = Arc<OnceLock<(ServiceSeq, ServiceSeq)>>;
+    /// A bounded change stream. On overflow the owner drops the subscriber:
+    /// the queued changes still arrive, then exactly one `Lagged`, then the
+    /// subscription ends. Recover by subscribing again, which returns a
+    /// snapshot and cursor atomically.
     pub struct Subscription {
         initial: ServiceSnapshot,
         cursor: ServiceSeq,
         receiver: Receiver<Observation>,
+        lag: LagSlot,
+        lag_reported: bool,
         client: KernelClient,
         id: Uuid,
     }
     impl Subscription {
         #[cfg(test)]
         pub(crate) fn try_recv_now(&mut self) -> Option<Observation> {
-            let observation = self.receiver.try_recv().ok()?;
+            let observation = match self.receiver.try_recv() {
+                Ok(observation) => observation,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => return self.lagged(),
+                Err(crossbeam_channel::TryRecvError::Empty) => return None,
+            };
             self.note(&observation);
             Some(observation)
         }
@@ -448,7 +461,9 @@ pub mod service {
             self.cursor
         }
         pub fn recv(&mut self) -> Option<Observation> {
-            let observation = self.receiver.recv().ok()?;
+            let Ok(observation) = self.receiver.recv() else {
+                return self.lagged();
+            };
             self.note(&observation);
             Some(observation)
         }
@@ -456,14 +471,33 @@ pub mod service {
             &mut self,
             timeout: std::time::Duration,
         ) -> Result<Observation, crossbeam_channel::RecvTimeoutError> {
-            let observation = self.receiver.recv_timeout(timeout)?;
+            let observation = match self.receiver.recv_timeout(timeout) {
+                Ok(observation) => observation,
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                    return self
+                        .lagged()
+                        .ok_or(crossbeam_channel::RecvTimeoutError::Disconnected);
+                }
+                Err(timeout) => return Err(timeout),
+            };
             self.note(&observation);
             Ok(observation)
         }
+        /// A plain snapshot of the current documents and cursor. It does not
+        /// re-arm a lagged subscription: that one has ended, and the caller
+        /// subscribes again.
         pub fn resync(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
-            let snapshot = self.client.resync(self.id)?;
+            let snapshot = self.client.snapshot()?;
             self.cursor = snapshot.cursor;
             Ok(snapshot)
+        }
+        /// The one `Lagged` a drained, overflowed subscription reports.
+        fn lagged(&mut self) -> Option<Observation> {
+            let &(after, newest) = self.lag.get()?;
+            if std::mem::replace(&mut self.lag_reported, true) {
+                return None;
+            }
+            Some(Observation::Lagged { after, newest })
         }
         fn note(&mut self, observation: &Observation) {
             if let Observation::Change(change) = observation {
@@ -543,27 +577,23 @@ pub mod service {
             self.sender
                 .try_send(OwnerMessage::Subscribe { response })
                 .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?;
-            let (initial, cursor, receiver, id) = received
+            let (initial, cursor, receiver, lag, id) = received
                 .recv()
                 .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))??;
             Ok(Subscription {
                 initial,
                 cursor,
                 receiver,
+                lag,
+                lag_reported: false,
                 client: self.clone(),
                 id,
             })
         }
         pub fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
-            self.resync(Uuid::nil())
-        }
-        fn resync(&self, subscription: Uuid) -> Result<ServiceSnapshot, DispatchFailure> {
             let (response, received) = crossbeam_channel::bounded(1);
             self.sender
-                .send(OwnerMessage::Snapshot {
-                    subscription,
-                    response,
-                })
+                .send(OwnerMessage::Snapshot { response })
                 .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
             received
                 .recv()
@@ -765,13 +795,18 @@ pub mod service {
         Subscribe {
             response: Sender<
                 Result<
-                    (ServiceSnapshot, ServiceSeq, Receiver<Observation>, Uuid),
+                    (
+                        ServiceSnapshot,
+                        ServiceSeq,
+                        Receiver<Observation>,
+                        LagSlot,
+                        Uuid,
+                    ),
                     AdmissionRefusal,
                 >,
             >,
         },
         Snapshot {
-            subscription: Uuid,
             response: Sender<Result<ServiceSnapshot, DispatchFailure>>,
         },
         Unsubscribe {
@@ -805,12 +840,7 @@ pub mod service {
     }
     struct Subscriber {
         sender: Sender<Observation>,
-        state: SubscriptionState,
-    }
-    enum SubscriptionState {
-        Live,
-        LagPending { after: ServiceSeq },
-        Lagged,
+        lag: LagSlot,
     }
     struct PendingLifecycle {
         command_id: CommandId,
@@ -963,18 +993,8 @@ pub mod service {
                 OwnerMessage::Subscribe { response } => {
                     let _ = response.send(self.subscribe());
                 }
-                OwnerMessage::Snapshot {
-                    subscription,
-                    response,
-                } => {
-                    let snapshot = self.snapshot();
-                    if snapshot.is_ok()
-                        && subscription != Uuid::nil()
-                        && let Some(sub) = self.subscribers.get_mut(&subscription)
-                    {
-                        sub.state = SubscriptionState::Live;
-                    }
-                    let _ = response.send(snapshot);
+                OwnerMessage::Snapshot { response } => {
+                    let _ = response.send(self.snapshot());
                 }
                 OwnerMessage::Unsubscribe { id } => {
                     self.subscribers.remove(&id);
@@ -1581,8 +1601,16 @@ pub mod service {
         }
         fn subscribe(
             &mut self,
-        ) -> Result<(ServiceSnapshot, ServiceSeq, Receiver<Observation>, Uuid), AdmissionRefusal>
-        {
+        ) -> Result<
+            (
+                ServiceSnapshot,
+                ServiceSeq,
+                Receiver<Observation>,
+                LagSlot,
+                Uuid,
+            ),
+            AdmissionRefusal,
+        > {
             if self.availability == Availability::Unavailable {
                 return Err(refusal("unavailable", "runtime owner unavailable"));
             }
@@ -1592,14 +1620,15 @@ pub mod service {
             let (sender, receiver) =
                 crossbeam_channel::bounded(self.config.subscription_capacity.max(1));
             let id = Uuid::new_v4();
+            let lag = LagSlot::default();
             self.subscribers.insert(
                 id,
                 Subscriber {
                     sender,
-                    state: SubscriptionState::Live,
+                    lag: lag.clone(),
                 },
             );
-            Ok((snapshot.clone(), snapshot.cursor, receiver, id))
+            Ok((snapshot.clone(), snapshot.cursor, receiver, lag, id))
         }
         fn snapshot(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
             let snapshot = self.adapter.snapshot()?;
@@ -1625,37 +1654,23 @@ pub mod service {
                 host_incarnation: self.incarnation,
                 change,
             };
-            let mut disconnected = vec![];
-            for (id, subscriber) in &mut self.subscribers {
-                match subscriber.state {
-                    SubscriptionState::Live => match subscriber
-                        .sender
-                        .try_send(Observation::Change(captured.clone()))
-                    {
-                        Ok(()) => {}
-                        Err(TrySendError::Full(_)) => {
-                            subscriber.state = SubscriptionState::LagPending {
-                                after: captured.seq.saturating_sub(1),
-                            }
-                        }
-                        Err(TrySendError::Disconnected(_)) => disconnected.push(*id),
-                    },
-                    SubscriptionState::LagPending { after } => {
-                        match subscriber.sender.try_send(Observation::Lagged {
-                            after,
-                            newest: captured.seq,
-                        }) {
-                            Ok(()) => subscriber.state = SubscriptionState::Lagged,
-                            Err(TrySendError::Disconnected(_)) => disconnected.push(*id),
-                            Err(TrySendError::Full(_)) => {}
-                        }
+            // An overflowed subscriber is dropped at once: its receiver
+            // drains what was queued, then reports one Lagged and ends.
+            self.subscribers.retain(|_, subscriber| {
+                match subscriber
+                    .sender
+                    .try_send(Observation::Change(captured.clone()))
+                {
+                    Ok(()) => true,
+                    Err(TrySendError::Full(_)) => {
+                        let _ = subscriber
+                            .lag
+                            .set((captured.seq.saturating_sub(1), captured.seq));
+                        false
                     }
-                    SubscriptionState::Lagged => {}
+                    Err(TrySendError::Disconnected(_)) => false,
                 }
-            }
-            for id in disconnected {
-                self.subscribers.remove(&id);
-            }
+            });
         }
         fn terminalize(&mut self, id: CommandId, outcome: RequestOutcome) {
             if let Some(live) = self.live.remove(&id) {
@@ -2128,7 +2143,7 @@ pub mod service {
             );
         }
         #[test]
-        fn lag_is_one_marker_until_explicit_resync() {
+        fn an_overflowed_subscription_ends_with_one_lag_and_resubscribes() {
             let owner = scripted(8, 1);
             let client = owner.client(ClientRole::External);
             let mut sub = client.subscribe().unwrap();
@@ -2136,16 +2151,25 @@ pub mod service {
                 let receipt = client.request(operation("change")).unwrap();
                 let _ = receipt.reply.recv().unwrap();
             }
+            // The owner dropped the overflowed subscriber at once: nothing
+            // lingers, and no later change is needed to deliver the lag.
+            assert_eq!(owner.test_subscriber_count(), 0);
             assert!(matches!(sub.recv(), Some(Observation::Change(_))));
-            let receipt = client.request(operation("change")).unwrap();
-            let _ = receipt.reply.recv().unwrap();
             assert!(matches!(sub.recv(), Some(Observation::Lagged { .. })));
-            let receipt = client.request(operation("change")).unwrap();
-            let _ = receipt.reply.recv().unwrap();
+            assert!(sub.recv().is_none());
+            // resync is a plain snapshot; it does not re-arm the subscription.
             assert_eq!(sub.resync().unwrap().availability, Availability::Running);
             let receipt = client.request(operation("change")).unwrap();
             let _ = receipt.reply.recv().unwrap();
-            assert!(matches!(sub.recv(), Some(Observation::Change(_))));
+            assert!(sub.recv().is_none());
+            // Recovery is a new subscription: snapshot and cursor together.
+            let mut again = client.subscribe().unwrap();
+            assert_eq!(again.cursor(), again.initial().cursor);
+            let receipt = client.request(operation("change")).unwrap();
+            let _ = receipt.reply.recv().unwrap();
+            assert!(
+                matches!(again.recv(), Some(Observation::Change(change)) if change.seq > again.initial().cursor)
+            );
         }
         #[test]
         fn tombstones_are_origin_scoped_and_guarded_fences_refuse() {

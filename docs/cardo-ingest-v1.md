@@ -166,7 +166,7 @@ Near-realtime ingest is worth little if a reader outside the kernel process has 
   2. calls `resync` on a request connection, which returns the current documents plus the cursor;
   3. ignores streamed events whose cursor is at or before the resync cursor.
 
-  Subscribing first means nothing falls between the resync and the stream. This matches the in-process rule (semantics §7.3). A slow subscriber never stalls commands.
+  Subscribing first means nothing falls between the resync and the stream. This matches the in-process rule (semantics §7.3): an overflowed subscription ends with exactly one lag, and recovery is a new subscription, which in process returns the snapshot and cursor in one step. A slow subscriber never stalls commands.
 - Replay from a cursor, which would need a retained event window, is deferred (§10) until a reader needs individual missed events rather than the current state.
 - Unknown filter keys or kinds are refused (`invalid_argument`), as for every wire input.
 

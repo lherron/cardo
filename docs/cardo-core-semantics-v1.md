@@ -375,7 +375,7 @@ Rust domains keep registering operations through operation binding.
 
 ### 7.3 Events
 
-Every commit, undo, redo and settled result is published in order to subscribers, with a cursor and resync. A slow subscriber never stalls commands.
+Every commit, undo, redo and settled result is published in order to subscribers, with a cursor. A slow subscriber never stalls commands: each has a bounded queue. On overflow the subscription ends with exactly one Lagged, delivered after the changes already queued and without waiting for a later change. Recover by subscribing again, which returns a snapshot and cursor atomically. A lagged subscription is never re-armed; a snapshot (resync) taken on it is only a snapshot. (Revised under T-08923, EN-17454.)
 
 ## 8. Persistence and unavailable content
 
