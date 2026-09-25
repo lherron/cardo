@@ -2,7 +2,7 @@ use cardo_core::document::{CoreDomain, CoreEdit};
 use cardo_core::doms::Node;
 use cardo_core::schema::{BooleanSchema, ObjectSchema, Schema};
 use cardo_core::{
-    Format, NodeTypeDeclaration, OperationDeclaration, ProviderDeclarations, Refusal,
+    Format, NodeTypeDeclaration, OperationDeclaration, OperationKind, ProviderDeclarations, Refusal,
 };
 use cardo_execution::worker::{WorkerConfiguration, WorkerRuntime};
 use cardo_runtime::core_adapter::{CoreAdapter, OperationBinding, OperationResult};
@@ -227,11 +227,15 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     provider.operations = vec![
         OperationDeclaration {
             name: "demo.native".into(),
+            kind: OperationKind::Command,
+            writes: Vec::new(),
             input: object(&[]),
             output: object(&[("before", Schema::Integer(Default::default()))]),
         },
         OperationDeclaration {
             name: "demo.extension".into(),
+            kind: OperationKind::Command,
+            writes: Vec::new(),
             input: object(&[
                 ("pause", Schema::Boolean(BooleanSchema::default())),
                 ("stale", Schema::Boolean(BooleanSchema::default())),
@@ -240,11 +244,15 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         },
         OperationDeclaration {
             name: "demo.refuse".into(),
+            kind: OperationKind::Command,
+            writes: Vec::new(),
             input: object(&[]),
             output: object(&[]),
         },
         OperationDeclaration {
             name: "demo.create".into(),
+            kind: OperationKind::Command,
+            writes: Vec::new(),
             input: object(&[("reject", Schema::Boolean(BooleanSchema::default()))]),
             output: object(&[]),
         },
@@ -253,6 +261,8 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     let mut crash = ProviderDeclarations::new("crash", "1");
     crash.operations.push(OperationDeclaration {
         name: "demo.crash".into(),
+        kind: OperationKind::Command,
+        writes: Vec::new(),
         input: object(&[]),
         output: object(&[]),
     });
@@ -260,6 +270,8 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     let mut cancel_provider = ProviderDeclarations::new("cancel", "1");
     cancel_provider.operations.push(OperationDeclaration {
         name: "demo.cancel".into(),
+        kind: OperationKind::Command,
+        writes: Vec::new(),
         input: object(&[
             ("pause", Schema::Boolean(BooleanSchema::default())),
             ("marker", Schema::String(Default::default())),
@@ -616,11 +628,15 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
     provider.operations = vec![
         OperationDeclaration {
             name: "demo.native".into(),
+            kind: OperationKind::Command,
+            writes: Vec::new(),
             input: object(&[]),
             output: object(&[("before", Schema::Integer(Default::default()))]),
         },
         OperationDeclaration {
             name: "demo.create".into(),
+            kind: OperationKind::Command,
+            writes: Vec::new(),
             input: object(&[
                 ("pause", Schema::Boolean(Default::default())),
                 ("marker", Schema::String(Default::default())),
@@ -629,6 +645,8 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         },
         OperationDeclaration {
             name: "demo.extension".into(),
+            kind: OperationKind::Command,
+            writes: Vec::new(),
             input: object(&[
                 ("pause", Schema::Boolean(Default::default())),
                 ("marker", Schema::String(Default::default())),

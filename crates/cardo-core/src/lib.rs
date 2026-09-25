@@ -19,8 +19,8 @@ pub use persist::{FileStore, Format};
 pub use registry::{
     Context, EditKindDeclaration, Entry, ErrorDeclaration, HierarchyDeclaration, HierarchyOnDelete,
     INGEST_CURSOR_TYPE, Layer, NamedSchema, NodeFamilyDeclaration, NodeTypeDeclaration,
-    OperationDeclaration, PortDeclaration, ProviderDeclarations, RESERVED_TYPE_PREFIX, Registry,
-    RegistrySnapshot, SortKey,
+    OperationDeclaration, OperationKind, PortDeclaration, ProviderDeclarations,
+    RESERVED_TYPE_PREFIX, Registry, RegistrySnapshot, SortKey,
 };
 pub use schema::{Schema, Violation};
 

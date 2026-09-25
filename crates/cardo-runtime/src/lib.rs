@@ -4,6 +4,7 @@
 //! core documents and operations to that existing owner thread.
 
 pub mod core_adapter;
+pub mod ingest;
 pub mod lane;
 pub mod operation;
 
@@ -220,6 +221,12 @@ pub mod service {
         DocumentClosed,
         Receipt,
         ResultSettled,
+        /// An ingest run settled (ingest spec §7); `detail` carries
+        /// `{document_id, binding, result, receipt_id?, edits, cursor_changed, error?}`.
+        IngestSettled,
+        /// A binding's source process restarted or broke protocol (ingest
+        /// spec §5, §7). Reserved for the source supervisor.
+        IngestSource,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AdapterChange {
@@ -903,17 +910,29 @@ pub mod service {
             result
         }
         fn run_inner(&mut self) -> Result<ShutdownReport, OwnerFailure> {
+            let interval = Duration::from_millis(self.config.control_poll_millis.max(1));
+            let mut polled = std::time::Instant::now();
             loop {
                 self.drain_work();
                 self.drain_lifecycle()?;
                 if self.shutdown.is_some() {
                     return Ok(self.shutdown.take().expect("shutdown report"));
                 }
-                match self.input.recv_timeout(Duration::from_millis(
-                    self.config.control_poll_millis.max(1),
-                )) {
-                    Ok(message) => self.handle(message),
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => self.poll(),
+                match self.input.recv_timeout(interval) {
+                    // Continuous traffic still polls the adapter once per
+                    // interval, so adapter-driven work (ingest runs) cannot
+                    // starve behind requests.
+                    Ok(message) => {
+                        self.handle(message);
+                        if polled.elapsed() >= interval {
+                            polled = std::time::Instant::now();
+                            self.poll();
+                        }
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                        polled = std::time::Instant::now();
+                        self.poll();
+                    }
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                         self.force_owner_loss()?
                     }

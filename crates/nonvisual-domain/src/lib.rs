@@ -19,8 +19,8 @@ use cardo_core::schema::{
 };
 use cardo_core::{
     Context, CoreEdit, Document, Domain, EditKindDeclaration, ErrorDeclaration, NamedSchema,
-    NodeTypeDeclaration, OperationDeclaration, PortDeclaration, ProviderDeclarations, Refusal,
-    Registry, Schema, decode_core_edit,
+    NodeTypeDeclaration, OperationDeclaration, OperationKind, PortDeclaration,
+    ProviderDeclarations, Refusal, Registry, Schema, decode_core_edit,
 };
 use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
@@ -371,11 +371,15 @@ fn operations() -> Vec<OperationDeclaration> {
     vec![
         OperationDeclaration {
             name: "nonvisual.inspect".into(),
+            kind: OperationKind::Command,
+            writes: Vec::new(),
             input: object(vec![], &[]),
             output: object(vec![("records", array(record()))], &["records"]),
         },
         OperationDeclaration {
             name: "nonvisual.apply_batch".into(),
+            kind: OperationKind::Command,
+            writes: Vec::new(),
             input: object(vec![("edits", array(wire_edit))], &["edits"]),
             output: object(
                 vec![("touched", array(id())), ("deleted", array(id()))],
@@ -384,6 +388,8 @@ fn operations() -> Vec<OperationDeclaration> {
         },
         OperationDeclaration {
             name: "nonvisual.summarize".into(),
+            kind: OperationKind::Command,
+            writes: Vec::new(),
             input: object(vec![], &[]),
             output: object(
                 vec![("total", count()), ("by_family", by_family)],

@@ -2,7 +2,7 @@
 //! (`docs/cardo-wire-v1.md`), for the black-box conformance suite (T-08877).
 //!
 //! The same composition as the proof (the nonvisual domain plus the `nvext`
-//! worker) behind a Unix socket speaking JSON Lines: `{"id","op","args"}` in,
+//! worker), plus the `nvingest` ingest provider (ingest spec §12), behind a Unix socket speaking JSON Lines: `{"id","op","args"}` in,
 //! `{"id","ok":true,"result"[,"receipt"]}` or
 //! `{"id","ok":false,"error":{"code","message","details"}}` out.
 //!
@@ -13,7 +13,10 @@
 //! committed also carries its receipt, taken from the event stream: the
 //! runtime publishes a command's changes before its settled event and reply.
 
-use crate::{WORKER, expect_ok, nvext_declarations, send, start_runtime};
+use crate::{
+    INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations, send,
+    start_runtime,
+};
 use cardo_core::Fence;
 use cardo_runtime::service::*;
 use serde_json::{Map, Value, json};
@@ -41,13 +44,17 @@ pub fn serve(socket: &Path) {
     let worker_dir = socket.with_extension("worker");
     std::fs::create_dir_all(&worker_dir).expect("create worker dir");
     std::fs::write(worker_dir.join("nvext_worker.py"), WORKER).expect("write worker");
-    let (_owner, client) = start_runtime(Some(&worker_dir));
-    expect_ok(send(
-        &client,
-        None,
-        "registry.enable",
-        nvext_declarations().to_json(),
-    ));
+    std::fs::write(worker_dir.join("nvingest_worker.py"), INGEST_WORKER)
+        .expect("write ingest worker");
+    let (_owner, client) = start_runtime(Some(&worker_dir), true);
+    for declarations in [nvext_declarations(), nvingest_declarations()] {
+        expect_ok(send(
+            &client,
+            None,
+            "registry.enable",
+            declarations.to_json(),
+        ));
+    }
     let events = watch(&client);
     if socket.exists() {
         std::fs::remove_file(socket).expect("replace stale socket");

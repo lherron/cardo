@@ -12,8 +12,13 @@
 
 mod serve;
 
-use cardo_core::schema::{BooleanSchema, NumberSchema, ObjectSchema, Schema, StringSchema};
-use cardo_core::{Format, NodeTypeDeclaration, OperationDeclaration, ProviderDeclarations};
+use cardo_core::schema::{
+    BooleanSchema, JsonSchema, NumberSchema, ObjectSchema, Schema, StringSchema,
+};
+use cardo_core::{
+    Format, NodeFamilyDeclaration, NodeTypeDeclaration, OperationDeclaration, OperationKind,
+    ProviderDeclarations,
+};
 use cardo_execution::worker::{WorkerConfiguration, WorkerRuntime};
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::service::*;
@@ -29,6 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const WORKER: &str = include_str!("nvext_worker.py");
+const INGEST_WORKER: &str = include_str!("nvingest_worker.py");
 /// The blocking extension call's bound. The paused worker sleeps 5 s.
 const CALL_TIMEOUT: Duration = Duration::from_millis(500);
 /// Commits the crash child must acknowledge before it is killed.
@@ -104,8 +110,9 @@ impl LifecycleParticipant for Lifecycle {
 }
 
 /// The nonvisual domain on a runtime owner, with the `nvext` worker when a
-/// worker directory is given. The nonvisual provider is enabled.
-fn start_runtime(worker_dir: Option<&Path>) -> (RuntimeOwner, KernelClient) {
+/// worker directory is given, and the `nvingest` worker too when `ingest`.
+/// The nonvisual provider is enabled.
+fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, KernelClient) {
     let mut adapter =
         CoreAdapter::<NonvisualDomain>::new(|| NonvisualDomain, decode_edits, CALL_TIMEOUT)
             .with_format(Format::new("nonvisual", 1));
@@ -123,6 +130,18 @@ fn start_runtime(worker_dir: Option<&Path>) -> (RuntimeOwner, KernelClient) {
         )
         .expect("nvext worker process starts");
         adapter.worker("nvext", Box::new(worker));
+        if ingest {
+            let (worker, _) = WorkerRuntime::start(
+                &WorkerConfiguration {
+                    executable: "python3".into(),
+                    module: "nvingest_worker".into(),
+                    python_path: dir.to_string_lossy().into_owned(),
+                },
+                &[],
+            )
+            .expect("nvingest worker process starts");
+            adapter.worker("nvingest", Box::new(worker));
+        }
     }
     let owner = RuntimeOwner::start(
         adapter,
@@ -178,6 +197,8 @@ fn nvext_declarations() -> ProviderDeclarations {
     });
     provider.operations.push(OperationDeclaration {
         name: "nvext.stamp".into(),
+        kind: OperationKind::Command,
+        writes: Vec::new(),
         input: object(
             vec![
                 (
@@ -192,6 +213,80 @@ fn nvext_declarations() -> ProviderDeclarations {
             &["id"],
         ),
         output: object(vec![("count", count())], &["count"]),
+    });
+    provider
+}
+
+/// The toy ingest provider (ingest spec §12): `nvingest.tail` tails an
+/// append-only file of JSON lines into `nvingest.fact` observations keyed by
+/// `key`. `page_size` caps a batch below the runtime's limit; `pause_ms`
+/// holds each call open.
+fn nvingest_declarations() -> ProviderDeclarations {
+    let object = |fields: Vec<(&str, Schema)>, required: &[&str]| {
+        Schema::Object(ObjectSchema {
+            fields: fields
+                .into_iter()
+                .map(|(name, schema)| (name.to_string(), schema))
+                .collect(),
+            required: required.iter().map(|name| name.to_string()).collect(),
+            nullable: Vec::new(),
+        })
+    };
+    let text = || {
+        Schema::String(StringSchema {
+            nonblank: true,
+            ..StringSchema::default()
+        })
+    };
+    let mut provider = ProviderDeclarations::new("nvingest", "1");
+    provider.node_families.push(NodeFamilyDeclaration {
+        name: "nvingest.fact".into(),
+        domain_attributes: object(vec![("source", text())], &["source"]),
+    });
+    provider.node_types.push(NodeTypeDeclaration {
+        name: "nvingest.fact".into(),
+        schema_version: 1,
+        family: Some("nvingest.fact".into()),
+        payload: object(
+            vec![("key", text()), ("value", Schema::Json(JsonSchema {}))],
+            &["key"],
+        ),
+        capabilities: vec![],
+        ports: BTreeMap::new(),
+        parents: BTreeMap::new(),
+        root: true,
+        validate: false,
+        natural_key: vec!["key".into()],
+        observation: true,
+    });
+    provider.operations.push(OperationDeclaration {
+        name: "nvingest.tail".into(),
+        kind: OperationKind::Ingest,
+        writes: vec!["nvingest.fact".into()],
+        input: object(
+            vec![
+                ("path", text()),
+                (
+                    "page_size",
+                    Schema::Integer(NumberSchema {
+                        minimum: Some(1.0),
+                        ..NumberSchema::default()
+                    }),
+                ),
+                // Holds each call open, so a grader's wake burst lands while
+                // a run is in flight. Below the call timeout.
+                (
+                    "pause_ms",
+                    Schema::Integer(NumberSchema {
+                        minimum: Some(0.0),
+                        maximum: Some(400.0),
+                        ..NumberSchema::default()
+                    }),
+                ),
+            ],
+            &["path"],
+        ),
+        output: object(vec![], &[]),
     });
     provider
 }
@@ -442,7 +537,7 @@ fn run(out: PathBuf) {
         sessions: BTreeMap::new(),
         leg: "setup",
     };
-    let (owner, client) = start_runtime(Some(&worker_dir));
+    let (owner, client) = start_runtime(Some(&worker_dir), false);
     let receipts = Receipts::subscribe(&client);
     let alpha_path = docs.join("alpha.cardo.json");
 
@@ -762,7 +857,7 @@ fn crash(path: &Path) -> (u64, u64) {
 /// The crash child: commit forever to a per-commit document, printing each
 /// acknowledged revision, until the parent kills it.
 fn crash_child(path: &Path) {
-    let (_owner, client) = start_runtime(None);
+    let (_owner, client) = start_runtime(None, false);
     expect_ok(send(
         &client,
         None,

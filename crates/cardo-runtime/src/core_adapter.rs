@@ -1,6 +1,9 @@
 //! Core documents and operation bindings on the existing service owner.
 //! Extension calls leave the owner through a per-document write lane.
 
+mod ingest;
+
+use crate::ingest::Bindings;
 use crate::lane::{QUEUED_WORK_KIND, WriteLanes};
 pub use crate::operation::OperationBinding;
 use crate::operation::OperationBindings;
@@ -10,7 +13,7 @@ use cardo_core::doms::Node;
 use cardo_core::persist::{self, FileStore, Format};
 use cardo_core::{Context, Fence, ProviderDeclarations, Refusal, Registry, Target};
 use cardo_execution::worker::{WorkerAbort, WorkerBackend};
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -92,8 +95,22 @@ where
     explicit_documents: BTreeSet<String>,
     active_call: Arc<Mutex<BTreeMap<CommandId, (WorkerAbort, Arc<AtomicBool>)>>>,
     pending: BTreeMap<WorkId, Pending<D::Edit>>,
-    lanes: WriteLanes<(Option<TargetFence>, KernelCommand)>,
+    lanes: WriteLanes<LaneWork>,
     completion: Option<Sender<WorkCompletion>>,
+    ingest: Bindings,
+    ingest_runs: (Sender<ingest::RunResult>, Receiver<ingest::RunResult>),
+    /// Parked ingest commits, by their lane work id.
+    ingest_turns: BTreeSet<WorkId>,
+    /// Ingest commits the lane was handed to; the next poll commits each
+    /// and releases its lane.
+    ingest_holding: Vec<(String, ingest::RunResult)>,
+}
+
+/// What waits in a document's write lane: a command, or an ingest run's
+/// commit (ingest spec §3.4: only the commit enters the lane).
+enum LaneWork {
+    Command(Option<TargetFence>, KernelCommand),
+    Ingest(ingest::RunResult),
 }
 
 enum Pending<E> {
@@ -170,7 +187,8 @@ where
     ) -> Self {
         Self {
             documents: BTreeMap::new(),
-            registry: Registry::new(),
+            registry: Registry::with_base(vec![ingest::cursor_declarations()])
+                .expect("the ingest cursor declarations compose"),
             domain: Arc::new(domain),
             decode_edits: Arc::new(decode_edits),
             bindings: OperationBindings::default(),
@@ -183,6 +201,10 @@ where
             pending: BTreeMap::new(),
             lanes: WriteLanes::default(),
             completion: None,
+            ingest: Bindings::default(),
+            ingest_runs: crossbeam_channel::unbounded(),
+            ingest_turns: BTreeSet::new(),
+            ingest_holding: Vec::new(),
         }
     }
     pub fn with_format(mut self, format: Format) -> Self {
@@ -466,9 +488,20 @@ where
         self.commit_stage(command_id, id, stage, Some(value))
     }
     fn release_lane(&mut self, id: &str) {
-        if let Some(resume) = self.lanes.release(id)
-            && let Some(sender) = &self.completion
-        {
+        if let Some(resume) = self.lanes.release(id) {
+            self.resume_lane(id, resume);
+        }
+    }
+    /// Hand the lane on: resume a parked command through the owner, or keep
+    /// the lane for a parked ingest commit, which the next poll makes.
+    fn resume_lane(&mut self, id: &str, resume: WorkCompletion) {
+        if self.ingest_turns.remove(&resume.work_id) {
+            if let Some(parked) = self.lanes.take(&resume.work_id)
+                && let LaneWork::Ingest(run) = parked.command
+            {
+                self.ingest_holding.push((id.into(), run));
+            }
+        } else if let Some(sender) = &self.completion {
             let _ = sender.send(resume);
         }
     }
@@ -477,7 +510,12 @@ where
         completion: WorkCompletion,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         if let Some(parked) = self.lanes.take(&completion.work_id) {
-            let (fence, command) = parked.command;
+            let LaneWork::Command(fence, command) = parked.command else {
+                return Err(failure(
+                    "unexpected_work",
+                    "an ingest commit is not resumed",
+                ));
+            };
             return self.dispatch_inner(completion.command_id, fence, command);
         }
         let pending = self
@@ -585,6 +623,12 @@ where
         fence: Option<TargetFence>,
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        // Waking, detaching and reading status never write, so they do not
+        // wait for the lane.
+        let laneless = matches!(
+            command.operation.as_str(),
+            "ingest.wake" | "ingest.detach" | "ingest.status"
+        );
         let document_id = fence
             .as_ref()
             .and_then(|f| f.document_id.clone())
@@ -594,11 +638,14 @@ where
                     .get("document_id")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
-            });
+            })
+            .filter(|_| !laneless);
         if let Some(id) = document_id.as_ref()
             && self.lanes.blocks(id, command_id)
         {
-            let work = self.lanes.park(id, command_id, (fence, command));
+            let work = self
+                .lanes
+                .park(id, command_id, LaneWork::Command(fence, command));
             return Ok(AdapterDispatchReport {
                 disposition: AdapterDisposition::Pending(work),
                 changes: vec![],
@@ -718,6 +765,7 @@ where
                     .ok_or_else(|| failure("document_unknown", &args.document_id))?;
                 self.explicit_paths.remove(&args.document_id);
                 self.explicit_documents.remove(&args.document_id);
+                self.ingest.detach_document(&args.document_id);
                 changes.push(Self::change(
                     ChangeKind::DocumentClosed,
                     Some(&document),
@@ -731,6 +779,7 @@ where
                     return Err(failure("invalid_target", "registry change is not guarded"));
                 }
                 let declarations = ProviderDeclarations::from_json(&arguments).map_err(refused)?;
+                let provider = declarations.provider.clone();
                 let snapshot = if operation == "registry.enable" {
                     self.registry.enable(declarations)
                 } else {
@@ -743,7 +792,17 @@ where
                     None,
                     Some(snapshot.generation()),
                 ));
+                if operation == "registry.reload" {
+                    // A reload wakes the provider's bindings (ingest spec §4).
+                    self.wake_provider(&provider, &mut changes);
+                }
                 json!({"generation": snapshot.generation()})
+            }
+            "ingest.attach" | "ingest.detach" | "ingest.wake" | "ingest.status" => {
+                if fence.is_some() {
+                    return Err(failure("invalid_target", "ingest operations take no fence"));
+                }
+                self.dispatch_ingest(&operation, arguments, &mut changes)?
             }
             "registry.disable" => {
                 if fence.is_some() {
@@ -867,6 +926,12 @@ where
                         .require_operation(&operation)
                         .map_err(refused)?;
                     let provider = entry.provider.clone();
+                    if !entry.declaration.kind.is_command() {
+                        return Err(failure(
+                            "invalid_argument",
+                            "an ingest operation runs through ingest.attach, not as a command",
+                        ));
+                    }
                     entry
                         .declaration
                         .input
@@ -1069,11 +1134,9 @@ where
         })
     }
     fn cancel_work(&mut self, work_id: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        if let Some((_, resume)) = self.lanes.cancel(&work_id) {
-            if let Some(resume) = resume
-                && let Some(sender) = &self.completion
-            {
-                let _ = sender.send(resume);
+        if let Some((parked, resume)) = self.lanes.cancel(&work_id) {
+            if let Some(resume) = resume {
+                self.resume_lane(&parked.document_id, resume);
             }
         } else if let Some(pending) = self.pending.remove(&work_id) {
             match pending {
@@ -1099,7 +1162,9 @@ where
         })
     }
     fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
+        Ok(AdapterPollReport {
+            changes: self.poll_ingest(),
+        })
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {

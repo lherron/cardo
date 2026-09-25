@@ -107,6 +107,14 @@ Success returns `{id, ok:true, result:{cursor}}`, then the connection emits `{ev
 
 The queue is bounded. On overflow the stream emits `{event:{kind:"lag"}}` and closes. There is no replay. On a separate request connection, `resync` takes no arguments and returns `{cursor,documents}` from one runtime snapshot. `documents` is keyed by document id. Each available entry has exactly the `document.inspect` result fields: `{document_id,session,revision,registry_generation,nodes}`. An unavailable entry has the same identity and revision fields, plus `error:{code,message,details}` in place of `nodes`; `document.inspect` refuses that document with the same error. The result contains no persistence or job fields. To recover, subscribe again, resync, then discard stream events at or before the resync cursor.
 
+### 9.1 Ingest operations (cardo-proof, ingest v1 §3–§7)
+
+`ingest.attach`, `ingest.detach`, `ingest.wake` and `ingest.status` are ordinary request lines with the shapes and results in `docs/cardo-runtime-v1.md` ("Ingest runtime"). They take no `args.target`: a fence refuses `invalid_target`, and an unknown argument refuses `invalid_input`. An attach that resets returns its reset receipt as `receipt`. Calling an ingest operation directly refuses `invalid_argument` (`fence_required` first if it carries `"current"`). Settled runs reach `events.subscribe` as `ingest.settled` events whose `detail` is the settled body.
+
+The reference host enables the toy provider `nvingest`:
+- `nvingest.tail`'s config is `{path, page_size?, pause_ms?}`. `pause_ms` (at most 400, below the call timeout) holds each call open, so a wake burst lands while a run is in flight. It tails an append-only file of JSON lines, `{"op": "upsert", "key", "value"?, "type"?}` or `{"op": "remove", "key", "type"?}`, into `nvingest.fact` observations: root, natural key `key`, payload `{key, value?}`, and domain `{source}`. `type` defaults to `nvingest.fact`; naming another type forces an `ingest_edit_refused`.
+- The cursor is a byte offset. Bootstrap folds the file up to its end `C0` and lists the facts in key order. A listing split by `page_size` carries `{listing_after, then: C0}` and ends at `C0`. A cursor it cannot read, or past the end of the file, answers `{reset: true}`.
+
 ## 10. Product projections
 
 A profile is the one home of its product's wire projection. The code map, the load-receipt keys, the revision offset and the cells are listed in `conformance/wire_suite.py` (`CardoProfile`, `ArrisProfile`). They are not restated here.

@@ -147,7 +147,7 @@ A **source** is a long-lived watcher process, declared by the provider beside it
 
 - Every binding has a safety-net interval: `interval_ms`, default 60,000 ms, and never below 1,000 ms. The interval is measured **from the binding's last settled run, whatever woke it**. It is not a fixed clock: every settled run restarts it. A binding whose source keeps waking it never sees a scheduler tick, and a quiet binding sees one every 60 s.
 - A binding without a source is pure pull, and its interval is its latency. A binding with a source is near-realtime, and the interval only bounds the damage of a missed wake.
-- The scheduler is one timer thread in cardo-runtime that posts wakes to the owner. It never runs anything itself.
+- The scheduler lives in cardo-runtime and never runs anything itself: it only wakes. **As built (T-08921, approved by mable 2026-09-25):** it is not a separate timer thread. The owner checks each binding's deadline on its poll tick, which it takes at least every `control_poll_millis`, even under continuous traffic. A timer thread would only post into the same polled channel.
 
 ## 7. Status and events
 

@@ -11,7 +11,7 @@ use crate::Refusal;
 use crate::schema::{DeclaredReference, Schema, Targets, Violation};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Everything one provider contributes. The JSON form is the extension wire;
@@ -141,8 +141,32 @@ pub struct EditKindDeclaration {
 #[serde(deny_unknown_fields)]
 pub struct OperationDeclaration {
     pub name: String,
+    /// For an ingest operation, the binding configuration's schema.
     pub input: Schema,
     pub output: Schema,
+    #[serde(default, skip_serializing_if = "OperationKind::is_command")]
+    pub kind: OperationKind,
+    /// An ingest operation's node types (ingest spec §3.1): its edits may
+    /// only upsert or remove by key on these. Each has a natural key and a
+    /// string `source` domain attribute, which the runtime stamps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<String>,
+}
+
+/// A command runs on a snapshot; an ingest operation reads its source from a
+/// cursor and never sees the document (ingest spec §3.1).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationKind {
+    #[default]
+    Command,
+    Ingest,
+}
+
+impl OperationKind {
+    pub fn is_command(&self) -> bool {
+        *self == Self::Command
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -697,10 +721,71 @@ impl RegistrySnapshot {
                 }
             }
         }
+        for (name, entry) in &snapshot.operations {
+            snapshot.check_ingest_writes(name, &entry.declaration, &mut out);
+        }
         if out.is_empty() {
             Ok(snapshot)
         } else {
             Err(out)
+        }
+    }
+
+    /// An ingest operation's `writes` name keyed types with a string `source`
+    /// domain attribute; a command writes no declared set.
+    fn check_ingest_writes(
+        &self,
+        name: &str,
+        operation: &OperationDeclaration,
+        out: &mut Vec<Violation>,
+    ) {
+        let path = format!("operation:{name}.writes");
+        if operation.kind.is_command() {
+            if !operation.writes.is_empty() {
+                out.push(violation(
+                    &path,
+                    "operation_writes",
+                    "only an ingest operation declares the node types it writes",
+                ));
+            }
+            return;
+        }
+        if operation.writes.is_empty() {
+            out.push(violation(
+                &path,
+                "operation_writes",
+                "an ingest operation declares the node types it writes",
+            ));
+        }
+        for written in &operation.writes {
+            let Some(node_type) = self.node_types.get(written) else {
+                out.push(violation(
+                    &path,
+                    "unknown_node_type",
+                    format!("{written:?} is not a declared node type"),
+                ));
+                continue;
+            };
+            if node_type.declaration.natural_key.is_empty() {
+                out.push(violation(
+                    &path,
+                    "natural_key_required",
+                    format!("{written:?} declares no natural key to upsert by"),
+                ));
+            }
+            let source = self
+                .domain_attributes(written)
+                .and_then(|schema| object_field(schema, "source"));
+            if !matches!(source, Some(Schema::String(_))) {
+                out.push(violation(
+                    &path,
+                    "ingest_source_attribute",
+                    format!(
+                        "{written:?} declares no string `source` domain attribute for the \
+                         runtime to stamp with the binding"
+                    ),
+                ));
+            }
         }
     }
 }
@@ -751,12 +836,37 @@ fn insert<T: Clone>(
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     providers: BTreeMap<String, ProviderDeclarations>,
+    /// Providers composed into generation 0, such as the runtime's own
+    /// `cardo.` types. They cannot be reloaded or disabled.
+    base: BTreeSet<String>,
     current: Arc<RegistrySnapshot>,
 }
 
 impl Registry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A registry whose generation 0 already holds `base`, which may declare
+    /// reserved `cardo.` types. The first enable is still generation 1.
+    pub fn with_base(base: Vec<ProviderDeclarations>) -> Result<Self, Refusal> {
+        let mut registry = Self::default();
+        for declarations in &base {
+            let violations = declarations.check();
+            if !violations.is_empty() {
+                return Err(refused(&declarations.provider, violations));
+            }
+        }
+        let snapshot = RegistrySnapshot::compose(&base, 0)
+            .map_err(|violations| refused("base", violations))?;
+        for declarations in base {
+            registry.base.insert(declarations.provider.clone());
+            registry
+                .providers
+                .insert(declarations.provider.clone(), declarations);
+        }
+        registry.install(snapshot);
+        Ok(registry)
     }
 
     pub fn snapshot(&self) -> Arc<RegistrySnapshot> {
@@ -809,6 +919,7 @@ impl Registry {
         if !self.providers.contains_key(&declarations.provider) {
             return Err(not_enabled(&declarations.provider));
         }
+        self.unless_base(&declarations.provider)?;
         self.activate(declarations)
     }
 
@@ -817,6 +928,7 @@ impl Registry {
         if !self.providers.contains_key(provider) {
             return Err(not_enabled(provider));
         }
+        self.unless_base(provider)?;
         let remaining = self.providers.values().filter(|p| p.provider != provider);
         let snapshot = RegistrySnapshot::compose(remaining, self.generation() + 1)
             .map_err(|violations| refused(provider, violations))?;
@@ -845,6 +957,20 @@ impl Registry {
         self.providers
             .insert(declarations.provider.clone(), declarations);
         Ok(self.install(snapshot))
+    }
+
+    fn unless_base(&self, provider: &str) -> Result<(), Refusal> {
+        if self.base.contains(provider) {
+            return Err(refused(
+                provider,
+                vec![violation(
+                    "provider",
+                    "reserved_provider",
+                    "a base provider belongs to the runtime",
+                )],
+            ));
+        }
+        Ok(())
     }
 
     fn install(&mut self, snapshot: RegistrySnapshot) -> Arc<RegistrySnapshot> {
