@@ -7,6 +7,7 @@ pub mod core_adapter;
 pub mod ingest;
 pub mod lane;
 pub mod operation;
+pub mod wire;
 
 pub mod service {
     use crossbeam_channel::{Receiver, Sender, TrySendError};
