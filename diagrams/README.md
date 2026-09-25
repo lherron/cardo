@@ -4,10 +4,10 @@ These editable Arris v1 natives (`.arris.json`) each have a reviewed PNG preview
 
 | Diagram | Shows | Currency |
 |---|---|---|
-| `cardo-components` | Built wire, runtime, core (`doms`) and execution; arris integration; deferred Journal | Current for built components. Ingest v1 and wire `events.subscribe` are approved and **in build**, not landed. |
-| `cardo-layers` | Generic product → extension provider → runtime/execution → core ownership stack | Current ownership split from ingest v1 §1.1. Ingest rows are **in build**. Extend after T-08919–T-08923 land. |
+| `cardo-components` | Built wire, runtime, core (`doms`) and execution; arris integration; deferred Journal | Current. Includes socket `events.subscribe`, ingest runtime, supervised source watchers, natural keys and upsert, rebuildable durability `none`, and the node-scoped fence. |
+| `cardo-layers` | Generic product → extension provider → runtime/execution → core ownership stack | Current ownership split from ingest v1 §1.1, with built ingest and the `nvingest` reference provider's ingest operation and source watcher. |
 | `arris-on-cardo` | Arris client, Rust domain, cardo kernel and Python provider integration | Current against arris HEAD: `Document<ArrisDomain>` owns a cardo `doms`; native format is arris v1. |
-| `cardo-core-fence` | Core's single whole-document transaction authority and fence | Current for the built whole-document fence. **Node-scoped fence: in build** (ingest v1 §2.3); it is not drawn yet. |
+| `cardo-core-fence` | Core's transaction authority and both fences | Current. Whole-document fences remain available; node-scoped `node` / `absent` reads rebase and revalidate on commit when the document moved but those reads still hold. |
 | `cardo-worked-edit` | One edit through the whole-document fence to its receipt | Current for the built whole-document fence; candidate state is `doms`. |
 | `fence-lifecycle` | Whole-document fence across create, save, reload, commit and undo | Current for the built whole-document fence. |
 

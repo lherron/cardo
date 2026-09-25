@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-core-fence",
-  "revision": 5,
+  "revision": 6,
   "nodes": [
     {
       "id": "agent",
@@ -132,7 +132,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "agent.group"
@@ -157,7 +157,7 @@
           "transform": {
             "translate": [
               50.44,
-              407.22
+              490.39
             ]
           }
         },
@@ -220,7 +220,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -254,7 +254,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.2669,
+              "fraction": 0.2562,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -281,14 +281,14 @@
             {
               "point": [
                 313.91,
-                436.77
+                519.94
               ],
               "space": "page"
             },
             {
               "point": [
                 313.91,
-                431.72
+                506.42
               ],
               "space": "page"
             }
@@ -461,7 +461,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "apply.group"
@@ -485,8 +485,8 @@
         "placement": {
           "transform": {
             "translate": [
-              2035.08,
-              681.5
+              2047.08,
+              816.43
             ]
           }
         },
@@ -547,7 +547,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -583,15 +583,15 @@
           "waypoints": [
             {
               "point": [
-                2310.13,
-                711.05
+                2322.13,
+                845.98
               ],
               "space": "page"
             },
             {
               "point": [
-                2310.13,
-                637.4
+                2322.13,
+                772.33
               ],
               "space": "page"
             }
@@ -764,7 +764,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "cli.group"
@@ -789,7 +789,7 @@
           "transform": {
             "translate": [
               40.0,
-              502.32
+              585.49
             ]
           }
         },
@@ -852,7 +852,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -886,7 +886,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.2085,
+              "fraction": 0.2021,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -913,14 +913,14 @@
             {
               "point": [
                 325.91,
-                531.87
+                615.04
               ],
               "space": "page"
             },
             {
               "point": [
                 325.91,
-                455.6
+                530.3
               ],
               "space": "page"
             }
@@ -1095,7 +1095,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -1112,7 +1112,7 @@
           "transform": {
             "translate": [
               812.73,
-              135.41
+              134.99
             ]
           }
         },
@@ -1122,11 +1122,11 @@
       "payload": {
         "corner_radius": 12.0,
         "fill": "#eef3f4",
-        "height": 570.55,
+        "height": 712.45,
         "opacity": 1.0,
         "stroke": "#c3cfd4",
         "stroke_width": 1.2,
-        "width": 713.15
+        "width": 725.15
       }
     },
     {
@@ -1256,7 +1256,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "ctx.group"
@@ -1280,8 +1280,8 @@
         "placement": {
           "transform": {
             "translate": [
-              1654.48,
-              598.0
+              1666.48,
+              732.93
             ]
           }
         },
@@ -1344,7 +1344,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1404,15 +1404,15 @@
           "waypoints": [
             {
               "point": [
-                2019.08,
-                668.6
+                2031.08,
+                803.53
               ],
               "space": "page"
             },
             {
               "point": [
-                2019.08,
-                701.2
+                2031.08,
+                836.13
               ],
               "space": "page"
             }
@@ -1504,7 +1504,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1564,29 +1564,29 @@
           "waypoints": [
             {
               "point": [
-                1995.08,
-                633.3
+                2007.08,
+                768.23
               ],
               "space": "page"
             },
             {
               "point": [
-                1995.08,
-                621.75
+                2007.08,
+                756.68
               ],
               "space": "page"
             },
             {
               "point": [
-                2298.13,
-                621.75
+                2310.13,
+                756.68
               ],
               "space": "page"
             },
             {
               "point": [
-                2298.13,
-                617.7
+                2310.13,
+                752.63
               ],
               "space": "page"
             }
@@ -1659,7 +1659,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1690,7 +1690,7 @@
           "subtitle": "diagram.subtitle",
           "title": "diagram.title"
         },
-        "subtitle": "Core owns doms, identity, whole-document fence, history and receipts. Domains own edit meaning. Every write presents {document_id, session, revision}.",
+        "subtitle": "Core owns doms, identity, both fences, history and receipts. Domains own edit meaning. A write presents a whole-document or node-scoped target.",
         "title": "cardo-core: one transaction authority per document"
       }
     },
@@ -1700,7 +1700,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1732,7 +1732,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 15.0,
-        "text": "Core owns doms, identity, whole-document fence, history and receipts. Domains own edit meaning. Every write presents {document_id, session, revision}."
+        "text": "Core owns doms, identity, both fences, history and receipts. Domains own edit meaning. A write presents a whole-document or node-scoped target."
       }
     },
     {
@@ -1741,7 +1741,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1903,7 +1903,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "doc.group"
@@ -1928,7 +1928,7 @@
           "transform": {
             "translate": [
               834.73,
-              420.11
+              488.24
             ]
           }
         },
@@ -1991,7 +1991,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2025,7 +2025,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.4449,
+              "fraction": 0.4795,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -2051,43 +2051,43 @@
           "waypoints": [
             {
               "point": [
-                1213.87,
-                495.36
+                1225.87,
+                565.64
               ],
               "space": "page"
             },
             {
               "point": [
-                1213.87,
-                765.71
+                1225.87,
+                907.19
               ],
               "space": "page"
             },
             {
               "point": [
-                1610.48,
-                765.71
+                1622.48,
+                907.19
               ],
               "space": "page"
             },
             {
               "point": [
-                1610.48,
-                804.6
+                1622.48,
+                939.53
               ],
               "space": "page"
             },
             {
               "point": [
-                2007.08,
-                804.6
+                2019.08,
+                939.53
               ],
               "space": "page"
             },
             {
               "point": [
-                2007.08,
-                720.9
+                2019.08,
+                855.83
               ],
               "space": "page"
             }
@@ -2108,7 +2108,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.8333333333333334,
+            "fraction": 0.8571428571428569,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -2179,7 +2179,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2213,7 +2213,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.5575,
+              "fraction": 0.5334,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -2240,14 +2240,14 @@
             {
               "point": [
                 1189.87,
-                435.16
+                501.14
               ],
               "space": "page"
             },
             {
               "point": [
                 1189.87,
-                242.36
+                241.94
               ],
               "space": "page"
             }
@@ -2272,7 +2272,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.1666666666666668,
+            "fraction": 0.1428571428571426,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -2341,7 +2341,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2378,14 +2378,14 @@
             {
               "point": [
                 1201.87,
-                450.21
+                514.04
               ],
               "space": "page"
             },
             {
               "point": [
                 1201.87,
-                386.21
+                385.79
               ],
               "space": "page"
             }
@@ -2406,7 +2406,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.333333333333333,
+            "fraction": 0.2857142857142852,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -2423,6 +2423,170 @@
             },
             "clearance": 2.0,
             "fraction": 0.4999999999999998,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "left"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "doc__node_fence",
+      "type": "architecture.control_flow",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 6,
+      "updated_revision": 6,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "doc__node_fence",
+        "order": 99,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "doc",
+        "label": "check reads",
+        "presentation": {
+          "edge": "doc__node_fence.edge",
+          "label": "label"
+        },
+        "to": "node_fence"
+      }
+    },
+    {
+      "id": "doc__node_fence.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 6,
+      "updated_revision": 6,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "check reads",
+        "edge_order": 98,
+        "end": {
+          "parameters": {
+            "length": 8.0,
+            "width": 7.0
+          },
+          "schema_version": 1,
+          "type": "arris.filled"
+        },
+        "labels": [
+          {
+            "clearance": 4.0,
+            "label_id": "label",
+            "parameters": {
+              "align": "left",
+              "face": "sans.regular",
+              "fill": "#b85c38",
+              "line_height": 1.25,
+              "size": 11.0,
+              "text": "check reads"
+            },
+            "placement": {
+              "anchor": "center",
+              "fraction": 0.1904,
+              "kind": "route-fraction",
+              "offset": [
+                0.0,
+                0.0
+              ]
+            },
+            "schema_version": 1,
+            "type": "arris.label"
+          }
+        ],
+        "order": 98,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 0.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                1237.87,
+                552.74
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                1237.87,
+                772.49
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash": [
+            5.0,
+            4.0
+          ],
+          "dash_offset": 0.0,
+          "stroke": "#b85c38",
+          "width": 1.6
+        },
+        "source": {
+          "ref": "doc.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 2.0,
+            "fraction": 0.7142857142857143,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        },
+        "target": {
+          "ref": "node_fence.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 2.0,
+            "fraction": 0.5000000000000004,
             "kind": "side",
             "offset": 0.0,
             "side": "left"
@@ -2477,7 +2641,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2511,7 +2675,7 @@
             },
             "placement": {
               "anchor": "center",
-              "fraction": 0.3694,
+              "fraction": 0.3182,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -2537,15 +2701,15 @@
           "waypoints": [
             {
               "point": [
-                1237.87,
-                465.26
+                1213.87,
+                526.94
               ],
               "space": "page"
             },
             {
               "point": [
-                1237.87,
-                504.71
+                1213.87,
+                504.29
               ],
               "space": "page"
             }
@@ -2566,7 +2730,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.4999999999999998,
+            "fraction": 0.4285714285714291,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -2635,7 +2799,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2671,15 +2835,15 @@
           "waypoints": [
             {
               "point": [
-                1225.87,
-                480.31
+                1249.87,
+                539.84
               ],
               "space": "page"
             },
             {
               "point": [
-                1225.87,
-                631.01
+                1249.87,
+                630.59
               ],
               "space": "page"
             }
@@ -2700,7 +2864,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.6666666666666665,
+            "fraction": 0.5714285714285717,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -2854,7 +3018,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "domain.group"
@@ -2870,8 +3034,8 @@
         "placement": {
           "transform": {
             "translate": [
-              1632.48,
-              553.75
+              1644.48,
+              688.68
             ]
           }
         },
@@ -3015,7 +3179,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "fence.group"
@@ -3039,8 +3203,8 @@
         "placement": {
           "transform": {
             "translate": [
-              1253.87,
-              179.66
+              1265.87,
+              179.24
             ]
           }
         },
@@ -3184,7 +3348,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "gui.group"
@@ -3209,7 +3373,7 @@
           "transform": {
             "translate": [
               58.87,
-              312.12
+              395.29
             ]
           }
         },
@@ -3272,7 +3436,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -3306,7 +3470,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.3022,
+              "fraction": 0.3118,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -3333,14 +3497,14 @@
             {
               "point": [
                 361.91,
-                341.67
+                424.84
               ],
               "space": "page"
             },
             {
               "point": [
                 361.91,
-                407.84
+                482.54
               ],
               "space": "page"
             }
@@ -3513,7 +3677,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "history.group"
@@ -3537,8 +3701,8 @@
         "placement": {
           "transform": {
             "translate": [
-              1253.87,
-              341.06
+              1265.87,
+              340.64
             ]
           }
         },
@@ -3682,7 +3846,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "ledger.group"
@@ -3707,7 +3871,7 @@
           "transform": {
             "translate": [
               405.91,
-              561.36
+              636.06
             ]
           }
         },
@@ -3720,6 +3884,179 @@
         "height": 74.7,
         "opacity": 1.0,
         "stroke": "#94a3b8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "node_fence",
+      "type": "architecture.control",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 6,
+      "updated_revision": 6,
+      "hierarchies": {
+        "group": {
+          "parent": "node_fence.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Node-scoped fence",
+        "order": 97,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "node(id) @ revision or absent(id). If the document moved and reads hold, reapply to live doms and revalidate before commit.",
+        "name": "Node-scoped fence",
+        "presentation": {
+          "caption": "node_fence.caption",
+          "group": "node_fence.group",
+          "shape": "node_fence.shape"
+        },
+        "style": {
+          "fill": "#e8f7ef",
+          "stroke": "#83bea3"
+        }
+      }
+    },
+    {
+      "id": "node_fence.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 6,
+      "updated_revision": 6,
+      "hierarchies": {
+        "group": {
+          "parent": "node_fence.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "node_fence.shape"
+          }
+        ],
+        "display_name": "node_fence.caption",
+        "order": 96,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 17,
+            "face": "sans.bold",
+            "fill": "#b85c38",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Node-scoped fence\nnode(id) @ revision or absent(id). If the document moved and reads hold, reapply to live doms and revalidate before commit.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "node_fence.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 6,
+      "updated_revision": 6,
+      "hierarchies": {
+        "group": {
+          "parent": "core.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Node-scoped fence",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "node_fence.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 6,
+      "updated_revision": 6,
+      "hierarchies": {
+        "group": {
+          "parent": "node_fence.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
+        "display_name": "Node-scoped fence",
+        "order": 95,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1265.87,
+              719.54
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#e8f7ef",
+        "height": 105.9,
+        "opacity": 1.0,
+        "stroke": "#83bea3",
         "stroke_width": 1.5,
         "width": 250.0
       }
@@ -3851,7 +4188,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "owner.group"
@@ -3876,7 +4213,7 @@
           "transform": {
             "translate": [
               405.91,
-              377.96
+              452.66
             ]
           }
         },
@@ -3899,7 +4236,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 0,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -3910,10 +4247,10 @@
       },
       "domain_attributes": {
         "fill": "#ffffff",
-        "height": 866.0,
+        "height": 1001.0,
         "order": 0,
         "plane_index": 0,
-        "width": 2581.0
+        "width": 2593.0
       },
       "payload": {}
     },
@@ -4044,7 +4381,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "receipts.group"
@@ -4068,8 +4405,8 @@
         "placement": {
           "transform": {
             "translate": [
-              1253.87,
-              467.36
+              1265.87,
+              466.94
             ]
           }
         },
@@ -4215,7 +4552,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "runtime.group"
@@ -4232,7 +4569,7 @@
           "transform": {
             "translate": [
               383.91,
-              333.71
+              408.41
             ]
           }
         },
@@ -4295,7 +4632,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -4373,7 +4710,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.5980861244019139,
+            "fraction": 0.5719298245614033,
             "kind": "side",
             "offset": 0.0,
             "side": "right"
@@ -4389,7 +4726,7 @@
               "mode": "normal"
             },
             "clearance": 2.0,
-            "fraction": 0.363787375415282,
+            "fraction": 0.400221483942414,
             "kind": "side",
             "offset": 0.0,
             "side": "left"
@@ -4525,7 +4862,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "state.group"
@@ -4549,8 +4886,8 @@
         "placement": {
           "transform": {
             "translate": [
-              1253.87,
-              578.06
+              1265.87,
+              577.64
             ]
           }
         },
@@ -4694,7 +5031,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "tool.group"
@@ -4719,7 +5056,7 @@
           "transform": {
             "translate": [
               58.87,
-              597.42
+              680.59
             ]
           }
         },
@@ -4782,7 +5119,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -4816,7 +5153,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.89,
+              "fraction": 0.8936,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -4843,14 +5180,14 @@
             {
               "point": [
                 349.91,
-                636.82
+                719.99
               ],
               "space": "page"
             },
             {
               "point": [
                 349.91,
-                598.71
+                673.41
               ],
               "space": "page"
             }
@@ -4942,7 +5279,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": null
@@ -4976,7 +5313,7 @@
             },
             "placement": {
               "anchor": "left",
-              "fraction": 0.2048,
+              "fraction": 0.6065,
               "kind": "route-fraction",
               "offset": [
                 0.0,
@@ -5003,14 +5340,14 @@
             {
               "point": [
                 337.91,
-                617.12
+                700.29
               ],
               "space": "page"
             },
             {
               "point": [
                 337.91,
-                479.48
+                554.18
               ],
               "space": "page"
             }
@@ -5183,7 +5520,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "validate.group"
@@ -5207,8 +5544,8 @@
         "placement": {
           "transform": {
             "translate": [
-              2326.13,
-              598.0
+              2338.13,
+              732.93
             ]
           }
         },
