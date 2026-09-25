@@ -790,12 +790,7 @@ where
                 // name refuses as unknown rather than as a missing document.
                 let built_in = matches!(
                     operation.as_str(),
-                    "ids.provision"
-                        | "trial.begin"
-                        | "trial.apply"
-                        | "trial.discard"
-                        | "document.undo"
-                        | "document.redo"
+                    "ids.provision" | "document.undo" | "document.redo"
                 );
                 if !built_in {
                     self.context()
@@ -821,56 +816,6 @@ where
                         .expect("checked document")
                         .provision(args.count, args.prefix.as_deref());
                     json!({"ids": ids})
-                } else if operation == "trial.begin" {
-                    #[derive(Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct Begin {
-                        edits: Value,
-                    }
-                    let args: Begin = serde_json::from_value(arguments)
-                        .map_err(|e| failure("invalid_input", &e.to_string()))?;
-                    let edits = (self.decode_edits)(args.edits).map_err(refused)?;
-                    let context = self.context();
-                    let trial_id = self
-                        .documents
-                        .get_mut(&id)
-                        .expect("checked document")
-                        .trial_begin(
-                            &target,
-                            edits,
-                            Origin::new("trial.begin", "runtime"),
-                            &context,
-                        )
-                        .map_err(refused)?;
-                    json!({"trial_id": trial_id})
-                } else if operation == "trial.apply" {
-                    #[derive(Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct Apply {
-                        trial_id: String,
-                    }
-                    let args: Apply = serde_json::from_value(arguments)
-                        .map_err(|e| failure("invalid_input", &e.to_string()))?;
-                    let context = self.context();
-                    let stage = self
-                        .document(&id)?
-                        .trial_stage(&args.trial_id, &target, &context)
-                        .map_err(refused)?;
-                    return self.commit_stage(command_id, &id, stage, None);
-                } else if operation == "trial.discard" {
-                    #[derive(Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct Discard {
-                        trial_id: String,
-                    }
-                    let args: Discard = serde_json::from_value(arguments)
-                        .map_err(|e| failure("invalid_input", &e.to_string()))?;
-                    self.documents
-                        .get_mut(&id)
-                        .expect("checked document")
-                        .trial_discard(&args.trial_id)
-                        .map_err(refused)?;
-                    json!({"trial_id": args.trial_id})
                 } else if operation == "document.undo" || operation == "document.redo" {
                     if arguments != json!({}) {
                         return Err(failure("invalid_input", "unknown history arguments"));

@@ -1,9 +1,9 @@
-//! The Document guard (spec §4, §8.2): fence, stage/commit, history,
-//! receipts and trials over one `doms` document.
+//! The Document guard (spec §4, §8.2): fence, stage/commit, history
+//! and receipts over one `doms` document.
 //!
 //! `Document` is the only way outside this crate to reach a new document
 //! state. It owns the one revision counter (inside its `Doms`), the session,
-//! history and trials. Every write names a `Target`; a refusal changes
+//! history. Every write names a `Target`; a refusal changes
 //! nothing. Receipts are returned, never persisted here.
 
 use crate::doms::{Candidate, Changes, Doms, Link, Node, NodeLayer};
@@ -12,7 +12,7 @@ use crate::{Fence, Refusal, Target, WholeDocumentFence};
 use im::OrdMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,7 +29,7 @@ pub trait Domain {
         edits: &[Self::Edit],
         context: &Context,
     ) -> Result<(), Refusal>;
-    /// Whole-document rules (step 6), run on every stage, trial and load,
+    /// Whole-document rules (step 6), run on every stage and load,
     /// including batches made only of core edits.
     fn validate(&self, _nodes: &Nodes, _context: &Context) -> Result<(), Refusal> {
         Ok(())
@@ -194,10 +194,6 @@ pub struct Receipt {
     pub redo_branch_discarded: usize,
     pub undo_depth: usize,
     pub redo_depth: usize,
-    /// A trial's edits were re-staged against live state at apply.
-    pub rebased: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trial_id: Option<String>,
     /// For undo and redo: the commit receipt whose state was restored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restores_receipt_id: Option<String>,
@@ -220,8 +216,6 @@ pub struct Stage<E> {
     origin: Origin,
     fence: FenceForm,
     extension_checks: BTreeSet<String>,
-    rebased: bool,
-    trial_id: Option<String>,
 }
 
 impl<E> Stage<E> {
@@ -237,14 +231,7 @@ impl<E> Stage<E> {
     pub fn origin(&self) -> &Origin {
         &self.origin
     }
-    pub fn rebased(&self) -> bool {
-        self.rebased
-    }
-    pub fn trial_id(&self) -> Option<&str> {
-        self.trial_id.as_deref()
-    }
-    /// The domain edits this stage applied (a re-staged trial's are the
-    /// ones applied against live state).
+    /// The domain edits this stage applied against the candidate.
     pub fn edits(&self) -> &[E] {
         &self.edits
     }
@@ -278,8 +265,6 @@ pub struct Document<D: Domain> {
     policy: HistoryPolicy,
     undo: VecDeque<HistoryEntry>,
     redo: Vec<HistoryEntry>,
-    trials: BTreeMap<String, Stage<D::Edit>>,
-    next_trial: u64,
     next_receipt: u64,
     store: Option<Box<dyn CommitStore>>,
 }
@@ -294,8 +279,6 @@ impl<D: Domain> Document<D> {
             policy,
             undo: VecDeque::new(),
             redo: Vec::new(),
-            trials: BTreeMap::new(),
-            next_trial: 0,
             next_receipt: 0,
             store: None,
         }
@@ -314,7 +297,7 @@ impl<D: Domain> Document<D> {
         Ok(document)
     }
 
-    /// Load or reset: a new session, history and trials cleared, the revision
+    /// Load or reset: a new session and history cleared, the revision
     /// taken from the loaded document. A refused load changes nothing.
     pub fn load(&mut self, doms: Doms, context: &Context) -> Result<(), Refusal> {
         doms.validate_loaded(context)?;
@@ -323,7 +306,6 @@ impl<D: Domain> Document<D> {
         self.session = mint_session();
         self.undo.clear();
         self.redo.clear();
-        self.trials.clear();
         Ok(())
     }
 
@@ -369,7 +351,7 @@ impl<D: Domain> Document<D> {
 
     /// Checked in every build. Order: document id, session, revision.
     /// Public so a runtime can judge a request's fence before work that must
-    /// not start against a stale target; stage, undo, redo and trials call it
+    /// not start against a stale target; stage, undo and redo call it
     /// again themselves.
     pub fn check_target(&self, target: &Target) -> Result<FenceForm, Refusal> {
         let Target::Fence(Fence::WholeDocument(fence)) = target else {
@@ -450,8 +432,6 @@ impl<D: Domain> Document<D> {
             origin,
             fence,
             extension_checks,
-            rebased: false,
-            trial_id: None,
         })
     }
 
@@ -475,11 +455,6 @@ impl<D: Domain> Document<D> {
                 format!("{:?}", stage.extension_checks),
             ));
         }
-        if let Some(trial_id) = &stage.trial_id
-            && !self.trials.contains_key(trial_id)
-        {
-            return Err(guard("trial_unknown", trial_id.clone()));
-        }
         let changes = stage.candidate.changes().clone();
         let summary =
             self.domain
@@ -492,9 +467,6 @@ impl<D: Domain> Document<D> {
         self.doms = next;
         let discarded = self.redo.len();
         self.redo.clear();
-        if let Some(trial_id) = &stage.trial_id {
-            self.trials.remove(trial_id);
-        }
         let receipt = Receipt {
             receipt_id: self.next_receipt_id(),
             kind: ReceiptKind::Commit,
@@ -513,8 +485,6 @@ impl<D: Domain> Document<D> {
             redo_branch_discarded: discarded,
             undo_depth: 0,
             redo_depth: 0,
-            rebased: stage.rebased,
-            trial_id: stage.trial_id,
             restores_receipt_id: None,
         };
         self.push_history(HistoryEntry {
@@ -631,8 +601,6 @@ impl<D: Domain> Document<D> {
             redo_branch_discarded: 0,
             undo_depth: 0,
             redo_depth: 0,
-            rebased: false,
-            trial_id: None,
             restores_receipt_id: Some(entry.receipt.receipt_id.clone()),
         }
     }
@@ -640,63 +608,6 @@ impl<D: Domain> Document<D> {
         receipt.undo_depth = self.undo.len();
         receipt.redo_depth = self.redo.len();
         receipt
-    }
-
-    /// Retain a stage (steps 1–6) under a new trial id.
-    pub fn trial_begin(
-        &mut self,
-        target: &Target,
-        edits: Vec<D::Edit>,
-        origin: Origin,
-        context: &Context,
-    ) -> Result<String, Refusal> {
-        let mut stage = self.stage(target, edits, origin, context)?;
-        self.next_trial += 1;
-        let trial_id = format!("trial-{}", self.next_trial);
-        stage.trial_id = Some(trial_id.clone());
-        self.trials.insert(trial_id.clone(), stage);
-        Ok(trial_id)
-    }
-    /// The trial's retained stage; its candidate is never current.
-    pub fn trial(&self, trial_id: &str) -> Result<&Stage<D::Edit>, Refusal> {
-        self.trials
-            .get(trial_id)
-            .ok_or_else(|| guard("trial_unknown", trial_id.into()))
-    }
-    pub fn trial_ids(&self) -> impl Iterator<Item = &str> {
-        self.trials.keys().map(String::as_str)
-    }
-    pub fn trial_discard(&mut self, trial_id: &str) -> Result<(), Refusal> {
-        self.trials
-            .remove(trial_id)
-            .map(drop)
-            .ok_or_else(|| guard("trial_unknown", trial_id.into()))
-    }
-    /// The stage `trial.apply` commits. The retained candidate is reused only
-    /// if the document and registry have not moved; otherwise the trial's
-    /// edits are re-staged against live state and marked `rebased`, so a
-    /// retained candidate can never erase a later commit. The trial is
-    /// removed when the returned stage commits.
-    pub fn trial_stage(
-        &self,
-        trial_id: &str,
-        target: &Target,
-        context: &Context,
-    ) -> Result<Stage<D::Edit>, Refusal> {
-        let fence = self.check_target(target)?;
-        let trial = self.trial(trial_id)?;
-        let mut stage =
-            if trial.base_revision == self.revision() && trial.generation == context.generation() {
-                trial.clone()
-            } else {
-                let mut stage =
-                    self.stage_live(fence, trial.edits.clone(), trial.origin.clone(), context)?;
-                stage.rebased = trial.base_revision != self.revision();
-                stage
-            };
-        stage.fence = fence;
-        stage.trial_id = Some(trial_id.into());
-        Ok(stage)
     }
 
     fn write_store(&mut self, next: &Doms) -> Result<(), Refusal> {

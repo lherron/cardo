@@ -537,48 +537,7 @@ fn run(out: PathBuf) {
         redone,
     );
 
-    // d. a trial applied after an unrelated commit
-    t.leg("trial_rebase");
-    let trial = expect_ok(t.step(
-        &client,
-        None,
-        "trial.begin",
-        current("alpha", json!({"edits": [put("r-3", "signal", json!(7))]})),
-    ));
-    t.step(
-        &client,
-        None,
-        "nonvisual.apply_batch",
-        current(
-            "alpha",
-            json!({"edits": [put("r-4", "ledger", json!([1, 2]))]}),
-        ),
-    );
-    let applied = expect_ok(t.step(
-        &client,
-        None,
-        "trial.apply",
-        current("alpha", json!({"trial_id": trial["trial_id"]})),
-    ));
-    let after = expect_ok(t.step(
-        &client,
-        None,
-        "nonvisual.inspect",
-        current("alpha", json!({})),
-    ));
-    let ids: Vec<&str> = after["records"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|record| record["id"].as_str())
-        .collect();
-    t.check(
-        "the trial re-staged on live state and kept the unrelated commit",
-        applied["rebased"] == json!(true) && ids == ["r-1", "r-2", "r-3", "r-4"],
-        json!({"rebased": applied["rebased"], "ids": ids}),
-    );
-
-    // e. an extension operation through a real worker process
+    // d. an extension operation through a real worker process
     t.leg("extension");
     t.step(
         &client,

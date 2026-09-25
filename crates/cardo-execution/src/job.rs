@@ -118,7 +118,7 @@ pub struct Job {
     /// Captured before insertion: no observable job state exists without its
     /// private-to-public identity projection.
     pub identity: IdentityMap,
-    /// Opaque product presentation for facade readbacks (trial, page and
+    /// Opaque product presentation for facade readbacks (page and
     /// context presentation). Small by contract: never counted, never
     /// released.
     pub presentation: Value,

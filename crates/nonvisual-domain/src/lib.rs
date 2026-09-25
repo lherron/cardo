@@ -3,8 +3,8 @@
 //! applies its edits to a `Document<NonvisualDomain>`, the runtime operation
 //! bindings, and a native execution adapter for cardo-execution.
 //!
-//! The domain owns no document state. The revision, session, history, trials
-//! and persistence belong to the Document guard and the runtime; every shape
+//! The domain owns no document state. Revision, session, history and
+//! persistence belong to the Document guard and the runtime; every shape
 //! check is a Registry schema.
 
 use std::collections::BTreeMap;

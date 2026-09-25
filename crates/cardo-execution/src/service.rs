@@ -421,7 +421,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             // already `Obsolete`, so the test above cannot see it. Its
             // inspection lifetime ends exactly here, when its ORDINARY
             // binding stops describing the world -- a document edit, a
-            // provider epoch change, a trial discarded or committed, a
+            // provider epoch change, a
             // document or session replaced. Without this it would never be
             // released by an edit at all.
             let retained_inspection = job.inspection_retained && !job.is_released();
@@ -901,7 +901,7 @@ mod tests {
         service
             .submit(
                 binding(revision),
-                json!({"trial_id": Value::Null}),
+                json!({}),
                 None,
                 vec![json!({"object_id": "private-1"})],
                 json!([{"image": "bytes"}]),

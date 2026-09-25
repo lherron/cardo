@@ -209,7 +209,6 @@ pub mod service {
         RegistryChanged,
         JobChanged,
         CurrentnessChanged,
-        TrialRetired,
         AvailabilityChanged,
         ActorReset,
         DocumentOpened,

@@ -365,9 +365,6 @@ fn a_store_failure_refuses_commit_undo_and_redo_with_no_change() {
     commit(&mut doc, &Target::Current, vec![width("a", 2)], &ctx).unwrap();
     doc.undo(&Target::Current, "gui", &ctx).unwrap();
     assert_eq!(*written.lock().unwrap(), [2, 3], "written before the swap");
-    let trial = doc
-        .trial_begin(&Target::Current, vec![width("b", 4)], origin(), &ctx)
-        .unwrap();
     *fail.lock().unwrap() = true;
     let snapshot = (doc.revision(), doc.undo_depth(), doc.redo_depth());
     assert_eq!(
@@ -382,14 +379,11 @@ fn a_store_failure_refuses_commit_undo_and_redo_with_no_change() {
         rule(doc.undo(&Target::Current, "gui", &ctx).unwrap_err()),
         "store_failed"
     );
-    let stage = doc.trial_stage(&trial, &Target::Current, &ctx).unwrap();
-    assert_eq!(rule(doc.commit(stage, &ctx).unwrap_err()), "store_failed");
     assert_eq!(
         snapshot,
         (doc.revision(), doc.undo_depth(), doc.redo_depth())
     );
     assert_eq!(width_of(&doc, "a"), json!(1));
-    assert!(doc.trial(&trial).is_ok(), "a refused apply keeps the trial");
     *fail.lock().unwrap() = false;
     doc.redo(&Target::Current, "gui", &ctx).unwrap();
     assert_eq!(width_of(&doc, "a"), json!(2));
@@ -465,120 +459,6 @@ fn apply_schema_structural_and_domain_refusals_leave_nothing() {
         assert_eq!(doc.doms().nodes().len(), 1);
         assert_eq!(doc.undo_depth(), 1);
     }
-}
-
-#[test]
-fn f2_a_trial_applied_after_an_unrelated_commit_keeps_that_commit() {
-    let ctx = registry().context();
-    let mut doc = seeded(HistoryPolicy::Full, &ctx);
-    let trial = doc
-        .trial_begin(&fenced(&doc), vec![width("a", 40)], origin(), &ctx)
-        .unwrap();
-    assert_eq!(doc.revision(), 1, "a trial commits nothing");
-    assert_eq!(
-        doc.trial(&trial)
-            .unwrap()
-            .candidate()
-            .get("a")
-            .unwrap()
-            .payload["width"],
-        json!(40)
-    );
-    let target = fenced(&doc);
-    commit(&mut doc, &target, vec![width("b", 77)], &ctx).unwrap();
-    let stale = WholeDocumentFence {
-        revision: 1,
-        ..doc.fence()
-    };
-    assert_eq!(
-        rule(doc.trial_stage(&trial, &stale.into(), &ctx).unwrap_err()),
-        "stale_revision",
-        "a whole-document fence must still be current at apply"
-    );
-    let stage = doc.trial_stage(&trial, &fenced(&doc), &ctx).unwrap();
-    assert!(stage.rebased());
-    let receipt = doc.commit(stage, &ctx).unwrap();
-    assert!(receipt.rebased);
-    assert_eq!(receipt.trial_id.as_deref(), Some(trial.as_str()));
-    assert_eq!(width_of(&doc, "a"), json!(40));
-    assert_eq!(
-        width_of(&doc, "b"),
-        json!(77),
-        "the unrelated commit survives"
-    );
-    assert_eq!(doc.revision(), 3);
-    assert_eq!(rule(doc.trial(&trial).unwrap_err()), "trial_unknown");
-}
-
-#[test]
-fn an_unmoved_trial_reuses_its_candidate_and_a_discarded_one_is_gone() {
-    let ctx = registry().context();
-    let mut doc = seeded(HistoryPolicy::Full, &ctx);
-    let trial = doc
-        .trial_begin(&Target::Current, vec![width("a", 5)], origin(), &ctx)
-        .unwrap();
-    let stage = doc.trial_stage(&trial, &Target::Current, &ctx).unwrap();
-    assert!(!stage.rebased());
-    let receipt = doc.commit(stage, &ctx).unwrap();
-    assert!(!receipt.rebased);
-    assert_eq!(receipt.fence, FenceForm::Current);
-    let other = doc
-        .trial_begin(&Target::Current, vec![width("b", 5)], origin(), &ctx)
-        .unwrap();
-    let stage = doc.trial_stage(&other, &Target::Current, &ctx).unwrap();
-    doc.trial_discard(&other).unwrap();
-    assert_eq!(rule(doc.commit(stage, &ctx).unwrap_err()), "trial_unknown");
-    assert_eq!(width_of(&doc, "b"), json!(1));
-}
-
-#[test]
-fn a_trial_that_no_longer_restages_refuses_and_stays_retained() {
-    let ctx = registry().context();
-    let mut doc = seeded(HistoryPolicy::Full, &ctx);
-    let trial = doc
-        .trial_begin(&Target::Current, vec![width("a", 5)], origin(), &ctx)
-        .unwrap();
-    commit(
-        &mut doc,
-        &Target::Current,
-        vec![CoreEdit::Delete(vec!["a".into()])],
-        &ctx,
-    )
-    .unwrap();
-    let refused = doc.trial_stage(&trial, &Target::Current, &ctx).unwrap_err();
-    assert_eq!(rule(refused), "node_missing");
-    assert!(doc.trial(&trial).is_ok());
-    doc.trial_discard(&trial).unwrap();
-}
-
-#[test]
-fn trials_expire_on_load() {
-    let ctx = registry().context();
-    let mut doc = seeded(HistoryPolicy::Full, &ctx);
-    let trial = doc
-        .trial_begin(&Target::Current, vec![width("a", 5)], origin(), &ctx)
-        .unwrap();
-    doc.load(doc.doms().clone(), &ctx).unwrap();
-    assert_eq!(
-        rule(doc.trial_stage(&trial, &Target::Current, &ctx).unwrap_err()),
-        "trial_unknown"
-    );
-}
-
-#[test]
-fn a_trial_restages_when_only_the_generation_moved() {
-    let mut registry = registry();
-    let ctx = registry.context();
-    let mut doc = seeded(HistoryPolicy::Full, &ctx);
-    let trial = doc
-        .trial_begin(&Target::Current, vec![width("a", 5)], origin(), &ctx)
-        .unwrap();
-    registry.reload(core_provider()).unwrap();
-    let moved = registry.context();
-    let stage = doc.trial_stage(&trial, &Target::Current, &moved).unwrap();
-    assert_eq!(stage.generation(), moved.generation());
-    assert!(!stage.rebased(), "the document did not move");
-    doc.commit(stage, &moved).unwrap();
 }
 
 #[test]
@@ -713,7 +593,6 @@ fn receipts_carry_the_spec_fields() {
             "redo_branch_discarded": 0,
             "undo_depth": 1,
             "redo_depth": 0,
-            "rebased": false
         })
     );
     let receipt = commit(

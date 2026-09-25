@@ -191,16 +191,7 @@ class CardoProfile(Profile):
     def provider_on(self, wire):
         return wire.ok("registry.enable", self.NVEXT)["result"]["generation"]
 
-    def trial_begin(self, wire, doc, edits):
-        return wire.ok("trial.begin", self.fenced(doc, {"edits": edits}))["result"]["trial_id"]
-
-    def trial_apply(self, wire, doc, trial_id):
-        return wire.call("trial.apply", self.fenced(doc, {"trial_id": trial_id}))
-
-    def trial_discard(self, wire, doc, trial_id):
-        wire.ok("trial.discard", self.fenced(doc, {"trial_id": trial_id}))
-
-    CELLS = ["cardo_restages_a_moved_trial"]
+    CELLS = []
 
 
 class ArrisProfile(Profile):
@@ -297,15 +288,6 @@ class ArrisProfile(Profile):
     def provider_on(self, wire):
         return wire.ok("provider.enable", {"directory": self.directory})["result"]["epoch"]
 
-    def trial_begin(self, wire, doc, edits):
-        return wire.ok("trial.begin", self.fenced(doc, {"edits": edits}))["result"]["trial_id"]
-
-    def trial_apply(self, wire, doc, trial_id):
-        return wire.call("trial.apply", {"trial_id": trial_id})
-
-    def trial_discard(self, wire, doc, trial_id):
-        wire.ok("trial.discard", {"trial_id": trial_id})
-
     @staticmethod
     def surface(surface_id, owner):
         return {"kind": "create_surface", "surface": {
@@ -317,7 +299,6 @@ class ArrisProfile(Profile):
         }}
 
     CELLS = [
-        "arris_refuses_a_moved_trial",
         "arris_wire_is_core_plus_one",
         "arris_load_receipt_shape_is_fixed",
         "arris_refuses_a_cross_kind_duplicate_id_with_a_fix",
@@ -394,6 +375,7 @@ def envelope(run):
     response = wire.line(json.dumps({"id": "e-3", "args": {}}))
     check(response.get("ok") is False and response["error"].get("code") == "malformed_request",
           "a request without op is malformed_request", response)
+    wire.refused("trial.begin", {}, p.codes["unknown_operation"], "the removed trial operation")
     error = wire.refused("no.such.operation", {}, p.codes["unknown_operation"], "an unknown operation")
     check(isinstance(error.get("message"), str) and error["message"], "a refusal carries a message", error)
 
@@ -535,52 +517,10 @@ def generation(run):
     check(p.provider_declared(wire), "a re-enabled provider's declaration returns to discovery", None)
 
 
-def trial(run):
-    p = run.p
-    doc = run.doc("trial")
-    run.commit(doc, "base")
-    before = run.state(doc)
-    discarded = p.trial_begin(run.wire, doc, [p.new_edit("never")])
-    run.unchanged(doc, before, "a trial begin")
-    p.trial_discard(run.wire, doc, discarded)
-    run.unchanged(doc, before, "a trial discard")
-    trial_id = p.trial_begin(run.wire, doc, [p.new_edit("tried")])
-    response = p.trial_apply(run.wire, doc, trial_id)
-    check(response.get("ok") is True, "a trial applies at its base revision", response)
-    after = p.committed_revision(response)
-    check(after == doc["revision"] + 1 and "tried" in run.state(doc)[2], "an applied trial commits one revision",
-          {"before": doc["revision"], "after": after})
-
-
-CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generation, trial]
+CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generation]
 
 
 # --- projection cells -----------------------------------------------------------
-
-
-def cardo_restages_a_moved_trial(run):
-    p = run.p
-    doc = run.doc("moved")
-    trial_id = p.trial_begin(run.wire, doc, [p.new_edit("from-trial")])
-    run.commit(doc, "unrelated")
-    response = p.trial_apply(run.wire, doc, trial_id)
-    check(response.get("ok") is True and response["receipt"].get("rebased") is True,
-          "cardo re-stages a trial whose document moved (receipt rebased: true)", response)
-    check({"from-trial", "unrelated"} <= run.state(doc)[2], "the re-staged trial keeps the unrelated commit",
-          sorted(run.state(doc)[2]))
-
-
-def arris_refuses_a_moved_trial(run):
-    p = run.p
-    doc = run.doc("moved")
-    trial_id = p.trial_begin(run.wire, doc, [p.new_edit("from-trial")])
-    run.commit(doc, "unrelated")
-    before = run.state(doc)
-    response = p.trial_apply(run.wire, doc, trial_id)
-    check(response.get("ok") is False and response["error"]["code"] == p.codes["stale_revision"],
-          "arris refuses a trial whose document moved", response)
-    run.unchanged(doc, before, "a refused moved trial")
-    check("unrelated" in before[2] and "from-trial" not in before[2], "the unrelated commit stands", sorted(before[2]))
 
 
 def arris_wire_is_core_plus_one(run):

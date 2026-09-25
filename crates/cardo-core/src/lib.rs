@@ -78,7 +78,7 @@ pub enum Refusal {
         message: String,
     },
     /// The Document guard refused: a stale fence, a moved registry
-    /// generation, pending extension checks, history, trial or store.
+    /// generation, pending extension checks, history or store.
     Guard {
         rule: &'static str,
         message: String,

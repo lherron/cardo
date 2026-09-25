@@ -62,13 +62,7 @@ A batch commits whole or not at all. The suite sends a batch whose second edit i
 
 Disabling a provider removes its declarations from discovery. Enabling it again restores them. Each change answers a generation strictly higher than the one before it.
 
-## 8. Trials (class `trial`)
-
-- Beginning a trial and discarding a trial change nothing.
-- A trial applied at its base revision commits exactly one revision holding the trial's edits.
-- What happens when the document moved between begin and apply is a projection cell (§10). No target may swap in a stale candidate.
-
-## 9. Deferred (not graded in v1)
+## 8. Deferred (not graded in v1)
 
 | Contract item (T-08877 scope list) | Why it is deferred |
 |---|---|
@@ -78,13 +72,13 @@ Disabling a provider removes its declarations from discovery. Enabling it again 
 | Node-scoped fences, and upsert by natural key | Deferred until Foundry adopts cardo (the v1 build-scope table). The `kind` tag already leaves room for a node-scoped fence. |
 | Generation tags on each registration and result | v1 grades only the registry-wide generation (§7). |
 
-## 10. Product projections
+## 9. Product projections
 
 A profile is the one home of its product's wire projection. The code map, the load-receipt keys, the revision offset and the cells are listed in `conformance/wire_suite.py` (`CardoProfile`, `ArrisProfile`). They are not restated here.
 
 ### cardo (the reference host)
 
-`cardo-proof serve --socket PATH` serves the nonvisual reference domain, plus the `nvext` worker provider, through `cardo-runtime`. Its codes are the runtime's own rule names. A committing command carries the core receipt as `"receipt"` (semantics §4.5). `document.inspect {document_id}` is the readback. It has one cell: **`cardo_restages_a_moved_trial`**. A trial applied after an unrelated commit re-stages against live state, and its receipt says `rebased: true` (semantics R1).
+`cardo-proof serve --socket PATH` serves the nonvisual reference domain, plus the `nvext` worker provider, through `cardo-runtime`. Its codes are the runtime's own rule names. A committing command carries the core receipt as `"receipt"` (semantics §4.5). `document.inspect {document_id}` is the readback. The seven shared classes are its complete v1 grade (`just conformance`: 7/7).
 
 ### arris (the kernel attach socket of `arris serve --kernel-socket`)
 
@@ -95,7 +89,6 @@ arris keeps the wire its Python client already speaks. The rules its profile enc
 - **The fence is flat.** It is spelled as the fields `document_id`, `session_token` and `expected_revision` in the arguments. A missing token refuses `session_mismatch`.
 - **Persisted format.** Arris natives are cardo doms files with `format: "arris"`, `format_version: 1`. Earlier `arris.prototype.document` v1–v10 natives are refused, and are read only by the standalone converter or an older build.
 - The cells, each named in `ArrisProfile.CELLS`:
-  - **a moved trial is refused.** arris refuses a trial whose document moved (`revision_conflict`), where cardo re-stages. Under the north-star rule this is accepted as arris behaviour. Whether it becomes a cardo-alignment item is mable's decision.
   - **wire is core + 1**, checked against the saved file;
   - **the load receipt has a fixed shape.** It always carries `edge_count`, `edges`, `unavailable_edge_requirements`, `surface_count` and `surfaces`, zero or empty when there are none;
   - **cross-kind duplicate ids are refused.** A wire behaviour change: a group and a style sharing an id refuse `edit_rejected/duplicate_node_id`, with a `fix`;
@@ -105,8 +98,8 @@ arris keeps the wire its Python client already speaks. The rules its profile enc
     - `invalid_argument/native_invalid` for a duplicate node id;
     - `invalid_argument/envelope_version_unsupported` with detail `{found_format, found_version, fix}`.
 
-**Known arris red.** Arris at 0eacdf3 is 15/16. The `fence` class is red because arris accepts an undeclared top-level argument on its fenced operations. mable ruled it a defect, fixed by T-08876, and the assertion stays as written.
+**Arris before T-08876.** The prior build accepted undeclared top-level arguments and still published trial operations. T-08876 makes the former refuse and removes the latter before its 14-cell grade.
 
-## 11. Proving the suite can fail
+## 10. Proving the suite can fail
 
-`conformance/break_proxy.py --mode <class>` sits in front of a real host and breaks exactly one class; `cells` breaks the projection cells. Every class, run through its mode, goes red: the eight classes against the cardo reference host, and the cells against both targets. The hosts themselves carry no breakage switch.
+`conformance/break_proxy.py --mode <class>` sits in front of a real host and breaks exactly one class; `cells` breaks the projection cells. Every class, run through its mode, goes red: the seven classes against the cardo reference host, and the cells against arris. The hosts themselves carry no breakage switch.

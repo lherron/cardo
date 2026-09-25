@@ -1,14 +1,14 @@
 # cardo-core semantics v1: documents, `doms`, transactions and the Registry
 
 Status: **ruled by Lance; out for an ad-hoc Daedalus consult**, 2026-09-24. Task T-08874, campaign P-00545 (`arris/cardo-core-extraction`).
-Every decision is ruled. Each carries the T-08874 comment id where it was recorded. C-24854 accepts every decision this draft first marked as a recommendation. C-24855 adds the Foundry situational model, observations, node-scoped fences, upsert by natural key and rebuildable documents. C-24856 disposes of the Daedalus consult (EN-17050): F1, F2 and F5 adopted; F3 deferred; F4 rejected. The same pass removed security theater: mirror authority enforcement, operation facets and the trial cap.
+Every decision is ruled. Each carries the T-08874 comment id where it was recorded. C-24854 accepts every decision this draft first marked as a recommendation. C-24855 adds the Foundry situational model, observations, node-scoped fences, upsert by natural key and rebuildable documents. C-24856 disposes of the Daedalus consult (EN-17050): F1, F2 and F5 adopted; F3 deferred; F4 rejected. The same pass removed mirror authority enforcement and operation facets.
 Daedalus's findings on this draft are advisory. Lance and clod review them together and decide whether to adopt them.
 
 ## v1 build scope (C-24859)
 
 Lance delegated simplification to clod and mable, and v1 builds only what arris and the nonvisual proof need. Everything below the line stays specified, but its **build is deferred until Foundry adopts cardo**, or until the named trigger fires. None of these deferrals reverses a ruling.
 
-**Built in v1:** all of §2 except natural keys, upsert and rebuildable documents; all of §3 except the natural-key declaration; the whole-document fence (§4.1) as a **tagged fence type** on the wire and in the API; stage/commit (§4.2) with the v1 commit rule "commit only if the revision is unchanged"; history, receipts and trials (§4.4–4.6), where `trial.apply` re-stages against live state; validation layers (§5); operation binding and extension operations (§6); the runtime rules (§7); explicit and per-commit durability, the durable write routine, the generic codec and per-node unavailable content (§8).
+**Built in v1:** all of §2 except natural keys, upsert and rebuildable documents; all of §3 except the natural-key declaration; the whole-document fence (§4.1) as a **tagged fence type** on the wire and in the API; stage/commit (§4.2) with the v1 commit rule "commit only if the revision is unchanged"; history and receipts (§4.4–4.5); validation layers (§5); operation binding and extension operations (§6); the runtime rules (§7); explicit and per-commit durability, the durable write routine, the generic codec and per-node unavailable content (§8).
 
 **Deferred:**
 
@@ -20,6 +20,7 @@ Lance delegated simplification to clod and mable, and v1 builds only what arris 
 | Rebuildable documents and durability `none` | §2.12, §8.1 | Foundry adoption |
 | Non-file Store interface | §8.1 | Foundry adoption |
 | Write-lane bounds (Daedalus F3) | §4.3 | a real backlog, after the lane exists |
+| Trials (retained stages, re-stage on apply) | Retired §4.6 | Removed 2026-09-25 by Lance's ruling; no consumer. Trigger: a consumer needs evaluate-before-commit. Prior design: C-24854 B4, git history. |
 | A separate asset store for large binaries. v1 embeds each asset as an `asset` node (media type plus base64 data), so a document stays one self-contained file | §2.7 | a document's size demands it (mable, T-08875) |
 
 ## 0. Scope
@@ -28,7 +29,7 @@ cardo is the shared kernel for Praesidium applications. It is **not an agent run
 
 - `doms`, the document model
 - the Registry, schemas and the content model
-- the Document guard: fence, stage/commit, history, receipts, trials
+- the Document guard: fence, stage/commit, history and receipts
 - validation layers and operations, including extension operations
 - runtime ownership rules that the core depends on
 - persistence ordering and unavailable content
@@ -51,7 +52,7 @@ Terms:
 ## 1. Layering
 
 ```
-cardo-core       doms · Registry & schemas · Document (fence, stage/commit, history, receipts, trials)
+cardo-core       doms · Registry & schemas · Document (fence, stage/commit, history, receipts)
                  · persistence interface · id provisioning
 cardo-execution  jobs & currentness · providers & workers                    depends on core
 cardo-runtime    owner & admission · operations · events                     depends on core, execution
@@ -280,7 +281,7 @@ The Registry holds declarations and handler identities. It runs nothing.
 3. **Apply.** Edits are decoded into the domain's edit kinds and applied by the domain to the candidate only.
 4. **Schema checks.** Every created or changed node's payload and domain attributes are checked against their declared schemas. A type missing from the Context is refused at that node.
 5. **Structural checks.** Hierarchy invariants (§2.3), reference targets and cardinality (§3.3), and the identity namespace (§2.4).
-6. **Domain validate.** Whole-document rules, run on every stage, trial and load, including batches made only of core edits.
+6. **Domain validate.** Whole-document rules, run on every stage and load, including batches made only of core edits.
 7. **Extension checks.** Queued for each changed node whose type declares an extension `validate` (§4.3).
 8. **Commit.** Re-check the fence and the generation; push history; swap; issue a receipt.
 
@@ -323,15 +324,6 @@ Every commit, undo and redo returns a receipt and emits it as an event (§7.3). 
 
 Receipts are not durable in core; see the Journal (§12).
 Receipts may carry an optional domain summary value from the validated stage.
-
-### 4.6 Trials (RULED C-24854, B4)
-
-- `trial.begin` retains a stage (steps 1–6) under a trial id.
-- `trial.inspect` returns the candidate. Evaluation may run against it; the results are keyed to the trial and never current for the document.
-- `trial.apply` goes through the write lane with a full re-check of fence and generation. If the document has moved on since `trial.begin`, the trial's edits are re-staged against live state (§4.2), never swapped in as retained.
-- `trial.discard` drops it.
-- Trials expire on load or at session end.
-- Undo and redo are not available inside a trial; they act on the document, not on a candidate.
 
 ## 5. Validation layers
 
@@ -377,7 +369,7 @@ Rust domains keep registering operations through operation binding.
 
 - The owner holds `document_id → Document` and routes each request by the fence's `document_id`.
 - `document.open` and `document.close` are runtime operations.
-- Each document has its own session, revision, history, receipts, trials and id-provision set.
+- Each document has its own session, revision, history, receipts and id-provision set.
 - There are no cross-document batches.
 
 ### 7.3 Events
@@ -495,7 +487,7 @@ Proposed v1 thresholds on this fixture: one-node stage + commit <16 ms, 100-node
 | B1 | Per-document write lane for asynchronous extension checks | RULED C-24854 |
 | B2 | Per-document history policy; structurally shared; in memory | RULED C-24854 |
 | B3 | Receipt fields; emitted as events | RULED C-24854 |
-| B4 | Trials as retained stages with full re-check | RULED C-24854 |
+| B4 | Trials as retained stages with full re-check | RETIRED (Lance 2026-09-25) |
 | C1 | Per-commit or explicit-save durability; one atomic write routine; independent documents | RULED C-24854 |
 | C2 | Per-node unavailable content, extended over required references | RULED C-24854 |
 | D1 | Extension operations return proposed edits | RULED C-24849 |
@@ -508,8 +500,8 @@ Proposed v1 thresholds on this fixture: one-node stage + commit <16 ms, 100-node
 | F4 | Node-scoped fences (A3 extension) with read predicates (node, absence, natural key, children, type set); automatic reads for extension operations | RULED C-24855, C-24856 |
 | F5 | Upsert by natural key; current situation only, never a ledger | RULED C-24855 |
 | F6 | Rebuildable documents; durability `none` allowed for them | RULED C-24855 |
-| R1 | Never swap a stale candidate; re-stage against live state (trials included) | RULED C-24856 (Daedalus F2) |
+| R1 | Never swap a stale candidate; re-stage against live state | RULED C-24856 (Daedalus F2) |
 | R2 | Durable write: full sync, rename, directory sync, then ack | RULED C-24856 (Daedalus F5) |
 | R3 | Write-lane bounds (capacity, wait deadline, fairness) | DEFERRED C-24856 (Daedalus F3) |
-| R4 | No security theater: no mirror authority enforcement, no operation facets, no trial cap | RULED C-24856 (Daedalus F4 rejected) |
+| R4 | No mirror authority enforcement or operation facets | RULED C-24856 (Daedalus F4 rejected) |
 | V1 | v1 build scope: Foundry-only surface and the write lane deferred (see top of document) | DECIDED C-24859 (delegated to clod and mable) |

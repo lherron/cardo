@@ -15,10 +15,8 @@ Modes (the class each one breaks):
   atomicity    commits the first edit of a batch the host refused
   persistence  rewrites a saved file's revision after the host wrote it
   generation   answers every registry change with generation 1
-  trial        turns trial.begin into a committing write
-  cells        the named projection cells: blanks refusal reasons, reports no
-               trial as rebased, accepts a refused trial.apply, drops surfaces
-               from load receipts and saves one revision ahead
+  cells        the named projection cells: blanks refusal reasons, drops
+               surfaces from load receipts and saves one revision ahead
 """
 
 import argparse
@@ -53,10 +51,6 @@ def broken(mode, write_op, upstream, text):
             response["id"] = "0"
         return response
     op, args = request.get("op"), request.get("args") or {}
-    if mode == "trial" and op == "trial.begin":
-        committed = json.loads(upstream.send(json.dumps(dict(request, op=write_op))))
-        return {"id": request.get("id"), "ok": True, "result": {"trial_id": "never-a-trial"},
-                "committed_instead": committed.get("ok")}
     response = json.loads(upstream.send(text))
     ok, result, error = response.get("ok"), response.get("result"), response.get("error") or {}
     if mode == "discovery":
@@ -86,10 +80,6 @@ def broken(mode, write_op, upstream, text):
     elif mode == "cells":
         if isinstance(error.get("details"), dict) and "reason" in error["details"]:
             error["details"]["reason"] = "internal"
-        if isinstance(response.get("receipt"), dict) and response["receipt"].get("rebased"):
-            response["receipt"]["rebased"] = False
-        if op == "trial.apply" and ok is False:
-            response = {"id": response.get("id"), "ok": True, "result": {}}
         if op == "document.load" and ok:
             result.pop("surfaces", None)
         if op == "document.save" and ok and isinstance(result, dict) and "revision" in result:
@@ -118,7 +108,7 @@ def main():
     parser.add_argument("--listen", required=True)
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
-        "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "trial", "cells"])
+        "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

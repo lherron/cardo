@@ -15,7 +15,6 @@ It covers:
 - create and edit;
 - stale refusal on the whole-document fence;
 - undo and redo;
-- a trial applied after an unrelated commit (re-staged, keeping that commit);
 - an extension operation, including a timeout refusal with no change;
 - unavailable content across save and load (byte-identical re-save);
 - two documents open at once;
