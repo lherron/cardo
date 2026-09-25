@@ -68,7 +68,7 @@ cardo-wire       protocol & discovery                                        dep
 Every consumer's document is a `doms`: a graph of **typed nodes** that link to each other through **declared reference fields**.
 - Some reference fields are declared as **hierarchies**. A hierarchy is single-valued, acyclic, and optionally ordered.
 - The kernel owns the *structure*. Node *meaning* stays opaque to it.
-- `doms` is required for every product. Foundry's is flat.
+- `doms` is required for every product. Foundry's is shallow: situational nodes with few or no hierarchies.
 - The name is `doms`, deliberately not "DOM": this is not a single browser tree. A product may declare zero, one or several hierarchies.
 - The earlier "opaque `D::State` plus optional forest" model (C-24848) is superseded. The forest's records, groups and bindings are subsumed by nodes, hierarchies and reference fields.
 
@@ -310,7 +310,7 @@ Rationale: letting other writes interleave would repeatedly refuse slow-check ba
 - Entries are structurally shared before/after snapshots. They are in memory only, cleared on load, and never persisted.
 - Undo and redo restore captured state and **never re-run** an operation or a provider.
 - A new edit after an undo discards the redo branch.
-- Expected policies: arris full, HRCMac bounded, Foundry none (its durable configuration audit lives in its own store).
+- Expected policies: arris full, HRCMac bounded, Foundry none for its rebuildable observations document and bounded for its decisions document (§10).
 
 ### 4.5 Receipts (RULED C-24854, B3)
 
