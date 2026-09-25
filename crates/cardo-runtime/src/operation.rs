@@ -20,6 +20,7 @@ pub struct DuplicateOperation(pub String);
 /// The same keyed declarations answer dispatch and discovery.
 pub struct OperationBindings<Receiver, Context, Result, Refusal, Declaration = ()> {
     entries: BTreeMap<String, OperationBinding<Receiver, Context, Result, Refusal, Declaration>>,
+    order: Vec<String>,
 }
 
 impl<Receiver, Context, Result, Refusal, Declaration> Default
@@ -28,6 +29,7 @@ impl<Receiver, Context, Result, Refusal, Declaration> Default
     fn default() -> Self {
         Self {
             entries: BTreeMap::new(),
+            order: Vec::new(),
         }
     }
 }
@@ -42,6 +44,7 @@ impl<Receiver, Context, Result, Refusal, Declaration>
         if self.entries.contains_key(&binding.name) {
             return Err(DuplicateOperation(binding.name));
         }
+        self.order.push(binding.name.clone());
         self.entries.insert(binding.name.clone(), binding);
         Ok(())
     }
@@ -57,6 +60,6 @@ impl<Receiver, Context, Result, Refusal, Declaration>
         &self,
     ) -> impl Iterator<Item = &OperationBinding<Receiver, Context, Result, Refusal, Declaration>>
     {
-        self.entries.values()
+        self.order.iter().map(|name| &self.entries[name])
     }
 }
