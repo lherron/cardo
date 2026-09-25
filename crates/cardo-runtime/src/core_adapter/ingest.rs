@@ -2,7 +2,7 @@
 //! call leaves the owner outside the write lane, and only its commit enters
 //! the lane, fenced on the binding's cursor node.
 
-use super::{CoreAdapter, LaneWork, failure, refused};
+use super::{CoreAdapter, LaneWork, SourceBinding, failure, refused};
 use crate::ingest::{
     BindingKey, DEFAULT_INTERVAL_MS, INGEST_LIMIT, IngestWaker, MIN_INTERVAL_MS, Settled, cursor_id,
 };
@@ -122,6 +122,7 @@ where
         arguments: Value,
         changes: &mut Vec<AdapterChange>,
     ) -> Result<Value, DispatchFailure> {
+        self.poll_source_updates(changes);
         match operation {
             "ingest.attach" => {
                 let args: Attach = serde_json::from_value(arguments).map_err(invalid)?;
@@ -136,6 +137,7 @@ where
                 if !self.ingest.detach(&key) {
                     return Err(failure("binding_unknown", &key.1));
                 }
+                self.sources.remove(&key);
                 Ok(json!({"document_id": key.0, "binding": key.1, "detached": true}))
             }
             "ingest.wake" => {
@@ -179,12 +181,6 @@ where
         if args.binding.trim().is_empty() {
             return Err(failure("invalid_argument", "binding is blank"));
         }
-        if args.source {
-            return Err(failure(
-                "not_supported",
-                "ingest sources are not built yet; attach without source",
-            ));
-        }
         let interval = args.interval_ms.unwrap_or(DEFAULT_INTERVAL_MS);
         if interval < MIN_INTERVAL_MS {
             return Err(failure(
@@ -209,6 +205,24 @@ where
             .input
             .check(&args.config, "config")
             .map_err(|v| failure("input_schema", &format!("{v:?}")))?;
+        let source = if args.source {
+            let declaration = entry.declaration.source.as_ref().ok_or_else(|| {
+                failure("source_unknown", "the ingest operation declares no source")
+            })?;
+            let worker = self
+                .source_workers
+                .get(&entry.provider)
+                .cloned()
+                .ok_or_else(|| {
+                    failure(
+                        "source_unavailable",
+                        "the provider has no source process configuration",
+                    )
+                })?;
+            Some((worker, declaration.entry.clone()))
+        } else {
+            None
+        };
         // A cursor belongs to one stream definition (§3.2): the same
         // operation and config resume it, anything else resets the binding.
         let stored = document
@@ -220,6 +234,7 @@ where
                 && payload.get("config") == Some(&args.config)
         });
         let key = (args.document_id, args.binding);
+        self.sources.remove(&key);
         // The new epoch is taken before the reset stages, so a run of the
         // previous attach can never commit into the reset stream.
         self.ingest.attach(
@@ -239,6 +254,15 @@ where
         } else {
             None
         };
+        if let Some((worker, entry)) = source {
+            let config = self
+                .ingest
+                .get(&key)
+                .expect("attached binding")
+                .config
+                .clone();
+            self.start_source(&key, worker, entry, config, 0);
+        }
         self.wake_binding(&key, changes);
         Ok(json!({
             "document_id": key.0,
@@ -258,17 +282,147 @@ where
             .keys()
             .filter(|key| {
                 self.ingest.get(key).is_some_and(|binding| {
-                    context
-                        .registry()
-                        .operations()
-                        .get(&binding.operation)
-                        .is_some_and(|entry| entry.provider == provider)
+                    self.sources
+                        .get(key)
+                        .is_some_and(|source| source.provider == provider)
+                        || context
+                            .registry()
+                            .operations()
+                            .get(&binding.operation)
+                            .is_some_and(|entry| entry.provider == provider)
                 })
             })
             .cloned()
             .collect();
         for key in keys {
+            if self.sources.contains_key(&key) {
+                let restarts = self
+                    .binding_status(&key)
+                    .and_then(|status| status["source"]["restarts"].as_u64())
+                    .unwrap_or(0)
+                    + 1;
+                self.sources.remove(&key);
+                let source = self.ingest.get(&key).and_then(|binding| {
+                    context
+                        .registry()
+                        .operations()
+                        .get(&binding.operation)
+                        .and_then(|operation| {
+                            operation
+                                .declaration
+                                .source
+                                .as_ref()
+                                .and_then(|declaration| {
+                                    self.source_workers.get(&operation.provider).cloned().map(
+                                        |worker| {
+                                            (
+                                                worker,
+                                                declaration.entry.clone(),
+                                                binding.config.clone(),
+                                            )
+                                        },
+                                    )
+                                })
+                        })
+                });
+                if let Some((worker, entry, config)) = source {
+                    self.start_source(&key, worker, entry, config, restarts);
+                } else {
+                    self.ingest.source_state(&key, json!({"state":"none","restarts":0,
+                        "error":"source declaration or process configuration missing after reload"}));
+                }
+            }
             self.wake_binding(&key, changes);
+        }
+    }
+
+    pub(super) fn stop_document_sources(&mut self, document_id: &str) {
+        self.sources
+            .retain(|(document, _), _| document != document_id);
+    }
+
+    pub(super) fn stop_provider_sources(&mut self, provider: &str) {
+        let keys: Vec<_> = self
+            .sources
+            .iter()
+            .filter(|(_, source)| source.provider == provider)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            self.sources.remove(&key);
+            self.ingest
+                .source_state(&key, json!({"state":"none","restarts":0}));
+        }
+    }
+
+    fn start_source(
+        &mut self,
+        key: &BindingKey,
+        worker: cardo_execution::worker::WorkerConfiguration,
+        entry: String,
+        config: Value,
+        restarts: u64,
+    ) {
+        let waker = self.ingest_waker();
+        let key_for_wake = key.clone();
+        let wake = std::sync::Arc::new(move || {
+            waker.wake(&key_for_wake.0, &key_for_wake.1);
+        });
+        self.ingest.source_state(
+            key,
+            json!({"state":"restarting","restarts":restarts,"backoff_ms":0}),
+        );
+        let snapshot = self.registry.snapshot();
+        let provider = self
+            .ingest
+            .get(key)
+            .and_then(|binding| snapshot.operations().get(&binding.operation))
+            .map(|entry| entry.provider.clone())
+            .expect("source operation exists");
+        self.sources.insert(
+            key.clone(),
+            SourceBinding {
+                provider,
+                process: cardo_execution::source::SourceProcess::start(
+                    worker, entry, config, restarts, wake,
+                ),
+            },
+        );
+    }
+
+    fn poll_source_updates(&mut self, changes: &mut Vec<AdapterChange>) {
+        let updates: Vec<_> = self
+            .sources
+            .iter()
+            .flat_map(|(key, source)| {
+                source
+                    .process
+                    .updates()
+                    .map(move |event| (key.clone(), event))
+            })
+            .collect();
+        for (key, event) in updates {
+            let mut status = json!({"state":event.state,"restarts":event.restarts,
+                "backoff_ms":event.backoff_ms});
+            if let Some(pid) = event.pid {
+                status["pid"] = json!(pid);
+            }
+            if let Some(error) = &event.error {
+                status["error"] = json!(error);
+            }
+            self.ingest.source_state(&key, status);
+            if event.state == "restarting" || event.restarts > 0 || event.violation {
+                let detail = json!({"document_id":key.0,"binding":key.1,
+                    "state":event.state,"restarts":event.restarts,"pid":event.pid,
+                    "backoff_ms":event.backoff_ms,"error":event.error,
+                    "violation":event.violation});
+                changes.push(Self::change(
+                    ChangeKind::IngestSource,
+                    self.documents.get(&key.0),
+                    Some(detail),
+                    None,
+                ));
+            }
         }
     }
 
@@ -396,6 +550,7 @@ where
     /// answers, and ingest commits the lane was handed to.
     pub(super) fn poll_ingest(&mut self) -> Vec<AdapterChange> {
         let mut changes = Vec::new();
+        self.poll_source_updates(&mut changes);
         for key in self.ingest.posted_wakes() {
             self.wake_binding(&key, &mut changes);
         }

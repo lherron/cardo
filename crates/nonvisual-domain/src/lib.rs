@@ -373,6 +373,7 @@ fn operations() -> Vec<OperationDeclaration> {
             name: "nonvisual.inspect".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
+            source: None,
             input: object(vec![], &[]),
             output: object(vec![("records", array(record()))], &["records"]),
         },
@@ -380,6 +381,7 @@ fn operations() -> Vec<OperationDeclaration> {
             name: "nonvisual.apply_batch".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
+            source: None,
             input: object(vec![("edits", array(wire_edit))], &["edits"]),
             output: object(
                 vec![("touched", array(id())), ("deleted", array(id()))],
@@ -390,6 +392,7 @@ fn operations() -> Vec<OperationDeclaration> {
             name: "nonvisual.summarize".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
+            source: None,
             input: object(vec![], &[]),
             output: object(
                 vec![("total", count()), ("by_family", by_family)],

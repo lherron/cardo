@@ -151,6 +151,15 @@ pub struct OperationDeclaration {
     /// string `source` domain attribute, which the runtime stamps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writes: Vec<String>,
+    /// Optional long-lived wake process for an ingest operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceDeclaration>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceDeclaration {
+    pub entry: String,
 }
 
 /// A command runs on a snapshot; an ingest operation reads its source from a
@@ -741,6 +750,13 @@ impl RegistrySnapshot {
     ) {
         let path = format!("operation:{name}.writes");
         if operation.kind.is_command() {
+            if operation.source.is_some() {
+                out.push(violation(
+                    &format!("operation:{name}.source"),
+                    "operation_source",
+                    "only an ingest operation declares a source",
+                ));
+            }
             if !operation.writes.is_empty() {
                 out.push(violation(
                     &path,
@@ -749,6 +765,17 @@ impl RegistrySnapshot {
                 ));
             }
             return;
+        }
+        if operation
+            .source
+            .as_ref()
+            .is_some_and(|source| source.entry.trim().is_empty())
+        {
+            out.push(violation(
+                &format!("operation:{name}.source.entry"),
+                "blank_name",
+                "source entry is blank",
+            ));
         }
         if operation.writes.is_empty() {
             out.push(violation(

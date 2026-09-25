@@ -20,7 +20,7 @@ pub use registry::{
     Context, EditKindDeclaration, Entry, ErrorDeclaration, HierarchyDeclaration, HierarchyOnDelete,
     INGEST_CURSOR_TYPE, Layer, NamedSchema, NodeFamilyDeclaration, NodeTypeDeclaration,
     OperationDeclaration, OperationKind, PortDeclaration, ProviderDeclarations,
-    RESERVED_TYPE_PREFIX, Registry, RegistrySnapshot, SortKey,
+    RESERVED_TYPE_PREFIX, Registry, RegistrySnapshot, SortKey, SourceDeclaration,
 };
 pub use schema::{Schema, Violation};
 

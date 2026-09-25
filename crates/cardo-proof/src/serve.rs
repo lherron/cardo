@@ -14,8 +14,8 @@
 //! runtime publishes a command's changes before its settled event and reply.
 
 use crate::{
-    INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations, send,
-    start_runtime,
+    INGEST_SOURCE, INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations,
+    send, start_runtime,
 };
 use cardo_core::Fence;
 use cardo_runtime::service::*;
@@ -46,6 +46,8 @@ pub fn serve(socket: &Path) {
     std::fs::write(worker_dir.join("nvext_worker.py"), WORKER).expect("write worker");
     std::fs::write(worker_dir.join("nvingest_worker.py"), INGEST_WORKER)
         .expect("write ingest worker");
+    std::fs::write(worker_dir.join("nvingest_source.py"), INGEST_SOURCE)
+        .expect("write ingest source");
     let (_owner, client) = start_runtime(Some(&worker_dir), true);
     for declarations in [nvext_declarations(), nvingest_declarations()] {
         expect_ok(send(

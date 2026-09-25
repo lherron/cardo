@@ -229,6 +229,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             name: "demo.native".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
+            source: None,
             input: object(&[]),
             output: object(&[("before", Schema::Integer(Default::default()))]),
         },
@@ -236,6 +237,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             name: "demo.extension".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
+            source: None,
             input: object(&[
                 ("pause", Schema::Boolean(BooleanSchema::default())),
                 ("stale", Schema::Boolean(BooleanSchema::default())),
@@ -246,6 +248,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             name: "demo.refuse".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
+            source: None,
             input: object(&[]),
             output: object(&[]),
         },
@@ -253,6 +256,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             name: "demo.create".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
+            source: None,
             input: object(&[("reject", Schema::Boolean(BooleanSchema::default()))]),
             output: object(&[]),
         },
@@ -263,6 +267,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         name: "demo.crash".into(),
         kind: OperationKind::Command,
         writes: Vec::new(),
+        source: None,
         input: object(&[]),
         output: object(&[]),
     });
@@ -272,6 +277,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         name: "demo.cancel".into(),
         kind: OperationKind::Command,
         writes: Vec::new(),
+        source: None,
         input: object(&[
             ("pause", Schema::Boolean(BooleanSchema::default())),
             ("marker", Schema::String(Default::default())),
@@ -630,6 +636,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             name: "demo.native".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
+            source: None,
             input: object(&[]),
             output: object(&[("before", Schema::Integer(Default::default()))]),
         },
@@ -637,6 +644,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             name: "demo.create".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
+            source: None,
             input: object(&[
                 ("pause", Schema::Boolean(Default::default())),
                 ("marker", Schema::String(Default::default())),
@@ -647,6 +655,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             name: "demo.extension".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
+            source: None,
             input: object(&[
                 ("pause", Schema::Boolean(Default::default())),
                 ("marker", Schema::String(Default::default())),

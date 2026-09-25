@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 const WORKER: &str = include_str!("nvext_worker.py");
 const INGEST_WORKER: &str = include_str!("nvingest_worker.py");
+const INGEST_SOURCE: &str = include_str!("nvingest_source.py");
 /// The blocking extension call's bound. The paused worker sleeps 5 s.
 const CALL_TIMEOUT: Duration = Duration::from_millis(500);
 /// Commits the crash child must acknowledge before it is killed.
@@ -131,6 +132,14 @@ fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, Kern
         .expect("nvext worker process starts");
         adapter.worker("nvext", Box::new(worker));
         if ingest {
+            adapter.source_worker(
+                "nvingest",
+                WorkerConfiguration {
+                    executable: "python3".into(),
+                    module: "nvingest_worker".into(),
+                    python_path: dir.to_string_lossy().into_owned(),
+                },
+            );
             let (worker, _) = WorkerRuntime::start(
                 &WorkerConfiguration {
                     executable: "python3".into(),
@@ -199,6 +208,7 @@ fn nvext_declarations() -> ProviderDeclarations {
         name: "nvext.stamp".into(),
         kind: OperationKind::Command,
         writes: Vec::new(),
+        source: None,
         input: object(
             vec![
                 (
@@ -263,6 +273,9 @@ fn nvingest_declarations() -> ProviderDeclarations {
         name: "nvingest.tail".into(),
         kind: OperationKind::Ingest,
         writes: vec!["nvingest.fact".into()],
+        source: Some(cardo_core::SourceDeclaration {
+            entry: "nvingest_source".into(),
+        }),
         input: object(
             vec![
                 ("path", text()),

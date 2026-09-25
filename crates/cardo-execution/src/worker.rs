@@ -150,6 +150,18 @@ pub struct WorkerConfiguration {
     pub python_path: String,
 }
 
+impl WorkerConfiguration {
+    /// Shared module resolution for request workers and source watchers.
+    pub fn command_for(&self, module: &str) -> Command {
+        let mut command = Command::new(&self.executable);
+        command
+            .args(["-m", module])
+            .env("PYTHONPATH", &self.python_path)
+            .env("PYTHONUNBUFFERED", "1");
+        command
+    }
+}
+
 /// The neutral backend boundary: starts work from an immutable request,
 /// reports cancel/reclaim support, and returns the work outcome through
 /// [`call`](WorkerBackend::call). Domains send product operation strings;
@@ -287,11 +299,8 @@ fn transport_failed(message: impl Into<String>, details: Value) -> ExecutionErro
 fn spawn(
     configuration: &WorkerConfiguration,
 ) -> Result<(Child, ChildStdin, BufReader<ChildStdout>), ExecutionError> {
-    let mut child = Command::new(&configuration.executable)
-        .args(["-m", &configuration.module])
-        .env("PYTHONPATH", &configuration.python_path)
-        // Buffering would make a request/response protocol deadlock.
-        .env("PYTHONUNBUFFERED", "1")
+    let mut child = configuration
+        .command_for(&configuration.module)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // stderr is inherited: the worker's diagnostics land on the host's

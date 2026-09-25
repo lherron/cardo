@@ -12,7 +12,8 @@ use cardo_core::document::{Document, Domain, HistoryPolicy, Origin, Stage};
 use cardo_core::doms::Node;
 use cardo_core::persist::{self, FileStore, Format};
 use cardo_core::{Context, Fence, ProviderDeclarations, Refusal, Registry, Target};
-use cardo_execution::worker::{WorkerAbort, WorkerBackend};
+use cardo_execution::source::SourceProcess;
+use cardo_execution::worker::{WorkerAbort, WorkerBackend, WorkerConfiguration};
 use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -89,6 +90,8 @@ where
     decode_edits: Arc<dyn Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync>,
     bindings: OperationBindings<Document<D>, Context, OperationResult<D::Edit>, Refusal>,
     workers: BTreeMap<String, Arc<Mutex<Box<dyn WorkerCall>>>>,
+    source_workers: BTreeMap<String, WorkerConfiguration>,
+    sources: BTreeMap<crate::ingest::BindingKey, SourceBinding>,
     timeout: Duration,
     format: Option<Format>,
     explicit_paths: BTreeMap<String, PathBuf>,
@@ -111,6 +114,11 @@ where
 enum LaneWork {
     Command(Option<TargetFence>, KernelCommand),
     Ingest(ingest::RunResult),
+}
+
+struct SourceBinding {
+    provider: String,
+    process: SourceProcess,
 }
 
 enum Pending<E> {
@@ -193,6 +201,8 @@ where
             decode_edits: Arc::new(decode_edits),
             bindings: OperationBindings::default(),
             workers: BTreeMap::new(),
+            source_workers: BTreeMap::new(),
+            sources: BTreeMap::new(),
             timeout,
             format: None,
             explicit_paths: BTreeMap::new(),
@@ -223,6 +233,10 @@ where
     pub fn worker(&mut self, provider: impl Into<String>, worker: Box<dyn WorkerCall>) {
         self.workers
             .insert(provider.into(), Arc::new(Mutex::new(worker)));
+    }
+    /// Product-supplied process environment used by declared source entries.
+    pub fn source_worker(&mut self, provider: impl Into<String>, config: WorkerConfiguration) {
+        self.source_workers.insert(provider.into(), config);
     }
     pub fn discovery(&self) -> Value {
         json!(
@@ -766,6 +780,7 @@ where
                 self.explicit_paths.remove(&args.document_id);
                 self.explicit_documents.remove(&args.document_id);
                 self.ingest.detach_document(&args.document_id);
+                self.stop_document_sources(&args.document_id);
                 changes.push(Self::change(
                     ChangeKind::DocumentClosed,
                     Some(&document),
@@ -816,6 +831,7 @@ where
                 let args: Disable = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
                 let snapshot = self.registry.disable(&args.provider).map_err(refused)?;
+                self.stop_provider_sources(&args.provider);
                 changes.push(Self::change(
                     ChangeKind::RegistryChanged,
                     None,
@@ -1179,6 +1195,7 @@ where
         })
     }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        self.sources.clear();
         for worker in self.workers.values() {
             worker.lock().expect("worker lock").shutdown();
         }

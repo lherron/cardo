@@ -165,6 +165,8 @@ pub struct Binding {
     last: Option<(u64, Settled)>,
     last_error: Option<Value>,
     generation: Option<u64>,
+    source: Value,
+    source_retry_at: Option<Instant>,
 }
 
 /// Every attached binding and its coalescing state.
@@ -225,6 +227,8 @@ impl Bindings {
                 last: None,
                 last_error: None,
                 generation: None,
+                source: json!({"state": "none", "restarts": 0}),
+                source_retry_at: None,
             },
         );
         self.epochs
@@ -250,6 +254,16 @@ impl Bindings {
 
     pub fn get(&self, key: &BindingKey) -> Option<&Binding> {
         self.bindings.get(key)
+    }
+
+    pub fn source_state(&mut self, key: &BindingKey, source: Value) {
+        if let Some(binding) = self.bindings.get_mut(key) {
+            binding.source_retry_at = source["backoff_ms"]
+                .as_u64()
+                .filter(|delay| *delay > 0)
+                .map(|delay| Instant::now() + Duration::from_millis(delay));
+            binding.source = source;
+        }
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &BindingKey> {
@@ -391,6 +405,10 @@ impl Bindings {
             run_map.insert("settled_at_ms".into(), json!(settled_at_ms));
             run
         });
+        let mut source = binding.source.clone();
+        if let Some(retry) = binding.source_retry_at {
+            source["backoff_ms"] = json!(retry.saturating_duration_since(now).as_millis() as u64);
+        }
         Some(json!({
             "document_id": key.0,
             "binding": key.1,
@@ -410,7 +428,7 @@ impl Bindings {
                 .map_or(0, |retry| retry.saturating_duration_since(now).as_millis() as u64),
             "next_tick_ms": (binding.state == RunState::Idle && binding.retry_at.is_none())
                 .then(|| binding.next_tick.saturating_duration_since(now).as_millis() as u64),
-            "source": {"state": "none", "restarts": 0},
+            "source": source,
         }))
     }
 }
