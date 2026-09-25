@@ -1,0 +1,3575 @@
+{
+  "cardo_doms": 1,
+  "format": "arris",
+  "format_version": 1,
+  "document_id": "cardo-components",
+  "revision": 8,
+  "nodes": [
+    {
+      "id": "clients",
+      "type": "architecture.client",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "clients.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "GUI · agent · CLI · socket",
+        "order": 17,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Anything a person or agent uses to change a document. Turns an intent like 'drag this box' into a fenced batch of edits, or calls a registered operation.",
+        "name": "GUI · agent · CLI · socket",
+        "presentation": {
+          "caption": "clients.caption",
+          "group": "clients.group",
+          "shape": "clients.shape"
+        }
+      }
+    },
+    {
+      "id": "clients.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "clients.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "clients.shape"
+          }
+        ],
+        "display_name": "clients.caption",
+        "order": 16,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 26,
+            "face": "sans.bold",
+            "fill": "#2f5f9e",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "GUI · agent · CLI · socket\nAnything a person or agent uses to change a document. Turns an intent like 'drag this box' into a fenced batch of edits, or calls a registered operation.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "clients.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "outside.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "GUI · agent · CLI · socket",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "clients.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "clients.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "GUI · agent · CLI · socket",
+        "order": 15,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              62.0,
+              179.01
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#edf2fa",
+        "height": 121.5,
+        "opacity": 1.0,
+        "stroke": "#a9bde0",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "core",
+      "type": "architecture.boundary",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "core.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · core",
+        "order": 10,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "name": "cardo · core",
+        "presentation": {
+          "caption": "core.caption",
+          "group": "core.group",
+          "shape": "core.shape"
+        }
+      }
+    },
+    {
+      "id": "core.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "core.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "core.shape"
+          }
+        ],
+        "display_name": "core.caption",
+        "order": 9,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#1c2b36",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 14.0,
+        "runs": [
+          {
+            "end": 12,
+            "face": "sans.bold",
+            "fill": "#1c2b36",
+            "size": 13.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "cardo · core",
+        "vertical_align": "top"
+      }
+    },
+    {
+      "id": "core.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · core",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "core.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 6,
+      "hierarchies": {
+        "group": {
+          "parent": "core.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · core",
+        "order": -40,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1192.0,
+              134.76
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 12.0,
+        "fill": "#eef3f4",
+        "height": 707.05,
+        "opacity": 1.0,
+        "stroke": "#c3cfd4",
+        "stroke_width": 1.2,
+        "width": 294.0
+      }
+    },
+    {
+      "id": "defs",
+      "type": "arris.defs",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 0,
+      "updated_revision": 0,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "diagram",
+      "type": "architecture.diagram",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo — components and what each owns",
+        "order": 0,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "direction": "LR",
+        "hints": {
+          "stack": "columns"
+        },
+        "presentation": {
+          "subtitle": "diagram.subtitle",
+          "title": "diagram.title"
+        },
+        "subtitle": "to-be · the four cardo columns together are the kernel · amber = not in the cardo repo yet",
+        "title": "cardo — components and what each owns"
+      }
+    },
+    {
+      "id": "diagram.subtitle",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 8,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "subtitle",
+        "order": 2,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              40.0,
+              83.8369140625
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#5b6b77",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "size": 15.0,
+        "text": "to-be · the four cardo columns together are the kernel · amber = not in the cardo repo yet"
+      }
+    },
+    {
+      "id": "diagram.title",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 8,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "title",
+        "order": 1,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              40.0,
+              40.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.bold",
+        "fill": "#1c2b36",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "size": 30.0,
+        "text": "cardo — components and what each owns"
+      }
+    },
+    {
+      "id": "dom",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 7,
+      "hierarchies": {
+        "group": {
+          "parent": "dom.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "doms",
+        "order": 41,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Every document is a graph of typed nodes. Nodes link through declared reference fields; some links are declared hierarchies (arris: logical groups and visual owner). Provisions session-unique ids on request.",
+        "name": "doms",
+        "presentation": {
+          "caption": "dom.caption",
+          "group": "dom.group",
+          "shape": "dom.shape"
+        },
+        "style": {
+          "fill": "#fef3c7"
+        }
+      }
+    },
+    {
+      "id": "dom.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 7,
+      "hierarchies": {
+        "group": {
+          "parent": "dom.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "dom.shape"
+          }
+        ],
+        "display_name": "dom.caption",
+        "order": 40,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 4,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "doms\nEvery document is a graph of typed nodes. Nodes link through declared reference fields; some links are declared hierarchies (arris: logical groups and visual owner). Provisions session-unique ids on request.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "dom.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 7,
+      "hierarchies": {
+        "group": {
+          "parent": "core.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "doms",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "dom.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 7,
+      "hierarchies": {
+        "group": {
+          "parent": "dom.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "doms",
+        "order": 39,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1214.0,
+              682.71
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#fef3c7",
+        "height": 137.10000000000002,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "domain",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "domain.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "arris domain (Rust)",
+        "order": 50,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "arris's own rules in Rust: what a drawing contains, what each edit does to it, what makes a drawing valid, and how it is saved and drawn.",
+        "name": "arris domain (Rust)",
+        "presentation": {
+          "caption": "domain.caption",
+          "group": "domain.group",
+          "shape": "domain.shape"
+        }
+      }
+    },
+    {
+      "id": "domain.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "domain.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "domain.shape"
+          }
+        ],
+        "display_name": "domain.caption",
+        "order": 49,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 19,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "arris domain (Rust)\narris's own rules in Rust: what a drawing contains, what each edit does to it, what makes a drawing valid, and how it is saved and drawn.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "domain.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "product.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "arris domain (Rust)",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "domain.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "domain.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "arris domain (Rust)",
+        "order": 48,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1982.0,
+              179.01
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#e3f2ec",
+        "height": 105.9,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "events",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "events.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Events",
+        "order": 29,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Tells every attached client what just happened, in order: each commit and each finished result, so the GUI and the agent see each other's changes without polling.",
+        "name": "Events",
+        "presentation": {
+          "caption": "events.caption",
+          "group": "events.group",
+          "shape": "events.shape"
+        }
+      }
+    },
+    {
+      "id": "events.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "events.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "events.shape"
+          }
+        ],
+        "display_name": "events.caption",
+        "order": 28,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 6,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Events\nTells every attached client what just happened, in order: each commit and each finished result, so the GUI and the agent see each other's changes without polling.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "events.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "runtime.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Events",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "events.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "events.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Events",
+        "order": 27,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              830.0,
+              494.01
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#e3f2ec",
+        "height": 121.5,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "exec",
+      "type": "architecture.boundary",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "exec.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · execution",
+        "order": 12,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "name": "cardo · execution",
+        "presentation": {
+          "caption": "exec.caption",
+          "group": "exec.group",
+          "shape": "exec.shape"
+        }
+      }
+    },
+    {
+      "id": "exec.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "exec.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "exec.shape"
+          }
+        ],
+        "display_name": "exec.caption",
+        "order": 11,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#1c2b36",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 14.0,
+        "runs": [
+          {
+            "end": 17,
+            "face": "sans.bold",
+            "fill": "#1c2b36",
+            "size": 13.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "cardo · execution",
+        "vertical_align": "top"
+      }
+    },
+    {
+      "id": "exec.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · execution",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "exec.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "exec.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · execution",
+        "order": -50,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1576.0,
+              134.76
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 12.0,
+        "fill": "#eef3f4",
+        "height": 329.65,
+        "opacity": 1.0,
+        "stroke": "#c3cfd4",
+        "stroke_width": 1.2,
+        "width": 294.0
+      }
+    },
+    {
+      "id": "exts",
+      "type": "architecture.extension",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "exts.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "arris extensions (Python)",
+        "order": 53,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Installable Python packages that add kinds of things to draw — rectangles, flowchart steps, architecture components — with their own checks, drawing code and operations.",
+        "name": "arris extensions (Python)",
+        "presentation": {
+          "caption": "exts.caption",
+          "group": "exts.group",
+          "shape": "exts.shape"
+        }
+      }
+    },
+    {
+      "id": "exts.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "exts.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "exts.shape"
+          }
+        ],
+        "display_name": "exts.caption",
+        "order": 52,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 25,
+            "face": "sans.bold",
+            "fill": "#7a4a93",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "arris extensions (Python)\nInstallable Python packages that add kinds of things to draw — rectangles, flowchart steps, architecture components — with their own checks, drawing code and operations.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "exts.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "product.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "arris extensions (Python)",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "exts.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "exts.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "arris extensions (Python)",
+        "order": 51,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1982.0,
+              320.91
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#f1e8f5",
+        "height": 137.10000000000002,
+        "opacity": 1.0,
+        "stroke": "#b9a0cc",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "jobs",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "jobs.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Jobs & currentness",
+        "order": 44,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Runs derived work such as rendering or checks, and decides whether a result is still current or was overtaken by a newer edit.",
+        "name": "Jobs & currentness",
+        "presentation": {
+          "caption": "jobs.caption",
+          "group": "jobs.group",
+          "shape": "jobs.shape"
+        }
+      }
+    },
+    {
+      "id": "jobs.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "jobs.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "jobs.shape"
+          }
+        ],
+        "display_name": "jobs.caption",
+        "order": 43,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 18,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Jobs & currentness\nRuns derived work such as rendering or checks, and decides whether a result is still current or was overtaken by a newer edit.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "jobs.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "exec.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Jobs & currentness",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "jobs.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "jobs.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Jobs & currentness",
+        "order": 42,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1598.0,
+              179.01
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#e3f2ec",
+        "height": 105.9,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "journal",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 2,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "journal.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Journal / evidence · candidate",
+        "order": 59,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "A durable record of what was accepted, committed and replied. Undecided whether it belongs in the kernel or stays in the agent layer.",
+        "name": "Journal / evidence · candidate",
+        "presentation": {
+          "caption": "journal.caption",
+          "group": "journal.group",
+          "shape": "journal.shape"
+        },
+        "style": {
+          "fill": "#f1f5f9"
+        }
+      }
+    },
+    {
+      "id": "journal.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 2,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "journal.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "journal.shape"
+          }
+        ],
+        "display_name": "journal.caption",
+        "order": 58,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 30,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Journal / evidence · candidate\nA durable record of what was accepted, committed and replied. Undecided whether it belongs in the kernel or stays in the agent layer.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "journal.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 2,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "runtime.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Journal / evidence · candidate",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "journal.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 2,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "journal.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Journal / evidence · candidate",
+        "order": 57,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              830.0,
+              651.51
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#f1f5f9",
+        "height": 125.4,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "ops",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 8,
+      "hierarchies": {
+        "group": {
+          "parent": "ops.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Operations",
+        "order": 26,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "The table of named operations and their handlers. Finds the Rust domain function or the Python extension that performs an operation and runs it after the fence check.",
+        "name": "Operations",
+        "presentation": {
+          "caption": "ops.caption",
+          "group": "ops.group",
+          "shape": "ops.shape"
+        },
+        "style": {
+          "fill": "#fef3c7"
+        }
+      }
+    },
+    {
+      "id": "ops.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 8,
+      "hierarchies": {
+        "group": {
+          "parent": "ops.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "ops.shape"
+          }
+        ],
+        "display_name": "ops.caption",
+        "order": 25,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 10,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Operations\nThe table of named operations and their handlers. Finds the Rust domain function or the Python extension that performs an operation and runs it after the fence check.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "ops.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 8,
+      "hierarchies": {
+        "group": {
+          "parent": "runtime.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Operations",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "ops.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 8,
+      "hierarchies": {
+        "group": {
+          "parent": "ops.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Operations",
+        "order": 24,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              830.0,
+              336.51
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#fef3c7",
+        "height": 121.5,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "outside",
+      "type": "architecture.boundary",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "outside.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Clients",
+        "order": 4,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "name": "Clients",
+        "presentation": {
+          "caption": "outside.caption",
+          "group": "outside.group",
+          "shape": "outside.shape"
+        }
+      }
+    },
+    {
+      "id": "outside.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "outside.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "outside.shape"
+          }
+        ],
+        "display_name": "outside.caption",
+        "order": 3,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#1c2b36",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 14.0,
+        "runs": [
+          {
+            "end": 7,
+            "face": "sans.bold",
+            "fill": "#1c2b36",
+            "size": 13.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Clients",
+        "vertical_align": "top"
+      }
+    },
+    {
+      "id": "outside.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Clients",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "outside.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "outside.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Clients",
+        "order": -10,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              40.0,
+              134.76
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 12.0,
+        "fill": "#eef3f4",
+        "height": 187.75,
+        "opacity": 1.0,
+        "stroke": "#c3cfd4",
+        "stroke_width": 1.2,
+        "width": 294.0
+      }
+    },
+    {
+      "id": "owner",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "owner.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Owner & admission",
+        "order": 23,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "The one thread that owns every open document. Admits requests from GUI, agents and sockets, routes each to its document, and keeps old processes from acting after a restart.",
+        "name": "Owner & admission",
+        "presentation": {
+          "caption": "owner.caption",
+          "group": "owner.group",
+          "shape": "owner.shape"
+        }
+      }
+    },
+    {
+      "id": "owner.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "owner.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "owner.shape"
+          }
+        ],
+        "display_name": "owner.caption",
+        "order": 22,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 17,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Owner & admission\nThe one thread that owns every open document. Admits requests from GUI, agents and sockets, routes each to its document, and keeps old processes from acting after a restart.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "owner.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "runtime.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Owner & admission",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "owner.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "owner.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Owner & admission",
+        "order": 21,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              830.0,
+              179.01
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#e3f2ec",
+        "height": 121.5,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "page-1",
+      "type": "arris.page",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 0,
+      "updated_revision": 0,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "fill": "#ffffff",
+        "height": 882.0,
+        "order": 0,
+        "plane_index": 0,
+        "width": 2294.0
+      },
+      "payload": {}
+    },
+    {
+      "id": "persist",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "persist.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Persistence boundary",
+        "order": 38,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Writes committed state to disk safely: saved before it becomes live, never half-written, and keeping content whose extension is missing instead of dropping it.",
+        "name": "Persistence boundary",
+        "presentation": {
+          "caption": "persist.caption",
+          "group": "persist.group",
+          "shape": "persist.shape"
+        },
+        "style": {
+          "fill": "#fef3c7"
+        }
+      }
+    },
+    {
+      "id": "persist.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "persist.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "persist.shape"
+          }
+        ],
+        "display_name": "persist.caption",
+        "order": 37,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 20,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Persistence boundary\nWrites committed state to disk safely: saved before it becomes live, never half-written, and keeping content whose extension is missing instead of dropping it.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "persist.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "core.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Persistence boundary",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "persist.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "persist.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Persistence boundary",
+        "order": 36,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1214.0,
+              525.21
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#fef3c7",
+        "height": 121.5,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "product",
+      "type": "architecture.boundary",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "product.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Product — arris",
+        "order": 14,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "name": "Product — arris",
+        "presentation": {
+          "caption": "product.caption",
+          "group": "product.group",
+          "shape": "product.shape"
+        }
+      }
+    },
+    {
+      "id": "product.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "product.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "product.shape"
+          }
+        ],
+        "display_name": "product.caption",
+        "order": 13,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#1c2b36",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 14.0,
+        "runs": [
+          {
+            "end": 15,
+            "face": "sans.bold",
+            "fill": "#1c2b36",
+            "size": 13.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Product — arris",
+        "vertical_align": "top"
+      }
+    },
+    {
+      "id": "product.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Product — arris",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "product.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "product.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Product — arris",
+        "order": -60,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1960.0,
+              134.76
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 12.0,
+        "fill": "#eef3f4",
+        "height": 440.35,
+        "opacity": 1.0,
+        "stroke": "#c3cfd4",
+        "stroke_width": 1.2,
+        "width": 294.0
+      }
+    },
+    {
+      "id": "protocol",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "protocol.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Protocol & discovery",
+        "order": 20,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "How the outside world talks to the kernel: the message framing, the uniform refusal format, and the discovery calls that let GUIs and agents learn what they may do.",
+        "name": "Protocol & discovery",
+        "presentation": {
+          "caption": "protocol.caption",
+          "group": "protocol.group",
+          "shape": "protocol.shape"
+        },
+        "style": {
+          "fill": "#fef3c7"
+        }
+      }
+    },
+    {
+      "id": "protocol.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "protocol.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "protocol.shape"
+          }
+        ],
+        "display_name": "protocol.caption",
+        "order": 19,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 20,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Protocol & discovery\nHow the outside world talks to the kernel: the message framing, the uniform refusal format, and the discovery calls that let GUIs and agents learn what they may do.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "protocol.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "wire.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Protocol & discovery",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "protocol.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "protocol.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Protocol & discovery",
+        "order": 18,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              446.0,
+              179.01
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#fef3c7",
+        "height": 121.5,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "providers",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "providers.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Providers & workers",
+        "order": 47,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Loads extension packages, starts them in a separate worker process, and replaces a worker that crashes or is cancelled without disturbing the document.",
+        "name": "Providers & workers",
+        "presentation": {
+          "caption": "providers.caption",
+          "group": "providers.group",
+          "shape": "providers.shape"
+        },
+        "style": {
+          "fill": "#fef3c7"
+        }
+      }
+    },
+    {
+      "id": "providers.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "providers.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "providers.shape"
+          }
+        ],
+        "display_name": "providers.caption",
+        "order": 46,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 19,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Providers & workers\nLoads extension packages, starts them in a separate worker process, and replaces a worker that crashes or is cancelled without disturbing the document.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "providers.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "exec.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Providers & workers",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "providers.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "providers.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Providers & workers",
+        "order": 45,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1598.0,
+              320.91
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#fef3c7",
+        "height": 121.5,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "registry",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "registry.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Registry & schemas",
+        "order": 35,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "The catalogue of everything products have declared: types, edit kinds, operations, errors and their schemas. Pure data, versioned so a stale edit can be refused after an extension reloads.",
+        "name": "Registry & schemas",
+        "presentation": {
+          "caption": "registry.caption",
+          "group": "registry.group",
+          "shape": "registry.shape"
+        },
+        "style": {
+          "fill": "#fef3c7"
+        }
+      }
+    },
+    {
+      "id": "registry.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "registry.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "registry.shape"
+          }
+        ],
+        "display_name": "registry.caption",
+        "order": 34,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 18,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Registry & schemas\nThe catalogue of everything products have declared: types, edit kinds, operations, errors and their schemas. Pure data, versioned so a stale edit can be refused after an extension reloads.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "registry.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "core.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Registry & schemas",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "registry.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "registry.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Registry & schemas",
+        "order": 33,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1214.0,
+              352.11
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#fef3c7",
+        "height": 137.10000000000002,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "runtime",
+      "type": "architecture.boundary",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "runtime.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · runtime",
+        "order": 8,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "name": "cardo · runtime",
+        "presentation": {
+          "caption": "runtime.caption",
+          "group": "runtime.group",
+          "shape": "runtime.shape"
+        }
+      }
+    },
+    {
+      "id": "runtime.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "runtime.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "runtime.shape"
+          }
+        ],
+        "display_name": "runtime.caption",
+        "order": 7,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#1c2b36",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 14.0,
+        "runs": [
+          {
+            "end": 15,
+            "face": "sans.bold",
+            "fill": "#1c2b36",
+            "size": 13.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "cardo · runtime",
+        "vertical_align": "top"
+      }
+    },
+    {
+      "id": "runtime.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · runtime",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "runtime.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "runtime.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · runtime",
+        "order": -30,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              808.0,
+              134.76
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 12.0,
+        "fill": "#eef3f4",
+        "height": 664.15,
+        "opacity": 1.0,
+        "stroke": "#c3cfd4",
+        "stroke_width": 1.2,
+        "width": 294.0
+      }
+    },
+    {
+      "id": "store",
+      "type": "architecture.datastore",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "store.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": ".arris.json on disk",
+        "order": 56,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "The saved drawing file.",
+        "name": ".arris.json on disk",
+        "presentation": {
+          "caption": "store.caption",
+          "group": "store.group",
+          "shape": "store.shape"
+        }
+      }
+    },
+    {
+      "id": "store.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "store.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "store.shape"
+          }
+        ],
+        "display_name": "store.caption",
+        "order": 55,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 19,
+            "face": "sans.bold",
+            "fill": "#1c2b36",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": ".arris.json on disk\nThe saved drawing file.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "store.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "product.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": ".arris.json on disk",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "store.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "store.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": ".arris.json on disk",
+        "order": 54,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              2019.18,
+              494.01
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 3.0,
+        "fill": "#ffffff",
+        "height": 59.1,
+        "opacity": 1.0,
+        "stroke": "#94a3b8",
+        "stroke_width": 1.5,
+        "width": 175.64794921875
+      }
+    },
+    {
+      "id": "txn",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "txn.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Transactions",
+        "order": 32,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "The guard around each document. Every change is tried on a copy, validated as a whole, then committed as one new revision or refused with nothing changed. Keeps undo and returns a receipt.",
+        "name": "Transactions",
+        "presentation": {
+          "caption": "txn.caption",
+          "group": "txn.group",
+          "shape": "txn.shape"
+        }
+      }
+    },
+    {
+      "id": "txn.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "txn.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "txn.shape"
+          }
+        ],
+        "display_name": "txn.caption",
+        "order": 31,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#334155",
+        "line_height": 1.3,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 12.0,
+        "runs": [
+          {
+            "end": 12,
+            "face": "sans.bold",
+            "fill": "#1d7a5f",
+            "size": 15.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "Transactions\nThe guard around each document. Every change is tried on a copy, validated as a whole, then committed as one new revision or refused with nothing changed. Keeps undo and returns a receipt.",
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "txn.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "core.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Transactions",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "txn.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "txn.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Transactions",
+        "order": 30,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1214.0,
+              179.01
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 8.0,
+        "fill": "#e3f2ec",
+        "height": 137.10000000000002,
+        "opacity": 1.0,
+        "stroke": "#8cc3a8",
+        "stroke_width": 1.5,
+        "width": 250.0
+      }
+    },
+    {
+      "id": "wire",
+      "type": "architecture.boundary",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "wire.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · wire",
+        "order": 6,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "name": "cardo · wire",
+        "presentation": {
+          "caption": "wire.caption",
+          "group": "wire.group",
+          "shape": "wire.shape"
+        }
+      }
+    },
+    {
+      "id": "wire.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "wire.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "wire.shape"
+          }
+        ],
+        "display_name": "wire.caption",
+        "order": 5,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#1c2b36",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 14.0,
+        "runs": [
+          {
+            "end": 12,
+            "face": "sans.bold",
+            "fill": "#1c2b36",
+            "size": 13.0,
+            "start": 0
+          }
+        ],
+        "size": 12.0,
+        "text": "cardo · wire",
+        "vertical_align": "top"
+      }
+    },
+    {
+      "id": "wire.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · wire",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "wire.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 5,
+      "hierarchies": {
+        "group": {
+          "parent": "wire.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "cardo · wire",
+        "order": -20,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              424.0,
+              134.76
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0"
+      },
+      "payload": {
+        "corner_radius": 12.0,
+        "fill": "#eef3f4",
+        "height": 187.75,
+        "opacity": 1.0,
+        "stroke": "#c3cfd4",
+        "stroke_width": 1.2,
+        "width": 294.0
+      }
+    }
+  ]
+}
