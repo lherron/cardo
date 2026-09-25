@@ -19,7 +19,21 @@ Out of scope:
 
 ## 1. The model in one paragraph
 
-An **ingest operation** is an extension operation of a special kind. Given its **cursor**, it reads what changed at its source since then and returns idempotent **upsert** and **remove-by-key** edits plus the new cursor. It never reads the document. A **binding** attaches one ingest operation to one open document. Three things **wake** a binding: its **source** (a long-lived watcher process that can only wake), an external `ingest.wake` call (a git hook, a `just` observer), and the **scheduler** (a safety-net interval). Wakes coalesce, so a binding runs at most once at a time, plus at most one follow-up. The commit stores the new cursor in the same atomic batch, fenced only on the cursor node. Push supplies the latency and the cursor supplies the correctness: a lost wake costs latency, never data.
+An **ingest operation** is an extension operation of a special kind. Given its **cursor value** (read from the document by the runtime and passed in as an argument), it reads what changed at its source since then and returns idempotent **upsert** and **remove-by-key** edits plus the new cursor. It never reads the document. A **binding** attaches one ingest operation to one open document. Three things **wake** a binding: its **source** (a long-lived watcher process that can only wake), an external `ingest.wake` call (a git hook, a `just` observer), and the **scheduler** (a safety-net interval). Wakes coalesce, so a binding runs at most once at a time, plus at most one follow-up. The commit stores the new cursor in the same atomic batch, fenced only on the cursor node. Push supplies the latency and the cursor supplies the correctness: a lost wake costs latency, never data.
+
+## 1.1 Who owns what
+
+"Ingest" names two things here. The **ingest runtime** is cardo's generic machinery, and it knows no source. An **ingest provider** is one source's adapter, a Python extension.
+
+| Layer | Owns | Does not own |
+|---|---|---|
+| **cardo-core** (§2), useful to any writer, not ingest-specific | natural keys, `upsert`, `remove_by_key`; rebuildable documents and durability `none`; the `node` / `absent` fence predicates | anything about sources, cursors or wakes |
+| **ingest runtime** (cardo-runtime + cardo-execution, §3–§7) | bindings; reading and writing each binding's cursor node; the run loop and its cursor-fenced commit; wake coalescing; the scheduler; starting, restarting and reloading source processes; `ingest.*` operations, status and events | what a cursor means, what to read, what the facts are |
+| **ingest provider** (Python extension, one per source) | the ingest operation: given a cursor value, read the source and return edits plus the next cursor; the cursor's format and meaning; bootstrap from the current state; the observation node types and their natural keys; the source watcher's logic for *when* to wake | the document, other bindings, whether a run is in flight, retry or timing |
+| **product** (Foundry, HRCMac) | which documents to open, which bindings to attach, their config and intervals | ingest mechanics |
+
+- **Coalescing is ingest-specific, and it lives in the ingest runtime.** Only the runtime knows whether a run is in flight, and every provider would otherwise re-implement it. A watcher may still debounce its own wakes, but nothing depends on that.
+- **The cursor boundary.** The provider never sees the document. The runtime reads the binding's cursor node from the document, passes the cursor **value** to the provider as an argument, and writes the returned cursor back in the same commit as the facts. The document is simply where the runtime keeps the cursor. It is there because the cursor and the facts must commit, persist, rebuild and reset together: a cursor kept anywhere else could get ahead of or fall behind the data after a crash, and a rebuilt `none` document would need its cursors reset separately.
 
 ## 2. Core additions
 
@@ -65,7 +79,7 @@ and returns:
 - `cursor: null` means **bootstrap**. The operation reads the source's current state, returns edits that describe it, and returns the source's current cursor. This is the "list" of list-and-watch: a rebuild never replays history from the beginning.
 - `more: true` means the batch hit `limit`. The runtime commits it and immediately runs again. Large catch-ups become a series of bounded commits rather than one huge batch.
 - The cursor is opaque JSON owned by the source. The kernel stores it and compares it only for equality.
-- An ingest operation receives **no document snapshot**. It cannot read the document, so it cannot hold a stale premise about it. A source whose logic needs the document is not an ingest source.
+- An ingest operation receives **no document snapshot**, only the cursor value the runtime read for it. It cannot read the document, so it cannot hold a stale premise about it. A source whose logic needs the document is not an ingest source.
 - Edits may only use upsert or remove-by-key, on the node types the operation declares (`ingest_edit_refused`).
 
 ### 3.2 Bindings
