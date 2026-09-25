@@ -1,6 +1,6 @@
 # cardo ingest v1
 
-Status: **approved by Lance, revision 4** (mable, 2026-09-25). This revision adopts Daedalus's two advisory passes (R-00170, EN-17362 and EN-17371), reviewed with Lance. Nothing here is built. It builds on `cardo-core-semantics-v1.md` at 7555777. It changes one ruled rule, by Lance's ruling of 2026-09-25: the extension-operation lifecycle for ingest calls (§3.4). It builds four items that semantics defers "until Foundry adopts": natural keys and upsert (§2.11, §3.3), rebuildable documents and durability `none` (§2.12, §8.1), and the `node` and `absent` read predicates of the node-scoped fence (§4.1). Everything else here is new.
+Status: **approved by Lance, revision 4** (mable, 2026-09-25). This revision adopts Daedalus's two advisory passes (R-00170, EN-17362 and EN-17371), reviewed with Lance. **Built and graded green on 2026-09-25** (T-08919–T-08923, a698a36..8a94b0e; grade in `var/wrkq-artifacts/T-08923/GRADE.md`). Revisions made during the build: the scheduler runs on the owner's poll tick (§6), and a lagged subscription ends (semantics §7.3). It builds on `cardo-core-semantics-v1.md` at 7555777. It changes one ruled rule, by Lance's ruling of 2026-09-25: the extension-operation lifecycle for ingest calls (§3.4). It builds four items that semantics defers "until Foundry adopts": natural keys and upsert (§2.11, §3.3), rebuildable documents and durability `none` (§2.12, §8.1), and the `node` and `absent` read predicates of the node-scoped fence (§4.1). Everything else here is new.
 
 ## 0. Why and scope
 
