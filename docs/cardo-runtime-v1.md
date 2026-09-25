@@ -13,3 +13,5 @@ An extension operation receives `{"snapshot":{"fence":...,"generation":...,"node
 `RuntimeOwner` retains its external `WorkExecutor` path for other adapters. Arris uses it through `ArrisSessionAdapter` and `ArrisWorkExecutor`; CoreAdapter starts its own process work through the adapter hook.
 
 Snapshots contain `documents` keyed by id. Receipt changes and settled results are published in order with a service cursor. Subscribers have bounded queues; a lag marker asks them to call `resync`, which returns the current document map and cursor. Subscribers do not slow commands.
+
+`cardo-proof serve` exposes this same subscription on its JSON Lines socket as `events.subscribe` (the first request on that connection). A separate request connection can call `resync` for documents and cursor from one owner snapshot. Wire filters and recovery are specified in `docs/cardo-wire-v1.md` §9.

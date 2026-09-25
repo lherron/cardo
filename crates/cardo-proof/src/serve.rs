@@ -17,8 +17,10 @@ use cardo_runtime::service::*;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -93,19 +95,245 @@ fn connection(stream: UnixStream, client: &KernelClient, events: &Events) {
     let Ok(reader) = stream.try_clone() else {
         return;
     };
+    let mut reader = BufReader::new(reader);
     let mut writer = stream;
-    for line in BufReader::new(reader).lines() {
-        let Ok(line) = line else { break };
+    let mut first = true;
+    loop {
+        let mut line = String::new();
+        let Ok(read) = reader.read_line(&mut line) else {
+            break;
+        };
+        if read == 0 {
+            break;
+        }
         if line.trim().is_empty() {
             continue;
         }
+        if first && is_subscribe(&line) {
+            match subscribe_request(client, &line) {
+                Ok((id, subscription, filter)) => {
+                    let cursor = subscription.cursor();
+                    if write_line(
+                        &mut writer,
+                        &json!({"id": id, "ok": true, "result": {"cursor": cursor}}),
+                    )
+                    .is_ok()
+                    {
+                        subscribed(reader, writer, subscription, filter);
+                    }
+                    return;
+                }
+                Err(answer) => {
+                    if write_line(&mut writer, &answer).is_err() {
+                        return;
+                    }
+                    first = false;
+                    continue;
+                }
+            }
+        }
+        first = false;
         let (answer, detach) = answer(client, events, &line);
-        let mut text = answer.to_string();
-        text.push('\n');
-        if writer.write_all(text.as_bytes()).is_err() || detach {
+        if write_line(&mut writer, &answer).is_err() || detach {
             break;
         }
     }
+}
+
+fn write_line(writer: &mut UnixStream, value: &Value) -> std::io::Result<()> {
+    writer.write_all(format!("{value}\n").as_bytes())
+}
+
+fn is_subscribe(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|value| value.get("op").cloned())
+        .is_some_and(|op| op == "events.subscribe")
+}
+
+struct EventFilter {
+    documents: Option<BTreeSet<String>>,
+    kinds: Option<BTreeSet<String>>,
+}
+
+fn subscribe_request(
+    client: &KernelClient,
+    line: &str,
+) -> Result<(Value, Subscription, EventFilter), Value> {
+    let request: Map<String, Value> = serde_json::from_str(line).expect("subscribe is an object");
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    if request
+        .keys()
+        .any(|key| !matches!(key.as_str(), "id" | "op" | "args"))
+    {
+        return Err(error(id, "malformed_request", "unknown request field"));
+    }
+    let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+    let Some(args) = args.as_object() else {
+        return Err(error(id, "invalid_argument", "args must be an object"));
+    };
+    if args
+        .keys()
+        .any(|key| !matches!(key.as_str(), "documents" | "kinds"))
+    {
+        return Err(error(
+            id,
+            "invalid_argument",
+            "unknown events.subscribe filter",
+        ));
+    }
+    let strings = |key: &str| -> Result<Option<BTreeSet<String>>, Value> {
+        args.get(key)
+            .map(|value| {
+                value
+                    .as_array()
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .map(|item| item.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .ok_or_else(|| {
+                        error(
+                            id.clone(),
+                            "invalid_argument",
+                            &format!("{key} must be an array of strings"),
+                        )
+                    })
+            })
+            .transpose()
+    };
+    let documents = strings("documents")?;
+    let kinds = strings("kinds")?;
+    if kinds.as_ref().is_some_and(|kinds| {
+        kinds.iter().any(|kind| {
+            !matches!(
+                kind.as_str(),
+                "receipt" | "result.settled" | "ingest.settled" | "ingest.source"
+            )
+        })
+    }) {
+        return Err(error(id, "invalid_argument", "unknown event kind"));
+    }
+    let subscription = client
+        .subscribe()
+        .map_err(|failure| error(id.clone(), &failure.code, &failure.message))?;
+    Ok((id, subscription, EventFilter { documents, kinds }))
+}
+
+fn subscribed(
+    mut reader: BufReader<UnixStream>,
+    stream: UnixStream,
+    mut subscription: Subscription,
+    filter: EventFilter,
+) {
+    let writer = Arc::new(Mutex::new(stream));
+    let stopped = Arc::new(AtomicBool::new(false));
+    let event_writer = writer.clone();
+    let event_stopped = stopped.clone();
+    let event_thread = std::thread::spawn(move || {
+        while !event_stopped.load(Ordering::Relaxed) {
+            let observation = match subscription.recv_timeout(Duration::from_millis(100)) {
+                Ok(observation) => observation,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            };
+            let line = match observation {
+                Observation::Change(change) => {
+                    let event = event_body(&change);
+                    let document_id = event.get("document_id").and_then(Value::as_str);
+                    let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
+                    if document_id.is_some_and(|id| {
+                        filter
+                            .documents
+                            .as_ref()
+                            .is_some_and(|ids| !ids.contains(id))
+                    }) || filter
+                        .kinds
+                        .as_ref()
+                        .is_some_and(|kinds| !kinds.contains(kind))
+                    {
+                        continue;
+                    }
+                    json!({"event": event})
+                }
+                Observation::Lagged { .. } => json!({"event": {"kind": "lag"}}),
+                Observation::Closed { .. } => break,
+            };
+            let lag = line["event"]["kind"] == "lag";
+            let mut socket = event_writer.lock().unwrap();
+            if write_line(&mut socket, &line).is_err() || lag {
+                let _ = socket.shutdown(Shutdown::Both);
+                break;
+            }
+        }
+        event_stopped.store(true, Ordering::Relaxed);
+    });
+    loop {
+        let mut line = String::new();
+        let Ok(read) = reader.read_line(&mut line) else {
+            break;
+        };
+        if read == 0 {
+            break;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let id = serde_json::from_str::<Value>(&line)
+            .ok()
+            .and_then(|value| value.get("id").cloned())
+            .unwrap_or(Value::Null);
+        let mut socket = writer.lock().unwrap();
+        if write_line(
+            &mut socket,
+            &error(id, "connection_subscribed", "connection is subscribed"),
+        )
+        .is_err()
+        {
+            break;
+        }
+    }
+    stopped.store(true, Ordering::Relaxed);
+    let _ = event_thread.join();
+}
+
+fn event_body(change: &ServiceChange) -> Value {
+    let mut body = serde_json::to_value(&change.change).expect("AdapterChange serializes");
+    let map = body.as_object_mut().expect("AdapterChange is an object");
+    let kind = map
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .enumerate()
+        .fold(String::new(), |mut name, (index, character)| {
+            if index > 0 && character.is_uppercase() {
+                name.push('.');
+            }
+            name.extend(character.to_lowercase());
+            name
+        });
+    map.insert("kind".into(), json!(kind));
+    map.insert("cursor".into(), json!(change.seq));
+    map.insert("cause".into(), json!(change.cause));
+    map.insert("host_incarnation".into(), json!(change.host_incarnation));
+    if let Some(id) = change
+        .change
+        .document
+        .as_ref()
+        .map(|document| &document.document_id)
+    {
+        map.insert("document_id".into(), json!(id));
+    } else if let Some(id) = change
+        .change
+        .detail
+        .as_ref()
+        .and_then(|detail| detail.get("document_id"))
+    {
+        map.insert("document_id".into(), id.clone());
+    }
+    body
 }
 
 fn error(id: Value, code: &str, message: &str) -> Value {
@@ -138,6 +366,33 @@ fn answer(client: &KernelClient, events: &Events, line: &str) -> (Value, bool) {
     };
     let mut arguments = request.get("args").cloned().unwrap_or_else(|| json!({}));
     match operation {
+        "events.subscribe" => {
+            return (
+                error(
+                    id,
+                    "invalid_argument",
+                    "events.subscribe must be the first request",
+                ),
+                false,
+            );
+        }
+        "resync" => {
+            if arguments.as_object().is_none_or(|args| !args.is_empty()) {
+                return (
+                    error(id, "invalid_argument", "resync takes no arguments"),
+                    false,
+                );
+            }
+            return (
+                match client.snapshot() {
+                    Ok(snapshot) => {
+                        json!({"id": id, "ok": true, "result": {"cursor": snapshot.cursor, "documents": snapshot.documents}})
+                    }
+                    Err(failure) => error(id, &failure.code, &failure.message),
+                },
+                false,
+            );
+        }
         "session.shutdown" => {
             return (
                 json!({"id": id, "ok": true, "result": {"detached": true}}),

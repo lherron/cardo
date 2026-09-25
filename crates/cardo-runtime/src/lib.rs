@@ -441,6 +441,14 @@ pub mod service {
             self.note(&observation);
             Some(observation)
         }
+        pub fn recv_timeout(
+            &mut self,
+            timeout: std::time::Duration,
+        ) -> Result<Observation, crossbeam_channel::RecvTimeoutError> {
+            let observation = self.receiver.recv_timeout(timeout)?;
+            self.note(&observation);
+            Ok(observation)
+        }
         pub fn resync(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
             let snapshot = self.client.resync(self.id)?;
             self.cursor = snapshot.cursor;

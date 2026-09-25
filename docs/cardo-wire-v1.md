@@ -68,11 +68,18 @@ Disabling a provider removes its declarations from discovery. Enabling it again 
 |---|---|
 | Receipts that separate accepted / committed / persisted / replied; journal event naming | The Journal is deferred (semantics §12). v1 grades the commit receipt and the revision only. |
 | Currentness fields on results | Semantics §9 gives currentness to cardo-execution, and the reference host has no evaluation surface on the wire. Arris's `result_not_current` is product behaviour for now. |
-| Event subscription over the socket | Neither socket streams events yet. Receipts are also emitted as events in process (semantics §7.3). Specified for the ingest build in `cardo-ingest-v1.md` §7.1. |
 | Node-scoped fences, and upsert by natural key | Deferred until Foundry adopts cardo (the v1 build-scope table). The `kind` tag already leaves room for a node-scoped fence. |
 | Generation tags on each registration and result | v1 grades only the registry-wide generation (§7). |
 
-## 9. Product projections
+## 9. Event subscription (cardo-proof)
+
+`events.subscribe` takes optional `documents` and `kinds` arrays of strings. It must be the first request on a connection. A later subscribe gets `invalid_argument` and the connection continues. Unknown filter keys and unknown kinds get `invalid_argument`. The accepted kinds are `receipt`, `result.settled`, `ingest.settled`, and `ingest.source`.
+
+Success returns `{id, ok:true, result:{cursor}}`, then the connection emits `{event:{cursor,kind,document_id?,...}}` lines from the runtime subscription. The body carries the runtime change fields, including `detail`, without narrowing ingest fields. `documents` drops an event only when it has a `document_id` outside the list. `kinds` drops events outside the list. Events without a document id pass the document filter, and `lag` always passes both filters. Every later request line, including pipelined lines, gets an in-order `connection_subscribed` refusal. Event and refusal lines are serialized on the socket.
+
+The queue is bounded. On overflow the stream emits `{event:{kind:"lag"}}` and closes. There is no replay. On a separate request connection, `resync` takes no arguments and returns `{cursor,documents}` from one runtime snapshot. To recover, subscribe again, resync, then discard stream events at or before the resync cursor.
+
+## 10. Product projections
 
 A profile is the one home of its product's wire projection. The code map, the load-receipt keys, the revision offset and the cells are listed in `conformance/wire_suite.py` (`CardoProfile`, `ArrisProfile`). They are not restated here.
 
