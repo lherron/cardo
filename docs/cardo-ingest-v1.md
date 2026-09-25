@@ -213,7 +213,7 @@ cardo ships the mechanism and knows no product. The adapters are ordinary extens
   - removing a line's fact removes the node;
   - an ingest edit on an undeclared type is refused;
   - an upsert key conflict is refused;
-  - an `events.subscribe` stream delivers the receipt and `ingest.settled` in cursor order, resumes from a cursor, a subscribe that isn't the first request is refused, and an overflowed stream ends with `lag` and recovers through subscribe then `resync` with no gap.
+  - an `events.subscribe` stream delivers the receipt and `ingest.settled` in cursor order; a subscribe that isn't the first request is refused, and an overflowed stream ends with `lag` and recovers through subscribe then `resync` with no gap.
 
   `break_proxy.py --mode ingest` must turn the class red.
 - **Unit coverage in core:** the natural-key index, upsert/remove idempotence, the `node`/`absent` predicates with rebase on commit, and `not_rebuildable`.
