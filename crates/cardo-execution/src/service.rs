@@ -677,7 +677,7 @@ fn executor<D: ExecutionDomain>(
                         continue;
                     };
                     job.finished_at_ns = Some(now);
-                    match (&outcome, job.state.terminal()) {
+                    match (outcome, job.state.terminal()) {
                         // The late-result rule: the job stopped being
                         // publishable while its provider call ran, so the answer is
                         // recorded as discarded and the result is dropped.
@@ -705,7 +705,7 @@ fn executor<D: ExecutionDomain>(
                                 .and_then(Value::as_array)
                                 .cloned()
                                 .unwrap_or_default();
-                            job.result = Some(composed.clone());
+                            job.result = Some(composed);
                             job.state = JobState::Succeeded;
                         }
                         (Err(error), false) => {
@@ -1030,6 +1030,46 @@ mod tests {
         assert_eq!(
             job.late_result.as_ref().and_then(|late| late.get("reason")),
             Some(&json!("canceled"))
+        );
+    }
+
+    #[test]
+    fn a_failure_arriving_after_cancel_is_recorded_but_never_published() {
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+        let mut service = start_service(Some(gate_rx), composed());
+        service
+            .domain
+            .fail
+            .lock()
+            .unwrap()
+            .replace(ExecutionError::new("extension_callback_failed", "boom"));
+        let receipt = submit_simple(&mut service, 1);
+        wait_until_executing(&service, &receipt.job_id);
+        service.cancel(&receipt.job_id).expect("cancel accepted");
+
+        drop(gate_tx);
+        assert_eq!(
+            wait_until_terminal(&service, &receipt.job_id),
+            JobState::Canceled
+        );
+        let jobs = service.jobs();
+        let job = jobs.get(&receipt.job_id).expect("job kept");
+        assert!(job.result.is_none());
+        assert_eq!(
+            job.late_result
+                .as_ref()
+                .and_then(|late| late.get("discarded")),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            job.late_result.as_ref().and_then(|late| late.get("reason")),
+            Some(&json!("canceled"))
+        );
+        assert_eq!(
+            job.late_result
+                .as_ref()
+                .and_then(|late| late.pointer("/failure/code")),
+            Some(&json!("extension_callback_failed"))
         );
     }
 
