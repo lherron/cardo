@@ -1693,14 +1693,15 @@ pub mod service {
                     );
                 }
                 let terminal = self.next_seq();
+                let is_command = matches!(outcome, RequestOutcome::Command(_));
                 let _ = live.reply.send(CorrelatedReply {
                     client_id: live.client,
                     command_id: id,
                     admitted_seq: live.admitted,
                     terminal_seq: terminal,
-                    outcome: outcome.clone(),
+                    outcome,
                 });
-                if matches!(outcome, RequestOutcome::Command(_)) {
+                if is_command {
                     self.tombstones.push_back(Tombstone {
                         command_id: id,
                         client: live.client,
@@ -3947,6 +3948,15 @@ pub mod service {
             for change in &caused {
                 assert!(reply.admitted_seq < change.seq && change.seq <= reply.terminal_seq);
             }
+            let settled = caused
+                .iter()
+                .find(|change| change.change.kind == ChangeKind::ResultSettled)
+                .expect("settled capture");
+            assert_eq!(
+                settled.change.detail,
+                serde_json::to_value(&reply.outcome).ok()
+            );
+            assert!(settled.seq < reply.terminal_seq);
         }
     }
 }
