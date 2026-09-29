@@ -117,7 +117,7 @@ pub mod service {
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub enum CommandOutcome {
-        Succeeded { value: Value },
+        Succeeded { value: Arc<Value> },
         Refused { failure: DispatchFailure },
         Uncertain { failure: DispatchFailure },
         Unavailable { failure: DispatchFailure },
@@ -162,6 +162,35 @@ pub mod service {
         Command(CommandOutcome),
         Cancel(CancelOutcome),
         Lifecycle(LifecycleOutcome),
+    }
+    /// The settled observation owns the same success payload as the reply.
+    /// Untagged serialization preserves the former `detail` JSON shape.
+    #[derive(Debug, Clone, PartialEq, Deserialize)]
+    #[serde(untagged)]
+    pub enum ChangeDetail {
+        Outcome(RequestOutcome),
+        Value(Value),
+    }
+    impl Serialize for ChangeDetail {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            match self {
+                // Success contains the potentially large Value. Its enclosing
+                // enum layers have one key each, so direct serialization has
+                // the same byte order as the former Value materialization.
+                Self::Outcome(
+                    outcome @ RequestOutcome::Command(CommandOutcome::Succeeded { .. }),
+                ) => outcome.serialize(serializer),
+                // The small failure/lifecycle structs have field order that
+                // differs from serde_json::Value's sorted-map order.
+                Self::Outcome(outcome) => serde_json::to_value(outcome)
+                    .map_err(serde::ser::Error::custom)?
+                    .serialize(serializer),
+                Self::Value(value) => value.serialize(serializer),
+            }
+        }
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CorrelatedReply {
@@ -225,7 +254,7 @@ pub mod service {
         pub registry_generation: Option<RegistryGeneration>,
         pub job: Option<JobReadback>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub detail: Option<Value>,
+        pub detail: Option<ChangeDetail>,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ServiceChange {
@@ -1632,19 +1661,17 @@ pub mod service {
                     .lock()
                     .expect("active clients lock")
                     .remove(&id);
-                if let Ok(detail) = serde_json::to_value(&outcome) {
-                    self.capture(
-                        AdapterChange {
-                            kind: ChangeKind::ResultSettled,
-                            document: None,
-                            persistence: None,
-                            registry_generation: None,
-                            job: None,
-                            detail: Some(detail),
-                        },
-                        Some(id),
-                    );
-                }
+                self.capture(
+                    AdapterChange {
+                        kind: ChangeKind::ResultSettled,
+                        document: None,
+                        persistence: None,
+                        registry_generation: None,
+                        job: None,
+                        detail: Some(ChangeDetail::Outcome(outcome.clone())),
+                    },
+                    Some(id),
+                );
                 let terminal = self.next_seq();
                 let is_command = matches!(outcome, RequestOutcome::Command(_));
                 let _ = live.reply.send(CorrelatedReply {
@@ -1760,7 +1787,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: json!(null),
+                        value: json!(null).into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: Some(ShutdownPersistence::NotSaved),
@@ -1773,7 +1800,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: command.arguments,
+                        value: command.arguments.into(),
                     }),
                     changes: std::mem::take(&mut self.changes),
                     shutdown_persistence: None,
@@ -1793,7 +1820,9 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(match completion.result {
-                        Ok(value) => CommandOutcome::Succeeded { value },
+                        Ok(value) => CommandOutcome::Succeeded {
+                            value: value.into(),
+                        },
                         Err(failure) => CommandOutcome::Unavailable { failure },
                     }),
                     changes: vec![],
@@ -1920,7 +1949,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: json!(null),
+                        value: json!(null).into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: Some(ShutdownPersistence::NotSaved),
@@ -1941,7 +1970,7 @@ pub mod service {
                     })
                 } else {
                     AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: command.arguments,
+                        value: command.arguments.into(),
                     })
                 };
                 Ok(AdapterDispatchReport {
@@ -1968,7 +1997,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: completion.result.unwrap_or(json!(null)),
+                        value: completion.result.unwrap_or(json!(null)).into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -2276,7 +2305,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: json!(null),
+                        value: json!(null).into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -2289,7 +2318,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: command.arguments,
+                        value: command.arguments.into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -2309,7 +2338,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: completion.result.unwrap_or(json!(null)),
+                        value: completion.result.unwrap_or(json!(null)).into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -2403,7 +2432,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: command.arguments,
+                        value: command.arguments.into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -2423,7 +2452,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: completion.result.unwrap_or(json!(null)),
+                        value: completion.result.unwrap_or(json!(null)).into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -2485,7 +2514,9 @@ pub mod service {
                 ShutdownPolicy::Discard,
             ] {
                 let (owner, seen, final_calls) = policy_owner(Ok(AdapterDisposition::Complete(
-                    CommandOutcome::Succeeded { value: json!(null) },
+                    CommandOutcome::Succeeded {
+                        value: json!(null).into(),
+                    },
                 )));
                 let receipt = owner
                     .request_shutdown(ShutdownRequest {
@@ -2581,7 +2612,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: command.arguments,
+                        value: command.arguments.into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -2601,7 +2632,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: json!("policy"),
+                        value: json!("policy").into(),
                     }),
                     changes: vec![change()],
                     shutdown_persistence: None,
@@ -2818,7 +2849,7 @@ pub mod service {
                 } else {
                     Ok(AdapterDispatchReport {
                         disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                            value: command.arguments,
+                            value: command.arguments.into(),
                         }),
                         changes: vec![],
                         shutdown_persistence: None,
@@ -2839,7 +2870,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: completion.result.unwrap_or(json!(null)),
+                        value: completion.result.unwrap_or(json!(null)).into(),
                     }),
                     changes: vec![change()],
                     shutdown_persistence: Some(ShutdownPersistence::NotSaved),
@@ -3025,7 +3056,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: command.arguments,
+                        value: command.arguments.into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -3045,7 +3076,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: completion.result.unwrap_or(json!(null)),
+                        value: completion.result.unwrap_or(json!(null)).into(),
                     }),
                     changes: vec![change()],
                     shutdown_persistence: None,
@@ -3161,7 +3192,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: command.arguments,
+                        value: command.arguments.into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -3419,7 +3450,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: json!(null),
+                        value: json!(null).into(),
                     }),
                     changes: vec![change()],
                     shutdown_persistence: self.attestation.clone(),
@@ -3432,7 +3463,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: command.arguments,
+                        value: command.arguments.into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -3452,7 +3483,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: completion.result.unwrap_or(json!(null)),
+                        value: completion.result.unwrap_or(json!(null)).into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -3659,7 +3690,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: command.arguments,
+                        value: command.arguments.into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -3679,7 +3710,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: completion.result.unwrap_or(json!(null)),
+                        value: completion.result.unwrap_or(json!(null)).into(),
                     }),
                     changes: vec![change()],
                     shutdown_persistence: Some(ShutdownPersistence::Saved {
@@ -3765,7 +3796,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: json!(null),
+                        value: json!(null).into(),
                     }),
                     changes: vec![],
                     shutdown_persistence: None,
@@ -3791,7 +3822,7 @@ pub mod service {
                 } else {
                     Ok(AdapterDispatchReport {
                         disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                            value: command.arguments,
+                            value: command.arguments.into(),
                         }),
                         changes: vec![],
                         shutdown_persistence: None,
@@ -3812,7 +3843,7 @@ pub mod service {
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: completion.result.unwrap_or(json!(null)),
+                        value: completion.result.unwrap_or(json!(null)).into(),
                     }),
                     changes: vec![change()],
                     shutdown_persistence: None,
@@ -3896,10 +3927,52 @@ pub mod service {
                 .find(|change| change.change.kind == ChangeKind::ResultSettled)
                 .expect("settled capture");
             assert_eq!(
-                settled.change.detail,
+                settled
+                    .change
+                    .detail
+                    .as_ref()
+                    .map(|detail| serde_json::to_value(detail).unwrap()),
                 serde_json::to_value(&reply.outcome).ok()
             );
+            let RequestOutcome::Command(CommandOutcome::Succeeded { value: reply_value }) =
+                &reply.outcome
+            else {
+                panic!("expected successful command reply");
+            };
+            let Some(ChangeDetail::Outcome(RequestOutcome::Command(CommandOutcome::Succeeded {
+                value: observed_value,
+            }))) = &settled.change.detail
+            else {
+                panic!("expected full settled success outcome");
+            };
+            assert!(Arc::ptr_eq(reply_value, observed_value));
             assert!(settled.seq < reply.terminal_seq);
+        }
+
+        #[test]
+        fn settled_detail_keeps_pre_share_json_bytes_for_all_outcomes() {
+            let failure = DispatchFailure {
+                code: "refused".into(),
+                message: "reason".into(),
+                details: json!({"z": 1, "a": 2}),
+            };
+            let outcomes = [
+                RequestOutcome::Command(CommandOutcome::Succeeded {
+                    value: Arc::new(json!({"objects": [{"z": 1, "a": 2}]})),
+                }),
+                RequestOutcome::Command(CommandOutcome::Refused {
+                    failure: failure.clone(),
+                }),
+                RequestOutcome::Cancel(CancelOutcome::UnknownOrExpired {
+                    command_id: Uuid::nil(),
+                }),
+                RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure }),
+            ];
+            for outcome in outcomes {
+                let old = serde_json::to_vec(&serde_json::to_value(&outcome).unwrap()).unwrap();
+                let shared = serde_json::to_vec(&ChangeDetail::Outcome(outcome)).unwrap();
+                assert_eq!(shared, old);
+            }
         }
     }
 }

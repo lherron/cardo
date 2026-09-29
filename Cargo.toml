@@ -20,7 +20,7 @@ publish = false
 crossbeam-channel = "0.5"
 im = "15"
 regex = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 # No float_roundtrip here: a library feature is forced on every consumer through
 # unification and changed arris float parsing (T-08873). A consumer that wants it enables it.
 serde_json = "1"

@@ -74,9 +74,14 @@ fn watch(client: &KernelClient) -> Events {
             let mut caused = lock.lock().unwrap();
             match change.change.kind {
                 ChangeKind::Receipt => {
-                    caused
-                        .receipts
-                        .insert(cause, change.change.detail.unwrap_or(Value::Null));
+                    caused.receipts.insert(
+                        cause,
+                        change
+                            .change
+                            .detail
+                            .map(|detail| serde_json::to_value(detail).expect("receipt detail"))
+                            .unwrap_or(Value::Null),
+                    );
                 }
                 ChangeKind::ResultSettled => {
                     caused.settled.insert(cause);

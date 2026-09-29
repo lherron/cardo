@@ -91,7 +91,7 @@ fn call_request(client: &KernelClient, request: Request) -> CommandOutcome {
 }
 fn value(outcome: CommandOutcome) -> Value {
     match outcome {
-        CommandOutcome::Succeeded { value } => value,
+        CommandOutcome::Succeeded { value } => std::sync::Arc::unwrap_or_clone(value),
         other => panic!("expected success: {other:?}"),
     }
 }

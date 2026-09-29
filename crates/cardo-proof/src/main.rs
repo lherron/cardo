@@ -226,7 +226,7 @@ fn send(
 
 fn expect_ok(outcome: CommandOutcome) -> Value {
     match outcome {
-        CommandOutcome::Succeeded { value } => value,
+        CommandOutcome::Succeeded { value } => Arc::unwrap_or_clone(value),
         other => panic!("expected success: {other:?}"),
     }
 }
@@ -290,7 +290,15 @@ impl Receipts {
                                 .receipts
                                 .entry(document.document_id.clone())
                                 .or_default()
-                                .push(change.change.detail.clone().unwrap_or(Value::Null)),
+                                .push(
+                                    change
+                                        .change
+                                        .detail
+                                        .map(|detail| {
+                                            serde_json::to_value(detail).expect("receipt detail")
+                                        })
+                                        .unwrap_or(Value::Null),
+                                ),
                             (ChangeKind::ResultSettled, _) => {
                                 seen.settled.extend(change.cause);
                             }
@@ -367,7 +375,7 @@ impl Transcript {
             line["fence"] = guarded;
         }
         match &outcome {
-            CommandOutcome::Succeeded { value } => line["ok"] = value.clone(),
+            CommandOutcome::Succeeded { value } => line["ok"] = (**value).clone(),
             CommandOutcome::Refused { failure } => line["refused"] = json!(failure.code),
             other => line["outcome"] = json!(format!("{other:?}")),
         }

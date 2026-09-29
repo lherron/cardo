@@ -242,7 +242,7 @@ where
             persistence: None,
             registry_generation: generation,
             job: None,
-            detail,
+            detail: detail.map(ChangeDetail::Value),
         }
     }
     fn document(&self, id: &str) -> Result<&Document<D>, DispatchFailure> {
@@ -403,7 +403,7 @@ where
         );
         Ok(AdapterDispatchReport {
             disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: value.unwrap_or(receipt_value),
+                value: value.unwrap_or(receipt_value).into(),
             }),
             changes: vec![change],
             shutdown_persistence: None,
@@ -531,7 +531,7 @@ where
                 );
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: value.unwrap_or(receipt_value),
+                        value: value.unwrap_or(receipt_value).into(),
                     }),
                     changes: vec![change],
                     shutdown_persistence: None,
@@ -856,7 +856,9 @@ where
             }
         };
         Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded { value }),
+            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                value: value.into(),
+            }),
             changes,
             shutdown_persistence: None,
         })
@@ -935,7 +937,7 @@ where
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         Ok(AdapterDispatchReport {
             disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: json!({}),
+                value: json!({}).into(),
             }),
             changes: vec![],
             shutdown_persistence: Some(ShutdownPersistence::NotSaved),
