@@ -1,6 +1,11 @@
 # cardo-agent v1: shared effect authority for agent tool calls
 
-Status: **DRAFT r2, for Daedalus review** (r1 at 714bda3 rejected in EN-21280, flaws F1-F5; the per-flaw response is in §9). T-09920. Author: mable@cardo:T-09920.
+Status: **r3, FINAL for this review cycle. NOT Daedalus-approved.**
+
+Review history (daedalus@cardo:T-09920):
+- **r1** (`714bda3`): REJECTED (EN-21280), flaws F1-F5.
+- **r2** (`dbd0ba7`) plus addenda EN-21296 and EN-21301: REJECTED (EN-21316), flaws F6-F10. Daedalus found F1-F5 addressed and the addenda free of architectural blockers.
+- **r3** applies minimal corrections for F6-F10 (§9). By Lance's ruling of 2026-09-30, r2 was Daedalus's final turn, so **r3 has not been re-reviewed**. Its acceptance rests with Lance.
 
 This spec authorizes no implementation, install or restart. Each phase below needs its own dispatch once the spec is approved.
 
@@ -107,11 +112,14 @@ Prior Arris evidence was **not rerun** during the T-09920 study, so parity needs
   - Resident callers, with their stop, steering, instance and turn fences, stay in-process Rust. That is Arris today, and Arris after §7.
   - So the wire has no `host.instance` or `host.stop`.
 
-### 3.2 Durable correlation (the only Phase B model addition)
+### 3.2 Durable correlation
 Arris's call idempotency today is an in-memory cache keyed on (thread, turn, call) (`arris-codex-adapter/src/dynamic_tools.rs:183-217`) [obs]. It does not survive a restart. B1 adds:
 
 **The model:**
-- **`ActionRecord.correlation: Option<Correlation>`**, where `Correlation = {conversation: String, turn: String, call: String}`. Serde `default` + `skip_serializing_if = "Option::is_none"`, so Arris journals without it serialize byte-identically.
+- **`ActionRecord.correlation: Option<Correlation>`**, where `Correlation = {conversation: String, turn: Option<String>, call: String}`.
+  - `turn` is optional because Foundry's only re-propose is the host's in-process resend within one call, so (conversation, call) is stable for the call's life.
+  - A product mints the call id itself for callers with no provider call id: Foundry's `fv`, doctor's `foundry direct`, and Pi `user_bash`.
+  - The primary key uses `turn` = `""` when it is absent. Serde `default` + `skip_serializing_if = "Option::is_none"`, so Arris journals without it serialize byte-identically.
 - **A table `action_correlations`** with `conversation, turn, call` as the primary key and an `action_id` column. It is written in the **same transaction** as the action's `Proposed` event.
 - **The correlation is recorded by the host at admission** from values the product adapter supplies. **It is never read back from the agent provider for reconciliation.**
   - [proved:T-09918]: after a Codex child is killed mid-dynamic-tool, `thread/read` shows the turn `interrupted` with no `dynamicToolCall` item.
@@ -127,7 +135,7 @@ Arris's call idempotency today is an in-memory cache keyed on (thread, turn, cal
 - A re-propose whose correlation resolves to a live record is answered from the record (§3.3).
 - A correlation whose record has been retired is unknown, and a re-propose is a new proposal.
 
-That last case is outside the guarantee by design. The action is terminal by then, and its caller finished with it long before retirement. Reachability is argued in §9 F5.
+That last case is outside the guarantee by design. It is reachable: `journal.rs:166-178` also retires terminals under byte pressure. A wire client that re-presents a correlation after its record retired is making a new proposal, and the spec states it as such.
 
 ### 3.3 Operations
 All ops take closed schemas (unknown fields → `invalid_input`). Every result that carries a record also carries `outcome_sequence` when the record has passed `OutcomeKnown`: the `JournalAck.outcome_sequence` of that append (`configured_mcp.rs:778-792`). It is persisted on the record as a serde-optional field, so it survives restart and lookup.
@@ -136,7 +144,7 @@ All ops take closed schemas (unknown fields → `invalid_input`). Every result t
 |---|---|---|
 | `action.propose` | `{caller, capability, target, input, correlation?, route: "host" \| "delegated"}` | See the three result shapes below. |
 | `action.consume` | `{authorization}` | `{final_input}`. Refusals: `dispatch_token_spent`, `unknown_dispatch_token`, fence codes. |
-| `action.complete` | `{authorization, outcome: {kind: "known", result} \| {kind: "uncertain", reason}}` | `{record, outcome_sequence?, projection?}`. Valid only while the in-memory slot holds that authorization (unchanged, `configured_mcp.rs:510-542,683-695`). |
+| `action.complete` | `{authorization, outcome: {kind: "known", result} \| {kind: "uncertain", reason}}` | `{record, outcome_sequence?, projection?}`. Valid only while the host holds that authorization in memory: the serial slot, or the per-action entry in concurrent mode (`configured_mcp.rs:510-542,683-695`). |
 | `action.delivered` | `{action_id, outcome_sequence}` | `{record}` |
 | `action.abandon` | `{action_id, reason: "not_dispatched" \| "dispatch_uncertain"}` | `{record}`. Needs no authorization (unchanged, `configured_mcp.rs:820-872`). See §3.5 for which states accept it. |
 | `action.reconcile` | `{action_id}` | `{record}`. Runs `HostExecutor::reconcile_uncertain` (`lib.rs:455-512`) on an `OutcomeUncertain` record; only `effect_confirmed` advances it. |
@@ -151,12 +159,29 @@ All ops take closed schemas (unknown fields → `invalid_input`). Every result t
 
 **Correlation re-propose** never re-admits or re-executes. It answers from the live record:
 - `Delivered` or `DeliveryPending` → the recorded projection and `outcome_sequence`;
-- `OutcomeKnown` → the §3.5 reopen step has not yet run, which can only happen mid-reopen; the call answers after it runs;
+- `Running` or `OutcomeKnown` → `{in_flight: true}`. In ordinary execution `OutcomeKnown` is appended before binding checks, validation and projection (`lib.rs:649-704`), so its owner is still working. The re-proposer does not wait on or compete with it; it looks up again later.
 - `OutcomeUncertain` → `{uncertain: true}`;
-- `Running` → `{in_flight: true}`;
 - `Proposed`, `Deferred`, `DispatchPrepared` → the record, with no authorization. A delegated caller that lost its authorization abandons and proposes under a **new** call id, and so gets a new correlation. The correlation is never reused.
 
 The one-use token semantics are unchanged (`agent-host/src/configured_mcp.rs:606-676`).
+
+### 3.3a Delegated dispatch mode (resolves Q3)
+**The descriptor field.** `CapabilityDescriptor` gains `delegated_dispatch: "serial" | "concurrent"`, with serde `default = "serial"` and skipped when serial. Arris descriptors and journals therefore serialize unchanged.
+
+**The modes:**
+- **`serial`** is today's behaviour: one host-wide slot with a ≤30 s acquire (`configured_mcp.rs:27-60,477-501`). It stays for Arris's configured-MCP route, which T-09918 reports is inert in production and proposes to retire. Before that retirement it is Arris's parity path.
+- **`concurrent`** keeps the authorization and one-use state per `action_id`, with no host-wide slot and no acquire wait.
+
+**Identical in both modes:** the admission rule order, one-use consume, the fences and §3.5 recovery. `abandon` settles each action individually.
+
+**No new bound.** `cardo-agent` adds no concurrency limit of its own. The product's existing limit governs; for Foundry that is at most 64 unresolved child receipts (`children.ts`).
+
+**Why Foundry needs it** (mable@foundry:T-09921):
+- [obs] Pi agent-core 0.87.1 defaults to `toolExecution: "parallel"` (`agent.js:143`; `agent-loop.js:366-367`), and bash declares no `executionMode`.
+- [measured] 30 of 1,967 tool-calling assistant messages across 154 real Foundry seat sessions issue two or more concurrent bash calls.
+- [obs] `user_bash` shares the same `BashOperations` (`seat.ts:168`).
+
+A serial slot would fail a routine second bash after 30 s.
 
 ### 3.4 Delivery
 `action.delivered` means **the declared recipient acknowledged receipt**, not "the host sent it".
@@ -174,18 +199,26 @@ The one-use token semantics are unchanged (`agent-host/src/configured_mcp.rs:606
 | `DispatchPrepared` | → `Refused`, refusal `abandoned_before_dispatch` | The same reason as above. It is the transition that `abandon(NotDispatched)` already makes (`configured_mcp.rs:823-848`). |
 | `Deferred` | unchanged | It is a durable decision awaiting `resume_deferred`. |
 | `Running` | → `OutcomeUncertain` | Existing behaviour. |
-| `OutcomeKnown` | → `DeliveryPending` | The projection is rebuilt from the persisted `provider_outcome` through the same path as `lib.rs:650-700`: binding check, output-schema validation, projector. The known effect is kept. |
+| `OutcomeKnown` | → `DeliveryPending` | The known effect is kept, and the projection is rebuilt (below). |
 | `OutcomeUncertain` | unchanged | — |
 | `DeliveryPending` | unchanged | — |
 
+**Rebuilding an `OutcomeKnown` projection at reopen** (answers F7). `provider_outcome.value` is persisted sanitized (`journal.rs:351-395,555-617`), so reopen must first recover the original bytes:
+- **Inline value** (≤ 64 KiB): project it through the ordinary path (`lib.rs:650-700`).
+- **Captured value:** rehydrate the original bytes from the content-addressed capture, then project through the ordinary path.
+- **Omitted value** (above the 1 MiB capture limit): use the existing `effect_known_capture_omitted` projection (`lib.rs:670-680`).
+
+A storage marker is never validated or projected as if it were provider output.
+
 **Reconciliation trigger.**
+- **The effect fact comes from the descriptor** (answers F8). `reconcile_uncertain` sets the fact from the descriptor's `effect_kind`, exactly as normal execution does (`lib.rs:640-647`): `NativeMutation` → `committed`, `NativeSave` → `saved`, `ExternalEffect` → `externally_effected`. It no longer hard-codes `externally_effected` (`lib.rs:489`). This corrects an existing defect, which Arris inherits in B1.
 - The library consumer calls `reconcile_uncertain` for every `OutcomeUncertain` record whose descriptor declares a `reconciliation` other than `None`. It does this once after reopen, before serving new proposals.
   - Arris already does this in its reset ladder (`lifecycle.rs:142-240`).
   - The wire host does it at startup, and `action.reconcile` re-triggers it.
 - Records whose kind is `None`, or whose lookup does not confirm, stay `OutcomeUncertain` as durable evidence. They are listed and surfaced, and never replayed, per readiness contract §5.
 - They are not retired. The count is bounded by the number of crashes that land mid-effect, and **this spec accepts that**; it adds no manual-acknowledge transition.
 
-**When the executor restarted but the journal owner did not** (Foundry: host restarts, kernel survives). The caller settles from `unresolved` using only `action_id`:
+**When the executor restarted but the journal owner did not** (a wire client reconnecting to a live host). This is a library and wire property. It is **not** a Foundry topology: Foundry's kernel exits at host-stdin EOF (`foundry-kernel/src/main.rs:360-366`), so a host death also restarts the kernel, and reopen applies first. The caller settles from `unresolved` using only `action_id`:
 
 | Delegated record status | Action | Result |
 |---|---|---|
@@ -213,11 +246,12 @@ Classes, each proved **red** under the break proxy:
 | `direct_only` | a proposal with resident identity refuses `resident_caller_in_process_only` |
 | `admission_refusal` | a refused proposal has no effect and journals `Refused` |
 | `one_use` | a second consume → `dispatch_token_spent` |
-| `correlation_idempotency` | a re-propose with the same correlation → same `action_id`, effect count 1. Checked with no crash and across SIGKILL at each of: after `Proposed`; after `Running` (route host, mid-provider); after `OutcomeKnown` and before `DeliveryPending`. |
+| `correlation_idempotency` | a re-propose with the same correlation returns the same `action_id` and **never adds an effect**. Checked with no crash, and across SIGKILL at each point, with this expected effect count: after `Proposed`, **0** (it reopens as `Refused`); after `Running` mid-provider, **1**; after `OutcomeKnown` and before `DeliveryPending`, **1**. A re-propose that arrives while the original is in `Running` or `OutcomeKnown` gets `{in_flight: true}`. |
 | `reopen_transitions` | after each SIGKILL point above, the reopened status matches the §3.5 table |
 | `uncertain_no_replay` | SIGKILL while `Running` → `OutcomeUncertain`, effect count 1 |
 | `reconcile` | an uncertain route-host write whose receipt exists → `action.reconcile` → `OutcomeKnown` → `DeliveryPending` |
 | `delegated_recovery` | the executor "restarts" while the server lives: a new connection, the old authorization discarded. `abandon` settles a `DispatchPrepared` record to `Refused` and a `Running` record to `OutcomeUncertain`, and a following delegated proposal gets the slot. |
+| `concurrent_delegated` | two concurrent-mode authorizations held at once; both consume and complete; a second consume of either refuses `dispatch_token_spent`. `delegated_recovery` runs in both modes. |
 | `delivery_ack` | `outcome_sequence` from propose/complete/lookup is accepted by `delivered`; a record whose caller never calls `delivered` stays in `unresolved` |
 | `unresolved_exact` | the listed set equals every non-terminal record, including crash-produced `OutcomeUncertain` and `DeliveryPending` |
 
@@ -231,25 +265,17 @@ Two properties are not wire properties and are covered by Rust tests in `cardo-a
 
 ## 4. Phase B2: Foundry adoption
 
-### 4.1 Retry risk: reproduce first [unproved]
-**The risk:**
+### 4.1 Retry risk: REPRODUCED
+**The mechanism:**
 - `foundry/host/src/kernel.ts:187-189` re-sends a kernel call once if the kernel exited mid-call.
 - `watch.set` inserts a fresh `w-<uuid>` on every call (`foundry-domain/src/store.rs:57-69`).
-- So a kernel death after the SQLite insert and before the wire response should produce two watches.
 
-This is inferred from source and not reproduced. The Foundry adoption seat, mable@foundry:T-09921, is running the reproduction now.
+**B2-R result** (mable@foundry:T-09921, artifacts at `/Users/lherron/praesidium/var/wrkq-artifacts/T-09921/b2r/`):
+- Setup: installed Foundry on a scratch root. An interposer on `kernel.sock` forwarded `watch.set`, read the kernel's `ok` reply (so the commit was proven), then SIGKILLed the kernel and dropped the host connection. The host's resend landed after recovery.
+- Runs `run2` and `run3`: **two watch rows each** (2 of 2). The caller received the second id; the first is an orphan that the matcher still steers on.
+- Negative control `ctl1`: the kill landed before the request, and there was **one row**. The resend is therefore needed, and the fix is deduplication (§4.2), not removing the resend.
 
-**B2-R, the reproduction.** It runs before any Foundry code change, on an isolated headless scratch root:
-1. Start `fv` scratch.
-2. Hold the kernel at the effect. Use a debugger breakpoint, or `SIGSTOP` after observing the `watches` row via `sqlite3`.
-3. `SIGKILL` the kernel; the host restarts it and re-sends the call.
-4. Count the `watches` rows for that label.
-
-Record the result either way:
-- Two rows means the risk is confirmed.
-- One row means the risk is refuted *for that window*. B2 still proceeds under D2 for durable outcomes, and the spec's text is corrected.
-
-The procedure and its output go into the B2 task's artifacts.
+`b2r.sh` and `interpose.py` are repeatable; T1 reuses them unchanged.
 
 ### 4.2 Placement
 - **`foundry-kernel`** (Rust, already a cardo product) composes a `cardo_agent::HostExecutor` with:
@@ -259,12 +285,27 @@ The procedure and its output go into the B2 task's artifacts.
   - **`SqliteActionStore`** at `<state-root>/foundry/agent-journal/`.
 
   It serves the effect wire at `agent.sock`, next to `kernel.sock`, and runs the §3.5 startup reconciliation before serving it.
-- **Idempotent mutations.** Every `NativeMutation` Foundry operation takes `operation_key = action_id` (the pattern of `arris-agent-scratch` `mcp/mod.rs:1-11`) and is idempotent under it.
-  - `watch.set` stores the key under a unique constraint and returns the existing id on a repeat.
-  - `reconcile` looks the key up (`ReconciliationKind::ReceiptLookup`).
-  - This is the Foundry domain change B2 requires.
-  - The exact list of mutating operations, and any that cannot take a key, is a B2 prerequisite from T-09921.
-- **`proc.exec`** is a delegated capability with `ReconciliationKind::None`. Whether a shell command ran cannot be reconciled after the fact.
+- **Idempotent mutations.** Every `NativeMutation` operation takes `operation_key = action_id`.
+  - Each domain database (`foundry.db`, `fitkit.db`) gains one table, `operation_receipts(operation_key PRIMARY KEY, operation, result_json, at)`.
+  - It is written **in the effect's own transaction**. A repeat with the same key returns `result_json` without re-applying, and `reconcile` (`ReconciliationKind::ReceiptLookup`) reads it.
+
+  A receipt carrying the result is needed, not per-operation unique constraints, for three reasons:
+  - several operations fail on a repeat by returning the **wrong result** rather than a duplicate row;
+  - a delete leaves no row to key on;
+  - the action journal is a separate SQLite file, so the receipt must be atomic with the effect.
+
+  The set (mable@foundry:T-09921):
+
+  | Kind | Operations |
+  |---|---|
+  | `NativeMutation` | `watch.set`, `watch.remove`, `fitkit.configure`, `fitkit.dispose`, `fitkit.start`, `fitkit.skip` |
+  | `ExternalEffect` (harmless on repeat) | `providers.reload` |
+  | `Read` | `situation.read`, `watch.list`, `fitkit.catalog`, `fitkit.status`, `fitkit.ledger`, `fitkit.queue` |
+
+  Every fitkit write is one `FitkitStore` transaction, so every write can take a key.
+- **`proc.exec`** from the seat is a delegated capability with `delegated_dispatch: "concurrent"` and `ReconciliationKind::None`. Whether a shell command ran cannot be reconciled after the fact.
+  - Host-originated children (the host's own tmux) are not agent effects and stay outside the journal.
+  - Terminal delegated records retire under the existing 10,000 / 7-day FIFO. Uncertain ones persist per §3.5.
 
 ### 4.3 Seat, host and fencing
 - **Seat** (`seat.ts:152-161`). `execute(toolCallId, …)` stops discarding `toolCallId`, and the effect-channel call carries `{operation, arguments, call: toolCallId}`.
@@ -281,10 +322,10 @@ The procedure and its output go into the B2 task's artifacts.
 - **`proc.exec`** (`children.ts:80-105`):
   - `effect_gate_admitted` → `action.propose` with `route: delegated` + `action.consume`, before `open`;
   - child exit → `action.complete` while the host still holds the authorization;
-  - **host start** → `action.unresolved`, then the §3.5 executor-restart table (`abandon` only, never `complete`). Each resulting `OutcomeUncertain` shows in `foundry doctor` and is never re-run.
+  - **host start** → the kernel has already reopened (Running → `OutcomeUncertain`, DispatchPrepared → `Refused`), so the host reads `action.unresolved`. The `abandon` table applies only to records still live on a surviving kernel, which Foundry does not produce, and `complete` is never used. Each `OutcomeUncertain` shows in `foundry doctor` and is never re-run.
+  - **The same pass also settles the matching receipt file** as terminal-uncertain. Today no one reconciles receipt files, and more than 64 unresolved ones refuse **all** child admission, including host tmux (`children.ts:163-173`) [source-based latent wedge, not reproduced].
 
   The lease, guard and gate mechanics are unchanged.
-- **Serial slot fit [unproved, B2 prerequisite].** The delegated route holds one serial slot per host and waits at most 30 s for it (`configured_mcp.rs:27-60,477-501`). A long-running `proc.exec` would therefore delay a concurrent one, and fail it after 30 s. T-09921 must establish whether Pi issues concurrent bash calls in Foundry's seat. If it does, B2 needs a spec amendment (per-capability slot) before implementation.
 - **Unchanged:** Pi, harness-broker, HRC join, tmux attach, `host.json`.
 
 ### 4.4 Delivery and surfacing (answers F4)
@@ -293,14 +334,25 @@ The procedure and its output go into the B2 task's artifacts.
   - A seat death between the host's send and the acknowledgment leaves the record `DeliveryPending`.
   - This means "returned to the Pi tool", not "read by the model".
 - **Surfacing.** Undelivered and uncertain actions are not told to the model on their own. This is the same shape as the Codex finding, [proved:T-09918].
-  - The respawn orientation turn (`host.ts:223-228`) receives the `unresolved` list, labelled with each action's correlation (conversation, turn, call) as history.
-  - The host then marks the orientation-delivered `DeliveryPending` records `delivered`.
-  - Whether the list belongs in Foundry's prompt text is a Foundry product decision; this spec requires only that it is available.
+  - The respawn orientation turn (`host.ts:223-228`) receives the `unresolved` list, explicitly including settled-but-undelivered (`DeliveryPending`) records.
+  - A model-level retry after a host-death tool error has a new call id, and so a new correlation. This list is the whole defence against the model redoing an effect it never saw.
+  - The list is labelled with each action's correlation (conversation, turn, call) as history.
+  - **Delivered through history** (answers F9) requires the same kind of recipient evidence as `effect.ack`:
+    - the orientation input that carried the list must reach `turn.completed` in the seat's broker ledger;
+    - only then does the host mark the listed `DeliveryPending` records `delivered`.
+  - If Foundry leaves the list out of the prompt, or the orientation turn fails, the records stay `DeliveryPending` and appear in the next list. **Availability alone never marks `Delivered`.**
+  - Such records are non-terminal, so they are not retired. That accumulation is bounded by crash count, and this spec accepts it (§3.5).
 
 ### 4.5 B2 acceptance (installed scratch root; readback from journal, sqlite and host evidence)
 - **T1.** Rerun B2-R after the change: exactly one `watches` row; the journal shows one action. After the seat acknowledges, the action is `Delivered`.
-- **T1b.** Kill the seat between the host's send and the acknowledgment: the action stays `DeliveryPending` and appears in the next orientation's list.
-- **T2.** Host SIGKILL during a gated `proc.exec`, kernel alive: the restarted host abandons it to `OutcomeUncertain` via §3.5; it is shown in doctor and not re-run. A following `proc.exec` gets the slot.
+- **T1b.** Kill the seat between the host's send and the acknowledgment: the action stays `DeliveryPending` and appears in the next orientation's list. It becomes `Delivered` only after that orientation turn's `turn.completed`. If the orientation turn fails, it stays `DeliveryPending`.
+- **T2.** Host SIGKILL during a gated seat `proc.exec`. This also ends the kernel (stdin EOF). Pass when, after both restart:
+  - the reopened journal shows the action `OutcomeUncertain`;
+  - the host's startup pass lists it, settles its receipt file terminal-uncertain, and shows it in doctor;
+  - it is not re-run;
+  - a following `proc.exec` is admitted.
+
+  The pre-change baseline is owed at B2 dispatch, because it needs a real seat turn: the host accepts one `seat.hello` per generation. The live-server executor-restart path is covered by the `delegated_recovery` library class, not by T2.
 - **T3.** Kernel SIGKILL mid-`Running` on a kernel-op tool: reopen gives `OutcomeUncertain`, startup `ReceiptLookup` reconcile gives `OutcomeKnown` → `DeliveryPending`, with no second effect.
 - **T4.** Pi `toolCallId` is unique across a `seat.respawn` that continues the same session: no correlation collision [unproved until run].
 - **T5.** `just acceptance` K1-K10, including K10 attach over ghostmux, with no regression.
@@ -366,9 +418,11 @@ The design is `arris/architecture/proposals/codex-app-server-child.md` (arris `1
 ## 8. Open questions for review
 - **Q1.** Separate `agent.sock` vs a generic extension hook in `cardo_runtime::wire`. This draft chooses the separate socket so that `cardo-runtime` stays ignorant of agents; the cost is ~40 duplicated envelope lines.
 - **Q2.** Answered in r2 (§4.3): direct callers get no retirement suppression; in-flight effects settle as history and are surfaced, not delivered.
-- **Q3.** The serial-slot fit for `proc.exec` (§4.3). This is a B2 prerequisite, not a B1 question.
+- **Q3.** Answered (§3.3a): Foundry needs concurrent delegated dispatch. It is declared per capability, and serial stays the default.
 
-## 9. Response to EN-21280 (r1 rejection)
+## 9. Review responses
+
+### r1 → r2 (EN-21280)
 - **F1, accepted. The claim is withdrawn, not patched with new machinery.**
   - r1 asserted that `host.instance` suppresses a direct caller's late completion; `rules.rs:70-97` and `lib.rs:651-656` show it does not.
   - r2 makes the wire direct-only and removes `host.instance`/`host.stop` (§3.1).
@@ -387,13 +441,26 @@ The design is `arris/architecture/proposals/codex-app-server-child.md` (arris `1
   - The window is reachable in Foundry's routine path, not only in a crash. `seat.respawn`'s retire step SIGKILLs the seat after quiesce (`seats.ts:772-790`), and the 10-minute quiesce timeout interrupts a turn that may have a tool result in flight (`seats.ts:743-762`).
   - `delivered` now means recipient-acknowledged (§3.4). The fix is the smallest one available: one seat-to-host `effect.ack` message on the existing effect channel (§4.4). T1b covers the send-before-ack window.
   - `outcome_sequence` is persisted and returned (§3.3).
-- **F5, accepted in part; the "permits another effect" branch is challenged.**
-  - **Accepted: bounded metadata, and no dangling mapping.** A correlation now co-retires with its record in one transaction. It can never point at a retired record, and its storage is bounded by the existing record limits (§3.2). A Rust test covers the co-deletion (§3.6).
-  - **Accepted: the replay promise is stated only for live records.** The unconditional wording in r1 is gone.
-  - **Challenged: that removing the mapping at retirement "permits another effect" in any reachable run.** A re-propose has exactly two sources, and both are bounded to the lifetime of the call:
-    1. **Foundry's bridge resend of an in-flight call.** It happens once, after a ≤30 s gate hold (`kernel.ts:187-189`, `CALL_TIMEOUT` 30 s).
-    2. **Arris's adapter re-entry for a Codex callback within one live turn** (`dynamic_tools.rs:183-217`).
+- **F5, accepted.** Correlations co-retire with their record in one transaction, and the replay guarantee covers live records only (§3.2). Daedalus withdrew the unconditional-replay demand in EN-21316 and requires no tombstones.
+  - He also rejected my non-reachability argument, correctly: byte-pressure retirement (`journal.rs:166-178`) can retire a terminal without the 7-day or 10,000-terminal conditions.
+  - r3 withdraws that argument and states the post-retirement case as a new proposal (§3.2).
+  - The only effect-duplication paths the products actually use are Foundry's in-process resend and Arris's in-turn re-entry. Both operate on live records.
 
-    Retirement needs the record to be terminal **and** either 7 days old or behind 10,000 newer terminal actions. Reaching that within a call's 30 s lifetime would take roughly 330 terminal actions per second. Each product runs one agent seat, whose tool calls come from model turns at a far lower rate.
-  - Correlations embed a per-session call id that the provider never reissues (Codex `exec-…`, Pi `toolCallId`; T4 checks Pi across respawn). So a post-retirement proposal cannot be a retry of the retired one.
-  - r2 therefore adds no retention machinery for correlations (no tombstones, no new refusal code, no retirement-crossing wire class). If you hold that this branch is reachable, please name the caller and path that re-presents a correlation after its record retires.
+### r2 → r3 (EN-21316; not re-reviewed)
+Each correction is the minimal one; none adds machinery.
+
+- **F6, accepted.** Re-propose now answers `{in_flight: true}` for both `Running` and `OutcomeKnown`, because ordinary execution passes through `OutcomeKnown` before projecting (`lib.rs:649-704`). The `correlation_idempotency` expectations are corrected per kill point: `Proposed` → 0 effects; `Running` and `OutcomeKnown` → 1.
+- **F7, accepted.** At reopen, the projection is rebuilt from inline bytes or from a rehydrated capture, and an omitted value uses the existing `effect_known_capture_omitted` projection (§3.5). A storage marker is never projected as provider output.
+- **F8, accepted.** This is a real existing defect: `reconcile_uncertain` hard-codes `externally_effected` (`lib.rs:489`). The fact now comes from the descriptor's `effect_kind`, as in normal execution. Arris inherits the fix in B1.
+- **F9, accepted.** Delivered-through-history requires the orientation turn's `turn.completed` in the seat's ledger, not mere availability. Otherwise the records stay `DeliveryPending` (§4.4, T1b).
+- **F10, accepted.** Foundry's kernel dies with its host (`main.rs:360-366`). T2 is rewritten as both processes restarting, with reopen first. The executor-only `abandon` path is a library and wire property, covered by `delegated_recovery`.
+
+**No disagreement remains with the r2 ruling.** The open item is procedural: r3's corrections are unreviewed, and Lance rules on accepting r3 (§10).
+
+## 10. Status for Lance
+- **Not approved by Daedalus.** Both review rounds rejected. Every named flaw (F1-F10) has a correction in r3, and no flaw is disputed.
+- **Unreviewed in r3:** the F6-F10 corrections and the folded addenda text. Daedalus had already reviewed the addenda content in EN-21316 and found no blocker.
+- **Recommendation:** accept r3 as the spec for Phase A dispatch now. Phase A is untouched by F6-F10: every r3 correction lands in B1/B2.
+  - **Phase A needs no further review.** Daedalus found no flaw in Phase A in either round.
+  - **The B1/B2 corrections can be checked by their own conformance classes** before the Foundry work is dispatched, in place of another paper round.
+- Implementation still needs its own dispatch. Nothing here authorizes it.
