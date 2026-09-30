@@ -24,6 +24,7 @@ Revisions read: cardo `d003a59`, arris `046644de`, foundry `daf203e`, Codex pin 
   - `cardo-runtime`, `cardo-core` and `cardo-execution` never depend on it.
   - This narrows the 2026-09-24 ruling ("cardo is not an agent runtime") without reversing it. cardo still runs no agent. It gains a library that governs the *effects* of agent tool calls.
 - **D2.** Foundry adopts it and gains durable tool outcomes.
+- **X1-X3 (Lance, direct, 2026-09-30).** Ruled per the §6 recommendations; see the §6 Ruling column.
 - **Sequencing.** Phase A (extraction, Arris parity) comes first. Phase B (effect wire, Foundry) follows. Arris's Codex placement change (§7) is gated separately: it depends on Phase A as a preference, and not on Phase B at all.
 
 ## 1. Scope and non-goals
@@ -71,7 +72,7 @@ Only these changes are allowed:
 
    It runs in `just check`.
 5. **Arris updates:**
-   - `Cargo.toml` pins cardo at the harvest revision;
+   - `Cargo.toml` pins `cardo-agent` and `cardo-agent-contracts` at the harvest revision. The cardo kernel crates keep their existing pin (split pin; ruled in T-09925 EN-21377, because a uniform bump would pull 47 unrelated cardo commits into the parity run). Unifying the pin is a later, ordinary Arris cardo bump;
    - the 7 dependent crates switch imports (`arris-agent-arris`, `-host-mail`, `-scratch`, `-task-plan`, `arris-codex-adapter`, `arris-codex-prototype`, and the host's own tests);
    - the originals are deleted in the same Arris commit.
 
@@ -367,14 +368,14 @@ Two properties are not wire properties and are covered by Rust tests in `cardo-a
 | harness-broker protocol | Existing wire; unchanged | agent-spaces |
 
 ## 6. Contract/code drift: explicit decisions required
-These were found in Arris [obs]. Phase A carries each one unchanged. **Each needs a ruling from Lance before the phase named.**
+These were found in Arris [obs]. Phase A carries each one unchanged. Lance ruled all four on 2026-09-30 (last column).
 
-| # | Drift | Evidence | Ruling needed before | Recommendation |
-|---|---|---|---|---|
-| X1 | Attached-client requests are allow-and-log; `codex-prototype-v1.md` §6.0 requires gate, normalize or refuse. | `turn.rs:3940-3985`, commit `6e43a1fd` "fix(codex): allow and log attached client requests", test `every_attached_method_is_allow_and_log` | §7 (the Codex proxy re-implements this admission) | Amend §6.0 to match the deliberate code, or restore the gate. |
-| X2 | The contract says serial capability dispatch per workspace (§7); the code runs `HOST_SERVICE_WORKERS=8`, with only configured MCP serial. | `codex-prototype-v1.md:509-513`; `agent-host/src/lib.rs:982` | B1 (the wire exposes the concurrency) | Amend the contract to the pool: route-host actions may run concurrently; delegated actions are serial (see §4.3 slot fit). |
-| X3 | Detach does not resolve or transfer outstanding approvals (contract §8.1). | `codex-prototype-v1.md:593-595`; no implementing code found | §7 | Carry into the §7 TUI-proxy design. |
-| X4 | `foundry-foundation-readiness-v1.md` names `crates/nonvisual-resident-product`, which does not exist. | `…readiness-v1.md:52` | A (the contract names the crates being harvested) | Mark that row superseded by this spec. |
+| # | Drift | Evidence | Ruling needed before | Recommendation | Ruling (2026-09-30) |
+|---|---|---|---|---|---|
+| X1 | Attached-client requests are allow-and-log; `codex-prototype-v1.md` §6.0 requires gate, normalize or refuse. | `turn.rs:3940-3985`, commit `6e43a1fd` "fix(codex): allow and log attached client requests", test `every_attached_method_is_allow_and_log` | §7 (the Codex proxy re-implements this admission) | Amend §6.0 to match the deliberate code, or restore the gate. | **Amend.** Allow-and-log is the contract. |
+| X2 | The contract says serial capability dispatch per workspace (§7); the code runs `HOST_SERVICE_WORKERS=8`, with only configured MCP serial. | `codex-prototype-v1.md:509-513`; `agent-host/src/lib.rs:982` | B1 (the wire exposes the concurrency) | Amend the contract to the pool: route-host actions may run concurrently; delegated actions are serial (see §4.3 slot fit). | **Pool.** Route-host actions are concurrent (worker pool); delegated actions are serial. B1 exposes this. |
+| X3 | Detach does not resolve or transfer outstanding approvals (contract §8.1). | `codex-prototype-v1.md:593-595`; no implementing code found | §7 | Carry into the §7 TUI-proxy design. | **In the proxy.** A required element of the §7 design (T-09918), not Phase A or B. |
+| X4 | `foundry-foundation-readiness-v1.md` names `crates/nonvisual-resident-product`, which does not exist. | `…readiness-v1.md:52` | A (the contract names the crates being harvested) | Mark that row superseded by this spec. | Done (arris 4a0326d0). |
 
 ## 7. Arris Codex placement (separately gated, not specified here)
 The design is `arris/architecture/proposals/codex-app-server-child.md` (arris `16c118fc`, r1, under review at daedalus@arris:T-09918).
