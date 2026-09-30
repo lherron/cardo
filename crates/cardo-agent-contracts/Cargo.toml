@@ -1,0 +1,11 @@
+[package]
+name = "arris-agent-contracts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Domain-neutral contracts for resident-agent host integrations"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
