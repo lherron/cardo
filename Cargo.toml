@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+  "crates/cardo-agent",
+  "crates/cardo-agent-contracts",
   "crates/cardo-core",
   "crates/cardo-execution",
   "crates/cardo-proof",
@@ -17,11 +19,15 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+cardo-agent-contracts = { path = "crates/cardo-agent-contracts" }
 crossbeam-channel = "0.5"
 im = "15"
 regex = "1"
+# rusqlite and sha2 match the versions arris-agent-host was harvested at (T-09923).
+rusqlite = { version = "0.39", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 # No float_roundtrip here: a library feature is forced on every consumer through
 # unification and changed arris float parsing (T-08873). A consumer that wants it enables it.
 serde_json = "1"
+sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }

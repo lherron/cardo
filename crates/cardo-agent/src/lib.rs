@@ -6,11 +6,11 @@ mod journal;
 mod rules;
 mod schema;
 
-pub use configured_mcp::{ConfiguredMcpHost, WorkspaceControl};
+pub use configured_mcp::{DelegatedExecutionHost, WorkspaceControl};
 pub use events::{EventBus, EventSubscription};
 pub use journal::SqliteActionStore;
 
-use arris_agent_contracts::*;
+use cardo_agent_contracts::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -272,8 +272,8 @@ impl HostExecutor {
         admission: Arc<dyn Admission>,
         projector: Arc<dyn ResultProjector>,
         reconciler: Option<Box<dyn CapabilityProvider + Send>>,
-    ) -> HostResult<ConfiguredMcpHost> {
-        ConfiguredMcpHost::open_in(self.workspace(), catalog, admission, projector, reconciler)
+    ) -> HostResult<DelegatedExecutionHost> {
+        DelegatedExecutionHost::open_in(self.workspace(), catalog, admission, projector, reconciler)
     }
 
     pub fn handle(&self) -> HostHandle {

@@ -39,7 +39,11 @@ for pattern, what in [
         errors.append(f"nonvisual declares {what}: {match.group(0)!r}")
 
 # One schema system: Registry schemas only. No JSON Schema checker survives.
+# cardo-agent* sits outside the kernel (cardo-agent v1 D1) and validates agent
+# tool input against the tool's own JSON Schema; that is not a document schema.
 for path in sorted(Path("crates").glob("*/src/**/*.rs")):
+    if path.parts[1].startswith("cardo-agent"):
+        continue
     text = path.read_text()
     if re.search(r'"oneOf"|"additionalProperties"|validate_result_against_schema', text):
         errors.append(f"second (JSON Schema) schema system in {path}")

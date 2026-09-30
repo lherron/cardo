@@ -14,7 +14,7 @@ use crate::{
     ControlState, HostConfiguration, HostHandle, fresh_action_id, now_ms, require_live,
     retired_terminal_error,
 };
-use arris_agent_contracts::*;
+use cardo_agent_contracts::*;
 use serde_json::json;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -117,7 +117,7 @@ impl WorkspaceControl {
     }
 }
 
-pub struct ConfiguredMcpHost {
+pub struct DelegatedExecutionHost {
     run_root: PathBuf,
     catalog: Arc<dyn CapabilityCatalog>,
     admission: Arc<dyn Admission>,
@@ -129,7 +129,7 @@ pub struct ConfiguredMcpHost {
     slot: Arc<SlotGate>,
 }
 
-impl ConfiguredMcpHost {
+impl DelegatedExecutionHost {
     /// A configured-MCP host that owns a fresh workspace. Used by the
     /// configured-only driver, where no ordinary executor exists.
     pub fn open(
@@ -544,7 +544,7 @@ impl ConfiguredMcpHost {
     }
 }
 
-impl ConfiguredMcpDelegate for ConfiguredMcpHost {
+impl DelegatedExecution for DelegatedExecutionHost {
     fn admit(&self, proposal: Proposal) -> HostResult<AdmissionOutcome> {
         let timestamp = now_ms();
         let record = ActionRecord {
@@ -678,7 +678,7 @@ impl ConfiguredMcpDelegate for ConfiguredMcpHost {
     fn complete(
         &self,
         authorization: &DispatchAuthorization,
-        outcome: ConfiguredCallOutcome,
+        outcome: DelegatedCallOutcome,
     ) -> HostResult<JournalAck> {
         if let Err(refusal) = self.check_slot(authorization, true) {
             return Err(HostError::new(refusal.code, refusal.message));
@@ -700,7 +700,7 @@ impl ConfiguredMcpDelegate for ConfiguredMcpHost {
                 )
             })?;
         let (provider_outcome, status) = match outcome {
-            ConfiguredCallOutcome::Completed { value, is_error } => {
+            DelegatedCallOutcome::Completed { value, is_error } => {
                 let effect_observed = !is_error
                     && matches!(
                         descriptor.effect_kind,
@@ -720,7 +720,7 @@ impl ConfiguredMcpDelegate for ConfiguredMcpHost {
             // The transport failed after the one-use token was spent, so the
             // provider may or may not have acted. That is uncertainty, not a
             // known failure, and it never becomes a model-visible success.
-            ConfiguredCallOutcome::TransportFailed { code, message } => (
+            DelegatedCallOutcome::TransportFailed { code, message } => (
                 ProviderOutcome {
                     value: json!({"status":"failed", "code":code, "message":message}),
                     receipt: None,
@@ -874,7 +874,7 @@ impl ConfiguredMcpDelegate for ConfiguredMcpHost {
     }
 }
 
-impl ConfiguredMcpHost {
+impl DelegatedExecutionHost {
     fn refuse_dispatch(
         &self,
         mut record: ActionRecord,
@@ -1072,10 +1072,10 @@ mod tests {
         path
     }
 
-    fn host(label: &str, rule: Rule, confirmed: bool) -> (ConfiguredMcpHost, PathBuf) {
+    fn host(label: &str, rule: Rule, confirmed: bool) -> (DelegatedExecutionHost, PathBuf) {
         let path = workspace_root(label);
         let descriptor = descriptor();
-        let host = ConfiguredMcpHost::open(
+        let host = DelegatedExecutionHost::open(
             &path,
             HostConfiguration {
                 workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
@@ -1092,7 +1092,7 @@ mod tests {
         (host, path)
     }
 
-    fn statuses(host: &ConfiguredMcpHost, action_id: &ActionId) -> Vec<ActionStatus> {
+    fn statuses(host: &DelegatedExecutionHost, action_id: &ActionId) -> Vec<ActionStatus> {
         host.history(action_id)
             .unwrap()
             .iter()
@@ -1161,7 +1161,7 @@ mod tests {
         assert!(compact.expires_at_ms > compact.retired_at_ms);
         drop(host);
         let descriptor = descriptor();
-        let reopened = ConfiguredMcpHost::open(
+        let reopened = DelegatedExecutionHost::open(
             &path,
             HostConfiguration {
                 workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
@@ -1339,7 +1339,7 @@ mod tests {
         let ack = host
             .complete(
                 &authorization,
-                ConfiguredCallOutcome::Completed {
+                DelegatedCallOutcome::Completed {
                     value: json!({"name":"note"}),
                     is_error: false,
                 },
@@ -1386,7 +1386,7 @@ mod tests {
         let ack = host
             .complete(
                 &authorization,
-                ConfiguredCallOutcome::Completed {
+                DelegatedCallOutcome::Completed {
                     value: json!({"name":"note"}),
                     is_error: false,
                 },
@@ -1411,7 +1411,7 @@ mod tests {
         let ack = host
             .complete(
                 &authorization,
-                ConfiguredCallOutcome::TransportFailed {
+                DelegatedCallOutcome::TransportFailed {
                     code: "timed_out".into(),
                     message: "no response".into(),
                 },
@@ -1449,7 +1449,7 @@ mod tests {
         drop(host);
 
         let descriptor = descriptor();
-        let reopened = ConfiguredMcpHost::open(
+        let reopened = DelegatedExecutionHost::open(
             &path,
             HostConfiguration {
                 workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
@@ -1561,7 +1561,7 @@ mod tests {
         assert_eq!(host.slot_holder(), Some(authorization.action_id.clone()));
         host.complete(
             &authorization,
-            ConfiguredCallOutcome::Completed {
+            DelegatedCallOutcome::Completed {
                 value: json!({"name":"note"}),
                 is_error: false,
             },
@@ -1592,7 +1592,7 @@ mod shared_workspace_tests {
     use crate::{
         DeliveryDirective, HostConfiguration, HostControl, HostExecutor, SqliteActionStore,
     };
-    use arris_agent_contracts::HostEvent;
+    use cardo_agent_contracts::HostEvent;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{SyncSender, sync_channel};
@@ -1642,7 +1642,7 @@ mod shared_workspace_tests {
 
     struct Pair {
         executor: HostExecutor,
-        configured: ConfiguredMcpHost,
+        configured: DelegatedExecutionHost,
         root: PathBuf,
         release: Arc<(Mutex<bool>, Condvar)>,
         calls: Arc<AtomicUsize>,
@@ -1836,7 +1836,7 @@ mod shared_workspace_tests {
         configured
             .complete(
                 &authorization,
-                ConfiguredCallOutcome::Completed {
+                DelegatedCallOutcome::Completed {
                     value: json!({"name":"note"}),
                     is_error: false,
                 },
@@ -1890,7 +1890,7 @@ mod shared_workspace_tests {
         configured
             .complete(
                 &authorization,
-                ConfiguredCallOutcome::Completed {
+                DelegatedCallOutcome::Completed {
                     value: json!({"name":"note"}),
                     is_error: false,
                 },
@@ -1931,7 +1931,7 @@ mod shared_workspace_tests {
         configured
             .complete(
                 &authorization,
-                ConfiguredCallOutcome::Completed {
+                DelegatedCallOutcome::Completed {
                     value: json!({"name":"note"}),
                     is_error: false,
                 },
@@ -1954,7 +1954,7 @@ mod shared_workspace_tests {
         configured
             .complete(
                 &second,
-                ConfiguredCallOutcome::Completed {
+                DelegatedCallOutcome::Completed {
                     value: json!({"name":"note"}),
                     is_error: false,
                 },

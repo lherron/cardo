@@ -1,4 +1,4 @@
-use arris_agent_contracts::{
+use cardo_agent_contracts::{
     ACTION_JOURNAL_LIMIT, ACTION_RETENTION_LIMIT, ActionId, ActionRecord, ActionStatus,
     ActionStore, CAPTURE_LIMIT, CAPTURE_TOTAL_LIMIT, CaptureId, EVENT_JOURNAL_LIMIT, HostError,
     HostEvent, HostResult, INLINE_PAYLOAD_LIMIT, PayloadFact, Reconciliation, RetiredActionRecord,
@@ -364,7 +364,7 @@ fn sanitize_action(captures: &Path, r: &mut ActionRecord) -> HostResult<()> {
             &mut x.final_input,
         )?
     }
-    if let Some(arris_agent_contracts::Decision::Proceed { final_input, .. }) = r.decision.as_mut()
+    if let Some(cardo_agent_contracts::Decision::Proceed { final_input, .. }) = r.decision.as_mut()
     {
         sanitize_without_duplicate_fact(
             captures,
@@ -450,7 +450,7 @@ fn compact_history_snapshot(r: &mut ActionRecord) {
     if let Some(projection) = r.delivered_projection.as_mut() {
         projection.value = marker("model_visible_capture", &r.payload_facts);
     }
-    if let Some(arris_agent_contracts::Decision::Proceed { final_input, .. }) = r.decision.as_mut()
+    if let Some(cardo_agent_contracts::Decision::Proceed { final_input, .. }) = r.decision.as_mut()
     {
         *final_input =
             json!({"status":"payload_not_retained_in_history", "field":"decision_input"});

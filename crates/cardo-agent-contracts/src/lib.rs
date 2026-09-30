@@ -492,18 +492,11 @@ pub trait HostControl {
     ) -> HostResult<ActionRecord>;
     fn retry_delivery(&self, action_id: &ActionId) -> HostResult<ActionRecord>;
 }
-pub trait RuntimeAdapter {
-    fn start(&mut self) -> HostResult<ActorInstanceId>;
-    fn start_or_resume_turn(&mut self, request: TurnRequest) -> HostResult<TurnReceipt>;
-    fn interrupt(&mut self, turn_id: &TurnId) -> HostResult<()>;
-    fn compact(&mut self, turn_id: &TurnId) -> HostResult<CaptureId>;
-    fn shutdown(&mut self) -> HostResult<()>;
-}
 
-// --- Configured-MCP delegated execution (contract section 8) ---
+// --- Delegated execution (contract section 8) ---
 //
-// Configured MCP is the single delegated execution route: the runtime adapter
-// keeps its own configured transport call while the host keeps durable
+// Delegated execution is the single route where the runtime adapter keeps its
+// own transport call (today, configured MCP) while the host keeps durable
 // admission, the serial dispatch slot, completion acknowledgment, and recovery
 // authority. Nothing here names a runtime protocol identity; the adapter maps
 // its own thread/turn/call row onto the neutral `CallerContext`.
@@ -556,7 +549,7 @@ pub enum ConsumeOutcome {
 /// What the delegated transport call observed, unprojected.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ConfiguredCallOutcome {
+pub enum DelegatedCallOutcome {
     Completed { value: Value, is_error: bool },
     TransportFailed { code: String, message: String },
 }
@@ -581,7 +574,7 @@ pub enum AbandonReason {
     DispatchUncertain,
 }
 
-pub trait ConfiguredMcpDelegate: Send + Sync {
+pub trait DelegatedExecution: Send + Sync {
     /// Step 1. Allocates and persists the action, runs the fixed rule order,
     /// and either refuses, defers without a slot, or returns a one-use
     /// authorization holding the serial dispatch slot.
@@ -602,10 +595,37 @@ pub trait ConfiguredMcpDelegate: Send + Sync {
     fn complete(
         &self,
         authorization: &DispatchAuthorization,
-        outcome: ConfiguredCallOutcome,
+        outcome: DelegatedCallOutcome,
     ) -> HostResult<JournalAck>;
     /// Step 5. Records that the projection entered the model continuation.
     fn delivered(&self, action_id: &ActionId, outcome_sequence: u64) -> HostResult<ActionRecord>;
     /// Step 6. Conservative release for cancel, disconnect, or a dropped guard.
     fn abandon(&self, action_id: &ActionId, reason: AbandonReason) -> HostResult<ActionRecord>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Pins the serialized form DelegatedCallOutcome had as ConfiguredCallOutcome
+    // before the harvest rename (T-09923): the type name never reaches the wire.
+    #[test]
+    fn delegated_call_outcome_serde_form_is_unchanged_by_rename() {
+        let completed = DelegatedCallOutcome::Completed {
+            value: serde_json::json!({"ok": 1}),
+            is_error: false,
+        };
+        let failed = DelegatedCallOutcome::TransportFailed {
+            code: "closed".into(),
+            message: "gone".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&completed).unwrap(),
+            r#"{"kind":"completed","value":{"ok":1},"is_error":false}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&failed).unwrap(),
+            r#"{"kind":"transport_failed","code":"closed","message":"gone"}"#
+        );
+    }
 }

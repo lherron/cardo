@@ -1,5 +1,5 @@
 use crate::journal::SqliteActionStore;
-use arris_agent_contracts::{HostEvent, HostResult, SUBSCRIBER_EVENT_CAPACITY};
+use cardo_agent_contracts::{HostEvent, HostResult, SUBSCRIBER_EVENT_CAPACITY};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
 struct Subscriber {
@@ -77,8 +77,8 @@ impl EventBus {
 
     pub fn next_action_event(
         &mut self,
-        action_id: arris_agent_contracts::ActionId,
-        status: arris_agent_contracts::ActionStatus,
+        action_id: cardo_agent_contracts::ActionId,
+        status: cardo_agent_contracts::ActionStatus,
     ) -> HostEvent {
         HostEvent::Action {
             sequence: self.allocate_sequence(),

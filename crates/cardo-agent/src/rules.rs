@@ -7,7 +7,7 @@
 
 use crate::ControlState;
 use crate::schema;
-use arris_agent_contracts::*;
+use cardo_agent_contracts::*;
 use std::sync::atomic::Ordering;
 
 pub(crate) fn rule(order: u8, name: &str, disposition: &str) -> RuleObservation {

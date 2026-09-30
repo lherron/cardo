@@ -6,6 +6,7 @@ rbuild := `command -v rbuild || echo "sh -c 'echo \"rbuild not installed; runnin
 check:
     python3 scripts/check_layering.py
     python3 scripts/check_doms_adoption.py
+    python3 scripts/check_agent_boundary.py
     cargo fmt --check
     # The four named lints are present in the extracted Arris source; all others remain denied.
     {{rbuild}} cargo clippy --workspace --all-targets -- -D warnings -A clippy::large_enum_variant -A clippy::type_complexity -A clippy::single_match -A clippy::cloned_ref_to_slice_refs
