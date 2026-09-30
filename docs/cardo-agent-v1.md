@@ -311,7 +311,7 @@ Two properties are not wire properties and are covered by Rust tests in `cardo-a
 - **Seat** (`seat.ts:152-161`). `execute(toolCallId, …)` stops discarding `toolCallId`, and the effect-channel call carries `{operation, arguments, call: toolCallId}`.
 - **Host** (`kernel.ts`):
   - `kernel.op` for tool calls becomes `action.propose` with `route: host`;
-  - `correlation = {conversation: <current Pi continuation key>, turn: <host's current broker turn id, or the last known one if the ledger pump lags>, call}`;
+  - `correlation = {conversation: <current Pi continuation key>, turn: <omitted unless already known>, call}`, **fixed once per call** (§3.2). A resend reuses the same correlation, so a turn id that arrives late can never change the key.
   - the blind resend becomes a re-propose with the same correlation, which §3.3 makes safe.
 - **Fencing** (answers F1). Foundry is a direct caller (§3.1).
   - **New work** from a retired seat is refused *before* `propose` by the existing effect-channel generation fence. It checks the connection's generation on every call and destroys stale connections (`effects.ts:87-106,138-144`).
