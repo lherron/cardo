@@ -9,7 +9,10 @@
 //! Usage: `cardo-proof [--out DIR]`. `--crash-child PATH` is the internal
 //! child the crash leg SIGKILLs mid-commit. `cardo-proof serve --socket PATH`
 //! serves the same composition on the cardo wire (`serve.rs`, T-08877).
+//! `cardo-proof serve --agent-socket PATH` is the cardo-agent effect-wire
+//! reference host (`agent_serve.rs`, cardo-agent v1 §3.6).
 
+mod agent_serve;
 mod serve;
 
 use cardo_core::schema::{
@@ -53,8 +56,11 @@ fn main() {
         [] => run(default_out()),
         ["--out", out] => run(PathBuf::from(out)),
         ["serve", "--socket", socket] => serve::serve(Path::new(socket)),
+        ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
         _ => {
-            eprintln!("usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH");
+            eprintln!(
+                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH | cardo-proof serve --agent-socket PATH"
+            );
             std::process::exit(2);
         }
     }

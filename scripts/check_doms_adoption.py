@@ -41,8 +41,10 @@ for pattern, what in [
 # One schema system: Registry schemas only. No JSON Schema checker survives.
 # cardo-agent* sits outside the kernel (cardo-agent v1 D1) and validates agent
 # tool input against the tool's own JSON Schema; that is not a document schema.
+# The effect-wire reference host declares its tools' schemas the same way.
+AGENT_TOOL_SCHEMAS = {Path("crates/cardo-proof/src/agent_serve.rs")}
 for path in sorted(Path("crates").glob("*/src/**/*.rs")):
-    if path.parts[1].startswith("cardo-agent"):
+    if path.parts[1].startswith("cardo-agent") or path in AGENT_TOOL_SCHEMAS:
         continue
     text = path.read_text()
     if re.search(r'"oneOf"|"additionalProperties"|validate_result_against_schema', text):

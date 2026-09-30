@@ -137,6 +137,40 @@ pub struct CapabilityDescriptor {
     pub reconciliation: ReconciliationKind,
     pub max_input_bytes: u64,
     pub max_output_bytes: u64,
+    /// How the delegated route holds this capability's authorization (§3.3a).
+    /// Serial is the default and is never serialized, so descriptors written
+    /// before the field existed keep their exact bytes.
+    #[serde(default, skip_serializing_if = "DelegatedDispatch::is_serial")]
+    pub delegated_dispatch: DelegatedDispatch,
+}
+
+/// `serial`: one host-wide delegated slot with a bounded acquire wait.
+/// `concurrent`: one-use authorization state kept per action, no shared slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegatedDispatch {
+    #[default]
+    Serial,
+    Concurrent,
+}
+
+impl DelegatedDispatch {
+    pub fn is_serial(&self) -> bool {
+        *self == Self::Serial
+    }
+}
+
+/// The caller's own key for one tool call, recorded by the host at admission
+/// from values the product adapter supplies. It is never read back from the
+/// agent provider. `turn` is absent when the caller has no turn id; the
+/// journal keys that case with an empty turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Correlation {
+    pub conversation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    pub call: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +370,14 @@ pub struct ActionRecord {
     pub facts: ActionFacts,
     #[serde(default)]
     pub payload_facts: Vec<PayloadFact>,
+    /// Absent on records without a caller correlation, so their bytes are
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation: Option<Correlation>,
+    /// The journal sequence of this record's `OutcomeKnown` append, once it
+    /// has passed that state: what `delivered` must be presented with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_sequence: Option<u64>,
 }
 
 /// The compact, inspectable fact retained after a terminal action's full
@@ -626,6 +668,40 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&failed).unwrap(),
             r#"{"kind":"transport_failed","code":"closed","message":"gone"}"#
+        );
+    }
+
+    // cardo-agent v1 §3.2/§3.3a: the B1 fields are absent from the serialized
+    // form of every value that does not use them, so descriptors and journal
+    // records written before B1 keep their exact bytes.
+    #[test]
+    fn b1_fields_serialize_only_when_used() {
+        let descriptor = serde_json::json!({
+            "id": {"name": "t", "version": 1}, "title": "t", "input_schema": {}, "output_schema": {},
+            "target_kind": "workspace", "effect_kind": "read",
+            "provider": {"provider_id": "p", "generation": 1}, "cancellation": "unsupported",
+            "reconciliation": "none", "max_input_bytes": 1, "max_output_bytes": 1
+        });
+        let parsed: CapabilityDescriptor = serde_json::from_value(descriptor.clone()).unwrap();
+        assert_eq!(parsed.delegated_dispatch, DelegatedDispatch::Serial);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), descriptor);
+        let concurrent = CapabilityDescriptor {
+            delegated_dispatch: DelegatedDispatch::Concurrent,
+            ..parsed
+        };
+        assert_eq!(
+            serde_json::to_value(&concurrent).unwrap()["delegated_dispatch"],
+            "concurrent"
+        );
+
+        let correlation = Correlation {
+            conversation: "c".into(),
+            turn: None,
+            call: "k".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&correlation).unwrap(),
+            r#"{"conversation":"c","call":"k"}"#
         );
     }
 }

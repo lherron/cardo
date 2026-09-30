@@ -16,7 +16,7 @@ use crate::{
 };
 use cardo_agent_contracts::*;
 use serde_json::json;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -40,6 +40,10 @@ struct SerialSlot {
 pub(crate) struct SlotGate {
     held: Mutex<Option<SerialSlot>>,
     released: Condvar,
+    /// Authorizations of `concurrent` capabilities (spec §3.3a): the same
+    /// one-use state as the serial slot, kept per action with no shared slot
+    /// and no acquire wait.
+    concurrent: Mutex<HashMap<ActionId, SerialSlot>>,
 }
 
 impl SlotGate {
@@ -59,6 +63,122 @@ impl SlotGate {
         *self.held.lock().expect("slot mutex") = None;
         self.released.notify_one();
     }
+
+    fn authorize_concurrent(&self, action_id: &ActionId) -> String {
+        let opaque_token = format!("dispatch:{}", Uuid::new_v4().simple());
+        self.concurrent
+            .lock()
+            .expect("concurrent slot mutex")
+            .insert(
+                action_id.clone(),
+                SerialSlot {
+                    action_id: action_id.clone(),
+                    opaque_token: opaque_token.clone(),
+                    consumed: false,
+                },
+            );
+        opaque_token
+    }
+
+    /// Checks that the caller still holds this action's authorization with
+    /// the exact one-use token, in whichever mode it was issued.
+    fn check(
+        &self,
+        authorization: &DispatchAuthorization,
+        expect_consumed: bool,
+    ) -> Result<(), Refusal> {
+        if let Some(slot) = self
+            .concurrent
+            .lock()
+            .expect("concurrent slot mutex")
+            .get(&authorization.action_id)
+        {
+            return verify(slot, authorization, expect_consumed);
+        }
+        let held = self.held.lock().expect("slot mutex");
+        let Some(slot) = held.as_ref() else {
+            return Err(refusal(
+                "no_dispatch_slot",
+                "this action does not hold the serial dispatch slot",
+            ));
+        };
+        if slot.action_id != authorization.action_id {
+            return Err(refusal(
+                "no_dispatch_slot",
+                "the serial dispatch slot belongs to another action",
+            ));
+        }
+        verify(slot, authorization, expect_consumed)
+    }
+
+    /// Spends the one-use token; false when it is not this authorization's
+    /// unspent token.
+    fn spend(&self, authorization: &DispatchAuthorization) -> bool {
+        let unspent = |slot: &mut SerialSlot| {
+            if slot.action_id == authorization.action_id
+                && slot.opaque_token == authorization.opaque_token
+                && !slot.consumed
+            {
+                slot.consumed = true;
+                true
+            } else {
+                false
+            }
+        };
+        if let Some(slot) = self
+            .concurrent
+            .lock()
+            .expect("concurrent slot mutex")
+            .get_mut(&authorization.action_id)
+        {
+            return unspent(slot);
+        }
+        self.held
+            .lock()
+            .expect("slot mutex")
+            .as_mut()
+            .is_some_and(unspent)
+    }
+
+    /// Releases whatever authorization this action holds, in either mode.
+    fn release_action(&self, action_id: &ActionId) {
+        if self
+            .concurrent
+            .lock()
+            .expect("concurrent slot mutex")
+            .remove(action_id)
+            .is_some()
+        {
+            return;
+        }
+        if self.holder().as_ref() == Some(action_id) {
+            self.release();
+        }
+    }
+}
+
+fn verify(
+    slot: &SerialSlot,
+    authorization: &DispatchAuthorization,
+    expect_consumed: bool,
+) -> Result<(), Refusal> {
+    if slot.opaque_token != authorization.opaque_token {
+        return Err(refusal(
+            "unknown_dispatch_token",
+            "the dispatch token does not match this action's authorization",
+        ));
+    }
+    if slot.consumed != expect_consumed {
+        return Err(refusal(
+            if expect_consumed {
+                "dispatch_token_unspent"
+            } else {
+                "dispatch_token_spent"
+            },
+            "the one-use dispatch authorization is not in the expected state",
+        ));
+    }
+    Ok(())
 }
 
 /// Everything one workspace shares across every dispatch route: the run
@@ -299,7 +419,11 @@ impl DelegatedExecutionHost {
                 Some(serde_json::from_value(outcome).map_err(|error| {
                     HostError::new("reconciliation_evidence", error.to_string())
                 })?);
-            record.facts.externally_effected = true;
+            let descriptor = self
+                .catalog
+                .get(&record.original_proposal.capability)?
+                .ok_or_else(|| HostError::new("capability_missing", "reconciled capability"))?;
+            crate::record_effect_fact(&mut record.facts, descriptor.effect_kind);
             return self.transition(record, ActionStatus::OutcomeKnown);
         }
         self.transition(record, ActionStatus::OutcomeUncertain)
@@ -442,11 +566,17 @@ impl DelegatedExecutionHost {
                     return self.refuse(record, error);
                 }
                 // The slot is taken only now: a refused or deferred action never
-                // holds it.
-                let opaque_token = match self.acquire_slot(&record.action_id) {
-                    Ok(token) => token,
-                    Err(error) => return self.refuse(record, error),
+                // holds it. A concurrent capability takes no shared slot.
+                let opaque_token = match descriptor.delegated_dispatch {
+                    DelegatedDispatch::Serial => match self.acquire_slot(&record.action_id) {
+                        Ok(token) => token,
+                        Err(error) => return self.refuse(record, error),
+                    },
+                    DelegatedDispatch::Concurrent => {
+                        self.slot.authorize_concurrent(&record.action_id)
+                    }
                 };
+                let action_id = record.action_id.clone();
                 record.final_request = Some(BoundRequest {
                     action_id: record.action_id.clone(),
                     proposal,
@@ -466,7 +596,7 @@ impl DelegatedExecutionHost {
                     Err(error) => {
                         // Nothing executed, because nothing may execute before
                         // DispatchPrepared commits.
-                        self.release_slot();
+                        self.slot.release_action(&action_id);
                         Err(error)
                     }
                 }
@@ -500,52 +630,16 @@ impl DelegatedExecutionHost {
         });
         Ok(opaque_token)
     }
-
-    fn release_slot(&self) {
-        self.slot.release();
-    }
-
-    /// Checks that the caller still owns the slot with the exact one-use token.
-    fn check_slot(
-        &self,
-        authorization: &DispatchAuthorization,
-        expect_consumed: bool,
-    ) -> Result<(), Refusal> {
-        let held = self.slot.held.lock().expect("slot mutex");
-        let Some(slot) = held.as_ref() else {
-            return Err(refusal(
-                "no_dispatch_slot",
-                "this action does not hold the serial dispatch slot",
-            ));
-        };
-        if slot.action_id != authorization.action_id {
-            return Err(refusal(
-                "no_dispatch_slot",
-                "the serial dispatch slot belongs to another action",
-            ));
-        }
-        if slot.opaque_token != authorization.opaque_token {
-            return Err(refusal(
-                "unknown_dispatch_token",
-                "the dispatch token does not match this action's authorization",
-            ));
-        }
-        if slot.consumed != expect_consumed {
-            return Err(refusal(
-                if expect_consumed {
-                    "dispatch_token_unspent"
-                } else {
-                    "dispatch_token_spent"
-                },
-                "the one-use dispatch authorization is not in the expected state",
-            ));
-        }
-        Ok(())
-    }
 }
 
-impl DelegatedExecution for DelegatedExecutionHost {
-    fn admit(&self, proposal: Proposal) -> HostResult<AdmissionOutcome> {
+impl DelegatedExecutionHost {
+    /// `admit`, recording the caller's correlation in the same transaction
+    /// as the `Proposed` append (spec §3.2).
+    pub fn admit_correlated(
+        &self,
+        proposal: Proposal,
+        correlation: Option<Correlation>,
+    ) -> HostResult<AdmissionOutcome> {
         let timestamp = now_ms();
         let record = ActionRecord {
             action_id: fresh_action_id()?,
@@ -566,6 +660,8 @@ impl DelegatedExecution for DelegatedExecutionHost {
             deferred_owner: None,
             facts: ActionFacts::default(),
             payload_facts: Vec::new(),
+            correlation,
+            outcome_sequence: None,
         };
         let mut journal = self.journal.lock().expect("journal mutex");
         let record = journal.append(record)?;
@@ -575,6 +671,12 @@ impl DelegatedExecution for DelegatedExecutionHost {
         drop(events);
         drop(journal);
         self.decide(record, None)
+    }
+}
+
+impl DelegatedExecution for DelegatedExecutionHost {
+    fn admit(&self, proposal: Proposal) -> HostResult<AdmissionOutcome> {
+        self.admit_correlated(proposal, None)
     }
 
     fn readmit(
@@ -604,7 +706,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
     }
 
     fn consume(&self, authorization: &DispatchAuthorization) -> HostResult<ConsumeOutcome> {
-        if let Err(refusal) = self.check_slot(authorization, false) {
+        if let Err(refusal) = self.slot.check(authorization, false) {
             return Ok(ConsumeOutcome::Refused { refusal });
         }
         let mut record = self.require(&authorization.action_id)?;
@@ -649,25 +751,13 @@ impl DelegatedExecution for DelegatedExecutionHost {
         }
         // Spending the token and marking Running happen together, so a second
         // consume of the same authorization can never reach a provider.
-        {
-            let mut held = self.slot.held.lock().expect("slot mutex");
-            match held.as_mut() {
-                Some(slot)
-                    if slot.action_id == authorization.action_id
-                        && slot.opaque_token == authorization.opaque_token
-                        && !slot.consumed =>
-                {
-                    slot.consumed = true;
-                }
-                _ => {
-                    return Ok(ConsumeOutcome::Refused {
-                        refusal: refusal(
-                            "dispatch_token_spent",
-                            "the one-use dispatch authorization was already spent",
-                        ),
-                    });
-                }
-            }
+        if !self.slot.spend(authorization) {
+            return Ok(ConsumeOutcome::Refused {
+                refusal: refusal(
+                    "dispatch_token_spent",
+                    "the one-use dispatch authorization was already spent",
+                ),
+            });
         }
         self.transition(record, ActionStatus::Running)?;
         Ok(ConsumeOutcome::Ready {
@@ -680,7 +770,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
         authorization: &DispatchAuthorization,
         outcome: DelegatedCallOutcome,
     ) -> HostResult<JournalAck> {
-        if let Err(refusal) = self.check_slot(authorization, true) {
+        if let Err(refusal) = self.slot.check(authorization, true) {
             return Err(HostError::new(refusal.code, refusal.message));
         }
         let mut record = self.require(&authorization.action_id)?;
@@ -730,12 +820,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
             ),
         };
         if provider_outcome.effect_observed {
-            match descriptor.effect_kind {
-                EffectKind::NativeMutation => record.facts.committed = true,
-                EffectKind::NativeSave => record.facts.saved = true,
-                EffectKind::ExternalEffect => record.facts.externally_effected = true,
-                EffectKind::Read => {}
-            }
+            crate::record_effect_fact(&mut record.facts, descriptor.effect_kind);
         }
         record.provider_outcome = Some(provider_outcome.clone());
         let projection = if status == ActionStatus::OutcomeUncertain {
@@ -785,7 +870,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
         };
         // The durable acknowledgment releases the slot; only now may the
         // adapter expose the projection to the model.
-        self.release_slot();
+        self.slot.release_action(&authorization.action_id);
         Ok(JournalAck {
             action_id: record.action_id,
             outcome_sequence,
@@ -801,7 +886,13 @@ impl DelegatedExecution for DelegatedExecutionHost {
                 "only an acknowledged outcome can be delivered",
             ));
         }
-        if self.outcome_sequence(action_id)? != Some(outcome_sequence) {
+        // The record carries its OutcomeKnown sequence; a record written
+        // before it did falls back to its history.
+        let expected = match record.outcome_sequence {
+            Some(sequence) => Some(sequence),
+            None => self.outcome_sequence(action_id)?,
+        };
+        if expected != Some(outcome_sequence) {
             return Err(HostError::new(
                 "stale_outcome_sequence",
                 "the acknowledged outcome sequence is not this action's",
@@ -842,9 +933,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
                     ),
                 });
                 let record = self.transition(record, ActionStatus::Refused)?;
-                if self.slot_holder().as_ref() == Some(action_id) {
-                    self.release_slot();
-                }
+                self.slot.release_action(action_id);
                 Ok(record)
             }
             AbandonReason::DispatchUncertain => {
@@ -865,9 +954,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
                     truncated: false,
                 });
                 let record = self.transition(record, ActionStatus::OutcomeUncertain)?;
-                if self.slot_holder().as_ref() == Some(action_id) {
-                    self.release_slot();
-                }
+                self.slot.release_action(action_id);
                 Ok(record)
             }
         }
@@ -884,8 +971,9 @@ impl DelegatedExecutionHost {
             refusal: refusal.clone(),
         });
         // A refused consume performs no MCP and frees the slot immediately.
+        let action_id = record.action_id.clone();
         self.transition(record, ActionStatus::Refused)?;
-        self.release_slot();
+        self.slot.release_action(&action_id);
         Ok(ConsumeOutcome::Refused { refusal })
     }
 
@@ -1040,6 +1128,7 @@ mod tests {
             reconciliation: ReconciliationKind::ReceiptLookup,
             max_input_bytes: INLINE_PAYLOAD_LIMIT,
             max_output_bytes: INLINE_PAYLOAD_LIMIT,
+            delegated_dispatch: DelegatedDispatch::Serial,
         }
     }
 

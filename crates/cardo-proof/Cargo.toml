@@ -12,6 +12,8 @@ name = "cardo-proof"
 path = "src/main.rs"
 
 [dependencies]
+cardo-agent = { path = "../cardo-agent" }
+cardo-agent-contracts.workspace = true
 cardo-core = { path = "../cardo-core" }
 cardo-execution = { path = "../cardo-execution" }
 cardo-runtime = { path = "../cardo-runtime" }

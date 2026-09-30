@@ -1,8 +1,9 @@
 use cardo_agent_contracts::{
     ACTION_JOURNAL_LIMIT, ACTION_RETENTION_LIMIT, ActionId, ActionRecord, ActionStatus,
-    ActionStore, CAPTURE_LIMIT, CAPTURE_TOTAL_LIMIT, CaptureId, EVENT_JOURNAL_LIMIT, HostError,
-    HostEvent, HostResult, INLINE_PAYLOAD_LIMIT, PayloadFact, Reconciliation, RetiredActionRecord,
-    TERMINAL_ACTION_RETENTION_MS, TERMINAL_TOMBSTONE_RETENTION_MS,
+    ActionStore, CAPTURE_LIMIT, CAPTURE_TOTAL_LIMIT, CaptureId, Correlation, Decision,
+    EVENT_JOURNAL_LIMIT, HostError, HostEvent, HostResult, INLINE_PAYLOAD_LIMIT, PayloadFact,
+    Reconciliation, Refusal, RetiredActionRecord, TERMINAL_ACTION_RETENTION_MS,
+    TERMINAL_TOMBSTONE_RETENTION_MS,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -37,7 +38,7 @@ impl SqliteActionStore {
         let path = host.join("action-journal.sqlite3");
         let connection = Connection::open(&path).map_err(sql_error)?;
         configure(&connection)?;
-        connection.execute_batch("CREATE TABLE IF NOT EXISTS action_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT NOT NULL, record_version INTEGER NOT NULL, status TEXT NOT NULL, record_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, UNIQUE(action_id, record_version)); CREATE INDEX IF NOT EXISTS action_events_latest ON action_events(action_id, record_version DESC); CREATE TABLE IF NOT EXISTS action_records (action_id TEXT PRIMARY KEY, record_version INTEGER NOT NULL, sequence INTEGER NOT NULL, status TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, terminal_at_ms INTEGER, record_json TEXT NOT NULL); CREATE INDEX IF NOT EXISTS action_records_terminal ON action_records(terminal_at_ms, sequence); CREATE TABLE IF NOT EXISTS action_tombstones (action_id TEXT PRIMARY KEY, retired_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL, status TEXT NOT NULL, facts_json TEXT NOT NULL, payload_facts_json TEXT NOT NULL); CREATE INDEX IF NOT EXISTS action_tombstones_expiry ON action_tombstones(expires_at_ms);").map_err(sql_error)?;
+        connection.execute_batch("CREATE TABLE IF NOT EXISTS action_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT NOT NULL, record_version INTEGER NOT NULL, status TEXT NOT NULL, record_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, UNIQUE(action_id, record_version)); CREATE INDEX IF NOT EXISTS action_events_latest ON action_events(action_id, record_version DESC); CREATE TABLE IF NOT EXISTS action_records (action_id TEXT PRIMARY KEY, record_version INTEGER NOT NULL, sequence INTEGER NOT NULL, status TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, terminal_at_ms INTEGER, record_json TEXT NOT NULL); CREATE INDEX IF NOT EXISTS action_records_terminal ON action_records(terminal_at_ms, sequence); CREATE TABLE IF NOT EXISTS action_tombstones (action_id TEXT PRIMARY KEY, retired_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL, status TEXT NOT NULL, facts_json TEXT NOT NULL, payload_facts_json TEXT NOT NULL); CREATE INDEX IF NOT EXISTS action_tombstones_expiry ON action_tombstones(expires_at_ms); CREATE TABLE IF NOT EXISTS action_correlations (conversation TEXT NOT NULL, turn TEXT NOT NULL, call TEXT NOT NULL, action_id TEXT NOT NULL, PRIMARY KEY(conversation, turn, call)); CREATE INDEX IF NOT EXISTS action_correlations_action ON action_correlations(action_id);").map_err(sql_error)?;
         migrate_legacy(&connection, &captures)?;
         let event_path = host.join("host-event-journal.sqlite3");
         let event_connection = Connection::open(&event_path).map_err(sql_error)?;
@@ -105,6 +106,56 @@ impl SqliteActionStore {
             },
         )
         .transpose()
+    }
+    /// The live action a caller correlation was recorded for. A correlation
+    /// whose record retired is unknown here: re-presenting it is a new
+    /// proposal (spec §3.2).
+    pub fn lookup_correlation(&self, correlation: &Correlation) -> HostResult<Option<ActionId>> {
+        self.connection
+            .query_row(
+                "SELECT action_id FROM action_correlations WHERE conversation=?1 AND turn=?2 AND call=?3",
+                params![
+                    correlation.conversation,
+                    correlation.turn.as_deref().unwrap_or(""),
+                    correlation.call
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(sql_error)?
+            .map(|id| ActionId::parse(id).map_err(|error| HostError::new("journal_identity", error.to_string())))
+            .transpose()
+    }
+    /// The provider's original output bytes for an `OutcomeKnown` record,
+    /// which the journal persisted sanitized: inline values are already
+    /// whole, captured ones are read back from their content-addressed
+    /// capture. `None` means the bytes were omitted over the capture limit
+    /// (or expired), and only a storage marker remains; a marker is never
+    /// provider output.
+    pub fn rehydrate_provider_output(&self, record: &ActionRecord) -> HostResult<Option<Value>> {
+        let Some(outcome) = record.provider_outcome.as_ref() else {
+            return Ok(None);
+        };
+        let fact = record
+            .payload_facts
+            .iter()
+            .find(|fact| fact.field == "provider_output");
+        match fact.map(|fact| (fact.disposition.as_str(), fact.capture_id.as_ref())) {
+            None | Some(("inline", _)) => Ok(Some(outcome.value.clone())),
+            Some(("captured", Some(capture))) => {
+                let name = capture.as_str().trim_start_matches("capture:");
+                let bytes =
+                    fs::read(self.captures.join(format!("{name}.json"))).map_err(io_error)?;
+                if format!("{:x}", Sha256::digest(&bytes)) != name {
+                    return Err(HostError::new(
+                        "capture_corrupt",
+                        "a captured provider output does not match its content address",
+                    ));
+                }
+                serde_json::from_slice(&bytes).map(Some).map_err(json_error)
+            }
+            _ => Ok(None),
+        }
     }
     pub fn history(&self, id: &ActionId) -> HostResult<Vec<ActionRecord>> {
         let mut s = self
@@ -239,14 +290,17 @@ impl SqliteActionStore {
                 fact.omission_reason = Some("capture_expired_after_terminal_retirement".into());
             }
         }
-        self.connection.execute("INSERT OR REPLACE INTO action_tombstones(action_id,retired_at_ms,expires_at_ms,status,facts_json,payload_facts_json) VALUES(?1,?2,?3,?4,?5,?6)",params![id,now as i64,now.saturating_add(TERMINAL_TOMBSTONE_RETENTION_MS)as i64,status_name(record.status),serde_json::to_string(&record.facts).map_err(json_error)?,serde_json::to_string(&retired_payload_facts).map_err(json_error)?]).map_err(sql_error)?;
-        self.connection
-            .execute("DELETE FROM action_events WHERE action_id=?1", [id])
+        // The tombstone, the record, its history and its correlation go in one
+        // transaction: a correlation lives exactly as long as its record.
+        let tx = self.connection.transaction().map_err(sql_error)?;
+        tx.execute("INSERT OR REPLACE INTO action_tombstones(action_id,retired_at_ms,expires_at_ms,status,facts_json,payload_facts_json) VALUES(?1,?2,?3,?4,?5,?6)",params![id,now as i64,now.saturating_add(TERMINAL_TOMBSTONE_RETENTION_MS)as i64,status_name(record.status),serde_json::to_string(&record.facts).map_err(json_error)?,serde_json::to_string(&retired_payload_facts).map_err(json_error)?]).map_err(sql_error)?;
+        tx.execute("DELETE FROM action_events WHERE action_id=?1", [id])
             .map_err(sql_error)?;
-        self.connection
-            .execute("DELETE FROM action_records WHERE action_id=?1", [id])
+        tx.execute("DELETE FROM action_records WHERE action_id=?1", [id])
             .map_err(sql_error)?;
-        Ok(())
+        tx.execute("DELETE FROM action_correlations WHERE action_id=?1", [id])
+            .map_err(sql_error)?;
+        tx.commit().map_err(sql_error)
     }
     fn vacuum_actions(&mut self) -> HostResult<()> {
         self.connection
@@ -499,6 +553,37 @@ impl ActionStore for SqliteActionStore {
         tx.execute("INSERT INTO action_events(action_id,record_version,status,record_json,created_at_ms) VALUES(?1,?2,?3,'{}',?4)",params![r.action_id.as_str(),r.record_version as i64,status_name(r.status),r.updated_at_ms as i64]).map_err(sql_error)?;
         r.sequence = tx.last_insert_rowid() as u64;
         durable.sequence = r.sequence;
+        if r.status == ActionStatus::OutcomeKnown {
+            r.outcome_sequence = Some(r.sequence);
+            durable.outcome_sequence = r.outcome_sequence;
+        }
+        if old.is_none()
+            && let Some(correlation) = r.correlation.as_ref()
+        {
+            // Same transaction as the Proposed event: a correlation never
+            // names an action the journal does not hold, and a second live
+            // proposal under one correlation cannot commit.
+            tx.execute(
+                "INSERT INTO action_correlations(conversation,turn,call,action_id) VALUES(?1,?2,?3,?4)",
+                params![
+                    correlation.conversation,
+                    correlation.turn.as_deref().unwrap_or(""),
+                    correlation.call,
+                    r.action_id.as_str()
+                ],
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::SqliteFailure(failure, _)
+                    if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    HostError::new(
+                        "correlation_conflict",
+                        "another live action already holds this correlation",
+                    )
+                }
+                other => sql_error(other),
+            })?;
+        }
         let mut history = durable.clone();
         compact_history_snapshot(&mut history);
         tx.execute(
@@ -536,17 +621,49 @@ impl ActionStore for SqliteActionStore {
             .map_err(sql_error)?;
         rows.map(|r| decode(&r.map_err(sql_error)?)).collect()
     }
+    /// The journal-only half of spec §3.5: every status whose reopen
+    /// disposition needs no projector. `OutcomeKnown` needs the descriptor
+    /// and projector to rebuild its projection, so the executor finishes it
+    /// (`HostExecutor::reopen`); here it is left as it was.
     fn reopen(&mut self) -> HostResult<Vec<ActionRecord>> {
         let pending = self.list_pending()?;
-        for r in pending.iter().filter(|r| r.status == ActionStatus::Running) {
+        for r in &pending {
             let mut u = r.clone();
             u.record_version += 1;
             u.updated_at_ms = crate::now_ms();
-            u.status = ActionStatus::OutcomeUncertain;
-            u.reconciliation = Some(Reconciliation {
-                disposition: "required_after_unacknowledged_execution".into(),
-                evidence: None,
-            });
+            match r.status {
+                // Effects start only after the durable Running append, so an
+                // action that never reached it never acted.
+                ActionStatus::Proposed | ActionStatus::DispatchPrepared => {
+                    let (code, message) = if r.status == ActionStatus::Proposed {
+                        (
+                            "abandoned_before_decision",
+                            "the host stopped before admission decided",
+                        )
+                    } else {
+                        (
+                            "abandoned_before_dispatch",
+                            "the host stopped before the dispatch crossed consume",
+                        )
+                    };
+                    u.status = ActionStatus::Refused;
+                    u.decision = Some(Decision::Refuse {
+                        refusal: Refusal {
+                            code: code.into(),
+                            message: message.into(),
+                            owning_task: None,
+                        },
+                    });
+                }
+                ActionStatus::Running => {
+                    u.status = ActionStatus::OutcomeUncertain;
+                    u.reconciliation = Some(Reconciliation {
+                        disposition: "required_after_unacknowledged_execution".into(),
+                        evidence: None,
+                    });
+                }
+                _ => continue,
+            }
             self.append(u)?;
         }
         self.list_pending()
@@ -808,4 +925,140 @@ fn sql_error(e: rusqlite::Error) -> HostError {
 }
 fn io_error(e: std::io::Error) -> HostError {
     HostError::new("journal_io", e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cardo_agent_contracts::*;
+
+    fn record(correlation: Correlation) -> ActionRecord {
+        let caller = CallerContext {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            caller_id: CallerId::parse("caller:direct").unwrap(),
+            actor_id: None,
+            actor_instance_id: None,
+            assignment_id: None,
+            turn_id: None,
+            call_id: None,
+            steering_generation: SteeringGeneration(0),
+        };
+        ActionRecord {
+            action_id: crate::fresh_action_id().unwrap(),
+            record_version: 1,
+            sequence: 0,
+            // Fresh, so the terminal append's age-based reclaim leaves it live.
+            created_at_ms: crate::now_ms(),
+            updated_at_ms: crate::now_ms(),
+            status: ActionStatus::Proposed,
+            original_proposal: Proposal {
+                caller: caller.clone(),
+                capability: CapabilityId {
+                    name: "test.write".into(),
+                    version: 1,
+                },
+                target: CommandTarget::Workspace {
+                    workspace_id: caller.workspace_id,
+                },
+                input: json!({"name": "note"}),
+            },
+            decision: None,
+            rule_observations: vec![],
+            final_request: None,
+            provider_outcome: None,
+            reconciliation: None,
+            delivered_projection: None,
+            delivery_attempts: vec![],
+            cancellation_observations: vec![],
+            deferred_owner: None,
+            facts: ActionFacts::default(),
+            payload_facts: vec![],
+            correlation: Some(correlation),
+            outcome_sequence: None,
+        }
+    }
+
+    /// A terminal record whose correlation is recorded, in a fresh store.
+    fn terminal(name: &str) -> (PathBuf, SqliteActionStore, ActionRecord, Correlation) {
+        let path = std::env::temp_dir().join(format!("cardo-agent-{name}-{}", Uuid::new_v4()));
+        let mut store = SqliteActionStore::open(&path).unwrap();
+        let correlation = Correlation {
+            conversation: "conversation:test".into(),
+            turn: None,
+            call: "call-1".into(),
+        };
+        let mut record = store.append(record(correlation.clone())).unwrap();
+        record.record_version += 1;
+        record.status = ActionStatus::Refused;
+        let record = store.append(record).unwrap();
+        assert_eq!(
+            store.lookup_correlation(&correlation).unwrap(),
+            Some(record.action_id.clone())
+        );
+        (path, store, record, correlation)
+    }
+
+    // cardo-agent v1 §3.2 / §3.6: a correlation lives exactly as long as its
+    // record. Retiring the record deletes the correlation row in the same
+    // transaction, so neither can outlive the other.
+    #[test]
+    fn retire_deletes_the_correlation_row_in_the_same_transaction() {
+        let (path, mut store, record, correlation) = terminal("retire-correlation");
+        store.retire(record.action_id.as_str()).unwrap();
+        assert!(store.inspect(&record.action_id).unwrap().is_none());
+        assert!(store.retired(&record.action_id).unwrap().is_some());
+        assert_eq!(store.lookup_correlation(&correlation).unwrap(), None);
+        fs::remove_dir_all(path).unwrap();
+
+        // Make the correlation delete fail: the whole retirement rolls back,
+        // record and tombstone included.
+        let (path, mut store, record, correlation) = terminal("retire-correlation-atomic");
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER hold_correlation BEFORE DELETE ON action_correlations \
+                 BEGIN SELECT RAISE(ABORT, 'correlation delete refused'); END;",
+            )
+            .unwrap();
+        assert!(store.retire(record.action_id.as_str()).is_err());
+        assert_eq!(
+            store.inspect(&record.action_id).unwrap().map(|r| r.status),
+            Some(ActionStatus::Refused),
+            "the record survives a failed retirement"
+        );
+        assert!(store.retired(&record.action_id).unwrap().is_none());
+        assert!(!store.history(&record.action_id).unwrap().is_empty());
+        assert_eq!(
+            store.lookup_correlation(&correlation).unwrap(),
+            Some(record.action_id.clone())
+        );
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn a_second_live_action_cannot_take_a_held_correlation() {
+        let (path, mut store, first, correlation) = terminal("correlation-conflict");
+        let error = store.append(record(correlation.clone())).unwrap_err();
+        assert_eq!(error.code, "correlation_conflict");
+        assert_eq!(
+            store.lookup_correlation(&correlation).unwrap(),
+            Some(first.action_id)
+        );
+        // Retired, the correlation is unknown and a re-presentation is new.
+        store
+            .retire(
+                store
+                    .lookup_correlation(&correlation)
+                    .unwrap()
+                    .unwrap()
+                    .as_str(),
+            )
+            .unwrap();
+        let second = store.append(record(correlation.clone())).unwrap();
+        assert_eq!(
+            store.lookup_correlation(&correlation).unwrap(),
+            Some(second.action_id)
+        );
+        fs::remove_dir_all(path).unwrap();
+    }
 }

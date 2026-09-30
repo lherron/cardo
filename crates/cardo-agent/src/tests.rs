@@ -200,6 +200,7 @@ fn descriptor() -> CapabilityDescriptor {
         reconciliation: ReconciliationKind::ReceiptLookup,
         max_input_bytes: INLINE_PAYLOAD_LIMIT,
         max_output_bytes: INLINE_PAYLOAD_LIMIT,
+        delegated_dispatch: DelegatedDispatch::Serial,
     }
 }
 
@@ -2106,6 +2107,8 @@ fn legacy_migration_sanitizes_every_payload_field_with_the_shared_policy() {
             delivered: true,
         },
         payload_facts: vec![],
+        correlation: None,
+        outcome_sequence: None,
     };
     record.original_proposal.input =
         json!({"request":"q".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)});
@@ -2486,4 +2489,305 @@ fn host_events_are_independently_retired_at_the_terminal_limit() {
     );
     assert!(store.event_storage_bytes() <= EVENT_JOURNAL_LIMIT);
     fs::remove_dir_all(path).unwrap();
+}
+
+/// Steers the host from inside the provider call: the resident caller's
+/// captured generation retires while its effect is in flight.
+struct SteeringProvider {
+    handle: Arc<Mutex<Option<HostHandle>>>,
+    calls: Arc<AtomicUsize>,
+}
+impl CapabilityProvider for SteeringProvider {
+    fn execute(&self, request: BoundRequest) -> HostResult<ProviderOutcome> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.handle.lock().unwrap().as_ref().unwrap().steer();
+        Ok(ProviderOutcome {
+            value: json!({"name":request.final_input["name"]}),
+            receipt: None,
+            effect_observed: true,
+        })
+    }
+    fn cancel(&self, _: &ActionId) -> HostResult<CancelReceipt> {
+        Ok(CancelReceipt {
+            requested: false,
+            cleanup_proven: false,
+        })
+    }
+    fn reconcile(&self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+        Ok(Reconciliation {
+            disposition: "uncertain_no_receipt".into(),
+            evidence: None,
+        })
+    }
+}
+
+fn resident_caller(instance: &ActorInstanceId, turn: &TurnId) -> CallerContext {
+    CallerContext {
+        workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+        caller_id: CallerId::parse("caller:resident").unwrap(),
+        actor_id: Some(ActorId::parse("actor:resident").unwrap()),
+        actor_instance_id: Some(instance.clone()),
+        assignment_id: Some(AssignmentId::parse("assignment:resident").unwrap()),
+        turn_id: Some(turn.clone()),
+        call_id: Some(CallId::parse("call:resident").unwrap()),
+        steering_generation: SteeringGeneration(0),
+    }
+}
+
+// cardo-agent v1 §3.6: resident callers keep their in-process retirement
+// fence. An effect that lands after the resident's steering generation
+// retired keeps its fact but is never projected as a current result; a
+// direct caller under the same steer is projected normally.
+#[test]
+fn retired_steering_suppresses_a_resident_callers_late_result() {
+    let path = root("retired-steering-suppression");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let slot = Arc::new(Mutex::new(None));
+    let instance = ActorInstanceId::parse("actor-instance:resident").unwrap();
+    let turn = TurnId::parse("turn:resident").unwrap();
+    let descriptor = descriptor();
+    let host = HostExecutor::open(
+        &path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: Some(instance.clone()),
+            turn_id: Some(turn.clone()),
+            provider: descriptor.provider.clone(),
+        },
+        Arc::new(Catalog { descriptor }),
+        Arc::new(PassingAdmission),
+        Box::new(SteeringProvider {
+            handle: slot.clone(),
+            calls: calls.clone(),
+        }),
+        Arc::new(Projector),
+    )
+    .unwrap();
+    *slot.lock().unwrap() = Some(host.handle());
+
+    let mut resident = proposal();
+    resident.caller = resident_caller(&instance, &turn);
+    let record = host.invoke(resident, DeliveryDirective::Deliver).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(record.facts.externally_effected, "the effect fact is kept");
+    let projection = record.delivered_projection.clone().unwrap().value;
+    assert_eq!(projection["status"], "suppressed");
+    assert_eq!(projection["code"], "retired_binding_after_effect");
+
+    let direct = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        direct.delivered_projection.unwrap().value,
+        json!({"name":"note"})
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+/// Returns a provider output of a fixed size, so the journal must inline,
+/// capture or omit it.
+struct SizedProvider(usize);
+impl CapabilityProvider for SizedProvider {
+    fn execute(&self, _: BoundRequest) -> HostResult<ProviderOutcome> {
+        Ok(ProviderOutcome {
+            value: json!({"name":"x".repeat(self.0)}),
+            receipt: None,
+            effect_observed: true,
+        })
+    }
+    fn cancel(&self, _: &ActionId) -> HostResult<CancelReceipt> {
+        Ok(CancelReceipt {
+            requested: false,
+            cleanup_proven: false,
+        })
+    }
+    fn reconcile(&self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+        Ok(Reconciliation {
+            disposition: "uncertain_no_receipt".into(),
+            evidence: None,
+        })
+    }
+}
+
+/// Dies between the durable OutcomeKnown append and DeliveryPending.
+struct DyingProjector;
+impl ResultProjector for DyingProjector {
+    fn project(&self, _: ProviderOutcome, _: u64) -> HostResult<DeliveredProjection> {
+        panic!("the host dies before projecting");
+    }
+}
+
+fn sized_executor(path: &Path, size: usize, projector: Arc<dyn ResultProjector>) -> HostExecutor {
+    let mut descriptor = descriptor();
+    descriptor.max_output_bytes = 4 * CAPTURE_LIMIT;
+    HostExecutor::open(
+        path,
+        HostConfiguration {
+            workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+            actor_instance_id: None,
+            turn_id: None,
+            provider: descriptor.provider.clone(),
+        },
+        Arc::new(Catalog { descriptor }),
+        Arc::new(PassingAdmission),
+        Box::new(SizedProvider(size)),
+        projector,
+    )
+    .unwrap()
+}
+
+fn fact<'a>(record: &'a ActionRecord, field: &str) -> &'a PayloadFact {
+    record
+        .payload_facts
+        .iter()
+        .find(|fact| fact.field == field)
+        .unwrap()
+}
+
+/// Leaves one action durably at OutcomeKnown, as a crash would, and returns
+/// it after the next executor's reopen.
+fn reopened_after_known(name: &str, size: usize) -> (PathBuf, ActionRecord, ActionRecord) {
+    let path = root(name);
+    let host = sized_executor(&path, size, Arc::new(DyingProjector));
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.invoke(proposal(), DeliveryDirective::Deliver)
+    }));
+    assert!(died.is_err());
+    drop(host);
+    let host = sized_executor(&path, size, Arc::new(Projector));
+    let known = host.unresolved().unwrap().pop().unwrap();
+    assert_eq!(known.status, ActionStatus::OutcomeKnown);
+    host.reopen().unwrap();
+    let reopened = host.inspect_ledger(&known.action_id).unwrap().unwrap();
+    (path, known, reopened)
+}
+
+// cardo-agent v1 §3.5 (F7): a captured provider output is rehydrated from its
+// capture and projected through the ordinary path, never the storage marker.
+#[test]
+fn reopen_rebuilds_a_known_projection_from_the_rehydrated_capture() {
+    let (path, known, reopened) =
+        reopened_after_known("reopen-captured", (INLINE_PAYLOAD_LIMIT * 2) as usize);
+    assert_eq!(fact(&known, "provider_output").disposition, "captured");
+    assert_eq!(
+        known.provider_outcome.as_ref().unwrap().value["status"],
+        "captured",
+        "the journal persisted a storage marker"
+    );
+    assert_eq!(reopened.status, ActionStatus::DeliveryPending);
+    assert_eq!(reopened.outcome_sequence, known.outcome_sequence);
+    assert!(reopened.outcome_sequence.is_some());
+    // The identity projector projected exactly the original bytes, whose
+    // identity the journal recorded when the provider returned them.
+    let projected = fact(&reopened, "model_visible_capture");
+    let original = fact(&known, "provider_output");
+    assert_eq!(projected.disposition, "captured");
+    assert_eq!(projected.sha256, original.sha256);
+    assert_eq!(projected.original_bytes, original.original_bytes);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn reopen_projects_an_inline_known_output_unchanged() {
+    let (path, _, reopened) = reopened_after_known("reopen-inline", 16);
+    assert_eq!(reopened.status, ActionStatus::DeliveryPending);
+    assert_eq!(
+        reopened.delivered_projection.unwrap().value,
+        json!({"name":"x".repeat(16)})
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn reopen_gives_an_omitted_known_output_the_capture_omitted_projection() {
+    let (path, known, reopened) =
+        reopened_after_known("reopen-omitted", (CAPTURE_LIMIT + 1024) as usize);
+    assert_eq!(fact(&known, "provider_output").disposition, "omitted");
+    assert_eq!(reopened.status, ActionStatus::DeliveryPending);
+    assert_eq!(
+        reopened.delivered_projection.unwrap().value["status"],
+        "effect_known_capture_omitted"
+    );
+    assert!(reopened.facts.externally_effected);
+    fs::remove_dir_all(path).unwrap();
+}
+
+// cardo-agent v1 §3.5 (F8): reconciliation sets the fact the descriptor's
+// effect kind declares, not a hard-coded externally_effected.
+#[test]
+fn reconciled_effect_sets_the_fact_its_effect_kind_declares() {
+    struct Confirming;
+    impl CapabilityProvider for Confirming {
+        fn execute(&self, _: BoundRequest) -> HostResult<ProviderOutcome> {
+            panic!("dies mid-effect");
+        }
+        fn cancel(&self, _: &ActionId) -> HostResult<CancelReceipt> {
+            Ok(CancelReceipt {
+                requested: false,
+                cleanup_proven: false,
+            })
+        }
+        fn reconcile(&self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+            Ok(Reconciliation {
+                disposition: "effect_confirmed".into(),
+                evidence: Some(
+                    json!({"outcome": {"value": {"name": "note"}, "receipt": null,
+                                                  "effect_observed": true}}),
+                ),
+            })
+        }
+    }
+    for (effect_kind, expected) in [
+        (
+            EffectKind::NativeMutation,
+            ActionFacts {
+                committed: true,
+                ..ActionFacts::default()
+            },
+        ),
+        (
+            EffectKind::NativeSave,
+            ActionFacts {
+                saved: true,
+                ..ActionFacts::default()
+            },
+        ),
+        (
+            EffectKind::ExternalEffect,
+            ActionFacts {
+                externally_effected: true,
+                ..ActionFacts::default()
+            },
+        ),
+    ] {
+        let path = root("reconcile-effect-kind");
+        let mut descriptor = descriptor();
+        descriptor.effect_kind = effect_kind;
+        let host = HostExecutor::open(
+            &path,
+            HostConfiguration {
+                workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
+                actor_instance_id: None,
+                turn_id: None,
+                provider: descriptor.provider.clone(),
+            },
+            Arc::new(Catalog { descriptor }),
+            Arc::new(PassingAdmission),
+            Box::new(Confirming),
+            Arc::new(Projector),
+        )
+        .unwrap();
+        let uncertain = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+        assert_eq!(uncertain.status, ActionStatus::OutcomeUncertain);
+        let reconciled = host.reconcile_uncertain(&uncertain.action_id).unwrap();
+        assert_eq!(reconciled.status, ActionStatus::DeliveryPending);
+        assert_eq!(
+            ActionFacts {
+                accepted: false,
+                ..reconciled.facts.clone()
+            },
+            expected,
+            "{effect_kind:?}"
+        );
+        fs::remove_dir_all(path).unwrap();
+    }
 }

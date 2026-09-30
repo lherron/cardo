@@ -1,6 +1,7 @@
 use crate::journal::SqliteActionStore;
 use cardo_agent_contracts::{HostEvent, HostResult, SUBSCRIBER_EVENT_CAPACITY};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::time::Duration;
 
 struct Subscriber {
     sender: SyncSender<HostEvent>,
@@ -29,6 +30,12 @@ pub struct EventSubscription {
 impl EventSubscription {
     pub fn try_recv(&self) -> Option<HostEvent> {
         self.receiver.try_recv().ok()
+    }
+
+    /// Waits up to `timeout` for the next event. `Disconnected` means the bus
+    /// dropped this subscriber and no event will follow.
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<HostEvent, RecvTimeoutError> {
+        self.receiver.recv_timeout(timeout)
     }
 }
 

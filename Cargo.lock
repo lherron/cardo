@@ -93,6 +93,8 @@ dependencies = [
 name = "cardo-proof"
 version = "0.1.0"
 dependencies = [
+ "cardo-agent",
+ "cardo-agent-contracts",
  "cardo-core",
  "cardo-execution",
  "cardo-runtime",

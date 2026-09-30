@@ -5,6 +5,7 @@ mod events;
 mod journal;
 mod rules;
 mod schema;
+pub mod wire;
 
 pub use configured_mcp::{DelegatedExecutionHost, WorkspaceControl};
 pub use events::{EventBus, EventSubscription};
@@ -165,6 +166,32 @@ pub enum DeliveryDirective {
     Deliver,
     Fail(String),
     CrashAfterProvider,
+    /// Leave a projected outcome `DeliveryPending` with no delivery attempt:
+    /// the declared recipient acknowledges receipt later (`delivered`, spec
+    /// §3.4). The effect wire uses this.
+    Await,
+}
+
+/// Contract 6.1 keeps committed, saved, and externally effected as separate
+/// facts; the descriptor declares which one an effect establishes.
+pub(crate) fn record_effect_fact(facts: &mut ActionFacts, effect_kind: EffectKind) {
+    match effect_kind {
+        EffectKind::NativeMutation => facts.committed = true,
+        EffectKind::NativeSave => facts.saved = true,
+        EffectKind::ExternalEffect => facts.externally_effected = true,
+        EffectKind::Read => {}
+    }
+}
+
+/// The projection for an `OutcomeKnown` record whose provider bytes were
+/// omitted over the capture limit: the effect is known, its output is not.
+fn capture_omitted_projection() -> DeliveredProjection {
+    DeliveredProjection {
+        value: json!({"status":"effect_known_capture_omitted", "code":"capture_omitted",
+                      "message":"the provider output exceeded the capture limit and was not retained"}),
+        capture_id: None,
+        truncated: false,
+    }
 }
 
 /// The executor boundary (R5): provider execution never occupies the dispatch
@@ -341,6 +368,18 @@ impl HostExecutor {
         proposal: Proposal,
         delivery: DeliveryDirective,
     ) -> HostResult<ActionRecord> {
+        self.invoke_correlated(proposal, None, delivery)
+    }
+
+    /// `invoke`, recording the caller's correlation in the same transaction
+    /// as the `Proposed` append. A correlation another live action holds
+    /// refuses `correlation_conflict` before anything is admitted.
+    pub fn invoke_correlated(
+        &self,
+        proposal: Proposal,
+        correlation: Option<Correlation>,
+        delivery: DeliveryDirective,
+    ) -> HostResult<ActionRecord> {
         let action_id = fresh_action_id()?;
         let timestamp = now_ms();
         let record = ActionRecord {
@@ -362,6 +401,8 @@ impl HostExecutor {
             deferred_owner: None,
             facts: ActionFacts::default(),
             payload_facts: Vec::new(),
+            correlation,
+            outcome_sequence: None,
         };
         let record = self.persist(record)?;
         self.decide_and_dispatch(record, None, delivery)
@@ -401,10 +442,12 @@ impl HostExecutor {
             DeliveryDirective::Fail(message) => self.retry_delivery_cycle(action_id, |_| {
                 Err(HostError::new("delivery_failed", message.clone()))
             }),
-            DeliveryDirective::CrashAfterProvider => Err(HostError::new(
-                "invalid_delivery_directive",
-                "crash injection cannot be used for redelivery",
-            )),
+            DeliveryDirective::CrashAfterProvider | DeliveryDirective::Await => {
+                Err(HostError::new(
+                    "invalid_delivery_directive",
+                    "redelivery needs a delivery outcome",
+                ))
+            }
         }
     }
 
@@ -486,12 +529,14 @@ impl HostExecutor {
                 Some(serde_json::from_value(outcome).map_err(|error| {
                     HostError::new("reconciliation_evidence", error.to_string())
                 })?);
-            record.facts.externally_effected = true;
-            record = self.transition(record, ActionStatus::OutcomeKnown)?;
             let descriptor = self
                 .catalog
                 .get(&record.original_proposal.capability)?
                 .ok_or_else(|| HostError::new("capability_missing", "reconciled capability"))?;
+            // A confirmed effect establishes the fact its descriptor
+            // declares, exactly as ordinary execution does (spec §3.5, F8).
+            record_effect_fact(&mut record.facts, descriptor.effect_kind);
+            record = self.transition(record, ActionStatus::OutcomeKnown)?;
             let outcome = record.provider_outcome.clone().ok_or_else(|| {
                 HostError::new(
                     "reconciliation_evidence",
@@ -639,50 +684,15 @@ impl HostExecutor {
                 // an observed effect establishes, so the host reads it there
                 // rather than assuming every effect is external.
                 if outcome.effect_observed {
-                    match descriptor.effect_kind {
-                        EffectKind::NativeMutation => record.facts.committed = true,
-                        EffectKind::NativeSave => record.facts.saved = true,
-                        EffectKind::ExternalEffect => record.facts.externally_effected = true,
-                        EffectKind::Read => {}
-                    }
+                    record_effect_fact(&mut record.facts, descriptor.effect_kind);
                 }
                 record.provider_outcome = Some(outcome.clone());
                 record = self.transition(record, ActionStatus::OutcomeKnown)?;
-                let binding_still_current = self.state.binding_is_current(&descriptor.provider);
-                let generation_still_current = proposal.caller.steering_generation
-                    == SteeringGeneration(self.state.steering.load(Ordering::Acquire));
-                let resident_binding_retired = proposal.caller.has_complete_resident_context()
-                    && (self.state.stopped.load(Ordering::Acquire) || !generation_still_current);
-                if !binding_still_current || resident_binding_retired {
-                    record.delivered_projection = Some(DeliveredProjection {
-                        value: json!({"status":"suppressed", "code":"retired_binding_after_effect"}),
-                        capture_id: None,
-                        truncated: false,
-                    });
-                    record = self.transition(record, ActionStatus::DeliveryPending)?;
-                    return self.attempt_delivery(record, delivery, false);
-                }
-                if let Err(error) = schema::validate_closed(
-                    &descriptor.output_schema,
-                    &outcome.value,
-                    descriptor.max_output_bytes,
-                ) {
-                    let capture_omitted = serde_json::to_vec(&outcome.value)
-                        .map(|bytes| bytes.len() as u64 > CAPTURE_LIMIT)
-                        .unwrap_or(true);
-                    let durable_status = if outcome.effect_observed && capture_omitted {
-                        "effect_known_capture_omitted"
-                    } else if outcome.effect_observed {
-                        "effect_known_output_invalid"
-                    } else {
-                        "delivery_failed"
-                    };
-                    record.delivered_projection = Some(DeliveredProjection {
-                        value: json!({"status":durable_status, "code":error.code, "message":error.message}),
-                        capture_id: None,
-                        truncated: false,
-                    });
-                    record = self.transition(record, ActionStatus::DeliveryPending)?;
+                let (projection, output_invalid) =
+                    self.project_known(&proposal, &descriptor, outcome);
+                record.delivered_projection = Some(projection);
+                record = self.transition(record, ActionStatus::DeliveryPending)?;
+                if output_invalid {
                     return self.attempt_delivery(
                         record,
                         DeliveryDirective::Fail(
@@ -691,20 +701,153 @@ impl HostExecutor {
                         false,
                     );
                 }
-                let projection = match self.projector.project(outcome, descriptor.max_output_bytes)
-                {
-                    Ok(projection) => projection,
-                    Err(error) => DeliveredProjection {
-                        value: json!({"status":"delivery_failed", "code":error.code, "message":error.message}),
-                        capture_id: None,
-                        truncated: false,
-                    },
-                };
-                record.delivered_projection = Some(projection);
-                record = self.transition(record, ActionStatus::DeliveryPending)?;
                 self.attempt_delivery(record, delivery, false)
             }
         }
+    }
+
+    /// The ordinary projection of a known outcome: suppressed when the
+    /// binding or a resident caller's steering retired during the effect,
+    /// a durable status when the output fails its descriptor, otherwise the
+    /// projector's. The flag is true for the descriptor-validation case,
+    /// whose delivery attempt is recorded as failed.
+    fn project_known(
+        &self,
+        proposal: &Proposal,
+        descriptor: &CapabilityDescriptor,
+        outcome: ProviderOutcome,
+    ) -> (DeliveredProjection, bool) {
+        let binding_still_current = self.state.binding_is_current(&descriptor.provider);
+        let generation_still_current = proposal.caller.steering_generation
+            == SteeringGeneration(self.state.steering.load(Ordering::Acquire));
+        let resident_binding_retired = proposal.caller.has_complete_resident_context()
+            && (self.state.stopped.load(Ordering::Acquire) || !generation_still_current);
+        if !binding_still_current || resident_binding_retired {
+            return (
+                DeliveredProjection {
+                    value: json!({"status":"suppressed", "code":"retired_binding_after_effect"}),
+                    capture_id: None,
+                    truncated: false,
+                },
+                false,
+            );
+        }
+        if let Err(error) = schema::validate_closed(
+            &descriptor.output_schema,
+            &outcome.value,
+            descriptor.max_output_bytes,
+        ) {
+            let capture_omitted = serde_json::to_vec(&outcome.value)
+                .map(|bytes| bytes.len() as u64 > CAPTURE_LIMIT)
+                .unwrap_or(true);
+            let durable_status = if outcome.effect_observed && capture_omitted {
+                "effect_known_capture_omitted"
+            } else if outcome.effect_observed {
+                "effect_known_output_invalid"
+            } else {
+                "delivery_failed"
+            };
+            return (
+                DeliveredProjection {
+                    value: json!({"status":durable_status, "code":error.code, "message":error.message}),
+                    capture_id: None,
+                    truncated: false,
+                },
+                true,
+            );
+        }
+        let projection = match self.projector.project(outcome, descriptor.max_output_bytes) {
+            Ok(projection) => projection,
+            Err(error) => DeliveredProjection {
+                value: json!({"status":"delivery_failed", "code":error.code, "message":error.message}),
+                capture_id: None,
+                truncated: false,
+            },
+        };
+        (projection, false)
+    }
+
+    /// Spec §3.5 on store reopen: the journal applies every disposition that
+    /// needs no projector (`Proposed`/`DispatchPrepared` → `Refused`,
+    /// `Running` → `OutcomeUncertain`), then each `OutcomeKnown` record keeps
+    /// its known effect and moves to `DeliveryPending` with its projection
+    /// rebuilt from the original provider bytes (inline, or rehydrated from
+    /// its capture). An omitted output gets the capture-omitted projection;
+    /// a storage marker is never projected as provider output. Returns every
+    /// non-terminal record afterwards.
+    pub fn reopen(&self) -> HostResult<Vec<ActionRecord>> {
+        let pending = self.journal.lock().expect("journal mutex").reopen()?;
+        for record in pending
+            .into_iter()
+            .filter(|record| record.status == ActionStatus::OutcomeKnown)
+        {
+            self.rebuild_known(record)?;
+        }
+        self.journal.lock().expect("journal mutex").list_pending()
+    }
+
+    fn rebuild_known(&self, mut record: ActionRecord) -> HostResult<ActionRecord> {
+        let original = self
+            .journal
+            .lock()
+            .expect("journal mutex")
+            .rehydrate_provider_output(&record)?;
+        let descriptor = self.catalog.get(&record.original_proposal.capability)?;
+        let projection = match (original, descriptor, record.provider_outcome.clone()) {
+            (Some(value), Some(descriptor), Some(outcome)) => {
+                let outcome = ProviderOutcome { value, ..outcome };
+                self.project_known(&record.original_proposal, &descriptor, outcome)
+                    .0
+            }
+            (None, _, _) => capture_omitted_projection(),
+            (Some(_), None, _) | (Some(_), _, None) => DeliveredProjection {
+                value: json!({"status":"delivery_failed", "code":"capability_missing",
+                              "message":"the capability is no longer in the catalog"}),
+                capture_id: None,
+                truncated: false,
+            },
+        };
+        record.delivered_projection = Some(projection);
+        self.transition(record, ActionStatus::DeliveryPending)
+    }
+
+    /// Reopen, then reconcile each `OutcomeUncertain` record whose descriptor
+    /// declares a reconciliation, once, before new proposals are served
+    /// (spec §3.5). A record that does not confirm stays uncertain as
+    /// durable evidence. Returns every non-terminal record afterwards.
+    pub fn recover(&self) -> HostResult<Vec<ActionRecord>> {
+        for record in self.reopen()? {
+            if record.status == ActionStatus::OutcomeUncertain && self.reconcilable(&record)? {
+                self.reconcile_uncertain(&record.action_id)?;
+            }
+        }
+        self.journal.lock().expect("journal mutex").list_pending()
+    }
+
+    /// Whether a record's descriptor declares a reconciliation other than
+    /// `None`; only those are handed to the provider's receipt lookup.
+    pub fn reconcilable(&self, record: &ActionRecord) -> HostResult<bool> {
+        Ok(self
+            .catalog
+            .get(&record.original_proposal.capability)?
+            .is_some_and(|descriptor| descriptor.reconciliation != ReconciliationKind::None))
+    }
+
+    /// The live record a caller correlation names, if any (spec §3.2).
+    pub fn lookup_correlation(
+        &self,
+        correlation: &Correlation,
+    ) -> HostResult<Option<ActionRecord>> {
+        let journal = self.journal.lock().expect("journal mutex");
+        match journal.lookup_correlation(correlation)? {
+            Some(action_id) => journal.inspect(&action_id),
+            None => Ok(None),
+        }
+    }
+
+    /// Every non-terminal record: exactly the journal's pending list.
+    pub fn unresolved(&self) -> HostResult<Vec<ActionRecord>> {
+        self.journal.lock().expect("journal mutex").list_pending()
     }
 
     fn resolve_checks(
@@ -775,6 +918,7 @@ impl HostExecutor {
                 "invalid_delivery_directive",
                 "crash injection is only valid after provider execution",
             )),
+            DeliveryDirective::Await => Ok(record),
         }
     }
 
@@ -965,6 +1109,7 @@ impl HostControl for HostExecutor {
 
 struct InvocationCommand {
     proposal: Proposal,
+    correlation: Option<Correlation>,
     delivery: DeliveryDirective,
     response: SyncSender<HostResult<ActionRecord>>,
     /// Admission belongs to the accepted command, not the client receiver.
@@ -1067,6 +1212,7 @@ impl Drop for HostClient {
 /// so last-client shutdown can join every owned thread without a cycle.
 struct HostService {
     sender: Mutex<Option<SyncSender<InvocationCommand>>>,
+    executor: Arc<HostExecutor>,
     handle: HostHandle,
     permits: Arc<PermitPool>,
     shutting_down: Arc<AtomicBool>,
@@ -1115,9 +1261,22 @@ impl HostClient {
     pub fn handle(&self) -> HostHandle {
         self.service.handle.clone()
     }
+    /// The executor this service runs, for journal reads, recovery and
+    /// reconciliation beside the pool.
+    pub fn executor(&self) -> &HostExecutor {
+        &self.service.executor
+    }
     pub fn try_invoke(
         &self,
         proposal: Proposal,
+        delivery: DeliveryDirective,
+    ) -> HostResult<QueuedInvocation> {
+        self.try_invoke_correlated(proposal, None, delivery)
+    }
+    pub fn try_invoke_correlated(
+        &self,
+        proposal: Proposal,
+        correlation: Option<Correlation>,
         delivery: DeliveryDirective,
     ) -> HostResult<QueuedInvocation> {
         let sender = self
@@ -1140,6 +1299,7 @@ impl HostClient {
         let (response, receiver) = sync_channel(1);
         match sender.try_send(InvocationCommand {
             proposal,
+            correlation,
             delivery,
             response,
             permit,
@@ -1225,6 +1385,7 @@ fn spawn_service_worker(
                 };
                 let InvocationCommand {
                     proposal,
+                    correlation,
                     delivery,
                     response,
                     permit,
@@ -1252,7 +1413,7 @@ fn spawn_service_worker(
                     panic!("injected worker loss with an accepted waiter");
                 }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    executor.invoke(proposal, delivery)
+                    executor.invoke_correlated(proposal, correlation, delivery)
                 }))
                 .unwrap_or_else(|_| {
                     Err(HostError::new(
@@ -1406,6 +1567,7 @@ pub fn start_host_service(executor: HostExecutor) -> HostClient {
         .expect("host service supervisor spawns");
     let service = Arc::new(HostService {
         sender: Mutex::new(Some(sender)),
+        executor: shared,
         handle,
         permits,
         shutting_down,
