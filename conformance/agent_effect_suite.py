@@ -644,12 +644,23 @@ CLASSES = [envelope, direct_only, admission_refusal, one_use, correlation_idempo
            uncertain_no_replay, reconcile, delegated_recovery, concurrent_delegated, delivery_ack, unresolved_exact]
 
 
+class Harness(Exception):
+    """A setup failure (the host or break proxy never came up). It fails the
+    run in both modes; under --prove-red it must not count as the class going red."""
+
+
 def run_class(binary, workdir, run_check, break_mode=None):
-    directory = os.path.join(workdir, run_check.__name__ + (f"-break-{break_mode}" if break_mode else ""))
+    # Short on purpose: agent.sock must stay under the AF_UNIX path limit (104 on
+    # macOS, where /tmp resolves to /private/tmp). Under --prove-red the mode is the class.
+    directory = os.path.join(workdir, run_check.__name__ + ("-red" if break_mode else ""))
     shutil.rmtree(directory, ignore_errors=True)
     host = Host(binary, directory, break_mode)
     try:
         host.start()
+    except Exception as failure:  # the class never ran: never evidence of red
+        host.stop()
+        raise Harness(f"{run_check.__name__}: the host did not start: {failure}") from failure
+    try:
         run_check(host)
         return None
     except Red as failure:
@@ -660,18 +671,7 @@ def run_class(binary, workdir, run_check, break_mode=None):
         host.stop()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--binary", required=True, help="the cardo-proof binary")
-    parser.add_argument("--workdir", required=True)
-    parser.add_argument("--class", dest="only", action="append", help="run only this class (repeatable)")
-    parser.add_argument("--prove-red", action="store_true", help="run each class under its break; expect red")
-    parser.add_argument("--log-dir", help="with --prove-red: where <class>.red.log goes")
-    args = parser.parse_args()
-    os.makedirs(args.workdir, exist_ok=True)
-    workdir = os.path.realpath(args.workdir)
-    binary = os.path.realpath(args.binary)
-    selected = [check for check in CLASSES if not args.only or check.__name__ in args.only]
+def run_selected(args, binary, workdir, selected):
     failures = 0
     for run_check in selected:
         name = run_check.__name__
@@ -697,6 +697,27 @@ def main():
                     "class": name, "break_mode": name, "went_red": failure is not None,
                     "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "failure": failure,
                 }, indent=2) + "\n")
+    return failures
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--binary", required=True, help="the cardo-proof binary")
+    parser.add_argument("--workdir", required=True)
+    parser.add_argument("--class", dest="only", action="append", help="run only this class (repeatable)")
+    parser.add_argument("--prove-red", action="store_true", help="run each class under its break; expect red")
+    parser.add_argument("--log-dir", help="with --prove-red: where <class>.red.log goes")
+    args = parser.parse_args()
+    os.makedirs(args.workdir, exist_ok=True)
+    workdir = os.path.realpath(args.workdir)
+    binary = os.path.realpath(args.binary)
+    selected = [check for check in CLASSES if not args.only or check.__name__ in args.only]
+    failures = 0
+    try:
+        failures = run_selected(args, binary, workdir, selected)
+    except Harness as failure:
+        print(f"HARNESS agent {failure}", flush=True)
+        return 1
     label = "went red under their break" if args.prove_red else "green"
     print(f"agent: {len(selected) - failures}/{len(selected)} {label}")
     return 1 if failures else 0
