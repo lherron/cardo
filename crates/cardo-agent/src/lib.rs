@@ -1351,8 +1351,13 @@ struct WorkerSlot {
 /// outside tests; a panic here escapes the per-command catch and kills the
 /// worker thread outright, which is exactly the unexpected loss the
 /// supervisor must resolve honestly. Compiled out of non-test builds.
+///
+/// Armed with the run root of the one service under test: only that
+/// service's worker takes the injected loss. A bare flag let any concurrently
+/// running test's worker consume it, losing a command there and leaving the
+/// arming test's command delivered.
 #[cfg(test)]
-pub(crate) static ABANDON_ACCEPTED_COMMAND: AtomicBool = AtomicBool::new(false);
+pub(crate) static ABANDON_ACCEPTED_COMMAND: Mutex<Option<PathBuf>> = Mutex::new(None);
 #[cfg(test)]
 pub(crate) static ABANDON_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
@@ -1395,7 +1400,12 @@ fn spawn_service_worker(
                     .unwrap_or_else(|poison| poison.into_inner())
                     .insert(id, InflightCommand { response, permit });
                 #[cfg(test)]
-                if ABANDON_ACCEPTED_COMMAND.swap(false, Ordering::Relaxed) {
+                if ABANDON_ACCEPTED_COMMAND
+                    .lock()
+                    .expect("abandon target mutex")
+                    .take_if(|root| *root == executor.run_root())
+                    .is_some()
+                {
                     if let Some(ready) = ABANDON_READY
                         .lock()
                         .expect("abandon ready mutex")

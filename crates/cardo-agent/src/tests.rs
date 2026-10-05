@@ -1160,11 +1160,13 @@ fn lost_worker_resolves_waiter_honestly_and_pool_recovers() {
     let _serial = ABANDON_TEST_LOCK.lock().unwrap();
     let path = root("worker-loss");
     let calls = Arc::new(AtomicUsize::new(0));
-    let client = start_host_service(panicking_executor(&path, calls.clone(), 0));
+    let executor = panicking_executor(&path, calls.clone(), 0);
+    let target = executor.run_root();
+    let client = start_host_service(executor);
     // Kill exactly one worker while it holds an accepted command. Only the
     // pulling worker can trip the hook; every other worker stays parked in
     // recv, so the loss is deterministic.
-    ABANDON_ACCEPTED_COMMAND.store(true, Ordering::Relaxed);
+    *ABANDON_ACCEPTED_COMMAND.lock().unwrap() = Some(target);
     let doomed = client
         .try_invoke(proposal(), DeliveryDirective::Deliver)
         .unwrap();
@@ -1200,13 +1202,15 @@ fn worker_loss_during_last_client_shutdown_still_resolves_honestly() {
     let _serial = ABANDON_TEST_LOCK.lock().unwrap();
     let path = root("worker-loss-shutdown-race");
     let calls = Arc::new(AtomicUsize::new(0));
-    let client = start_host_service(panicking_executor(&path, calls, 0));
+    let executor = panicking_executor(&path, calls, 0);
+    let target = executor.run_root();
+    let client = start_host_service(executor);
     let service = Arc::clone(&client.service);
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
     *ABANDON_READY.lock().unwrap() = Some(ready_tx);
     *ABANDON_RELEASE.lock().unwrap() = Some(release_rx);
-    ABANDON_ACCEPTED_COMMAND.store(true, Ordering::Relaxed);
+    *ABANDON_ACCEPTED_COMMAND.lock().unwrap() = Some(target);
     let doomed = client
         .try_invoke(proposal(), DeliveryDirective::Deliver)
         .unwrap();
