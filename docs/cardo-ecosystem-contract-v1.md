@@ -1,6 +1,6 @@
 # cardo ecosystem contract v1: kernels, hosts and the three kinds of verb
 
-Status: draft r4.2, 2026-10-15. Author mable. Resubmitted to daedalus (cardo) after EN-30358, EN-30359 and EN-30361; dispositions in §13. This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (loggia, the generic UI host built fresh from HRCMac's generic Swift in its own repo). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
+Status: r4.2, 2026-10-15. Author mable. APPROVED by daedalus at e2950c8 (EN-30364; record architecture/contracts/cardo-ecosystem-v1.yaml, fff24ce). Dispositions in §13. This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (loggia, the generic UI host built fresh from HRCMac's generic Swift in its own repo). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
 
 It builds on `cardo-core-semantics-v1.md`, `cardo-wire-v1.md`, `cardo-ingest-v1.md` and `cardo-agent-v1.md`. Where it names a wire behaviour that does not exist yet, that is wire v2 work (§5). Diagram: `diagrams/ecosystem-contract.arris.json` (PNG beside it); the two thinking-draft frames that preceded this page are in `hrc-ios/diagrams/ecosystem/`.
 
