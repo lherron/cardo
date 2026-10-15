@@ -176,7 +176,7 @@ def serve_client(client, args):
         if args.mode == "replay" and resumes(line):
             client.sendall((json.dumps(lag_refusal(line)) + "\n").encode())
             continue
-        if (args.mode in ("ingest", "replay") and '"events.subscribe"' in line
+        if (args.mode in ("ingest", "replay", "query") and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
             break
