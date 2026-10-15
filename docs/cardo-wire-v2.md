@@ -68,6 +68,10 @@ Rules:
   | `document.inspect`, `document.query` | `document` (named in args, no fence) | `read` |
   | `document.undo`, `document.redo`, `ids.provision` | `document` (fence required) | `write` |
   | `registry.*`, `resync`, `events.subscribe`, `query.subscribe`, `session.shutdown` | `none` | `read` (`registry.enable/disable/reload`: `write`) |
+  | `ingest.attach`, `ingest.detach`, `ingest.wake` (kind `ingest`) | `document` — addressed to their document by `document_id` in args, **but they present no fence** and refuse one with `invalid_target` (ingest v1 §4; wire v1 §9.1) | `write` |
+  | `ingest.status` | `none` | `read` |
+
+  **RULED (T-10999 finding):** `fences_on: document` states where an operation is addressed, not whether it is fenced. An operation whose `kind` is `ingest` is addressed to its document and never fenced; a router injects no `document_id` into a `fences_on: none` op and no fence into an `ingest`-kind op. Discovery is otherwise not changed for this; a client that needs "is a fence required" derives it as `fences_on == document && effect == write && kind != ingest`.
 
 - `effect` is `read` or `write`. For declared operations it comes from a new declaration field `effect` (`OperationDeclaration`, optional, **default `write`**: a tool generator that does not know is told the conservative thing). nonvisual declares `inspect` and `summarize` as `read`. `nvext.stamp` and ingest-kind ops are `write`.
 - `description` is a new optional string on `OperationDeclaration`, `NodeTypeDeclaration` and `EditKindDeclaration`; `ErrorDeclaration.description` already exists. Absent descriptions are serialised as `""`, never omitted, so a generator never branches on presence.
