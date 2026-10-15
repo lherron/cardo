@@ -23,6 +23,9 @@ Modes (the class each one breaks):
                drops every ingest.settled event from the stream
   query        the query class: forwards query.subscribe and its reply but
                drops every diff line on that connection
+  replay       eats the ring: answers every events.subscribe that carries
+               after with a lag refusal and never forwards it; subscribes
+               without after are forwarded
 """
 
 import argparse
@@ -102,6 +105,24 @@ def broken(mode, write_op, upstream, text):
     return response
 
 
+def lag_refusal(text):
+    """--mode replay: a plausible off-ring refusal for a subscribe with after."""
+    request = json.loads(text)
+    after = request["args"]["after"]
+    return {"id": request.get("id"), "ok": False, "error": {
+        "code": "lag", "message": "cursor is off the event ring",
+        "details": {"after": after, "oldest": after + 1, "newest": after + 1}}}
+
+
+def resumes(line):
+    try:
+        request = json.loads(line)
+    except ValueError:
+        return False
+    return (isinstance(request, dict) and request.get("op") == "events.subscribe"
+            and isinstance(request.get("args"), dict) and "after" in request["args"])
+
+
 def dropped(mode, line):
     """Whether a subscribed connection's line is eaten under `mode`."""
     if mode == "ingest":
@@ -137,7 +158,10 @@ def serve_client(client, args):
     for line in reader:
         if not line.strip():
             continue
-        if (args.mode == "ingest" and '"events.subscribe"' in line
+        if args.mode == "replay" and resumes(line):
+            client.sendall((json.dumps(lag_refusal(line)) + "\n").encode())
+            continue
+        if (args.mode in ("ingest", "replay") and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
             break
@@ -153,7 +177,7 @@ def main():
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
-        "ingest", "query"])
+        "ingest", "query", "replay"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

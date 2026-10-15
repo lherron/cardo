@@ -191,8 +191,15 @@ fn connection(
                 subscribe_request(client, &line)
             };
             match accepted {
-                Ok((reply, subscription, render)) => {
-                    if write_line(&mut writer, &reply).is_ok() {
+                Ok((reply, subscription, render, replay)) => {
+                    // Replayed lines go out before any live event: the
+                    // subscription was taken with the ring read.
+                    let mut sent = write_line(&mut writer, &reply);
+                    for line in &replay {
+                        sent = sent
+                            .and_then(|()| writer.write_all(format!("{}\n", line.line).as_bytes()));
+                    }
+                    if sent.is_ok() {
                         subscribed(reader, writer, subscription, render);
                     }
                     return;
@@ -201,7 +208,9 @@ fn connection(
                     if write_line(&mut writer, &answer).is_err() {
                         return;
                     }
-                    first = false;
+                    // An off-ring `after` leaves the connection unsubscribed
+                    // and free to subscribe again (wire v2 §3.2).
+                    first = answer["error"]["code"] == "lag";
                     continue;
                 }
             }
@@ -229,8 +238,9 @@ fn subscribe_op(line: &str) -> Option<&'static str> {
 /// Maps one change on a subscribed connection to the lines it emits.
 type Render = Box<dyn FnMut(&ServiceChange) -> Vec<Value> + Send>;
 
-/// A subscribe request's reply, its runtime subscription and its renderer.
-type Subscribed = (Value, Subscription, Render);
+/// A subscribe request's reply, its runtime subscription, its renderer and
+/// the ring lines it replays before the first live line.
+type Subscribed = (Value, Subscription, Render, Vec<RingLine>);
 
 /// A subscribe request's id and args, strictly shaped.
 fn subscribe_envelope(line: &str) -> Result<(Value, Value), Value> {
@@ -255,7 +265,7 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
     };
     if args
         .keys()
-        .any(|key| !matches!(key.as_str(), "documents" | "kinds"))
+        .any(|key| !matches!(key.as_str(), "documents" | "kinds" | "after"))
     {
         return Err(error(
             id,
@@ -296,25 +306,69 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
     }) {
         return Err(error(id, "invalid_argument", "unknown event kind"));
     }
-    let subscription = client
-        .subscribe()
-        .map_err(|failure| error(id.clone(), &failure.code, &failure.message))?;
-    let reply = json!({"id": id, "ok": true, "result": {"cursor": subscription.cursor()}});
-    let render: Render = Box::new(move |change| {
-        // An event that does not serialize is dropped, not fatal.
-        let Some(event) = event_body(change) else {
-            return vec![];
-        };
+    let after = match args.get("after") {
+        None => None,
+        Some(after) => Some(after.as_u64().ok_or_else(|| {
+            error(
+                id.clone(),
+                "invalid_argument",
+                "after must be a non-negative integer",
+            )
+        })?),
+    };
+    let admits = move |event: &Value| {
         let document_id = event.get("document_id").and_then(Value::as_str);
         let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
-        if document_id.is_some_and(|id| documents.as_ref().is_some_and(|ids| !ids.contains(id)))
-            || kinds.as_ref().is_some_and(|kinds| !kinds.contains(kind))
-        {
-            return vec![];
+        !(document_id.is_some_and(|id| documents.as_ref().is_some_and(|ids| !ids.contains(id)))
+            || kinds.as_ref().is_some_and(|kinds| !kinds.contains(kind)))
+    };
+    let refused = |failure: AdmissionRefusal| error(id.clone(), &failure.code, &failure.message);
+    let (subscription, replay) = match after {
+        None => (client.subscribe().map_err(refused)?, None),
+        Some(after) => match client.resume(after).map_err(refused)? {
+            Resumed::Replay {
+                lines,
+                subscription,
+            } => (subscription, Some(lines)),
+            Resumed::Lagged {
+                after,
+                oldest,
+                newest,
+            } => {
+                return Err(json!({"id": id, "ok": false, "error": {
+                    "code": "lag",
+                    "message": format!(
+                        "cursor {after} is off the event ring (retained {oldest}..={newest}); \
+                         resync, then subscribe again"
+                    ),
+                    "details": {"after": after, "oldest": oldest, "newest": newest},
+                }}));
+            }
+        },
+    };
+    let mut result = json!({"cursor": subscription.cursor()});
+    let replay: Vec<RingLine> = replay
+        .map(|lines| {
+            let lines: Vec<RingLine> = lines
+                .into_iter()
+                .filter(|line| {
+                    serde_json::from_str::<Value>(&line.line)
+                        .is_ok_and(|parsed| admits(&parsed["event"]))
+                })
+                .collect();
+            result["replayed"] = json!(lines.len());
+            lines
+        })
+        .unwrap_or_default();
+    let reply = json!({"id": id, "ok": true, "result": result});
+    let render: Render = Box::new(move |change| {
+        // An event that does not serialize is dropped, not fatal.
+        match event_body(change) {
+            Some(event) if admits(&event) => vec![json!({"event": event})],
+            _ => vec![],
         }
-        vec![json!({"event": event})]
     });
-    Ok((reply, subscription, render))
+    Ok((reply, subscription, render, replay))
 }
 
 /// `query.subscribe`: the matching rows of the subscription's own initial
@@ -353,7 +407,7 @@ fn query_subscribe_request(client: &KernelClient, line: &str) -> Result<Subscrib
         "fence": query::fence(readback), "cursor": subscription.cursor(),
         "rows": rows.values().collect::<Vec<_>>()}});
     let render = query_render(filter, hierarchies, rows);
-    Ok((reply, subscription, render))
+    Ok((reply, subscription, render, vec![]))
 }
 
 fn query_render(
@@ -427,7 +481,11 @@ fn subscribed(
             };
             let (lines, lag) = match observation {
                 Observation::Change(change) => (render(&change), false),
-                Observation::Lagged { .. } => (vec![json!({"event": {"kind": "lag"}})], true),
+                // `after` is the last cursor delivered: resume from it.
+                Observation::Lagged { after, .. } => (
+                    vec![json!({"event": {"kind": "lag", "after": after}})],
+                    true,
+                ),
                 Observation::Closed { .. } => break,
             };
             let mut socket = lock(&event_writer);
@@ -469,44 +527,6 @@ fn subscribed(
     }
     stopped.store(true, Ordering::Relaxed);
     let _ = event_thread.join();
-}
-
-fn event_body(change: &ServiceChange) -> Option<Value> {
-    let mut body = serde_json::to_value(&change.change).ok()?;
-    let map = body.as_object_mut()?;
-    let kind = map
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .chars()
-        .enumerate()
-        .fold(String::new(), |mut name, (index, character)| {
-            if index > 0 && character.is_uppercase() {
-                name.push('.');
-            }
-            name.extend(character.to_lowercase());
-            name
-        });
-    map.insert("kind".into(), json!(kind));
-    map.insert("cursor".into(), json!(change.seq));
-    map.insert("cause".into(), json!(change.cause));
-    map.insert("host_incarnation".into(), json!(change.host_incarnation));
-    if let Some(id) = change
-        .change
-        .document
-        .as_ref()
-        .map(|document| &document.document_id)
-    {
-        map.insert("document_id".into(), json!(id));
-    } else if let Some(id) = change
-        .change
-        .detail
-        .as_ref()
-        .and_then(|detail| detail.get("document_id"))
-    {
-        map.insert("document_id".into(), id.clone());
-    }
-    Some(body)
 }
 
 fn error(id: Value, code: &str, message: &str) -> Value {

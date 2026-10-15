@@ -64,6 +64,29 @@ pub mod service {
         pub ring_events: usize,
         pub ring_bytes: usize,
     }
+    /// One retained event line: its cursor and the serialised
+    /// `{"event": …}` line exactly as a live subscriber receives it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RingLine {
+        pub cursor: ServiceSeq,
+        pub line: Arc<str>,
+    }
+    /// The answer to [`KernelClient::resume`].
+    pub enum Resumed {
+        /// Every retained line after the cursor, then a live subscription
+        /// taken atomically with that read: no line is missed or repeated.
+        Replay {
+            lines: Vec<RingLine>,
+            subscription: Subscription,
+        },
+        /// The cursor is older than the ring retains, or newer than the
+        /// newest seq; nothing was subscribed.
+        Lagged {
+            after: ServiceSeq,
+            oldest: ServiceSeq,
+            newest: ServiceSeq,
+        },
+    }
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct AdmissionRefusal {
         pub code: String,
@@ -254,6 +277,46 @@ pub mod service {
         pub cause: Option<CommandId>,
         pub host_incarnation: u64,
         pub change: AdapterChange,
+    }
+    /// A change's wire event body (wire v1 §9): the dotted kind, `cursor`,
+    /// `cause`, `host_incarnation` and the `document_id` it concerns. `None`
+    /// when the change does not serialise.
+    pub fn event_body(change: &ServiceChange) -> Option<Value> {
+        let mut body = serde_json::to_value(&change.change).ok()?;
+        let map = body.as_object_mut()?;
+        let kind = map
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .chars()
+            .enumerate()
+            .fold(String::new(), |mut name, (index, character)| {
+                if index > 0 && character.is_uppercase() {
+                    name.push('.');
+                }
+                name.extend(character.to_lowercase());
+                name
+            });
+        map.insert("kind".into(), json!(kind));
+        map.insert("cursor".into(), json!(change.seq));
+        map.insert("cause".into(), json!(change.cause));
+        map.insert("host_incarnation".into(), json!(change.host_incarnation));
+        if let Some(id) = change
+            .change
+            .document
+            .as_ref()
+            .map(|document| &document.document_id)
+        {
+            map.insert("document_id".into(), json!(id));
+        } else if let Some(id) = change
+            .change
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("document_id"))
+        {
+            map.insert("document_id".into(), id.clone());
+        }
+        Some(body)
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AdapterSnapshot {
@@ -589,10 +652,42 @@ pub mod service {
             self.sender
                 .try_send(OwnerMessage::Subscribe { response })
                 .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?;
-            let (initial, cursor, receiver, lag, id) = received
+            let parts = received
                 .recv()
                 .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))??;
-            Ok(Subscription {
+            Ok(self.subscription(parts))
+        }
+        /// Resumes after `after` (wire v2 §3.2): the ring's lines with a
+        /// greater cursor plus a live subscription, or `Lagged` when the ring
+        /// no longer holds every line after `after` (or `after` is ahead of
+        /// the newest seq).
+        pub fn resume(&self, after: ServiceSeq) -> Result<Resumed, AdmissionRefusal> {
+            let (response, received) = crossbeam_channel::bounded(1);
+            self.sender
+                .try_send(OwnerMessage::Resume { after, response })
+                .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?;
+            Ok(
+                match received
+                    .recv()
+                    .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))??
+                {
+                    Ok((lines, parts)) => Resumed::Replay {
+                        lines,
+                        subscription: self.subscription(parts),
+                    },
+                    Err((oldest, newest)) => Resumed::Lagged {
+                        after,
+                        oldest,
+                        newest,
+                    },
+                },
+            )
+        }
+        fn subscription(
+            &self,
+            (initial, cursor, receiver, lag, id): SubscribeParts,
+        ) -> Subscription {
+            Subscription {
                 initial,
                 cursor,
                 receiver,
@@ -600,7 +695,7 @@ pub mod service {
                 lag_reported: false,
                 client: self.clone(),
                 id,
-            })
+            }
         }
         pub fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
             let (response, received) = crossbeam_channel::bounded(1);
@@ -797,6 +892,16 @@ pub mod service {
                 .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         }
     }
+    /// A new subscription as the owner hands it to its client.
+    type SubscribeParts = (
+        ServiceSnapshot,
+        ServiceSeq,
+        Receiver<Observation>,
+        LagSlot,
+        Uuid,
+    );
+    /// The replayed lines and subscription, or the ring's `(oldest, newest)`.
+    type ResumeParts = Result<(Vec<RingLine>, SubscribeParts), (ServiceSeq, ServiceSeq)>;
     enum OwnerMessage {
         Request {
             client: ClientId,
@@ -806,18 +911,11 @@ pub mod service {
             response: Sender<Result<SubmissionReceipt, AdmissionRefusal>>,
         },
         Subscribe {
-            response: Sender<
-                Result<
-                    (
-                        ServiceSnapshot,
-                        ServiceSeq,
-                        Receiver<Observation>,
-                        LagSlot,
-                        Uuid,
-                    ),
-                    AdmissionRefusal,
-                >,
-            >,
+            response: Sender<Result<SubscribeParts, AdmissionRefusal>>,
+        },
+        Resume {
+            after: ServiceSeq,
+            response: Sender<Result<ResumeParts, AdmissionRefusal>>,
         },
         Snapshot {
             response: Sender<Result<ServiceSnapshot, DispatchFailure>>,
@@ -880,6 +978,13 @@ pub mod service {
         tombstones: VecDeque<Tombstone>,
         subscribers: HashMap<Uuid, Subscriber>,
         seq: ServiceSeq,
+        /// Every captured change's event line, oldest first, bounded by
+        /// `config.ring_events` and `config.ring_bytes`.
+        ring: VecDeque<RingLine>,
+        ring_bytes: usize,
+        /// The cursor of the newest line the ring evicted (0: none yet).
+        /// Every line after it is retained.
+        evicted_through: ServiceSeq,
         incarnation: u64,
         availability: Availability,
         pending_lifecycle: Option<PendingLifecycle>,
@@ -912,6 +1017,9 @@ pub mod service {
                 tombstones: VecDeque::new(),
                 subscribers: HashMap::new(),
                 seq: 0,
+                ring: VecDeque::new(),
+                ring_bytes: 0,
+                evicted_through: 0,
                 incarnation: 1,
                 availability: Availability::Running,
                 pending_lifecycle: None,
@@ -934,6 +1042,10 @@ pub mod service {
                             .send(Err(refusal("owner_unavailable", "runtime owner stopped")));
                     }
                     OwnerMessage::Subscribe { response } => {
+                        let _ = response
+                            .send(Err(refusal("owner_unavailable", "runtime owner stopped")));
+                    }
+                    OwnerMessage::Resume { response, .. } => {
                         let _ = response
                             .send(Err(refusal("owner_unavailable", "runtime owner stopped")));
                     }
@@ -1005,6 +1117,9 @@ pub mod service {
                 }
                 OwnerMessage::Subscribe { response } => {
                     let _ = response.send(self.subscribe());
+                }
+                OwnerMessage::Resume { after, response } => {
+                    let _ = response.send(self.resume(after));
                 }
                 OwnerMessage::Snapshot { response } => {
                     let _ = response.send(self.snapshot());
@@ -1612,18 +1727,7 @@ pub mod service {
                 self.capture_all(report.changes, None);
             }
         }
-        fn subscribe(
-            &mut self,
-        ) -> Result<
-            (
-                ServiceSnapshot,
-                ServiceSeq,
-                Receiver<Observation>,
-                LagSlot,
-                Uuid,
-            ),
-            AdmissionRefusal,
-        > {
+        fn subscribe(&mut self) -> Result<SubscribeParts, AdmissionRefusal> {
             if self.availability == Availability::Unavailable {
                 return Err(refusal("unavailable", "runtime owner unavailable"));
             }
@@ -1642,6 +1746,42 @@ pub mod service {
                 },
             );
             Ok((snapshot.clone(), snapshot.cursor, receiver, lag, id))
+        }
+        /// The ring read and the subscription happen in this one owner turn,
+        /// so the first live change is the first seq after the newest.
+        fn resume(&mut self, after: ServiceSeq) -> Result<ResumeParts, AdmissionRefusal> {
+            let newest = self.seq;
+            if after > newest || after < self.evicted_through {
+                let oldest = self.ring.front().map_or(newest, |line| line.cursor);
+                return Ok(Err((oldest, newest)));
+            }
+            let lines = self
+                .ring
+                .iter()
+                .filter(|line| line.cursor > after)
+                .cloned()
+                .collect();
+            Ok(Ok((lines, self.subscribe()?)))
+        }
+        fn retain(&mut self, change: &ServiceChange) {
+            let Some(body) = event_body(change) else {
+                return;
+            };
+            let line: Arc<str> = json!({ "event": body }).to_string().into();
+            self.ring_bytes += line.len();
+            self.ring.push_back(RingLine {
+                cursor: change.seq,
+                line,
+            });
+            while self.ring.len() > self.config.ring_events
+                || self.ring_bytes > self.config.ring_bytes
+            {
+                let Some(evicted) = self.ring.pop_front() else {
+                    break;
+                };
+                self.ring_bytes -= evicted.line.len();
+                self.evicted_through = evicted.cursor;
+            }
         }
         fn snapshot(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
             let snapshot = self.adapter.snapshot()?;
@@ -1667,6 +1807,7 @@ pub mod service {
                 host_incarnation: self.incarnation,
                 change,
             };
+            self.retain(&captured);
             // An overflowed subscriber is dropped at once: its receiver
             // drains what was queued, then reports one Lagged and ends.
             self.subscribers.retain(|_, subscriber| {
@@ -2188,6 +2329,125 @@ pub mod service {
             assert!(
                 matches!(again.recv(), Some(Observation::Change(change)) if change.seq > again.initial().cursor)
             );
+        }
+        fn ringed(ring_events: usize, ring_bytes: usize) -> RuntimeOwner {
+            RuntimeOwner::start(
+                ScriptAdapter,
+                Arc::new(HoldExecutor),
+                Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+                RuntimeConfig {
+                    command_capacity: 4,
+                    subscription_capacity: 64,
+                    terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+                    control_poll_millis: 1,
+                    ring_events,
+                    ring_bytes,
+                },
+            )
+        }
+        /// One request of a plain operation captures exactly one change, its
+        /// ResultSettled, and consumes one more seq for the terminal reply.
+        fn settle(client: &KernelClient) -> CorrelatedReply {
+            client
+                .request(operation("test"))
+                .unwrap()
+                .reply
+                .recv()
+                .unwrap()
+        }
+        fn replayed(resumed: Resumed) -> (Vec<RingLine>, Subscription) {
+            match resumed {
+                Resumed::Replay {
+                    lines,
+                    subscription,
+                } => (lines, subscription),
+                Resumed::Lagged { oldest, newest, .. } => {
+                    panic!("expected a replay, got lag ({oldest}..={newest})")
+                }
+            }
+        }
+        #[test]
+        fn the_ring_evicts_by_count_and_an_evicted_cursor_lags() {
+            let owner = ringed(8, usize::MAX);
+            let client = owner.client(ClientRole::External);
+            let replies: Vec<_> = (0..8).map(|_| settle(&client)).collect();
+            let (lines, _) = replayed(client.resume(0).unwrap());
+            assert_eq!(lines.len(), 8, "eight captures fit an eight-line ring");
+            // Each settled line precedes its terminal seq; cursors are not dense.
+            for (line, reply) in lines.iter().zip(&replies) {
+                assert!(reply.admitted_seq < line.cursor && line.cursor < reply.terminal_seq);
+            }
+            settle(&client);
+            match client.resume(0).unwrap() {
+                Resumed::Lagged {
+                    after,
+                    oldest,
+                    newest,
+                } => {
+                    assert_eq!(after, 0);
+                    assert_eq!(oldest, lines[1].cursor, "the first line was evicted");
+                    assert_eq!(newest, client.snapshot().unwrap().cursor);
+                }
+                Resumed::Replay { .. } => panic!("the ninth capture evicts the first line"),
+            }
+            // The evicted line's own cursor is still a valid resume point.
+            let (kept, _) = replayed(client.resume(lines[0].cursor).unwrap());
+            assert_eq!(kept.len(), 8);
+            assert_eq!(kept[..7], lines[1..]);
+        }
+        #[test]
+        fn the_ring_evicts_by_bytes() {
+            let probe = ringed(8, usize::MAX);
+            let client = probe.client(ClientRole::External);
+            settle(&client);
+            let (lines, _) = replayed(client.resume(0).unwrap());
+            let budget = lines[0].line.len();
+            let owner = ringed(8, budget);
+            let client = owner.client(ClientRole::External);
+            settle(&client);
+            let (first, _) = replayed(client.resume(0).unwrap());
+            assert_eq!(first.len(), 1, "one line fits a one-line budget");
+            settle(&client);
+            assert!(matches!(client.resume(0).unwrap(), Resumed::Lagged { .. }));
+            let (second, _) = replayed(client.resume(first[0].cursor).unwrap());
+            assert_eq!(second.len(), 1);
+            assert!(second[0].cursor > first[0].cursor);
+        }
+        #[test]
+        fn a_resume_replays_then_goes_live_with_no_gap() {
+            let owner = ringed(64, usize::MAX);
+            let client = owner.client(ClientRole::External);
+            let start = client.snapshot().unwrap().cursor;
+            for _ in 0..3 {
+                settle(&client);
+            }
+            let (lines, mut live) = replayed(client.resume(start).unwrap());
+            assert_eq!(lines.len(), 3);
+            assert!(lines.windows(2).all(|pair| pair[0].cursor < pair[1].cursor));
+            let newest = live.cursor();
+            assert!(lines[2].cursor <= newest);
+            // A replayed line is the live line: same serialisation.
+            let body: Value = serde_json::from_str(&lines[0].line).unwrap();
+            assert_eq!(body["event"]["kind"], "result.settled");
+            assert_eq!(body["event"]["cursor"], lines[0].cursor);
+            settle(&client);
+            let Some(Observation::Change(change)) = live.recv() else {
+                panic!("the next change arrives live");
+            };
+            assert!(change.seq > newest);
+            assert_eq!(
+                json!({ "event": event_body(&change).unwrap() }).to_string(),
+                client.resume(change.seq - 1).map(replayed).unwrap().0[0]
+                    .line
+                    .as_ref()
+            );
+            // after == newest replays nothing; after > newest lags.
+            let newest = client.snapshot().unwrap().cursor;
+            assert!(replayed(client.resume(newest).unwrap()).0.is_empty());
+            assert!(matches!(
+                client.resume(newest + 1).unwrap(),
+                Resumed::Lagged { .. }
+            ));
         }
         #[test]
         fn tombstones_are_origin_scoped_and_guarded_fences_refuse() {

@@ -103,6 +103,8 @@ class CardoProfile(Profile):
     # Every edit kind the write op accepts.
     edit_kinds = ["nonvisual.put", "nonvisual.remove", "nonvisual.create", "upsert", "remove_by_key"]
     stale_codes = ["stale_revision", "stale_session", "stale_read"]
+    # The event ring bound cardo-proof is composed with (wire v2 §3.1).
+    RING = {"events": 4096, "bytes": 33554432}
     # The wire revision of a created document; the persisted file carries
     # wire - CREATED_REVISION (cardo: equal).
     created_revision = 0
@@ -697,7 +699,7 @@ def generation(run):
 CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generation]
 # The wire v2 classes the red leg proves red behind break_proxy.py --mode
 # <class> (wire v2 §0).
-RED_CLASSES = ["discovery", "query"]
+RED_CLASSES = ["discovery", "query", "replay"]
 
 
 # --- wire v2 classes (docs/cardo-wire-v2.md), graded only where WIRE == 2 ----------
@@ -840,7 +842,120 @@ def query(run):
         stream.close()
 
 
-V2_CLASSES = [query]
+# --- replay, wire v2 §3 -----------------------------------------------------------
+
+
+def _receipts(stream, count, claim):
+    return [event for _, event in wait_for(lambda: len(stream.of("receipt")) >= count and stream.of("receipt"),
+                                           5, claim, lambda: stream.events[-3:])]
+
+
+def _resume(path, doc, after):
+    stream = Stream(path, {"after": after, "documents": [doc["id"]], "kinds": ["receipt"]})
+    check(stream.response.get("ok") is True and isinstance(stream.response["result"].get("replayed"), int),
+          f"events.subscribe {{after: {after}}} on the ring replies {{cursor, replayed}}", stream.response)
+    return stream, stream.response["result"]
+
+
+def replay(run):
+    """wire v2 §3.3: events.subscribe {after} replays from the bounded ring."""
+    path = run.socket_path
+    doc = run.doc("replay")
+    filtered = {"documents": [doc["id"]], "kinds": ["receipt"]}
+    # 1. Three commits seen live, then replayed after c0 byte-identically.
+    first = Stream(path, filtered)
+    c0 = first.response["result"]["cursor"]
+    for node_id in ("r1", "r2", "r3"):
+        run.commit(doc, node_id)
+    seen = _receipts(first, 3, "the first stream sees three receipts")
+    first.close()
+    resumed, result = _resume(path, doc, c0)
+    check(result["replayed"] == 3 and result["cursor"] >= seen[2]["cursor"],
+          "a resume after c0 replays the three receipts and answers the newest cursor", {"result": result, "c0": c0})
+    replayed = _receipts(resumed, 3, "the resumed stream delivers the replayed receipts")
+    check(replayed[:3] == seen, "the replayed lines are the live lines, in order",
+          {"live": seen, "replayed": replayed[:3]})
+    # 2. A resume after r2 replays exactly r3.
+    exact, exact_result = _resume(path, doc, seen[1]["cursor"])
+    check(exact_result["replayed"] == 1 and _receipts(exact, 1, "r3 is replayed")[0] == seen[2],
+          "a resume after r2's cursor replays exactly r3", {"result": exact_result, "events": exact.events})
+    exact.close()
+    run.commit(doc, "r4")
+    live = _receipts(resumed, 4, "a commit after the replay arrives live on the same connection")
+    check(live[3]["cursor"] > result["cursor"], "the live receipt follows the replay", live[3])
+    resumed.close()
+    # A resume at newest replays nothing and still goes live.
+    newest = run.wire.ok("resync")["result"]["cursor"]
+    current, result = _resume(path, doc, newest)
+    check(result["replayed"] == 0, "a resume at the newest cursor replays nothing", result)
+    run.commit(doc, "r5")
+    arrived = _receipts(current, 1, "a resume at newest still delivers the next live receipt")
+    check(arrived[0]["cursor"] > newest, "the delivered receipt is new", arrived)
+    current.close()
+    # 3. Off the ring: refused lag with details; the connection stays usable.
+    wire = Wire(path)
+    try:
+        error = wire.refused("events.subscribe", {"after": newest + 1_000_000}, "lag", "a cursor ahead of the ring")
+        details = error.get("details") or {}
+        check(set(details) == {"after", "oldest", "newest"} and details["after"] == newest + 1_000_000
+              and details["oldest"] <= details["newest"], "a lag refusal names after, oldest and newest", error)
+        check(wire.call("events.subscribe", {}).get("ok") is True,
+              "the connection subscribes after a lag refusal (it stays open and unsubscribed)", None)
+    finally:
+        wire.sock.close()
+    # 4. The declared bound: discovery's ring is the bound the kernel was composed with.
+    ring = run.wire.ok(run.p.discover_op)["result"].get("ring")
+    check(ring == run.p.RING, "discovery's ring is the bound the kernel was composed with",
+          {"ring": ring, "composed": run.p.RING})
+    # 5. Overflow: a stalled reader ends with lag {after}; resuming from it loses no receipt.
+    probe = Stream(path)
+    before = probe.response["result"]["cursor"]
+    run.commit(doc, "probe")
+    settled = wait_for(lambda: probe.of("result.settled"), 5, "the probe commit settles on the stream")[0][1]
+    per_commit = sum(1 for _, line in probe.events if before < line["event"]["cursor"] <= settled["cursor"])
+    probe.close()
+    # Enough lines to overflow the 4096-line subscriber queue plus the socket buffers
+    # (~1400 lines measured), few enough that the lines after the overflow (at most
+    # 7000 - 4096) stay inside the 4096-line ring.
+    commits = 7000 // per_commit
+    head = {"id": doc["id"], "session": doc["session"], "revision": doc["revision"]}
+    stalled = Stream(path, read=False)
+    writer = Wire(path)
+    refused = []
+
+    def replies():
+        for _ in range(commits):
+            answer = json.loads(writer.file.readline())
+            if not answer.get("ok"):
+                refused.append(answer)
+    reader = threading.Thread(target=replies)
+    reader.start()
+    for i in range(commits):
+        args = run.p.fenced(dict(head, revision=head["revision"] + i), {"edits": [run.p.new_edit("o")]})
+        writer.file.write(json.dumps({"id": f"o-{i}", "op": run.p.write_op, "args": args}) + "\n")
+    writer.file.flush()
+    reader.join()
+    writer.sock.close()
+    check(not refused, "every pipelined commit lands", refused[:2])
+    stalled.start()
+    wait_for(lambda: stalled.closed, 10, "the stalled subscriber gets lag and a close",
+             lambda: {"events": len(stalled.events), "last": stalled.events[-1:]})
+    lag = stalled.events[-1][1].get("event", {}) if stalled.events else {}
+    check(lag.get("kind") == "lag" and isinstance(lag.get("after"), int),
+          "the overflowed stream ends with a lag event carrying after", lag)
+    recovered, result = _resume(path, doc, lag["after"])
+    tail = _receipts(recovered, result["replayed"], "the resumed stream replays the receipts after the lag")
+    recovered.close()
+    early = [line["event"] for _, line in stalled.events
+             if line.get("event", {}).get("kind") == "receipt" and line["event"].get("document_id") == doc["id"]]
+    revisions = sorted(event["detail"]["revision_after"] for event in early + tail[:result["replayed"]])
+    expected = list(range(head["revision"] + 1, head["revision"] + commits + 1))
+    check(revisions == expected, "the stalled stream plus the resume hold every receipt once, with no resync",
+          {"commits": commits, "got": len(revisions), "missing": sorted(set(expected) - set(revisions))[:5],
+           "duplicated": len(revisions) - len(set(revisions))})
+
+
+V2_CLASSES = [query, replay]
 
 
 # --- ingest class (cardo-proof, ingest v1 §12) -----------------------------------------
