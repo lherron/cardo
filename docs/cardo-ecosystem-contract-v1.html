@@ -644,27 +644,50 @@ plugin and event source left behind until the HRC kernel exists (§7,
 order 4). HRCMac stays as it is in <code>hrc-ios</code> and keeps
 driving praesidium while loggia is built; the two share no code path and
 no migration.</p>
-<p>What loggia takes, unchanged in kind: the plugin runtime
-(<code>PluginKit</code>: JSContext per plugin, watchdog, registry,
-dispatcher, receipts, logs, storage, watcher, safe mode), the UI tree
-(<code>Content/</code>), the island kit, the native-hot tier and SDK,
-the design tokens, the control socket and the <code>hrcmac</code> CLI
-renamed <code>loggia</code>, the guard and falsification discipline, and
-the generic plugins (palette, plugin-manager, log-viewer, theme-presets,
-workspace-manager, workspace-provisioner, placement, hello-loop).</p>
-<p>What loggia leaves behind: <code>GatewayClient</code>,
-<code>MacSessionIndexStore</code>, <code>AcpEventBroker</code> and
-<code>ProjectEventBroker</code> as event sources (the ring's
-<em>shape</em> is lifted into wire v2 §5, the ACP transport is not), the
-<code>hrc.*</code> bridge namespaces (<code>hrc.state</code>,
-<code>hrc.acpEvents</code>, <code>hrc.projectEvents</code>,
-<code>hrc.rest</code>), the <code>session</code> and <code>shell</code>
-leaf kinds, the typed HRC models in the native SDK, the project colour
-catalog, and every HRC/wrkq plugin (<code>session-*</code>,
-<code>agent-*</code>, <code>wrkq-*</code>, <code>wrkp-log</code>,
-<code>ui-concierge</code>, <code>acp-event-*</code>). None of it is
-carried forward against the current, non-cardo HRC; it returns as the
-HRC mount plugin when HRC is a kernel.</p>
+<p>What loggia takes is the Swift host, unchanged in kind:
+<code>PluginKit</code> (JSContext per plugin, watchdog, registry,
+dispatcher, receipts, logs, storage, watcher, safe mode; ~13.5k lines),
+the UI tree (<code>Content/</code>, ~4.8k), <code>IslandKit</code>
+(~4.7k), the native-hot tier and SDK (<code>NativeHot/</code>,
+<code>HotSurfaces/</code>, <code>NativePluginSDK/</code>, ~7.3k),
+<code>DesignSystem</code> and the tokens, <code>ControlKit</code> and
+the <code>hrcmac</code> CLI renamed <code>loggia</code> (~3.2k), and the
+guard and falsification discipline. The plugin layer it takes is small,
+measured on 2026-10-15 against the 24 shipped packages (~13.5k lines of
+JS): <strong>plugin-manager</strong> (468), <strong>log-viewer</strong>
+(335) and <strong>workspace-manager</strong> (31) copy untouched;
+<strong>palette</strong> (820) copies after its session-scoped entries
+are removed; <strong>placement</strong> (205) is the leaf-placement
+policy and branches on the <code>session</code> leaf kind, so it is
+rewritten for loggia's leaf kinds (<code>empty</code>,
+<code>island</code>, <code>resource</code>) rather than copied;
+<strong>theme-presets</strong> keeps its themes and drops its layout
+presets, which name HRC panes. About 1.9k lines in all.
+<code>workspace-provisioner</code> stays (its templates are all HRC and
+product workspaces), and so does <code>hello-loop</code> (a sample
+written against <code>hrc.state</code>; loggia gets a fresh sample
+against its own bridge).</p>
+<p>What loggia leaves behind: <code>Host/</code> (the gateway
+supervisor, session store and attach router; ~10.8k lines, most of the
+HRC vocabulary), <code>Stores/</code>, <code>Screens/</code>,
+<code>Attach/</code>, the shared <code>GatewayClient</code> (~7.6k),
+<code>AcpEventBroker</code> and <code>ProjectEventBroker</code> as event
+sources (the ring's <em>shape</em> is lifted into wire v2 §5, the ACP
+transport is not), the <code>hrc.*</code> bridge namespaces
+(<code>hrc.state</code>, <code>hrc.acpEvents</code>,
+<code>hrc.projectEvents</code>, <code>hrc.rest</code>,
+<code>hrc.actions</code>), the <code>session</code> and
+<code>shell</code> leaf kinds, the typed HRC models in the native SDK,
+the project colour catalog, and every HRC/wrkq plugin
+(<code>session-*</code>, <code>agent-*</code>, <code>wrkq-*</code>,
+<code>wrkp-log</code>, <code>ui-concierge</code>,
+<code>acp-event-*</code>; ~11.5k lines). <code>Terminal/</code> and the
+vendored GhosttyKit xcframework stay behind too, pending Lance's call:
+the shell leaf is generic, but its attach routing is HRC and the
+xcframework is the repo's heaviest build dependency; it returns as the
+first resource leaf in phase 3. None of this is carried forward against
+the current, non-cardo HRC; it returns as the HRC mount plugin when HRC
+is a kernel.</p>
 <p>Three changes to what is taken:</p>
 <ol type="1">
 <li><strong>The UI document is a cardo document</strong> served by a
@@ -746,11 +769,11 @@ resyncs; both are observable from the client (<code>replay</code> class,
 break mode: eat the ring).</li>
 <li>A stale fence on the UI document refuses and changes nothing (the
 existing <code>fence</code> class run against loggia's UI kernel).</li>
-<li>The generic plugins copied from HRCMac (palette, plugin-manager,
-log-viewer, theme-presets, workspace-*) run in loggia with no
-<code>hrc.*</code> member on the bridge (host guard: the bridge has no
-<code>hrc</code> global, and each plugin's contributions appear in
-<code>registry dump</code>).</li>
+<li>The five plugins copied from HRCMac (plugin-manager, log-viewer,
+workspace-manager, palette, placement, plus theme-presets' themes) run
+in loggia with no <code>hrc</code> global on the bridge, and each one's
+contributions appear in <code>registry dump</code> (host guard;
+falsified by reintroducing one <code>hrc.state</code> read).</li>
 </ol>
 <h2 id="9-lift-sources">9. Lift sources</h2>
 <p>Builders lift these, they do not reinvent them:
@@ -797,6 +820,8 @@ stays in <code>hrc-ios</code> as the working driver meanwhile (§6).</li>
 </ul>
 <p>Open, for Lance:</p>
 <ul>
+<li><strong><code>Terminal/</code> + GhosttyKit.</strong>
+Recommendation: leave behind; first resource leaf in phase 3 (§6).</li>
 <li><strong>Ring bound.</strong> Proposal: 4096 events or 32 MB per
 kernel, declared in discovery, matching twice HRCMac's current
 broker.</li>
