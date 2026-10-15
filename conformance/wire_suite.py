@@ -4,7 +4,8 @@
 It talks to a running host over its Unix socket, never to an in-process API.
 The contract it grades is docs/cardo-wire-v1.md.
 
-    wire_suite.py --target cardo|arris --socket PATH --workdir DIR [--class NAME]
+    wire_suite.py --target cardo|cardo-ui|arris --socket PATH --workdir DIR [--class NAME]
+    wire_suite.py --target foundry --fixture FILE --socket PATH --workdir DIR
     wire_suite.py ... --prove-red [--log-dir DIR]
 
 A profile's WIRE (1 or 2) says which discovery shape it speaks; the wire v2
@@ -15,7 +16,11 @@ socket, requires it red, and writes <class>.red.log into --log-dir.
 Every assertion class runs against every target. A target's PROFILE (below)
 may rename operations and codes and encode the fence its own way; it never
 skips a class or loosens an assertion. The only target-specific checks are
-the named projection cells in each profile's CELLS. The arris profile is the
+the named projection cells in each profile's CELLS. One exception is derived,
+never declared: a kernel whose discovery declares no client write op (no
+non-cardo command op with effect write and fences_on document) reports
+fence, revision, atomicity and persistence as N/A (wire v2 §0 ruling,
+T-10998), counted apart from green and red. The arris profile is the
 one home of the arris projection table: its code map, load-receipt keys,
 revision offset and cells are enumerated here and nowhere else.
 
@@ -91,6 +96,39 @@ class Profile:
 
     def fenced(self, doc, args, session=None, revision=None, document_id=None):
         raise NotImplementedError
+
+    def setup(self, wire):
+        """Once, before the classes run."""
+
+    def write(self, run, doc, edits, args=None):
+        """One write of `edits` to `doc`; answers the write's response line."""
+        return run.wire.call(self.write_op, args or self.fenced(doc, {"edits": edits}))
+
+    def pipeline(self, run, doc, head, commits):
+        """`commits` writes re-putting one node, sent without waiting for the
+        replies; answers the refused replies."""
+        writer = Wire(run.socket_path)
+        refused = []
+
+        def replies():
+            for _ in range(commits):
+                answer = json.loads(writer.file.readline())
+                if not answer.get("ok"):
+                    refused.append(answer)
+        reader = threading.Thread(target=replies)
+        reader.start()
+        for i in range(commits):
+            edit = self.put_edit("o", self.query_types["ledger"], {"name": "o"})
+            args = self.fenced(dict(head, revision=head["revision"] + i), {"edits": [edit]})
+            writer.file.write(json.dumps({"id": f"o-{i}", "op": self.write_op, "args": args}) + "\n")
+        writer.file.flush()
+        reader.join()
+        writer.sock.close()
+        return refused
+
+    def logical(self, row):
+        """The suite's node id for a row; None for a target's bookkeeping row."""
+        return row["id"]
 
 
 class CardoProfile(Profile):
@@ -232,6 +270,144 @@ class CardoProfile(Profile):
     CELLS = []
     # Classes only this target hosts (cardo-proof's ingest runtime, wire §9).
     EXTRA = ["ingest"]
+
+
+class FoundryProfile(CardoProfile):
+    """foundry-kernel: the Foundry domain on cardo. Observations are written
+    only by ingest, so its discovery declares no client write op and the
+    four client-write classes grade N/A. query and replay write through the
+    kernel's own ingest operation in fixture mode: the kernel is started with
+    FOUNDRY_WRKP_FIXTURE=<--fixture>, and a write appends ingest edits to that
+    file and wakes this profile's binding on the class's scratch document."""
+
+    name = "foundry"
+    format = "foundry"
+    read_op = "situation.read"
+    write_op = "foundry_wrkp.ingest"
+    edit_kinds = ["upsert", "remove_by_key"]
+    BINDING = "wiresuite"
+    AT = "2026-10-15T00:00:00Z"
+    # The query class's rows: a metric is a fitkit.finding (the suite's id in
+    # `subject`, its value in the json `detail`), a ledger a metric.window
+    # (id in `group`, value in `load`).
+    query_types = {"metric": "fitkit.finding", "ledger": "metric.window"}
+    # Per type: the key field carrying the suite's id, the value's field, the
+    # rest of the natural key and the required payload.
+    TYPES = {
+        "fitkit.finding": ("subject", "detail", {"entry": "wiresuite"},
+                           {"measured": 0, "threshold": 0, "since": AT, "mode": "live", "disposition": "remediate"}),
+        "metric.window": ("group", "load", {"series": "wiresuite"},
+                          {"n": 0, "p50": 0, "p90": 0, "max": 0, "count": 0, "last_at": AT}),
+    }
+    # A node-type-only provider for the generation class: foundry composes no
+    # worker for a provider the suite brings.
+    GEN = {"provider": "wiresuite-gen", "version": "1", "node_types": [{
+        "name": "wiresuite.gen", "schema_version": 1, "root": True,
+        "payload": {"kind": "object", "fields": {"label": {"kind": "string"}}}}]}
+    CELLS = []
+    EXTRA = []
+
+    def __init__(self, workdir, fixture):
+        super().__init__(workdir)
+        self.fixture = fixture
+        self.attached = None
+        self.types = {}
+
+    def value_path(self, field):
+        return f"detail.{field}"
+
+    def lines(self):
+        with open(self.fixture) as handle:
+            return sum(1 for line in handle if line.strip())
+
+    def settle(self, wire, claim):
+        """Wait until every binding has consumed the fixture and is idle (the
+        kernel's own observations binding reads the same file)."""
+        def behind():
+            lines = self.lines()
+            return [{key: b.get(key) for key in ("binding", "document_id", "state", "cursor", "last_error")}
+                    for b in wire.ok("ingest.status")["result"]["bindings"]
+                    if b["state"] != "idle" or b["current_run"] is not None or b["cursor"] != lines]
+        deadline = time.time() + 30
+        while behind():
+            check(time.time() < deadline, f"{claim} within 30 s", behind())
+            time.sleep(0.05)
+
+    def open(self, wire, document_id):
+        if self.attached:  # one fixture feeds one scratch binding at a time
+            wire.call("ingest.detach", {"document_id": self.attached, "binding": self.BINDING})
+        open(self.fixture, "w").close()
+        doc = super().open(wire, document_id)
+        wire.ok("ingest.attach", {"document_id": document_id, "binding": self.BINDING, "operation": self.write_op,
+                                  "config": {"project": "wiresuite", "wrkp_bin": "wrkp"}, "interval_ms": 3600000})
+        self.attached = document_id
+        self.settle(wire, "the scratch binding bootstraps")
+        doc["revision"] = wire.ok("document.inspect", {"document_id": document_id})["result"]["revision"]
+        return doc
+
+    def write(self, run, doc, edits, args=None):
+        check(args is None, "foundry writes only through ingest; a fenced write needs a client write op", args)
+        wire = run.wire
+        before = wire.ok("resync")["result"]["cursor"]
+        revision = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
+        with open(self.fixture, "a") as handle:  # one write, so the source never sees half a batch
+            handle.write("".join(json.dumps(edit) + "\n" for edit in edits))
+        wire.ok("ingest.wake", {"document_id": doc["id"], "binding": self.BINDING})
+        self.settle(wire, "the binding ingests the written lines")
+        stream = Stream(run.socket_path, {"after": before, "documents": [doc["id"]], "kinds": ["receipt"]})
+        try:
+            receipts = wait_for(lambda: len(stream.of("receipt")) >= stream.response["result"]["replayed"]
+                                and stream.of("receipt"), 5, "the write's receipt is on the ring",
+                                lambda: stream.response)
+        finally:
+            stream.close()
+        receipt = receipts[-1][1]["detail"]
+        check(receipt["revision_after"] == revision + 1, "one ingest write commits exactly once",
+              {"before": revision, "receipts": [r[1]["detail"]["revision_after"] for r in receipts]})
+        return {"id": "ingest", "ok": True, "receipt": receipt}
+
+    def pipeline(self, run, doc, head, commits):
+        refused = []
+        for _ in range(commits):
+            response = self.write(run, doc, [self.put_edit("o", self.query_types["ledger"], {"name": "o"})])
+            if not response.get("ok"):
+                refused.append(response)
+        return refused
+
+    def key(self, node_id):
+        id_field, _, rest, _ = self.TYPES[self.types[node_id]]
+        return dict(rest, **{id_field: node_id})
+
+    def put_edit(self, node_id, node_type, value):
+        self.types[node_id] = node_type
+        _, value_field, _, fill = self.TYPES[node_type]
+        key = self.key(node_id)
+        return {"kind": "upsert", "type": node_type, "key": key, "payload": dict(fill, **key, **{value_field: value}),
+                "domain": {"observed_at": self.AT, "writer_scope": ""}}
+
+    def new_edit(self, node_id):
+        return self.put_edit(node_id, self.query_types["metric"], 1)
+
+    def remove_edit(self, node_id):
+        return {"kind": "remove_by_key", "type": self.types[node_id], "key": self.key(node_id)}
+
+    def logical(self, row):
+        """The suite's node id for a row; None for the binding's cursor node."""
+        spec = self.TYPES.get(row["type"])
+        return row["payload"][spec[0]] if spec else None
+
+    def setup(self, wire):
+        wire.call("registry.disable", {"provider": "wiresuite-gen"})  # a crashed earlier run may have left it
+        wire.ok("registry.enable", self.GEN)
+
+    def provider_declared(self, wire):
+        return any(t["name"] == "wiresuite.gen" for t in wire.ok(self.discover_op)["result"]["node_types"])
+
+    def provider_off(self, wire):
+        return wire.ok("registry.disable", {"provider": "wiresuite-gen"})["result"]["generation"]
+
+    def provider_on(self, wire):
+        return wire.ok("registry.enable", self.GEN)["result"]["generation"]
 
 
 class UiProfile(CardoProfile):
@@ -449,9 +625,7 @@ class Run:
 
     def commit(self, doc, *node_ids):
         before = doc["revision"]
-        response = self.wire.call(
-            self.p.write_op, self.p.fenced(doc, {"edits": [self.p.new_edit(i) for i in node_ids]})
-        )
+        response = self.p.write(self, doc, [self.p.new_edit(i) for i in node_ids])
         check(response.get("ok") is True, "a fenced write at the current revision commits", response)
         doc["revision"] = self.p.committed_revision(response)
         check(doc["revision"] == before + 1, "a commit advances the revision by exactly one",
@@ -784,6 +958,9 @@ def generation(run):
 
 
 CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generation]
+# The classes that grade a client's fenced writes: N/A on a kernel whose
+# discovery declares no client write op (wire v2 §0 ruling).
+CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence"]
 # The wire v2 classes the red leg proves red behind break_proxy.py --mode
 # <class> (wire v2 §0).
 RED_CLASSES = ["discovery", "query", "replay"]
@@ -797,7 +974,7 @@ ROW_KEYS = {"id", "type", "revision", "payload", "domain", "links"}
 
 def _write(run, doc, edits, args=None):
     """A fenced write of `edits` that must commit; returns its response."""
-    response = run.wire.call(run.p.write_op, args or run.p.fenced(doc, {"edits": edits}))
+    response = run.p.write(run, doc, edits, args)
     check(response.get("ok") is True, "the write commits", response)
     doc["revision"] = run.p.committed_revision(response)
     return response
@@ -816,8 +993,27 @@ def _at(payload, path):
     return payload
 
 
-def _ids(result):
-    return [row["id"] for row in result["rows"]]
+def _ids(run, rows):
+    """The suite's node ids of `rows`, in row order, without a target's own
+    bookkeeping rows (an ingest cursor)."""
+    return [run.p.logical(row) for row in rows if run.p.logical(row) is not None]
+
+
+def _by_id(run, rows, expected, claim):
+    """`rows` are exactly the `expected` suite nodes, ordered by row id."""
+    ids = [row["id"] for row in rows if run.p.logical(row) is not None]
+    check(ids == sorted(ids) and sorted(_ids(run, rows)) == sorted(expected) and len(ids) == len(expected),
+          claim, {"rows": [[row["id"], run.p.logical(row)] for row in rows], "expected": expected})
+
+
+def client_write_ops(run):
+    """The kernel's client write ops (wire v2 §0 ruling): command ops of a
+    provider other than cardo (whose built-ins undo, redo and ids.provision
+    are the kernel's, not a client write surface) with effect write and
+    fences_on document."""
+    operations = run.wire.ok("registry.discover")["result"].get("operations", [])
+    return sorted(op["name"] for op in operations if isinstance(op, dict) and op.get("provider") != "cardo"
+                  and op.get("kind") == "command" and op.get("effect") == WRITE and op.get("fences_on") == DOC)
 
 
 def query(run):
@@ -830,7 +1026,7 @@ def query(run):
 
     # 1. Every row, by id, at the inspected fence and the resync cursor.
     result = wire.ok("document.query", {"document_id": doc["id"]})["result"]
-    check(_ids(result) == ["l-1", "m-1", "m-2"], "an unfiltered query returns every row ordered by id", result)
+    _by_id(run, result["rows"], ["l-1", "m-1", "m-2"], "an unfiltered query returns every row ordered by id")
     check(all(set(row) == ROW_KEYS for row in result["rows"]), "a row is {id, type, revision, payload, domain, links}",
           result["rows"])
     inspected = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]
@@ -843,16 +1039,20 @@ def query(run):
     # 2. Filter, projection, numeric order and paging.
     _write(run, doc, [p.put_edit("m-3", metric, {"name": "files", "n": 2})])
     typed = wire.ok("document.query", {"document_id": doc["id"], "type": metric})["result"]
-    check(_ids(typed) == ["m-1", "m-2", "m-3"], "type filters", typed)
+    _by_id(run, typed["rows"], ["m-1", "m-2", "m-3"], "type filters")
+    check(all(row["type"] == metric for row in typed["rows"]), "type filters to that type only", typed)
     where = wire.ok("document.query", {"document_id": doc["id"], "where": {path("name"): "files"}})["result"]
-    check(_ids(where) == ["m-3"], "where filters on a nested payload path", where)
+    check(_ids(run, where["rows"]) == ["m-3"], "where filters on a nested payload path", where)
     projected = wire.ok("document.query", {"document_id": doc["id"], "type": metric,
                                            "fields": [path("n")]})["result"]
-    check([row["payload"] for row in projected["rows"]] == [_nested(path("n"), n) for n in (9, 10, 2)],
+    check([row["id"] for row in projected["rows"]] == [row["id"] for row in typed["rows"]]
+          and [row["payload"] for row in projected["rows"]]
+          == [_nested(path("n"), {"m-1": 9, "m-2": 10, "m-3": 2}[p.logical(row)]) for row in typed["rows"]],
           "fields projects the payload", projected)
     ordered = wire.ok("document.query", {"document_id": doc["id"], "type": metric,
                                          "order": [{"field": path("n"), "dir": "desc"}]})["result"]
-    check(_ids(ordered) == ["m-2", "m-1", "m-3"], "order desc on a numeric path orders numerically", ordered)
+    check(_ids(run, ordered["rows"]) == ["m-2", "m-1", "m-3"], "order desc on a numeric path orders numerically",
+          ordered)
     seen, after = [], None
     while True:
         args = {"document_id": doc["id"], "limit": 1}
@@ -860,24 +1060,30 @@ def query(run):
             args["after"] = after
         page = wire.ok("document.query", args)["result"]
         check(len(page["rows"]) <= 1, "a page holds at most limit rows", page)
-        seen += _ids(page)
+        seen += page["rows"]
         after = page["next"]
         if after is None:
             break
-    check(seen == ["l-1", "m-1", "m-2", "m-3"], "paging yields every row exactly once", seen)
+    _by_id(run, seen, ["l-1", "m-1", "m-2", "m-3"], "paging yields every row exactly once")
     first = wire.ok("document.query", {"document_id": doc["id"], "limit": 1})["result"]
     check(first["next"], "limit 1 over four rows yields next", first)
     _write(run, doc, [p.put_edit("l-2", ledger, {"name": "other"})])
     wire.refused("document.query", {"document_id": doc["id"], "limit": 1, "after": first["next"]}, "stale_page",
                  "a page after a commit")
 
-    # 3. A row's revision is a node read predicate.
-    row = next(row for row in wire.ok("document.query", {"document_id": doc["id"]})["result"]["rows"]
-               if row["id"] == "m-1")
-    reads = [{"kind": "node", "id": "m-1", "revision": row["revision"]}]
-    edit = {"edits": [p.put_edit("m-1", metric, {"name": "loc", "n": 8})]}
-    _write(run, doc, None, p.node_scoped(doc, edit, reads))
-    wire.refused(p.write_op, p.node_scoped(doc, edit, reads), "stale_read", "the row's read after it changed")
+    # 3. A row's revision is a node read predicate. A fenced read needs a
+    # client write op; a kernel without one (wire v2 §0 ruling) has no write
+    # to present it on.
+    rows = wire.ok("document.query", {"document_id": doc["id"]})["result"]["rows"]
+    actual = {p.logical(row): row["id"] for row in rows}
+    if client_write_ops(run):
+        row = next(row for row in rows if p.logical(row) == "m-1")
+        reads = [{"kind": "node", "id": row["id"], "revision": row["revision"]}]
+        edit = {"edits": [p.put_edit("m-1", metric, {"name": "loc", "n": 8})]}
+        _write(run, doc, None, p.node_scoped(doc, edit, reads))
+        wire.refused(p.write_op, p.node_scoped(doc, edit, reads), "stale_read", "the row's read after it changed")
+    else:
+        print(f"N/A   {p.name} query check 3 (a row's revision as a node read predicate): no client write op declared")
 
     # 6. Refusals.
     wire.refused("document.query", p.fenced(doc, {"document_id": doc["id"]}), "invalid_target",
@@ -911,8 +1117,9 @@ def query(run):
 
         created = _write(run, doc, [p.put_edit("m-5", metric, {"name": "loc", "n": 1})])
         diff = next_diff(1, "a commit creating a matching node yields a diff")
-        check([row["id"] for row in diff.get("upsert", [])] == ["m-5"] and diff.get("remove") == [],
+        check(_ids(run, diff.get("upsert", [])) == ["m-5"] and diff.get("remove") == [],
               "the diff upserts exactly the created row", diff)
+        actual["m-5"] = diff["upsert"][0]["id"]
         check(diff.get("receipt_id") == p.receipt_id(created), "the diff carries the commit's receipt id",
               [diff, created.get("receipt")])
         check(diff.get("fence", {}).get("revision") == p.committed_revision(created),
@@ -923,20 +1130,23 @@ def query(run):
               stream.diffs())
         _write(run, doc, [p.remove_edit("m-5")])
         diff = next_diff(2, "a delete yields a diff")
-        check(diff.get("remove") == ["m-5"] and diff.get("upsert") == [], "a delete yields remove", diff)
+        check(diff.get("remove") == [actual["m-5"]] and diff.get("upsert") == [], "a delete yields remove", diff)
         _write(run, doc, [p.put_edit("m-2", metric, {"name": "gone", "n": 10})])
         diff = next_diff(3, "a payload change leaving the filter yields a diff")
-        check(diff.get("remove") == ["m-2"], "a payload change that leaves the filter yields remove", diff)
+        check(diff.get("remove") == [actual["m-2"]], "a payload change that leaves the filter yields remove", diff)
 
-        # 5. Undo restores the row; close resets to nothing.
+        # 5. Undo restores the row; close resets to nothing. (An ingest
+        # target's binding may re-run after the undo rolls its cursor back,
+        # so the reset is the first reset diff, not the fifth diff.)
         response = p.undo(wire, doc)
         check(response.get("ok") is True, "undo succeeds", response)
         diff = next_diff(4, "undo yields a diff")
-        check([row["id"] for row in diff.get("upsert", [])] == ["m-2"]
+        check(_ids(run, diff.get("upsert", [])) == ["m-2"]
               and _at(diff["upsert"][0]["payload"], path("name")) == "loc", "undo restores the row", diff)
         wire.ok("document.close", {"document_id": doc["id"]})
-        diff = next_diff(5, "closing the document yields a diff")
-        check(diff.get("reset") is True and diff.get("fence") is None and diff.get("rows") == [],
+        diff = wait_for(lambda: [d for d in stream.diffs()[4:] if d.get("reset")], 5,
+                        "closing the document yields a reset diff", lambda: stream.events)[0]
+        check(diff.get("fence") is None and diff.get("rows") == [],
               "closing the document yields a reset with fence null", diff)
     finally:
         stream.close()
@@ -1011,8 +1221,15 @@ def replay(run):
     probe = Stream(path)
     before = probe.response["result"]["cursor"]
     run.commit(doc, "probe")
-    settled = wait_for(lambda: probe.of("result.settled"), 5, "the probe commit settles on the stream")[0][1]
-    per_commit = sum(1 for _, line in probe.events if before < line["event"]["cursor"] <= settled["cursor"])
+    wait_for(lambda: probe.of("result.settled") or probe.of("ingest.settled"), 5,
+             "the probe commit settles on the stream")
+    # Every line one commit costs, including a target's follow-on lines (an
+    # ingest target's other bindings): count once the stream is quiet.
+    seen = -1
+    while seen != len(probe.events):
+        seen = len(probe.events)
+        time.sleep(0.3)
+    per_commit = sum(1 for _, line in probe.events if before < line["event"]["cursor"])
     probe.close()
     # Enough lines to overflow the 4096-line subscriber queue plus the socket buffers
     # (~1400 lines measured), few enough that the lines after the overflow (at most
@@ -1020,22 +1237,7 @@ def replay(run):
     commits = 7000 // per_commit
     head = {"id": doc["id"], "session": doc["session"], "revision": doc["revision"]}
     stalled = Stream(path, read=False)
-    writer = Wire(path)
-    refused = []
-
-    def replies():
-        for _ in range(commits):
-            answer = json.loads(writer.file.readline())
-            if not answer.get("ok"):
-                refused.append(answer)
-    reader = threading.Thread(target=replies)
-    reader.start()
-    for i in range(commits):
-        args = run.p.fenced(dict(head, revision=head["revision"] + i), {"edits": [run.p.put_edit("o", run.p.query_types["ledger"], {"name": "o"})]})
-        writer.file.write(json.dumps({"id": f"o-{i}", "op": run.p.write_op, "args": args}) + "\n")
-    writer.file.flush()
-    reader.join()
-    writer.sock.close()
+    refused = run.p.pipeline(run, doc, head, commits)
     check(not refused, "every pipelined commit lands", refused[:2])
     stalled.start()
     wait_for(lambda: stalled.closed, 10, "the stalled subscriber gets lag and a close",
@@ -1865,7 +2067,8 @@ def prove_red(args, profile, workdir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris"], required=True)
+    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry"], required=True)
+    parser.add_argument("--fixture", help="foundry: the kernel's FOUNDRY_WRKP_FIXTURE file")
     parser.add_argument("--socket", required=True)
     parser.add_argument("--workdir", required=True)
     parser.add_argument("--artifact-dir", default=os.path.join(REPO, "var", "ingest-e2e"),
@@ -1877,14 +2080,30 @@ def main():
     args = parser.parse_args()
     os.makedirs(args.workdir, exist_ok=True)
     workdir = os.path.realpath(args.workdir)
-    profile = {"cardo": CardoProfile, "cardo-ui": UiProfile, "arris": ArrisProfile}[args.target](workdir)
+    if args.target == "foundry":
+        if not args.fixture:
+            parser.error("--target foundry needs --fixture (the kernel's FOUNDRY_WRKP_FIXTURE)")
+        profile = FoundryProfile(workdir, os.path.realpath(args.fixture))
+    else:
+        profile = {"cardo": CardoProfile, "cardo-ui": UiProfile, "arris": ArrisProfile}[args.target](workdir)
     if args.prove_red:
         return prove_red(args, profile, workdir)
     classes = CLASSES + (V2_CLASSES if profile.WIRE == 2 else [])
     checks = [(f.__name__, f) for f in classes] + [(name, globals()[name]) for name in profile.EXTRA + profile.CELLS]
-    red = 0
+    wire = Wire(args.socket)
+    try:
+        profile.setup(wire)
+        # Derived from discovery, never declared by a profile (wire v2 §0).
+        writes = client_write_ops(Run(wire, profile, workdir)) if profile.WIRE == 2 else [profile.write_op]
+    finally:
+        wire.sock.close()
+    red = na = 0
     for name, run_check in checks:
         if args.only and name not in args.only:
+            continue
+        if name in CLIENT_WRITE_CLASSES and not writes:
+            na += 1
+            print(f"N/A   {args.target} {name}: no client write op declared")
             continue
         wire = Wire(args.socket)
         try:
@@ -1898,8 +2117,8 @@ def main():
             print(f"RED   {args.target} {name}: {traceback.format_exc(limit=3).strip()}")
         finally:
             wire.sock.close()
-    ran = sum(1 for name, _ in checks if not args.only or name in args.only)
-    print(f"{args.target}: {ran - red}/{ran} green")
+    ran = sum(1 for name, _ in checks if not args.only or name in args.only) - na
+    print(f"{args.target}: {ran - red}/{ran} green" + (f", {na} n/a" if na else ""))
     return 1 if red else 0
 
 
