@@ -20,7 +20,7 @@ use cardo_core::{
     Context, CoreEdit, Document, Domain, EditKindDeclaration, ErrorDeclaration,
     HierarchyDeclaration, HierarchyOnDelete, NodeEdits, NodeTypeDeclaration, NodeTypeHints,
     OperationDeclaration, OperationEffect, OperationFences, OperationKind, ProviderDeclarations,
-    Refusal, Schema, SortKey, decode_core_edit,
+    Refusal, Schema, SortKey, Violation, decode_batch, decode_core_edit,
 };
 use cardo_runtime::core_adapter::{OperationBinding, OperationResult};
 use im::OrdMap;
@@ -167,8 +167,14 @@ impl Domain for UiDomain {
                 children.entry(parent).or_default().push(node);
             }
         }
-        let law = |rule: &str, message: String| {
-            Refusal::invalid("edit_rejected", format!("pane_law/{rule}: {message}"))
+        // The violation names the offending node and the law (wire v2 §8.1).
+        let law = |rule: &'static str, node: &str, message: String| {
+            let violation = Violation::new(node, rule, message.clone());
+            Refusal::invalid_at(
+                "edit_rejected",
+                format!("{rule}: {message}"),
+                vec![violation],
+            )
         };
         for node in nodes.values() {
             let under = children
@@ -181,7 +187,8 @@ impl Domain for UiDomain {
                         let placement = slot.payload["placement"].as_str().unwrap_or_default();
                         if let Some(other) = placements.insert(placement, &slot.id) {
                             return Err(law(
-                                "one_main",
+                                "pane_law/one_main",
+                                &slot.id,
                                 format!(
                                     "workspace {} has two {placement} slots ({other}, {})",
                                     node.id, slot.id
@@ -191,14 +198,16 @@ impl Domain for UiDomain {
                     }
                     if !placements.contains_key("main") {
                         return Err(law(
-                            "one_main",
+                            "pane_law/one_main",
+                            &node.id,
                             format!("workspace {} has no main slot", node.id),
                         ));
                     }
                 }
                 "container" if under.len() != 2 => {
                     return Err(law(
-                        "container_arity",
+                        "pane_law/container_arity",
+                        &node.id,
                         format!("container {} has {} children, not 2", node.id, under.len()),
                     ));
                 }
@@ -208,13 +217,15 @@ impl Domain for UiDomain {
                     match node.payload["kind"].as_str() {
                         Some("island") if !has("pane") => {
                             return Err(law(
-                                "island_binding",
+                                "pane_law/island_binding",
+                                &node.id,
                                 format!("island leaf {} needs binding.pane", node.id),
                             ));
                         }
                         Some("resource") if !(has("mount") && has("id")) => {
                             return Err(law(
-                                "resource_binding",
+                                "pane_law/resource_binding",
+                                &node.id,
                                 format!(
                                     "resource leaf {} needs binding.mount and binding.id",
                                     node.id
@@ -281,13 +292,10 @@ fn edit_kind_schemas() -> &'static BTreeMap<String, Schema> {
 /// Decode a wire batch `[{"kind": ..., ...}]`. Each edit is checked against
 /// its declared edit-kind schema first; unknown kinds and fields are refused.
 pub fn decode_edits(wire: Value) -> Result<Vec<UiEdit>, Refusal> {
-    let Value::Array(items) = wire else {
-        return Err(Refusal::invalid("edit_rejected", "edits must be an array"));
-    };
-    items.into_iter().map(decode_edit).collect()
+    decode_batch(wire, decode_edit)
 }
 
-fn decode_edit(wire: Value) -> Result<UiEdit, Refusal> {
+fn decode_edit(wire: Value, subject: &str) -> Result<UiEdit, Refusal> {
     let Value::Object(mut fields) = wire else {
         return Err(Refusal::invalid(
             "edit_rejected",
@@ -322,7 +330,7 @@ fn decode_edit(wire: Value) -> Result<UiEdit, Refusal> {
         .ok_or_else(|| Refusal::invalid("edit_rejected", format!("unknown edit kind {kind:?}")))?;
     let body = Value::Object(fields);
     schema
-        .check(&body, "edit")
+        .check(&body, subject)
         .map_err(|violations| Refusal::SchemaRefused { violations })?;
     let malformed = |e: serde_json::Error| Refusal::invalid("edit_rejected", e.to_string());
     Ok(match kind.as_str() {

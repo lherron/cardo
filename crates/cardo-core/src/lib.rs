@@ -13,7 +13,7 @@ pub mod schema;
 
 pub use document::{
     CommitStore, CoreDomain, CoreEdit, Document, Domain, FenceForm, HistoryPolicy, Origin, Receipt,
-    ReceiptKind, Stage, decode_core_edit,
+    ReceiptKind, Stage, decode_batch, decode_core_edit,
 };
 pub use persist::{FileStore, Format};
 pub use registry::{
@@ -98,9 +98,12 @@ pub enum Refusal {
     SchemaRefused {
         violations: Vec<Violation>,
     },
+    /// A domain or doms rule refused the candidate. `violations` locate it
+    /// where the rule knows where (wire v2 §8.1); empty when it does not.
     InvalidCandidate {
         rule: String,
         message: String,
+        violations: Vec<Violation>,
     },
     /// The Document guard refused: a stale fence, a moved registry
     /// generation, pending extension checks, history or store.
@@ -118,9 +121,19 @@ pub enum Refusal {
 
 impl Refusal {
     pub fn invalid(rule: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::invalid_at(rule, message, Vec::new())
+    }
+
+    /// An invalid candidate whose rule names where it is violated.
+    pub fn invalid_at(
+        rule: impl Into<String>,
+        message: impl Into<String>,
+        violations: Vec<Violation>,
+    ) -> Self {
         Self::InvalidCandidate {
             rule: rule.into(),
             message: message.into(),
+            violations,
         }
     }
 }
@@ -142,7 +155,7 @@ impl fmt::Display for Refusal {
                 write!(f, "schema refused")?;
                 write_violations(f, violations)
             }
-            Self::InvalidCandidate { rule, message } => write!(f, "{rule}: {message}"),
+            Self::InvalidCandidate { rule, message, .. } => write!(f, "{rule}: {message}"),
             Self::Guard { rule, message } | Self::Persistence { rule, message } => {
                 write!(f, "{rule}: {message}")
             }

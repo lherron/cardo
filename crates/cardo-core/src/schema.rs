@@ -12,7 +12,7 @@
 
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -196,21 +196,40 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// One refused field, named by its full path (`node_id.field.sub[2]`), or one
-/// refused declaration, named by its declaration path.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// refused declaration, named by its declaration path. `fix` is advisory
+/// (wire v2 §8.1): `{"expected": ...}` or `{"use": ...}` where it is known.
+#[derive(Clone, Eq, PartialEq)]
 pub struct Violation {
     pub path: String,
     pub rule: &'static str,
     pub message: String,
+    pub fix: Option<Value>,
 }
 
 impl Violation {
-    fn new(path: &str, rule: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(path: &str, rule: &'static str, message: impl Into<String>) -> Self {
         Self {
             path: path.into(),
             rule,
             message: message.into(),
+            fix: None,
         }
+    }
+
+    pub fn with_fix(mut self, fix: Value) -> Self {
+        self.fix = Some(fix);
+        self
+    }
+}
+
+/// Without `fix`, so a refusal message built from it reads as before.
+impl fmt::Debug for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Violation")
+            .field("path", &self.path)
+            .field("rule", &self.rule)
+            .field("message", &self.message)
+            .finish()
     }
 }
 
@@ -456,6 +475,12 @@ impl Schema {
         }
     }
 
+    /// The advisory fix for a value this schema refused: the declaration
+    /// it expected (wire v2 §8.1).
+    fn expected(&self) -> Value {
+        json!({"expected": self})
+    }
+
     /// Checks `value` against this schema. `subject` prefixes every path,
     /// normally the node id, so a refusal reads `node_id.field`.
     pub fn check(&self, value: &Value, subject: &str) -> Result<(), Vec<Violation>> {
@@ -478,7 +503,7 @@ impl Schema {
             } else {
                 format!("expected {want}")
             };
-            out.push(Violation::new(&here(path), "kind", message));
+            out.push(Violation::new(&here(path), "kind", message).with_fix(self.expected()));
         };
         match self {
             Self::Number(n) | Self::Integer(n) => {
@@ -554,11 +579,14 @@ impl Schema {
                     return wrong_kind(path, out, "an enum string");
                 };
                 if !e.values.iter().any(|allowed| allowed == text) {
-                    out.push(Violation::new(
-                        &here(path),
-                        "enum",
-                        format!("{text:?} is not one of {:?}", e.values),
-                    ));
+                    out.push(
+                        Violation::new(
+                            &here(path),
+                            "enum",
+                            format!("{text:?} is not one of {:?}", e.values),
+                        )
+                        .with_fix(json!({"expected": e.values})),
+                    );
                 }
             }
             Self::Object(o) => {
@@ -568,7 +596,11 @@ impl Schema {
                 for name in &o.required {
                     if !map.contains_key(name) {
                         path.push(PathSegment::Key(name.clone()));
-                        out.push(Violation::new(&here(path), "required", "missing"));
+                        let violation = Violation::new(&here(path), "required", "missing");
+                        out.push(match o.fields.get(name) {
+                            Some(schema) => violation.with_fix(schema.expected()),
+                            None => violation,
+                        });
                         path.pop();
                     }
                 }

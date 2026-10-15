@@ -21,7 +21,7 @@ use cardo_core::{
     Context, CoreEdit, Document, Domain, EditKindDeclaration, ErrorDeclaration, NamedSchema,
     NodeEdits, NodeTypeDeclaration, NodeTypeHints, OperationDeclaration, OperationEffect,
     OperationFences, OperationKind, PortDeclaration, ProviderDeclarations, Refusal, Registry,
-    Schema, decode_core_edit,
+    Schema, decode_batch, decode_core_edit,
 };
 use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
@@ -174,13 +174,10 @@ fn edit_kind_schemas() -> &'static BTreeMap<String, Schema> {
 /// Decode a wire batch `[{"kind": ..., ...}]`. Each edit is checked against
 /// its declared edit-kind schema first; unknown kinds and fields are refused.
 pub fn decode_edits(wire: Value) -> Result<Vec<NonvisualEdit>, Refusal> {
-    let Value::Array(items) = wire else {
-        return Err(Refusal::invalid("edit_rejected", "edits must be an array"));
-    };
-    items.into_iter().map(decode_edit).collect()
+    decode_batch(wire, decode_edit)
 }
 
-fn decode_edit(wire: Value) -> Result<NonvisualEdit, Refusal> {
+fn decode_edit(wire: Value, subject: &str) -> Result<NonvisualEdit, Refusal> {
     let Value::Object(mut fields) = wire else {
         return Err(Refusal::invalid(
             "edit_rejected",
@@ -217,7 +214,7 @@ fn decode_edit(wire: Value) -> Result<NonvisualEdit, Refusal> {
         .ok_or_else(|| Refusal::invalid("edit_rejected", format!("unknown edit kind {kind:?}")))?;
     let body = Value::Object(fields);
     schema
-        .check(&body, "edit")
+        .check(&body, subject)
         .map_err(|violations| Refusal::SchemaRefused { violations })?;
     let malformed = |e: serde_json::Error| Refusal::invalid("edit_rejected", e.to_string());
     Ok(match kind.as_str() {

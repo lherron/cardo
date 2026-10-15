@@ -2,11 +2,11 @@
 //! the node ids holding that key. It is built against one registry
 //! generation, because the declarations say which types are keyed.
 
-use crate::Refusal;
 use crate::doms::Node;
 use crate::registry::Context;
+use crate::{Refusal, Violation};
 use im::{OrdMap, OrdSet};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -49,8 +49,9 @@ impl KeyIndex {
             };
             nodes.keys().cloned().collect()
         };
+        let changed: BTreeSet<&String> = ids.iter().collect();
         let mut touched = Vec::new();
-        for id in ids {
+        for id in ids.iter().cloned() {
             if let Some(old) = self.by_id.remove(&id)
                 && let Some(holders) = self.by_key.get_mut(&old)
             {
@@ -66,22 +67,54 @@ impl KeyIndex {
                 .entry(key.clone())
                 .or_default()
                 .insert(id.clone());
-            self.by_id.insert(id, key.clone());
-            touched.push(key);
+            self.by_id.insert(id.clone(), key.clone());
+            touched.push((key, id));
         }
-        for key in touched {
+        for (key, id) in touched {
             if let Some(holders) = self.by_key.get(&key)
                 && holders.len() > 1
             {
-                let ids: Vec<&String> = holders.iter().collect();
-                return Err(Refusal::invalid(
+                let held: Vec<&String> = holders.iter().collect();
+                // The holder this sync did not touch is the existing node;
+                // two new holders name the other one.
+                let existing = held
+                    .iter()
+                    .find(|holder| !changed.contains(*holder))
+                    .or_else(|| held.iter().find(|holder| ***holder != id))
+                    .expect("two holders");
+                let message = format!("{} key {} is held by {held:?}", key.0, key.1);
+                let violation = Violation::new(&id, "natural_key_conflict", message.clone())
+                    .with_fix(json!({"use": existing, "key": key_fields(&nodes[&id], context)}));
+                return Err(Refusal::invalid_at(
                     "natural_key_conflict",
-                    format!("{} key {} is held by {ids:?}", key.0, key.1),
+                    message,
+                    vec![violation],
                 ));
             }
         }
         Ok(())
     }
+}
+
+/// A keyed node's key as `{field: value}`, for a refusal's fix.
+fn key_fields(node: &Node, context: &Context) -> Map<String, Value> {
+    let Some(entry) = context
+        .registry()
+        .node_type(&node.type_name, node.schema_version)
+    else {
+        return Map::new();
+    };
+    entry
+        .declaration
+        .natural_key
+        .iter()
+        .filter_map(|field| {
+            [&node.payload, &node.domain_attributes]
+                .into_iter()
+                .find_map(|layer| layer.get(field))
+                .map(|value| (field.clone(), value.clone()))
+        })
+        .collect()
 }
 
 /// A keyed node's key, or `None` for an unkeyed or unavailable type.

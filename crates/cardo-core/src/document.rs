@@ -136,6 +136,34 @@ fn empty_object() -> Value {
     Value::Object(Map::new())
 }
 
+/// Decode a wire batch `[edit, ...]` with `decode`, which checks one edit
+/// against its schema with the subject it is given (`edits[1]`). Schema
+/// violations are collected across edits in order (wire v2 §8.2); any other
+/// refusal stops the batch at that edit.
+pub fn decode_batch<E>(
+    wire: Value,
+    decode: impl Fn(Value, &str) -> Result<E, Refusal>,
+) -> Result<Vec<E>, Refusal> {
+    let Value::Array(items) = wire else {
+        return Err(Refusal::invalid("edit_rejected", "edits must be an array"));
+    };
+    let mut edits = Vec::with_capacity(items.len());
+    let mut violations = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        match decode(item, &format!("edits[{index}]")) {
+            Ok(edit) => edits.push(edit),
+            Err(Refusal::SchemaRefused { violations: found }) => violations.extend(found),
+            Err(refusal) if violations.is_empty() => return Err(refusal),
+            Err(_) => break,
+        }
+    }
+    if violations.is_empty() {
+        Ok(edits)
+    } else {
+        Err(Refusal::SchemaRefused { violations })
+    }
+}
+
 /// Decode a wire core edit: `upsert {type, key, payload, domain?}` or
 /// `remove_by_key {type, key}`, with `kind` already removed from `body`.
 /// `None` means the kind is not a core wire kind; unknown fields refuse.

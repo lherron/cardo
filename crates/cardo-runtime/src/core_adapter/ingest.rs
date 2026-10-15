@@ -2,7 +2,7 @@
 //! call leaves the owner outside the write lane, and only its commit enters
 //! the lane, fenced on the binding's cursor node.
 
-use super::{CoreAdapter, LaneWork, SourceBinding, failure, refused};
+use super::{CoreAdapter, LaneWork, SourceBinding, failure, input_refused, refused};
 use crate::ingest::{
     BindingKey, DEFAULT_INTERVAL_MS, INGEST_LIMIT, IngestWaker, MIN_INTERVAL_MS, Settled, cursor_id,
 };
@@ -207,7 +207,7 @@ where
             .declaration
             .input
             .check(&args.config, "config")
-            .map_err(|v| failure("input_schema", &format!("{v:?}")))?;
+            .map_err(|v| input_refused(&v, ""))?;
         let source = if args.source {
             let declaration = entry.declaration.source.as_ref().ok_or_else(|| {
                 failure("source_unknown", "the ingest operation declares no source")

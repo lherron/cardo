@@ -23,6 +23,8 @@ Modes (the class each one breaks):
                drops every ingest.settled event from the stream
   query        the query class: forwards query.subscribe and its reply but
                drops every diff line on that connection
+  refusal_detail
+               blanks error.details to {} on every refusal
   replay       eats the ring: answers every events.subscribe that carries
                after with a lag refusal and never forwards it; subscribes
                without after are forwarded
@@ -95,6 +97,8 @@ def broken(mode, write_op, upstream, text):
         for key in ("generation", "epoch"):
             if key in result and op.startswith(("registry.", "provider.")) and op != "provider.inspect":
                 result[key] = 1
+    elif mode == "refusal_detail" and ok is False and isinstance(response.get("error"), dict):
+        response["error"]["details"] = {}
     elif mode == "cells":
         if isinstance(error.get("details"), dict) and "reason" in error["details"]:
             error["details"]["reason"] = "internal"
@@ -181,7 +185,7 @@ def main():
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
-        "ingest", "query", "replay", "node_verbs"])
+        "ingest", "query", "replay", "node_verbs", "refusal_detail"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

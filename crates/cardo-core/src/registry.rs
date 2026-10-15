@@ -118,12 +118,20 @@ impl NodeTypeHints {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
-    /// Every field the hints name.
-    pub fn fields(&self) -> impl Iterator<Item = &String> {
-        self.title_field
+    /// Every field the hints name, with where it sits in `hints`
+    /// (`summary_fields[1]`).
+    pub fn located_fields(&self) -> impl Iterator<Item = (String, &String)> {
+        let title = self.title_field.iter().map(|f| ("title_field".into(), f));
+        let summary = self
+            .summary_fields
             .iter()
-            .chain(&self.summary_fields)
-            .chain(self.sort.iter().map(|sort| &sort.field))
+            .enumerate()
+            .map(|(index, f)| (format!("summary_fields[{index}]"), f));
+        let sort = self
+            .sort
+            .iter()
+            .map(|sort| ("sort.field".into(), &sort.field));
+        title.chain(summary).chain(sort)
     }
 }
 
@@ -344,11 +352,7 @@ impl ProviderDeclarations {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .into(),
-            violations: vec![Violation {
-                path: "declarations".into(),
-                rule: "wire",
-                message: error.to_string(),
-            }],
+            violations: vec![Violation::new("declarations", "wire", error.to_string())],
         })
     }
 
@@ -487,11 +491,7 @@ impl ProviderDeclarations {
 }
 
 fn violation(path: &str, rule: &'static str, message: impl Into<String>) -> Violation {
-    Violation {
-        path: path.into(),
-        rule,
-        message: message.into(),
-    }
+    Violation::new(path, rule, message)
 }
 
 fn object_schema(schema: &Schema, path: &str, out: &mut Vec<Violation>) {
@@ -836,7 +836,7 @@ impl RegistrySnapshot {
                     format!("{name:?} is an observation or cardo type; its edits are domain_only"),
                 ));
             }
-            for field in entry.declaration.hints.fields() {
+            for (at, field) in entry.declaration.hints.located_fields() {
                 let declared = match field.strip_prefix("domain.") {
                     Some(path) => snapshot
                         .domain_attributes(name)
@@ -845,7 +845,7 @@ impl RegistrySnapshot {
                 };
                 if declared.is_none() {
                     out.push(violation(
-                        &format!("{path}.hints"),
+                        &format!("{path}.hints.{at}"),
                         "hint_field",
                         format!("hint field {field:?} is not a declared field"),
                     ));

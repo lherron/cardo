@@ -267,6 +267,18 @@ class CardoProfile(Profile):
     def provider_on(self, wire):
         return wire.ok("registry.enable", self.NVEXT)["result"]["generation"]
 
+    # A keyed node type the refusal_detail class writes: (type, its natural
+    # key field, the rest of a valid payload, its domain attributes).
+    KEYED = ("nvingest.fact", "key", {}, {"source": "wiresuite"})
+
+    def create_edit(self, node_id, node_type, payload):
+        return {"kind": "nonvisual.create", "id": node_id, "type": node_type, "payload": payload}
+
+    def law_batch(self):
+        """A batch the target's domain refuses on a whole-candidate law, with
+        the offending node id and rule; None where the domain has none."""
+        return None
+
     # node_verbs (wire v2 §7): a generic type, the dotted payload paths a
     # patch sets and unsets, and a domain_only type.
     verb_type = "metric"
@@ -471,6 +483,18 @@ class UiProfile(CardoProfile):
     def __init__(self, workdir):
         super().__init__(workdir)
         self.put_ids = set()
+
+    KEYED = ("mount", "name", {"socket": "wiresuite", "documents": [], "generation": 0}, {})
+
+    def create_edit(self, node_id, node_type, payload):
+        return {"kind": "ui.create", "id": node_id, "type": node_type, "payload": payload}
+
+    def law_batch(self):
+        """A workspace without a main slot (wire v2 §4.2)."""
+        edits = [self.create_edit("pl-w", "window", {"title": "pl"}),
+                 dict(self.create_edit("pl-ws", "workspace", {"name": "pl", "archived": False}),
+                      parent="pl-w", order="a")]
+        return edits, "pl-ws", "pane_law/one_main"
 
     PROVIDER = "ui"
 
@@ -1024,10 +1048,10 @@ def generation(run):
 CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generation]
 # The classes that grade a client's fenced writes: N/A on a kernel whose
 # discovery declares no client write op (wire v2 §0 ruling).
-CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence"]
+CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence", "refusal_detail"]
 # The wire v2 classes the red leg proves red behind break_proxy.py --mode
 # <class> (wire v2 §0).
-RED_CLASSES = ["discovery", "query", "replay", "node_verbs"]
+RED_CLASSES = ["discovery", "query", "replay", "node_verbs", "refusal_detail"]
 
 
 # --- wire v2 classes (docs/cardo-wire-v2.md), graded only where WIRE == 2 ----------
@@ -1501,9 +1525,98 @@ def node_verbs(run):
         wire.ok("registry.disable", {"provider": PROBE["provider"]})
 
 
-V2_CLASSES = [query, replay, node_verbs]
 # The wire v2 classes graded only where discovery declares a generic type.
 GENERIC_CLASSES = ["node_verbs"]
+
+
+# --- refusal_detail, wire v2 §8 ------------------------------------------------------
+
+
+def _violations(error, claim):
+    violations = (error.get("details") or {}).get("violations")
+    check(isinstance(violations, list) and violations
+          and all(isinstance(v, dict) and isinstance(v.get("path"), str) and isinstance(v.get("rule"), str)
+                  and isinstance(v.get("message"), str) and v["message"] for v in violations),
+          f"{claim}: details.violations lists {{path, rule, message}}", error)
+    return violations
+
+
+def _refused(run, doc, edits, claim, code=None):
+    """A write of `edits` that must be refused, leaving the document as it was."""
+    before = run.state(doc)
+    response = run.p.write(run, doc, edits)
+    check(response.get("ok") is False and (code is None or response["error"].get("code") == code),
+          f"{claim}: refused{' ' + code if code else ''}", response)
+    run.unchanged(doc, before, claim)
+    return response["error"]
+
+
+def refusal_detail(run):
+    p, wire = run.p, run.wire
+    doc = run.doc("refusal")
+    run.commit(doc, "kept")
+    keyed, field, fill, domain = p.KEYED
+    # 1. a schema violation names the edit index and field, a schema/ rule
+    #    and the expected declaration
+    error = _refused(run, doc, [p.new_edit("fine"), p.create_edit("bad", keyed, dict(fill, **{field: 5}))],
+                     "a payload field of the wrong kind", "schema_refused")
+    first = _violations(error, "schema_refused")[0]
+    check(first["path"] == f"edits[1].payload.{field}" and first["rule"].startswith("schema/")
+          and isinstance(first.get("fix"), dict) and "expected" in first["fix"],
+          "the violation's path names the edit index and field, its rule is schema/*, and it carries fix.expected",
+          first)
+    # 2. one violation per bad edit, in edit order
+    error = _refused(run, doc, [dict(p.new_edit("x"), id=7), p.new_edit("ok"), dict(p.new_edit("y"), id=8)],
+                     "two bad edits in one batch")
+    paths = [v["path"] for v in _violations(error, "two bad edits")]
+    check(paths == ["edits[0].id", "edits[2].id"]
+          and all(v["rule"].startswith("schema/") for v in error["details"]["violations"]),
+          "both edits' violations are listed, in edit order", error)
+    # 3. a stale fence names the fence field and the revision to use
+    error = run.refused_write(doc, p.fenced(doc, {"edits": [p.new_edit("late")]}, revision=doc["revision"] + 1),
+                              "stale_revision", "a write at a future revision")
+    stale = _violations(error, "stale_revision")
+    check(len(stale) == 1 and stale[0]["path"] == "target.fence.revision" and stale[0]["rule"] == "stale_revision"
+          and stale[0].get("fix") == {"use": doc["revision"]},
+          "stale_revision is one violation at target.fence.revision with fix.use the current revision", error)
+    # 4. a natural-key conflict names the key and the node holding it
+    key = f"k-{os.getpid()}"
+    payload = dict(fill, **{field: key})
+    upsert = {"kind": "upsert", "type": keyed, "key": {field: key}, "payload": payload}
+    held = _write(run, doc, [dict(upsert, domain=domain) if domain else upsert])
+    existing = held["receipt"]["created"]
+    error = _refused(run, doc, [p.create_edit("dup", keyed, payload)], "a create of a held key",
+                     "natural_key_conflict")
+    conflict = _violations(error, "natural_key_conflict")[0]
+    check(conflict["rule"] == "natural_key_conflict" and existing == [conflict.get("fix", {}).get("use")]
+          and conflict["fix"].get("key") == {field: key},
+          "natural_key_conflict's fix carries the key and the existing node id", {"error": error, "held": existing})
+    # 5. a refused activation names the declaration field
+    run.wire.call("registry.disable", {"provider": PROBE["provider"]})
+    bad = json.loads(json.dumps(PROBE))
+    bad["node_types"][0]["hints"] = {"title_field": "no_such_field"}
+    error = wire.refused("registry.enable", bad, "activation_refused", "a hint naming an undeclared field")
+    check({"path": "node_types[0].hints.title_field", "rule": "hint_field"}
+          in [{k: v[k] for k in ("path", "rule")} for v in _violations(error, "activation_refused")],
+          "activation_refused's violation paths into the declarations, at the hint field", error)
+    # 6. a domain law names the offending node
+    law = p.law_batch()
+    if law:
+        edits, node, rule = law
+        error = _refused(run, doc, edits, "a batch breaking the pane law", "edit_rejected")
+        violation = _violations(error, "edit_rejected")[0]
+        check(violation["path"] == node and violation["rule"] == rule,
+              "a pane-law refusal's path is the offending node id and its rule pane_law/<name>", error)
+    # 7. a refusal with nothing to say keeps details {}, and v1's classes are
+    #    unaffected
+    response = wire.line("this is not json")
+    check(response.get("ok") is False and response["error"] == dict(response["error"], details={}),
+          "a malformed line still refuses with details {}", response)
+    for earlier in (envelope, fence):
+        earlier(run)
+
+
+V2_CLASSES = [query, replay, node_verbs, refusal_detail]
 
 
 # --- ingest class (cardo-proof, ingest v1 §12) -----------------------------------------
@@ -2273,6 +2386,8 @@ def prove_red(args, profile, workdir):
     try:
         if not generic_types(Run(wire, profile, workdir)):  # N/A here, so nothing to prove red
             selected = [name for name in selected if name not in GENERIC_CLASSES]
+        if profile.WIRE == 2 and not client_write_ops(Run(wire, profile, workdir)):
+            selected = [name for name in selected if name not in CLIENT_WRITE_CLASSES]
     finally:
         wire.sock.close()
     failures = 0
