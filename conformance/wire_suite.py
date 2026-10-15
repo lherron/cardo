@@ -159,6 +159,13 @@ class CardoProfile(Profile):
         """A node of `node_type` whose payload is {"value": value}."""
         return {"kind": "nonvisual.put", "id": node_id, "family": node_type, "value": value}
 
+    # The query class's two node types and where a put value's fields land
+    # in the payload, so a target with other types can carry the same rows.
+    query_types = {"metric": "metric", "ledger": "ledger"}
+
+    def value_path(self, field):
+        return f"value.{field}"
+
     def remove_edit(self, node_id):
         return {"kind": "nonvisual.remove", "id": node_id}
 
@@ -242,6 +249,32 @@ class UiProfile(CardoProfile):
 
     def bad_edit(self):
         return {"kind": "ui.remove", "id": "no-such-node"}
+
+    # The query class's rows on ui root types: a metric is a mount (its name
+    # in `socket`, its n in `generation`), a ledger a window (name in title).
+    query_types = {"metric": "mount", "ledger": "window"}
+
+    def value_path(self, field):
+        return {"name": "socket", "n": "generation"}[field]
+
+    def put_edit(self, node_id, node_type, value):
+        if node_type == "mount":
+            payload = {"name": node_id, "socket": value["name"], "documents": [], "generation": value.get("n", 0)}
+        else:
+            payload = {"title": value["name"]}
+        # A put of an id this run created is a patch; ids are per-run unique.
+        if node_id in self.put_ids:
+            return {"kind": "ui.patch", "id": node_id, "set": payload}
+        self.put_ids.add(node_id)
+        return {"kind": "ui.create", "id": node_id, "type": node_type, "payload": payload}
+
+    def remove_edit(self, node_id):
+        self.put_ids.discard(node_id)
+        return {"kind": "ui.remove", "id": node_id}
+
+    def __init__(self, workdir):
+        super().__init__(workdir)
+        self.put_ids = set()
 
     PROVIDER = "ui"
 
@@ -768,16 +801,30 @@ def _write(run, doc, edits, args=None):
     return response
 
 
+def _nested(path, value):
+    """{"a": {"b": value}} for the dotted path "a.b"."""
+    for part in reversed(path.split(".")):
+        value = {part: value}
+    return value
+
+
+def _at(payload, path):
+    for part in path.split("."):
+        payload = payload.get(part, {}) if isinstance(payload, dict) else {}
+    return payload
+
+
 def _ids(result):
     return [row["id"] for row in result["rows"]]
 
 
 def query(run):
     p, wire = run.p, run.wire
+    metric, ledger, path = p.query_types["metric"], p.query_types["ledger"], p.value_path
     doc = run.doc("query")
-    _write(run, doc, [p.put_edit("m-1", "metric", {"name": "loc", "n": 9}),
-                      p.put_edit("m-2", "metric", {"name": "loc", "n": 10}),
-                      p.put_edit("l-1", "ledger", {"name": "loc"})])
+    _write(run, doc, [p.put_edit("m-1", metric, {"name": "loc", "n": 9}),
+                      p.put_edit("m-2", metric, {"name": "loc", "n": 10}),
+                      p.put_edit("l-1", ledger, {"name": "loc"})])
 
     # 1. Every row, by id, at the inspected fence and the resync cursor.
     result = wire.ok("document.query", {"document_id": doc["id"]})["result"]
@@ -792,18 +839,17 @@ def query(run):
     check(result["cursor"] == cursor, "the query's cursor is resync's when nothing moved", [result["cursor"], cursor])
 
     # 2. Filter, projection, numeric order and paging.
-    _write(run, doc, [p.put_edit("m-3", "metric", {"name": "files", "n": 2})])
-    typed = wire.ok("document.query", {"document_id": doc["id"], "type": "metric"})["result"]
+    _write(run, doc, [p.put_edit("m-3", metric, {"name": "files", "n": 2})])
+    typed = wire.ok("document.query", {"document_id": doc["id"], "type": metric})["result"]
     check(_ids(typed) == ["m-1", "m-2", "m-3"], "type filters", typed)
-    where = wire.ok("document.query", {"document_id": doc["id"], "where": {"value.name": "files"}})["result"]
+    where = wire.ok("document.query", {"document_id": doc["id"], "where": {path("name"): "files"}})["result"]
     check(_ids(where) == ["m-3"], "where filters on a nested payload path", where)
-    projected = wire.ok("document.query", {"document_id": doc["id"], "type": "metric",
-                                           "fields": ["value.n"]})["result"]
-    check([row["payload"] for row in projected["rows"]] == [{"value": {"n": 9}}, {"value": {"n": 10}},
-                                                            {"value": {"n": 2}}],
+    projected = wire.ok("document.query", {"document_id": doc["id"], "type": metric,
+                                           "fields": [path("n")]})["result"]
+    check([row["payload"] for row in projected["rows"]] == [_nested(path("n"), n) for n in (9, 10, 2)],
           "fields projects the payload", projected)
-    ordered = wire.ok("document.query", {"document_id": doc["id"], "type": "metric",
-                                         "order": [{"field": "value.n", "dir": "desc"}]})["result"]
+    ordered = wire.ok("document.query", {"document_id": doc["id"], "type": metric,
+                                         "order": [{"field": path("n"), "dir": "desc"}]})["result"]
     check(_ids(ordered) == ["m-2", "m-1", "m-3"], "order desc on a numeric path orders numerically", ordered)
     seen, after = [], None
     while True:
@@ -819,7 +865,7 @@ def query(run):
     check(seen == ["l-1", "m-1", "m-2", "m-3"], "paging yields every row exactly once", seen)
     first = wire.ok("document.query", {"document_id": doc["id"], "limit": 1})["result"]
     check(first["next"], "limit 1 over four rows yields next", first)
-    _write(run, doc, [p.put_edit("l-2", "ledger", {"name": "other"})])
+    _write(run, doc, [p.put_edit("l-2", ledger, {"name": "other"})])
     wire.refused("document.query", {"document_id": doc["id"], "limit": 1, "after": first["next"]}, "stale_page",
                  "a page after a commit")
 
@@ -827,7 +873,7 @@ def query(run):
     row = next(row for row in wire.ok("document.query", {"document_id": doc["id"]})["result"]["rows"]
                if row["id"] == "m-1")
     reads = [{"kind": "node", "id": "m-1", "revision": row["revision"]}]
-    edit = {"edits": [p.put_edit("m-1", "metric", {"name": "loc", "n": 8})]}
+    edit = {"edits": [p.put_edit("m-1", metric, {"name": "loc", "n": 8})]}
     _write(run, doc, None, p.node_scoped(doc, edit, reads))
     wire.refused(p.write_op, p.node_scoped(doc, edit, reads), "stale_read", "the row's read after it changed")
 
@@ -842,7 +888,7 @@ def query(run):
         bad.sock.close()
 
     # 4. Subscribe: snapshot, then diffs tagged with the causing receipt.
-    loc = {"document_id": doc["id"], "type": "metric", "where": {"value.name": "loc"}}
+    loc = {"document_id": doc["id"], "type": metric, "where": {path("name"): "loc"}}
     stream = Stream(run.socket_path, loc, op="query.subscribe")
     try:
         check(stream.response.get("ok") is True, "query.subscribe succeeds", stream.response)
@@ -861,7 +907,7 @@ def query(run):
             return wait_for(lambda: len(stream.diffs()) >= count and stream.diffs()[count - 1], 5, claim,
                             lambda: stream.events)
 
-        created = _write(run, doc, [p.put_edit("m-5", "metric", {"name": "loc", "n": 1})])
+        created = _write(run, doc, [p.put_edit("m-5", metric, {"name": "loc", "n": 1})])
         diff = next_diff(1, "a commit creating a matching node yields a diff")
         check([row["id"] for row in diff.get("upsert", [])] == ["m-5"] and diff.get("remove") == [],
               "the diff upserts exactly the created row", diff)
@@ -869,14 +915,14 @@ def query(run):
               [diff, created.get("receipt")])
         check(diff.get("fence", {}).get("revision") == p.committed_revision(created),
               "the diff's fence is the revision after the commit", diff)
-        _write(run, doc, [p.put_edit("l-1", "ledger", {"name": "loc", "x": 1})])
+        _write(run, doc, [p.put_edit("l-1", ledger, {"name": "loc", "x": 1})])
         time.sleep(0.5)
         check(len(stream.diffs()) == 1, "a commit touching only a non-matching node yields no diff within 500 ms",
               stream.diffs())
         _write(run, doc, [p.remove_edit("m-5")])
         diff = next_diff(2, "a delete yields a diff")
         check(diff.get("remove") == ["m-5"] and diff.get("upsert") == [], "a delete yields remove", diff)
-        _write(run, doc, [p.put_edit("m-2", "metric", {"name": "gone", "n": 10})])
+        _write(run, doc, [p.put_edit("m-2", metric, {"name": "gone", "n": 10})])
         diff = next_diff(3, "a payload change leaving the filter yields a diff")
         check(diff.get("remove") == ["m-2"], "a payload change that leaves the filter yields remove", diff)
 
@@ -885,7 +931,7 @@ def query(run):
         check(response.get("ok") is True, "undo succeeds", response)
         diff = next_diff(4, "undo yields a diff")
         check([row["id"] for row in diff.get("upsert", [])] == ["m-2"]
-              and diff["upsert"][0]["payload"]["value"]["name"] == "loc", "undo restores the row", diff)
+              and _at(diff["upsert"][0]["payload"], path("name")) == "loc", "undo restores the row", diff)
         wire.ok("document.close", {"document_id": doc["id"]})
         diff = next_diff(5, "closing the document yields a diff")
         check(diff.get("reset") is True and diff.get("fence") is None and diff.get("rows") == [],
