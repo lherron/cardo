@@ -439,6 +439,25 @@ impl Candidate {
             Ok(())
         })
     }
+    /// Set and then remove dotted payload paths of one node (`set_path`,
+    /// `unset_path`); the type schema judges the result.
+    pub fn patch_payload(
+        &mut self,
+        id: &str,
+        set: &Map<String, Value>,
+        unset: &[String],
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        let node = self.nodes.get(id).ok_or_else(|| err("node_missing", id))?;
+        let mut payload = node.payload.clone();
+        for (path, value) in set {
+            set_path(&mut payload, path, value.clone())?;
+        }
+        for path in unset {
+            unset_path(&mut payload, path)?;
+        }
+        self.replace_layer(id, NodeLayer::Payload, payload, context)
+    }
     pub fn set_link(
         &mut self,
         id: &str,
@@ -898,6 +917,51 @@ fn subtree_ids(
         }
     }
     Ok(source)
+}
+
+/// A dotted payload path's segments; an empty segment refuses `edit_rejected`.
+pub fn path_segments(path: &str) -> Result<Vec<&str>, Refusal> {
+    let segments: Vec<&str> = path.split('.').collect();
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return Err(err("edit_rejected", &format!("bad payload path {path:?}")));
+    }
+    Ok(segments)
+}
+
+/// Set a dotted path in a JSON object, creating intermediate objects.
+pub fn set_path(value: &mut Value, path: &str, item: Value) -> Result<(), Refusal> {
+    let segments = path_segments(path)?;
+    let (last, parents) = segments.split_last().expect("split yields a segment");
+    let crosses = || err("edit_rejected", &format!("{path:?} crosses a non-object"));
+    let mut at = value;
+    for segment in parents {
+        at = at
+            .as_object_mut()
+            .ok_or_else(crosses)?
+            .entry(*segment)
+            .or_insert_with(|| Value::Object(Map::new()));
+    }
+    at.as_object_mut()
+        .ok_or_else(crosses)?
+        .insert((*last).into(), item);
+    Ok(())
+}
+
+/// Remove a dotted path from a JSON object; an absent path removes nothing.
+pub fn unset_path(value: &mut Value, path: &str) -> Result<(), Refusal> {
+    let segments = path_segments(path)?;
+    let (last, parents) = segments.split_last().expect("split yields a segment");
+    let mut at = value;
+    for segment in parents {
+        match at.get_mut(*segment) {
+            Some(next) => at = next,
+            None => return Ok(()),
+        }
+    }
+    if let Some(map) = at.as_object_mut() {
+        map.remove(*last);
+    }
+    Ok(())
 }
 
 /// An order key strictly between two existing keys. Generated keys use base-62

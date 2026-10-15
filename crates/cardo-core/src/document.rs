@@ -79,6 +79,12 @@ pub enum CoreEdit {
         layer: NodeLayer,
         field: String,
     },
+    /// Set, then remove, dotted payload paths (`Candidate::patch_payload`).
+    PatchPayload {
+        id: String,
+        set: Map<String, Value>,
+        unset: Vec<String>,
+    },
     SetLink {
         id: String,
         hierarchy: String,
@@ -171,6 +177,9 @@ impl CoreEdit {
             } => candidate.set_field(id, *layer, field, value.clone(), context),
             Self::RemoveField { id, layer, field } => {
                 candidate.remove_field(id, *layer, field, context)
+            }
+            Self::PatchPayload { id, set, unset } => {
+                candidate.patch_payload(id, set, unset, context)
             }
             Self::SetLink {
                 id,

@@ -289,6 +289,8 @@ Rules:
 6. A node-scoped fence with a stale `node` read refuses `stale_read` on `node.patch`; a whole-document stale fence refuses `stale_revision`.
 7. A domain refusal still applies: on `cardo-ui`, `node.set` of a second `main` slot under one workspace refuses `edit_rejected` (`pane_law/one_main`) — generic verbs do not bypass `validate`.
 
+As landed (T-11001): `node.set` on create makes the node a root in every hierarchy its `links` omit (the kernel's `put` rule; a `root: false` type then refuses `root_not_allowed`), and an omitted `domain` keeps the node's current layer (`{}` on create). `node.set` changing a natural-key field of an existing node refuses `natural_key_mismatch`. Because `ui` declares only `leaf` and `mount` generic, two checks are taken on what a generic verb can reach: check 4's cascade runs on every target against the probe's second hierarchy `wiresuite.cascade` (`ordered`, `authored`, `on_delete: cascade`; the probe also gains a `root: false` type `wiresuite.leaf`, cardo-proof only, since a node is linked in every hierarchy), and check 7 on `cardo-ui` is an island leaf without `binding.pane` (`pane_law/island_binding`), a leaf patched to `resource` (`pane_law/resource_binding`) and removing one of a container's two leaves (`pane_law/container_arity`). The class also checks that `registry.enable` refuses an observation type declaring `edits: generic` (`generic_edits_reserved`). It is N/A where discovery declares no generic type (the probe aside), derived like the client-write classes.
+
 Break: `--mode node_verbs` turns an `edit_refused` refusal into `{ok: true, result: {}}` (the proxy answers without forwarding). Check 5 goes red.
 
 ### 7.3 Implementation notes

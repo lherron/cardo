@@ -91,8 +91,10 @@ pub struct NodeTypeDeclaration {
     /// reads them; activation only checks the fields they name.
     #[serde(default, skip_serializing_if = "NodeTypeHints::is_empty")]
     pub hints: NodeTypeHints,
-    /// Which edits may change a node of this type (wire v2 §1.1). Phase 1
-    /// declares and reports it only.
+    /// Which edits may change a node of this type (wire v2 §1.1): `generic`
+    /// admits the kernel's `node.*` verbs (wire v2 §7), which still commit
+    /// through the domain's `validate`. Observation and `cardo.*` types may
+    /// not declare it.
     #[serde(default, skip_serializing_if = "NodeEdits::is_domain_only")]
     pub edits: NodeEdits,
 }
@@ -824,6 +826,15 @@ impl RegistrySnapshot {
                         format!("key field {field:?} {message}"),
                     ));
                 }
+            }
+            if entry.declaration.edits == NodeEdits::Generic
+                && (entry.declaration.observation || name.starts_with(RESERVED_TYPE_PREFIX))
+            {
+                out.push(violation(
+                    &format!("{path}.edits"),
+                    "generic_edits_reserved",
+                    format!("{name:?} is an observation or cardo type; its edits are domain_only"),
+                ));
             }
             for field in entry.declaration.hints.fields() {
                 let declared = match field.strip_prefix("domain.") {

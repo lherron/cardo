@@ -36,6 +36,9 @@ pub const PROVIDER: &str = "nonvisual";
 
 /// Closed record families, one node type each.
 pub const RECORD_FAMILIES: &[&str] = &["metric", "ledger", "signal", "memo"];
+/// The families declared `edits: generic` (wire v2 §7.1), so one kernel
+/// answers both a generic verb's commit and its `edit_refused`.
+pub const GENERIC: &[&str] = &["metric", "ledger"];
 
 /// Closed edit kinds over a nonvisual document.
 #[derive(Clone, Debug, PartialEq)]
@@ -427,7 +430,11 @@ pub fn contribution() -> ProviderDeclarations {
             description: format!("a nonvisual {name} record"),
             // The zero-hint path (contract §4), exercised on purpose.
             hints: NodeTypeHints::default(),
-            edits: NodeEdits::DomainOnly,
+            edits: if GENERIC.contains(name) {
+                NodeEdits::Generic
+            } else {
+                NodeEdits::DomainOnly
+            },
             name: (*name).into(),
             schema_version: 1,
             family: None,

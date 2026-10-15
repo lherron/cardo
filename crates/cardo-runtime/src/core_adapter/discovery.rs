@@ -66,6 +66,15 @@ const ERRORS: &[(&str, &str)] = &[
         "edit_rejected",
         "an edit is malformed or names nothing it can apply to",
     ),
+    (
+        "edit_refused",
+        "the node's type is domain_only; details name the type. Use its domain's edit kinds",
+    ),
+    (
+        "node_missing",
+        "the edit names a node the document does not hold",
+    ),
+    ("node_type_mismatch", "the node exists with another type"),
     ("save_mode", "the document is not explicit-save"),
     (
         "save_path_required",
@@ -327,6 +336,84 @@ fn built_ins() -> Vec<BuiltIn> {
             object(&[("ids", strings())], &["ids"]),
         ),
         op(
+            "node.set",
+            Document,
+            Write,
+            "create a node of an edits: generic type, or replace its payload (and domain, when \
+             given) whole; links is {hierarchy: {parent, order?}}, a root where omitted on create",
+            object(
+                &[
+                    ("document_id", text()),
+                    ("id", text()),
+                    ("type", text()),
+                    ("payload", any()),
+                    ("domain", any()),
+                    ("links", any()),
+                ],
+                &["document_id", "id", "type", "payload"],
+            ),
+            receipt(),
+        ),
+        op(
+            "node.patch",
+            Document,
+            Write,
+            "set and unset dotted payload paths of a node of an edits: generic type",
+            object(
+                &[
+                    ("document_id", text()),
+                    ("id", text()),
+                    ("set", any()),
+                    ("unset", strings()),
+                ],
+                &["document_id", "id"],
+            ),
+            receipt(),
+        ),
+        op(
+            "node.link",
+            Document,
+            Write,
+            "put a node of an edits: generic type under a parent in a hierarchy",
+            object(
+                &[
+                    ("document_id", text()),
+                    ("id", text()),
+                    ("hierarchy", text()),
+                    ("parent", text()),
+                    ("order", text()),
+                ],
+                &["document_id", "id", "hierarchy", "parent"],
+            ),
+            receipt(),
+        ),
+        op(
+            "node.unlink",
+            Document,
+            Write,
+            "make a node of an edits: generic type a root in a hierarchy",
+            object(
+                &[
+                    ("document_id", text()),
+                    ("id", text()),
+                    ("hierarchy", text()),
+                ],
+                &["document_id", "id", "hierarchy"],
+            ),
+            receipt(),
+        ),
+        op(
+            "node.remove",
+            Document,
+            Write,
+            "delete a node of an edits: generic type; children follow the hierarchy's on_delete",
+            object(
+                &[("document_id", text()), ("id", text())],
+                &["document_id", "id"],
+            ),
+            receipt(),
+        ),
+        op(
             "ingest.attach",
             Document,
             Write,
@@ -428,6 +515,18 @@ fn built_ins() -> Vec<BuiltIn> {
             object(&[("detached", flag())], &["detached"]),
         ),
     ]
+}
+
+/// The named built-ins in the agent tool shape `{name, provider, input, output}`.
+pub(super) fn tools(names: &[&str]) -> Vec<Value> {
+    built_ins()
+        .into_iter()
+        .filter(|built_in| names.contains(&built_in.name))
+        .map(|built_in| {
+            json!({"name": built_in.name, "provider": "cardo", "input": built_in.input,
+                   "output": built_in.output})
+        })
+        .collect()
 }
 
 /// The event ring bound discovery reports (wire v2 §3.1).

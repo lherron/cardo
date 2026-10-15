@@ -3,6 +3,7 @@
 
 mod discovery;
 mod ingest;
+mod node_verbs;
 
 use crate::ingest::Bindings;
 use crate::lane::{QUEUED_WORK_KIND, WriteLanes};
@@ -283,18 +284,23 @@ where
     }
     /// The same declarations supply agent tool names and input schemas, in
     /// the `{name, provider, input, output}` shape the agent crates read.
+    /// The generic `node.*` verbs are included, so generated tools can write
+    /// any `edits: generic` type (wire v2 §7.3).
     pub fn agent_tools(&self) -> Value {
-        self.registry
-            .snapshot()
-            .operations()
-            .iter()
-            .map(|(name, entry)| {
-                json!({
-                    "name": name, "provider": entry.provider, "input": entry.declaration.input,
-                    "output": entry.declaration.output
-                })
-            })
-            .collect()
+        let mut tools = discovery::tools(node_verbs::VERBS);
+        tools.extend(
+            self.registry
+                .snapshot()
+                .operations()
+                .iter()
+                .map(|(name, entry)| {
+                    json!({
+                        "name": name, "provider": entry.provider, "input": entry.declaration.input,
+                        "output": entry.declaration.output
+                    })
+                }),
+        );
+        Value::Array(tools)
     }
 
     fn readback(document: &Document<D>) -> DocumentReadback {
@@ -951,7 +957,7 @@ where
                 let built_in = matches!(
                     operation.as_str(),
                     "ids.provision" | "document.undo" | "document.redo"
-                );
+                ) || node_verbs::is_verb(&operation);
                 if !built_in {
                     self.context()
                         .registry()
@@ -976,6 +982,14 @@ where
                         .expect("checked document")
                         .provision(args.count, args.prefix.as_deref());
                     json!({"ids": ids})
+                } else if node_verbs::is_verb(&operation) {
+                    let context = self.context();
+                    let doc = self.document(&id)?;
+                    let edits = node_verbs::edits(&operation, arguments, doc.doms(), &context)?;
+                    let stage = doc
+                        .stage_core(&target, edits, Origin::new(&operation, "runtime"), &context)
+                        .map_err(refused)?;
+                    return self.commit_stage(command_id, &id, stage, None);
                 } else if operation == "document.undo" || operation == "document.redo" {
                     if matches!(target, Target::Fence(Fence::NodeScoped(_))) {
                         return Err(failure(

@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use cardo_core::doms::{Candidate, Link, Node, NodeLayer};
+use cardo_core::doms::{Candidate, Link, Node, path_segments};
 use cardo_core::schema::{
     ArraySchema, BooleanSchema, EnumSchema, JsonSchema, NumberSchema, ObjectSchema, StringSchema,
     Targets,
@@ -128,15 +128,10 @@ impl Domain for UiDomain {
                     candidate.create(node)?;
                 }
                 UiEdit::Patch { id, set, unset } => {
-                    let node = candidate.get(id).ok_or_else(|| unknown_node(id))?;
-                    let mut payload = node.payload.clone();
-                    for (path, value) in set {
-                        set_path(&mut payload, path, value.clone())?;
+                    if candidate.get(id).is_none() {
+                        return Err(unknown_node(id));
                     }
-                    for path in unset {
-                        unset_path(&mut payload, path);
-                    }
-                    candidate.replace_layer(id, NodeLayer::Payload, payload, context)?;
+                    candidate.patch_payload(id, set, unset, context)?;
                 }
                 UiEdit::Move { id, parent, order } => {
                     if candidate.get(id).is_none() {
@@ -233,51 +228,6 @@ impl Domain for UiDomain {
             }
         }
         Ok(())
-    }
-}
-
-fn path_segments(path: &str) -> Result<Vec<&str>, Refusal> {
-    let segments: Vec<&str> = path.split('.').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return Err(Refusal::invalid(
-            "edit_rejected",
-            format!("bad payload path {path:?}"),
-        ));
-    }
-    Ok(segments)
-}
-
-/// Set a dotted path, creating intermediate objects. The type schema checks
-/// the result.
-fn set_path(payload: &mut Value, path: &str, value: Value) -> Result<(), Refusal> {
-    let segments = path_segments(path)?;
-    let (last, parents) = segments.split_last().expect("split yields a segment");
-    let mut at = payload;
-    for segment in parents {
-        let map = at.as_object_mut().ok_or_else(|| {
-            Refusal::invalid("edit_rejected", format!("{path:?} crosses a non-object"))
-        })?;
-        at = map.entry(*segment).or_insert_with(|| json!({}));
-    }
-    at.as_object_mut()
-        .ok_or_else(|| Refusal::invalid("edit_rejected", format!("{path:?} crosses a non-object")))?
-        .insert((*last).into(), value);
-    Ok(())
-}
-
-/// Remove a dotted path; an absent path removes nothing.
-fn unset_path(payload: &mut Value, path: &str) {
-    let mut segments: Vec<&str> = path.split('.').collect();
-    let Some(last) = segments.pop() else { return };
-    let mut at = payload;
-    for segment in segments {
-        match at.get_mut(segment) {
-            Some(next) => at = next,
-            None => return,
-        }
-    }
-    if let Some(map) = at.as_object_mut() {
-        map.remove(last);
     }
 }
 
@@ -460,7 +410,8 @@ fn array(items: Schema) -> Schema {
 
 /// One node type's declaration: its payload, the parents it admits in
 /// `tree` (none means a root), its description and its title/summary hints.
-/// Every type is `edits: domain_only` in phase 1.
+/// Every type is `edits: domain_only` but `leaf` and `mount` (wire v2 §7.1):
+/// the pane law owns the structure, and `ui.*` edit kinds stay its door.
 fn node_type(
     name: &str,
     description: &str,
@@ -497,9 +448,17 @@ fn node_type(
             summary_fields: summary.iter().map(|field| field.to_string()).collect(),
             ..NodeTypeHints::default()
         },
-        edits: NodeEdits::DomainOnly,
+        edits: if GENERIC.contains(&name) {
+            NodeEdits::Generic
+        } else {
+            NodeEdits::DomainOnly
+        },
     }
 }
+
+/// The types a generic editor may write through `node.*` (leaf state, the
+/// mount table); `validate` still judges every such commit.
+pub const GENERIC: &[&str] = &["leaf", "mount"];
 
 fn node_types() -> Vec<NodeTypeDeclaration> {
     let ratio = Schema::Number(NumberSchema {

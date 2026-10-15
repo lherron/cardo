@@ -26,6 +26,8 @@ Modes (the class each one breaks):
   replay       eats the ring: answers every events.subscribe that carries
                after with a lag refusal and never forwards it; subscribes
                without after are forwarded
+  node_verbs   answers every edit_refused refusal as {ok: true, result: {}}
+               (a refused verb changed nothing, so the lie is the answer)
 """
 
 import argparse
@@ -71,6 +73,8 @@ def broken(mode, write_op, upstream, text):
             entries[:] = [entry for entry in entries if not (isinstance(entry, dict) and entry.get("name") == write_op)]
         if isinstance(result, dict) and isinstance(result.get("node_types"), list):
             result["node_types"] = []
+    elif mode == "node_verbs" and ok is False and error.get("code") == "edit_refused":
+        response = {"id": response.get("id"), "ok": True, "result": {}}
     elif mode == "fence" and ok is False and error.get("code") in STALE:
         response = {"id": response.get("id"), "ok": True, "result": {}}
     elif mode == "revision" and ok and op == write_op:
@@ -177,7 +181,7 @@ def main():
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
-        "ingest", "query", "replay"])
+        "ingest", "query", "replay", "node_verbs"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

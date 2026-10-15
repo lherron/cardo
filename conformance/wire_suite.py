@@ -267,6 +267,24 @@ class CardoProfile(Profile):
     def provider_on(self, wire):
         return wire.ok("registry.enable", self.NVEXT)["result"]["generation"]
 
+    # node_verbs (wire v2 §7): a generic type, the dotted payload paths a
+    # patch sets and unsets, and a domain_only type.
+    verb_type = "metric"
+    verb_paths = ("value.n", "value.name")
+    domain_only_type = "signal"
+
+    def verb_payload(self, n):
+        return {"value": {"n": n, "name": "v"}}
+
+    def verb_scaffold(self, run, doc):
+        """Commits what a verb_type node needs around it; answers its links."""
+        return {}
+
+    def pane_law(self, run, doc):
+        """A domain rule a generic verb must still meet; None where the
+        domain has no whole-document rule a generic type can break."""
+        return None
+
     CELLS = []
     # Classes only this target hosts (cardo-proof's ingest runtime, wire §9).
     EXTRA = ["ingest"]
@@ -455,6 +473,44 @@ class UiProfile(CardoProfile):
         self.put_ids = set()
 
     PROVIDER = "ui"
+
+    # node_verbs: leaf and mount are generic; the pane law owns the rest.
+    verb_type = "leaf"
+    verb_paths = ("state.n", "state.name")
+    domain_only_type = "window"
+
+    def verb_payload(self, n):
+        return {"kind": "empty", "binding": {}, "state": {"n": n, "name": "v"}}
+
+    def _tab(self, run, doc, stem):
+        """A window, workspace, main slot and tab; answers the tab's id."""
+        ids = [f"{stem}-{part}" for part in ("w", "ws", "s", "t")]
+        under = lambda i: {"parent": ids[i - 1], "order": "a"} if i else {}
+        payloads = [("window", {"title": stem}), ("workspace", {"name": stem, "archived": False}),
+                    ("slot", {"placement": "main", "shown": True}), ("tab", {"hidden": False})]
+        _write(run, doc, [dict({"kind": "ui.create", "id": i, "type": t, "payload": body}, **under(n))
+                          for n, (i, (t, body)) in enumerate(zip(ids, payloads))])
+        return ids[-1]
+
+    def verb_scaffold(self, run, doc):
+        return {"tree": {"parent": self._tab(run, doc, "vs"), "order": "m"}}
+
+    def pane_law(self, run, doc):
+        """A container holding two leaves under a fresh tab; answers the
+        verbs that break the pane law and the rule each names."""
+        tab = self._tab(run, doc, "pl")
+        leaf = {"kind": "empty", "binding": {}, "state": {}}
+        _write(run, doc, [
+            {"kind": "ui.create", "id": "pl-c", "type": "container", "parent": tab, "order": "a",
+             "payload": {"direction": "horizontal", "ratio": 0.5}},
+            {"kind": "ui.create", "id": "pl-l1", "type": "leaf", "parent": "pl-c", "order": "a", "payload": leaf},
+            {"kind": "ui.create", "id": "pl-l2", "type": "leaf", "parent": "pl-c", "order": "b", "payload": leaf}])
+        return [
+            ("node.set", {"id": "pl-i", "type": "leaf", "payload": {"kind": "island", "binding": {}, "state": {}},
+                          "links": {"tree": {"parent": tab, "order": "b"}}}, "pane_law/island_binding"),
+            ("node.patch", {"id": "pl-l1", "set": {"kind": "resource"}}, "pane_law/resource_binding"),
+            ("node.remove", {"id": "pl-l1"}, "pane_law/container_arity"),
+        ]
 
     def provider_declared(self, wire):
         return any(name == self.write_op for name, _ in self.discovered(wire))
@@ -708,15 +764,23 @@ BUILT_INS = {
 }
 # A suite-owned provider: check 8 enables and disables it, and a bad hint on
 # it must refuse activation. It declares no operation, which would need a
-# worker; the generation class covers operations coming and going.
+# worker; the generation class covers operations coming and going. Its two
+# hierarchies (one refusing deletes, one ordered and cascading) and its
+# root: false leaf give node_verbs a hierarchy to test on every target.
+PROBE_PARENTS = {"wiresuite.tree": {"types": ["wiresuite.item"]}, "wiresuite.cascade": {"types": ["wiresuite.item"]}}
 PROBE = {
     "provider": "wiresuite", "version": "1",
-    "hierarchies": [{"name": "wiresuite.tree", "ordered": False}],
+    "hierarchies": [{"name": "wiresuite.tree", "ordered": False},
+                    {"name": "wiresuite.cascade", "ordered": True, "sort_key": "authored", "on_delete": "cascade"}],
     "node_types": [{
         "name": "wiresuite.item", "schema_version": 1, "root": True, "description": "a probe node",
         "payload": {"kind": "object", "fields": {"label": {"kind": "string"}}},
-        "parents": {"wiresuite.tree": {"types": ["wiresuite.item"]}},
+        "parents": PROBE_PARENTS,
         "hints": {"title_field": "label", "sort": {"field": "label", "dir": "asc"}}, "edits": "generic",
+    }, {
+        "name": "wiresuite.leaf", "schema_version": 1, "root": False, "description": "a probe node under an item",
+        "payload": {"kind": "object", "fields": {"label": {"kind": "string"}}},
+        "parents": PROBE_PARENTS, "edits": "generic",
     }],
     "edit_kinds": [{"name": "wiresuite.touch", "description": "a probe edit",
                     "schema": {"kind": "object", "fields": {"id": {"kind": "string"}}, "required": ["id"]}}],
@@ -812,8 +876,8 @@ def _discovery_v2(run):
     bad["node_types"][0]["hints"] = {"title_field": "no_such_field"}
     error = run.wire.refused("registry.enable", bad, "activation_refused", "a hint naming an undeclared field")
     check("hint_field" in json.dumps(error), "the refusal names rule hint_field", error)
-    expected = {("node_types", "wiresuite.item"), ("edit_kinds", "wiresuite.touch"),
-                ("hierarchies", "wiresuite.tree")}
+    expected = {("node_types", "wiresuite.item"), ("node_types", "wiresuite.leaf"), ("edit_kinds", "wiresuite.touch"),
+                ("hierarchies", "wiresuite.tree"), ("hierarchies", "wiresuite.cascade")}
     check(not _probe_names(_discover(run)), "the probe provider is absent before enable", None)
     run.wire.ok("registry.enable", PROBE)
     try:
@@ -963,7 +1027,7 @@ CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generat
 CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence"]
 # The wire v2 classes the red leg proves red behind break_proxy.py --mode
 # <class> (wire v2 §0).
-RED_CLASSES = ["discovery", "query", "replay"]
+RED_CLASSES = ["discovery", "query", "replay", "node_verbs"]
 
 
 # --- wire v2 classes (docs/cardo-wire-v2.md), graded only where WIRE == 2 ----------
@@ -1257,7 +1321,189 @@ def replay(run):
            "duplicated": len(revisions) - len(set(revisions))})
 
 
-V2_CLASSES = [query, replay]
+# --- node_verbs, wire v2 §7 -----------------------------------------------------------
+
+VERBS = ["node.link", "node.patch", "node.remove", "node.set", "node.unlink"]
+
+
+def generic_types(run):
+    """The node types a kernel declares edits: generic, the suite's probe
+    aside. None means the node_verbs class is N/A (foundry: observations
+    are ingest-owned), derived from discovery like client_write_ops."""
+    types = run.wire.ok("registry.discover")["result"].get("node_types", [])
+    return sorted(t["name"] for t in types if isinstance(t, dict) and t.get("edits") == "generic"
+                  and t.get("provider") != PROBE["provider"])
+
+
+def _nodes(run, doc):
+    result = run.wire.ok("document.inspect", {"document_id": doc["id"]})["result"]
+    return result["session"], result["revision"], {node["id"]: node for node in result["nodes"]}
+
+
+def _verb_args(run, doc, args):
+    return run.p.fenced(doc, dict(args, document_id=doc["id"]))
+
+
+def _verb(run, doc, op, args, target=None):
+    """A fenced verb that must commit; answers its receipt."""
+    response = run.wire.call(op, target or _verb_args(run, doc, args))
+    check(response.get("ok") is True and "receipt" in response, f"{op} commits with a receipt",
+          {"args": args, "response": response})
+    receipt = response["receipt"]
+    check(receipt["operation"] == op and receipt["revision_after"] == doc["revision"] + 1,
+          f"{op}'s receipt names the verb and advances the revision by one", receipt)
+    doc["revision"] = receipt["revision_after"]
+    return receipt
+
+
+def _verb_refused(run, doc, op, args, code, claim, target=None):
+    before = _nodes(run, doc)
+    error = run.wire.refused(op, target or _verb_args(run, doc, args), code, claim)
+    after = _nodes(run, doc)
+    check(after == before, f"{claim}: nothing changed (session, revision, nodes)",
+          {"before": before[:2], "after": after[:2], "nodes_equal": after[2] == before[2]})
+    return error
+
+
+def node_verbs(run):
+    p, wire = run.p, run.wire
+    result = _discover(run)
+    operations = _named(result["operations"])
+    for name in VERBS:
+        op = operations.get(name, {})
+        check(op.get("provider") == "cardo" and (op.get("fences_on"), op.get("effect")) == (DOC, WRITE),
+              f"{name} is discovered under cardo, fences_on document, effect write", op)
+    check(p.verb_type in generic_types(run) and p.domain_only_type not in generic_types(run),
+          "the profile's generic type is declared generic and its domain_only type is not", generic_types(run))
+    errors = _named(result["errors"], "code")
+    check(errors.get("edit_refused", {}).get("provider") == "cardo", "edit_refused is a base-provider error",
+          sorted(errors))
+    # An observation type may not declare edits: generic (a cardo.* type is
+    # refused at enable already, by its reserved prefix).
+    observed = {"provider": "wiresuite-obs", "version": "1", "node_types": [{
+        "name": "wiresuite-obs.o", "schema_version": 1, "root": True, "observation": True, "edits": "generic",
+        "payload": {"kind": "object", "fields": {}}}]}
+    error = wire.refused("registry.enable", observed, "activation_refused", "edits: generic on an observation type")
+    check("generic_edits_reserved" in json.dumps(error), "the refusal names rule generic_edits_reserved", error)
+    set_path, unset_path = p.verb_paths
+    doc = run.doc("verbs")
+    links = p.verb_scaffold(run, doc)
+
+    # 1. node.set creates under a whole-document fence, then replaces.
+    receipt = _verb(run, doc, "node.set", {"id": "g-1", "type": p.verb_type, "payload": p.verb_payload(1),
+                                           "links": links})
+    check(receipt["created"] == ["g-1"], "node.set's receipt names the created node", receipt)
+    node = _nodes(run, doc)[2].get("g-1")
+    check(node is not None and node["type"] == p.verb_type and node["payload"] == p.verb_payload(1)
+          and all(node["hierarchies"].get(h) == link for h, link in links.items()),
+          "inspect shows the set node with its payload and links", node)
+    receipt = _verb(run, doc, "node.set", {"id": "g-1", "type": p.verb_type, "payload": p.verb_payload(2)})
+    check(receipt["touched"] == ["g-1"] and not receipt["created"], "node.set again replaces the node (touched)",
+          receipt)
+    node = _nodes(run, doc)[2]["g-1"]
+    check(node["payload"] == p.verb_payload(2) and all(node["hierarchies"].get(h) == l for h, l in links.items()),
+          "a replace swaps the payload and keeps the links", node)
+    _verb_refused(run, doc, "node.set", {"id": "g-x", "type": "no.such.type", "payload": {}},
+                  "unknown_declaration", "node.set of an undeclared type")
+
+    # 2. node.patch sets one path, unsets another, and refuses a missing node.
+    _verb(run, doc, "node.patch", {"id": "g-1", "set": {set_path: 5}})
+    payload = _nodes(run, doc)[2]["g-1"]["payload"]
+    expected = p.verb_payload(2)
+    _at(expected, set_path.rsplit(".", 1)[0])[set_path.rsplit(".", 1)[1]] = 5
+    check(payload == expected, "node.patch changes only the set path", {"payload": payload, "expected": expected})
+    _verb(run, doc, "node.patch", {"id": "g-1", "unset": [unset_path]})
+    payload = _nodes(run, doc)[2]["g-1"]["payload"]
+    del _at(expected, unset_path.rsplit(".", 1)[0])[unset_path.rsplit(".", 1)[1]]
+    check(payload == expected, "node.patch unset removes only that path", {"payload": payload, "expected": expected})
+    _verb_refused(run, doc, "node.patch", {"id": "no-such-node", "set": {set_path: 1}}, "node_missing",
+                  "node.patch of a missing node")
+
+    # 5. Every verb on a domain_only type refuses edit_refused, before staging.
+    _write(run, doc, [p.put_edit("d-1", p.domain_only_type, {"name": "d"})])
+    for op, args in [("node.set", {"id": "d-2", "type": p.domain_only_type, "payload": {}}),
+                     ("node.set", {"id": "d-1", "type": p.domain_only_type, "payload": {}}),
+                     ("node.patch", {"id": "d-1", "set": {"x": 1}}),
+                     ("node.link", {"id": "d-1", "hierarchy": "h", "parent": "g-1"}),
+                     ("node.unlink", {"id": "d-1", "hierarchy": "h"}),
+                     ("node.remove", {"id": "d-1"})]:
+        error = _verb_refused(run, doc, op, args, "edit_refused", f"{op} on a domain_only {p.domain_only_type}")
+        check(error.get("details") == {"type": p.domain_only_type, "edits": "domain_only"},
+              f"{op}'s edit_refused names the type", error)
+
+    # 6. Fences: a stale node read refuses stale_read, a stale revision stale_revision.
+    read = {"kind": "node", "id": "g-1", "revision": _nodes(run, doc)[2]["g-1"]["updated_revision"]}
+    _verb(run, doc, "node.patch", {"id": "g-1", "set": {set_path: 6}},
+          target=p.node_scoped(doc, {"id": "g-1", "set": {set_path: 6}}, [read]))
+    _verb_refused(run, doc, "node.patch", {}, "stale_read", "node.patch under a stale node read",
+                  target=p.node_scoped(doc, {"id": "g-1", "set": {set_path: 7}}, [read]))
+    _verb_refused(run, doc, "node.patch", {}, "stale_revision", "node.patch under a stale whole-document fence",
+                  target=p.fenced(doc, {"id": "g-1", "set": {set_path: 7}}, revision=doc["revision"] - 1))
+
+    # 7. A domain's validate still judges a generic verb.
+    for op, args, rule in p.pane_law(run, doc) or []:
+        error = _verb_refused(run, doc, op, args, "edit_rejected", f"{op} breaking {rule}")
+        check(rule in error.get("message", ""), f"{op}'s refusal names {rule}", error)
+
+    # 4 (first half). node.remove deletes.
+    receipt = _verb(run, doc, "node.remove", {"id": "g-1"})
+    check(receipt["deleted"] == ["g-1"] and "g-1" not in _nodes(run, doc)[2], "node.remove deletes the node",
+          receipt)
+
+    # 3 and 4 on the probe's hierarchies: link, unlink, root_not_allowed,
+    # delete_has_child under on_delete refuse, cascade under on_delete cascade.
+    if p.verb_type == "leaf":  # cardo-ui: the tree hierarchy directly, with an order
+        doc = run.doc("verbs-tree")
+        links = p.verb_scaffold(run, doc)
+        tab2 = p._tab(run, doc, "t2")
+        _verb(run, doc, "node.set", {"id": "g-t", "type": "leaf", "payload": p.verb_payload(1), "links": links})
+        _verb(run, doc, "node.link", {"id": "g-t", "hierarchy": "tree", "parent": tab2, "order": "q"})
+        check(_nodes(run, doc)[2]["g-t"]["hierarchies"]["tree"] == {"parent": tab2, "order": "q"},
+              "node.link moves a leaf under another tab at the given order", _nodes(run, doc)[2]["g-t"])
+        _verb_refused(run, doc, "node.unlink", {"id": "g-t", "hierarchy": "tree"}, "root_not_allowed",
+                      "node.unlink of a leaf, which may not be a root")
+    wire.call("registry.disable", {"provider": PROBE["provider"]})  # a crashed earlier run may have left it
+    wire.ok("registry.enable", PROBE)
+    try:
+        doc = run.doc("verbs-probe")
+        item = lambda node_id, **links: _verb(run, doc, "node.set", {
+            "id": node_id, "type": "wiresuite.item", "payload": {"label": node_id}, "links": links})
+        item("p-1")
+        item("c-1")
+        _verb(run, doc, "node.link", {"id": "c-1", "hierarchy": "wiresuite.tree", "parent": "p-1"})
+        check(_nodes(run, doc)[2]["c-1"]["hierarchies"]["wiresuite.tree"] == {"parent": "p-1"},
+              "node.link puts a child under its parent", _nodes(run, doc)[2]["c-1"])
+        _verb(run, doc, "node.unlink", {"id": "c-1", "hierarchy": "wiresuite.tree"})
+        check(_nodes(run, doc)[2]["c-1"]["hierarchies"]["wiresuite.tree"] == {"parent": None},
+              "node.unlink makes the child a root", _nodes(run, doc)[2]["c-1"])
+        _verb(run, doc, "node.link", {"id": "c-1", "hierarchy": "wiresuite.cascade", "parent": "p-1", "order": "a"})
+        check(_nodes(run, doc)[2]["c-1"]["hierarchies"]["wiresuite.cascade"] == {"parent": "p-1", "order": "a"},
+              "node.link carries the order in an ordered hierarchy", _nodes(run, doc)[2]["c-1"])
+        _verb_refused(run, doc, "node.link", {"id": "c-1", "hierarchy": "wiresuite.cascade", "parent": "p-1"},
+                      "order_missing", "node.link without an order in an authored-order hierarchy")
+        if p.verb_type != "leaf":
+            # A node is linked in every hierarchy, so a probe root: false type
+            # lives only where the probe's are the only hierarchies; cardo-ui
+            # proved root_not_allowed on its own tree above.
+            _verb(run, doc, "node.set", {"id": "l-1", "type": "wiresuite.leaf", "payload": {"label": "l"}, "links": {
+                "wiresuite.tree": {"parent": "p-1"}, "wiresuite.cascade": {"parent": "p-1", "order": "b"}}})
+            _verb_refused(run, doc, "node.unlink", {"id": "l-1", "hierarchy": "wiresuite.tree"}, "root_not_allowed",
+                          "node.unlink of a root: false type")
+        item("r-1")
+        item("rc-1", **{"wiresuite.tree": {"parent": "r-1"}})
+        _verb_refused(run, doc, "node.remove", {"id": "r-1"}, "delete_has_child",
+                      "node.remove of a parent with a child under on_delete refuse")
+        item("q-1")
+        item("d-1", **{"wiresuite.cascade": {"parent": "q-1", "order": "a"}})
+        receipt = _verb(run, doc, "node.remove", {"id": "q-1"})
+        check(receipt["deleted"] == ["d-1", "q-1"], "node.remove cascades under on_delete cascade", receipt)
+    finally:
+        wire.ok("registry.disable", {"provider": PROBE["provider"]})
+
+
+V2_CLASSES = [query, replay, node_verbs]
+# The wire v2 classes graded only where discovery declares a generic type.
+GENERIC_CLASSES = ["node_verbs"]
 
 
 # --- ingest class (cardo-proof, ingest v1 §12) -----------------------------------------
@@ -2023,6 +2269,12 @@ def prove_red(args, profile, workdir):
     assertion. A crash is not red, and a proxy that never serves is a harness
     failure, never evidence."""
     selected = [name for name in RED_CLASSES if not args.only or name in args.only]
+    wire = Wire(args.socket)
+    try:
+        if not generic_types(Run(wire, profile, workdir)):  # N/A here, so nothing to prove red
+            selected = [name for name in selected if name not in GENERIC_CLASSES]
+    finally:
+        wire.sock.close()
     failures = 0
     for name in selected:
         # Beside the host socket: short, under the AF_UNIX path limit.
@@ -2095,6 +2347,7 @@ def main():
         profile.setup(wire)
         # Derived from discovery, never declared by a profile (wire v2 §0).
         writes = client_write_ops(Run(wire, profile, workdir)) if profile.WIRE == 2 else [profile.write_op]
+        generic = generic_types(Run(wire, profile, workdir)) if profile.WIRE == 2 else []
     finally:
         wire.sock.close()
     red = na = 0
@@ -2104,6 +2357,10 @@ def main():
         if name in CLIENT_WRITE_CLASSES and not writes:
             na += 1
             print(f"N/A   {args.target} {name}: no client write op declared")
+            continue
+        if name in GENERIC_CLASSES and not generic:
+            na += 1
+            print(f"N/A   {args.target} {name}: no edits: generic node type declared")
             continue
         wire = Wire(args.socket)
         try:
