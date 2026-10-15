@@ -242,6 +242,8 @@ class UiProfile(CardoProfile):
     format = "ui"
     write_op = "ui.apply_batch"
     fixture_document = "ui"
+    read_op = "document.inspect"
+    edit_kinds = ["ui.create", "ui.patch", "ui.move", "ui.remove", "upsert", "remove_by_key"]
     codes = dict(CardoProfile.codes, batch_refused="ui.unknown_node")
 
     def new_edit(self, node_id):

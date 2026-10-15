@@ -18,8 +18,9 @@ use cardo_core::schema::{
 };
 use cardo_core::{
     Context, CoreEdit, Document, Domain, EditKindDeclaration, ErrorDeclaration,
-    HierarchyDeclaration, HierarchyOnDelete, NodeTypeDeclaration, OperationDeclaration,
-    OperationKind, ProviderDeclarations, Refusal, Schema, SortKey, decode_core_edit,
+    HierarchyDeclaration, HierarchyOnDelete, NodeEdits, NodeTypeDeclaration, NodeTypeHints,
+    OperationDeclaration, OperationEffect, OperationFences, OperationKind, ProviderDeclarations,
+    Refusal, Schema, SortKey, decode_core_edit,
 };
 use cardo_runtime::core_adapter::{OperationBinding, OperationResult};
 use im::OrdMap;
@@ -457,9 +458,17 @@ fn array(items: Schema) -> Schema {
     })
 }
 
-/// One node type's declaration: its payload and the parents it admits in
-/// `tree` (none means a root).
-fn node_type(name: &str, payload: Schema, parents: &[&str]) -> NodeTypeDeclaration {
+/// One node type's declaration: its payload, the parents it admits in
+/// `tree` (none means a root), its description and its title/summary hints.
+/// Every type is `edits: domain_only` in phase 1.
+fn node_type(
+    name: &str,
+    description: &str,
+    payload: Schema,
+    parents: &[&str],
+    title: &str,
+    summary: &[&str],
+) -> NodeTypeDeclaration {
     NodeTypeDeclaration {
         name: name.into(),
         schema_version: 1,
@@ -482,6 +491,13 @@ fn node_type(name: &str, payload: Schema, parents: &[&str]) -> NodeTypeDeclarati
         validate: false,
         natural_key: Vec::new(),
         observation: false,
+        description: description.into(),
+        hints: NodeTypeHints {
+            title_field: (!title.is_empty()).then(|| title.into()),
+            summary_fields: summary.iter().map(|field| field.to_string()).collect(),
+            ..NodeTypeHints::default()
+        },
+        edits: NodeEdits::DomainOnly,
     }
 }
 
@@ -508,6 +524,7 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
     });
     let mut mount = node_type(
         "mount",
+        "a kernel the host serves documents from",
         object(
             vec![
                 ("name", nonblank()),
@@ -518,12 +535,22 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
             &["name", "socket", "documents", "generation"],
         ),
         &[],
+        "name",
+        &["socket", "generation"],
     );
     mount.natural_key = vec!["name".into()];
     vec![
-        node_type("window", object(vec![("title", string())], &["title"]), &[]),
+        node_type(
+            "window",
+            "a host window",
+            object(vec![("title", string())], &["title"]),
+            &[],
+            "title",
+            &[],
+        ),
         node_type(
             "workspace",
+            "a named set of slots in a window",
             object(
                 vec![
                     ("name", nonblank()),
@@ -533,17 +560,23 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
                 &["name", "archived"],
             ),
             &["window"],
+            "name",
+            &["color"],
         ),
         node_type(
             "slot",
+            "a workspace region (left, main, right or bottom)",
             object(
                 vec![("placement", one_of(PLACEMENTS)), ("shown", boolean())],
                 &["placement", "shown"],
             ),
             &["workspace"],
+            "placement",
+            &[],
         ),
         node_type(
             "tab",
+            "a tab in a slot; layout names a plugin layout, absent means a split tree",
             object(
                 vec![
                     ("title", string()),
@@ -554,9 +587,12 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
                 &["hidden"],
             ),
             &["slot"],
+            "title",
+            &[],
         ),
         node_type(
             "container",
+            "a two-way split with its ratio",
             object(
                 vec![
                     ("direction", one_of(&["horizontal", "vertical"])),
@@ -565,9 +601,12 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
                 &["direction", "ratio"],
             ),
             &["tab", "container"],
+            "",
+            &[],
         ),
         node_type(
             "leaf",
+            "a pane: empty, a plugin island, or a resource from a mount",
             object(
                 vec![
                     ("kind", one_of(&["empty", "island", "resource"])),
@@ -577,6 +616,8 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
                 &["kind", "binding", "state"],
             ),
             &["tab", "container"],
+            "binding.pane",
+            &[],
         ),
         mount,
     ]
@@ -593,13 +634,15 @@ const EDIT_KINDS: &[&str] = &[
 ];
 
 fn edit_kinds() -> Vec<EditKindDeclaration> {
-    let kind = |name: &str, schema: Schema| EditKindDeclaration {
+    let kind = |name: &str, description: &str, schema: Schema| EditKindDeclaration {
         name: name.into(),
         schema,
+        description: description.into(),
     };
     vec![
         kind(
             "ui.create",
+            "create a node; parent and order place it in tree, absent parent makes a root",
             nullable_object(
                 vec![
                     ("id", nonblank()),
@@ -614,6 +657,7 @@ fn edit_kinds() -> Vec<EditKindDeclaration> {
         ),
         kind(
             "ui.patch",
+            "set and unset dotted payload paths of a node",
             object(
                 vec![
                     ("id", nonblank()),
@@ -625,6 +669,7 @@ fn edit_kinds() -> Vec<EditKindDeclaration> {
         ),
         kind(
             "ui.move",
+            "re-link a node in tree under a new parent and order",
             nullable_object(
                 vec![
                     ("id", nonblank()),
@@ -635,7 +680,11 @@ fn edit_kinds() -> Vec<EditKindDeclaration> {
                 &["parent"],
             ),
         ),
-        kind("ui.remove", object(vec![("id", nonblank())], &["id"])),
+        kind(
+            "ui.remove",
+            "delete a node; its tree children cascade",
+            object(vec![("id", nonblank())], &["id"]),
+        ),
     ]
 }
 
@@ -664,6 +713,9 @@ fn operations() -> Vec<OperationDeclaration> {
         source: None,
         input: object(vec![("edits", array(wire_edit))], &["edits"]),
         output: object(vec![], &[]),
+        effect: OperationEffect::Write,
+        fences: OperationFences::Document,
+        description: "apply a batch of ui edits to the UI document".into(),
     }]
 }
 
@@ -679,19 +731,12 @@ pub fn contribution() -> ProviderDeclarations {
         on_delete: HierarchyOnDelete::Cascade,
     }];
     declarations.edit_kinds = edit_kinds();
-    declarations.errors = [
-        (
-            "edit_rejected",
-            "a batch broke an edit rule or the pane law (pane_law/<rule> in the message)",
-        ),
-        ("ui.unknown_node", "an edit named a node the document lacks"),
-    ]
-    .iter()
-    .map(|(code, description)| ErrorDeclaration {
-        code: (*code).into(),
-        description: (*description).into(),
-    })
-    .collect();
+    // `edit_rejected` (pane_law/<rule> in its message) is the base
+    // provider's; ui declares only its own.
+    declarations.errors = vec![ErrorDeclaration {
+        code: "ui.unknown_node".into(),
+        description: "an edit named a node the document lacks".into(),
+    }];
     declarations.operations = operations();
     declarations
 }

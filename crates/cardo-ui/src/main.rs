@@ -130,6 +130,8 @@ fn serve(socket: &Path, state: PathBuf) {
             subscription_capacity: 4096,
             terminal_tombstone_capacity: NonZeroUsize::new(64).unwrap(),
             control_poll_millis: 1,
+            ring_events: DEFAULT_RING_EVENTS,
+            ring_bytes: DEFAULT_RING_BYTES,
         },
     );
     let client = owner.client(ClientRole::Tui);
