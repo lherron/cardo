@@ -329,6 +329,13 @@ class CardoProfile(Profile):
         generation = _nodes(run, doc)[2][node_id]["payload"]["generation"]
         _verb(run, doc, "node.patch", {"id": node_id, "set": {"generation": generation + 1}})
 
+    def plain_node(self, run, doc):
+        """Commits a node of a type that declares no attachable; answers its id."""
+        links = self.verb_scaffold(run, doc)
+        _verb(run, doc, "node.set", {"id": "plain-1", "type": self.verb_type, "payload": self.verb_payload(1),
+                                     "links": links})
+        return "plain-1"
+
     CELLS = []
     # Classes only this target hosts (cardo-proof's ingest runtime, wire §9).
     EXTRA = ["ingest"]
@@ -464,6 +471,45 @@ class FoundryProfile(CardoProfile):
 
     def provider_declared(self, wire):
         return any(t["name"] == "wiresuite.gen" for t in wire.ok(self.discover_op)["result"]["node_types"])
+
+    # resources (phase 3 §2): a work.session row is a seat's window on its
+    # host's tmux. The kernel reads the host descriptor at its
+    # --host-descriptor, which scripts/wire_conformance.py puts beside the
+    # fixture; the profile publishes the suite's tmux server there as the
+    # host's, with this process as the live host.
+    attach_type = "work.session"
+
+    def _session_edit(self, session, window, generation):
+        scope = "agent:foundry:project:wiresuite:task:primary"
+        return {"kind": "upsert", "type": "work.session", "key": {"session": session},
+                "payload": {"session": session, "scope": scope, "seat": "foundry", "task": "primary",
+                            "status": "started", "at": self.AT, "window": window, "generation": generation},
+                "domain": {"observed_at": self.AT, "writer_scope": scope}}
+
+    def _node_id(self, run, doc, node_type, field, value):
+        ids = [node_id for node_id, node in _nodes(run, doc)[2].items()
+               if node["type"] == node_type and node["payload"].get(field) == value]
+        check(len(ids) == 1, f"one {node_type} node has {field} {value!r}", ids)
+        return ids[0]
+
+    def attach_node(self, run, doc, node_id, socket_path, session, window):
+        host = {"hostPid": os.getpid(), "project": "wiresuite", "tmuxSocket": socket_path, "tmuxSession": session,
+                "seats": [{"seatId": "primary", "window": window, "hostSessionId": node_id}]}
+        with open(os.path.join(os.path.dirname(self.fixture), "foundry-host.json"), "w") as handle:
+            json.dump(host, handle)
+        receipt = self.write(run, doc, [self._session_edit(node_id, window, 1)])["receipt"]
+        doc["revision"] = receipt["revision_after"]
+        return self._node_id(run, doc, "work.session", "session", node_id)
+
+    def attach_respawn(self, run, doc, node_id):
+        node = _nodes(run, doc)[2][node_id]["payload"]
+        edit = self._session_edit(node["session"], node["window"], node["generation"] + 1)
+        doc["revision"] = self.write(run, doc, [edit])["receipt"]["revision_after"]
+
+    def plain_node(self, run, doc):
+        response = self.write(run, doc, [self.put_edit("plain-1", self.query_types["metric"], 1)])
+        doc["revision"] = response["receipt"]["revision_after"]
+        return self._node_id(run, doc, "fitkit.finding", "subject", "plain-1")
 
     def provider_off(self, wire):
         return wire.ok("registry.disable", {"provider": "wiresuite-gen"})["result"]["generation"]
@@ -1884,10 +1930,8 @@ def resources(run):
               {"first": answer["revision"], "again": again["revision"], "document": doc["revision"]})
         check_descriptor(again["descriptor"])
         # 4. a node of a type with no attachable refuses not_attachable
-        links = p.verb_scaffold(run, doc)
-        _verb(run, doc, "node.set", {"id": "plain-1", "type": p.verb_type, "payload": p.verb_payload(1),
-                                     "links": links})
-        wire.refused("resource.attach", {"document_id": doc["id"], "id": "plain-1"}, "not_attachable",
+        plain = p.plain_node(run, doc)
+        wire.refused("resource.attach", {"document_id": doc["id"], "id": plain}, "not_attachable",
                      "resource.attach on a type that declares no attachable")
         # 5. an ended window refuses resource_unavailable {reason: ended}
         _tmux(tmux, socket_path, "kill-session", "-t", session)
