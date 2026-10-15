@@ -1,6 +1,6 @@
 # cardo wire v2, phase 3: attachable resources
 
-Status: r1 draft, 2026-10-15. Author mable. Spec for campaign P-00826 task T-11003 (and the loggia side of T-11004, consumer 3). It cites `cardo-ecosystem-contract-v1.md` ("the contract", §1 resource, §5 phase 3, §6 Terminal/GhosttyKit, §7 order 3), `cardo-wire-v2.md` (phases 1–2, landed) and `loggia-phase1-spec.md`, and restates none. Precondition met: phases 1–2 are graded on cardo-proof (12/12), cardo-ui (11/11) and foundry (5/5 + n/a). **This page is the decision record for Lance before T-11003/T-11004 are built**; it is not dispatched until he rules on §0.
+Status: r2, 2026-10-15, RULED by Lance (D1–D4 below). Author mable. Spec for campaign P-00826 task T-11003 (and the loggia side of T-11004, consumer 3). It cites `cardo-ecosystem-contract-v1.md` ("the contract", §1 resource, §5 phase 3, §6 Terminal/GhosttyKit, §7 order 3), `cardo-wire-v2.md` (phases 1–2, landed) and `loggia-phase1-spec.md`, and restates none. Precondition met: phases 1–2 are graded on cardo-proof (12/12), cardo-ui (11/11) and foundry (5/5 + n/a). **This page is the decision record for Lance before T-11003/T-11004 are built**; it is not dispatched until he rules on §0.
 
 ## 0. What the inventory found, and the decisions it forces
 
@@ -15,14 +15,14 @@ So "resources" is two different things, and the contract's phase 3 line covers b
 - **A terminal attach** (`tmux-attach`): a descriptor the host turns into a libghostty surface. Real today (HRC sessions, foundry seats). Needs GhosttyKit back in loggia.
 - **A canvas** (`canvas-stream`): a stream of frames the host paints. Does not exist in any kernel; arris would have to grow a frame stream on its socket (the thumbnailer made socket-reachable, or `events.subscribe` carrying frame digests + `publication.source_asset` pulls).
 
-**Decisions for Lance (RULED by nobody yet):**
+**Decisions — RULED by Lance, 2026-10-15 12:05 CDT:** D1 (a) tmux-attach only; D2 (a) foundry seats; D3 yes, vendored as HRCMac does it; D4 re-scope T-11004 as below, **with one amendment**: an arris PNG that is live on screen refreshes when the document changes, behind an idle debounce so the host never churns exports.
 
 - **D1. Scope of T-11003.** (a) Specify `tmux-attach` only, with the canvas transport named but explicitly unsupported until a kernel serves frames; or (b) both. *Recommendation: (a).* A transport no kernel produces is a gate that cannot go red; arris's frame stream is arris work (a `canvas.subscribe` on its socket) and should be its own spec when the arris board editor wants an external host.
 - **D2. First consumer of the resource leaf.** (a) foundry seats (`work.session` grows an attachable; the handshake exists; the data is live on every mount loggia already has), or (b) HRC sessions (contract §7 order 4, needs HRC cardo-ized first), or (c) arris (needs D1(b)). *Recommendation: (a).* It lands the Terminal/GhosttyKit return against a kernel loggia already mounts, and the exit-proof loop (agent + person at the window) gets a seat terminal beside the dashboard, which is the HRCMac workflow Lance uses today.
 - **D3. GhosttyKit in loggia.** The 129 MB xcframework stays gitignored and is built by the copied `build-libghostty.sh` (same pin); `just build` fails with a clear message when `vendor/` is absent. *Recommendation: yes, as HRCMac does it.* The alternative (a Git LFS or a release asset) is release machinery loggia does not want (contract §6).
 - **D4. T-11004 "mount arris".** With D1(a), T-11004 is *not* a resource consumer: it is "arris speaks wire v2 and loggia mounts it; the inspector shows pages/groups/surfaces with arris's hints; the canvas is a PNG the inspector requests through `output.export_png` on demand". That is a smaller, real task; the live canvas waits for the arris stream. *Recommendation: re-scope T-11004 that way, or leave it idea-state.*
 
-The rest of this page specifies D1(a)+D2(a)+D3 so Lance rules on a concrete thing. Nothing below is dispatched until he does.
+The rest of this page is the spec for D1(a)+D2(a)+D3+D4. Dispatched 2026-10-15.
 
 ## 1. Declaration and discovery (cardo) — class `resources`
 
@@ -63,9 +63,15 @@ The `resources` conformance class runs where discovery declares an attachable ty
 - CLI: `loggia tree op <leaf> bind '{"resource": {"mount": "foundry-wrkq", "document_id": "observations", "id": "work.session-…"}}'`; `loggia resource attach <mount>:<doc> <id> --json` prints the descriptor for an agent to inspect. `loggia pane screenshot` works on a resource leaf as on an island (Metal-backed surfaces screenshot through the window path).
 - Gate 6 (new, contract §8 gains one product claim): *a foundry seat opens as a resource leaf from the CLI alone and survives a seat respawn by re-attaching.* Guard: bind a leaf to the wrkq resident's primary seat; screenshot shows the seat's tmux pane; `foundry direct seat.respawn` (or the resident's own respawn path) bumps `generation`; the leaf re-attaches within the resident's readiness window; a second screenshot shows the new pane. Falsification: `break_proxy --mode resources` between loggia and the kernel; the attach must refuse validation and the leaf must show the refusal, never a blank broker window.
 
+## 3b. Arris: wire v2 uplift and the refreshing canvas (T-11004 re-scoped, RULED D4)
+
+**Arris kernel (arris project).** `arris serve`'s kernel socket (`codex-prototype/crates/arris-agent-arris/src/kernel_socket.rs`, its own JSON Lines server, strictly one response per request today) gains the wire v2 phase 1 surface by lifting from `cardo-runtime/src/wire.rs` against the same `RuntimeOwner` it already fronts: `events.subscribe {after}` on a streaming connection (ring from `RuntimeConfig.ring_events/ring_bytes`, 4096 / 32 MiB), `document.query` / `query.subscribe`, and the widened `registry.discover` object with hints on `arris.page` (`title_field: display_name`), `arris.group`, `arris.surface` and the rest. Arris keeps its projection (wire revision = core + 1, flat fence spelling, legacy codes): the suite's `ArrisProfile` moves to `WIRE = 2` with its existing code map, so `python3 conformance/wire_suite.py --target arris` grades `discovery`, `query`, `replay` (and `node_verbs`/`refusal_detail` as N/A or green per its declarations) beside the v1 classes and the 14 cells. Done when the arris suite is green at WIRE 2 and the three new classes go red under `break_proxy` through the arris socket.
+
+**Loggia (new loggia task).** `loggia mount add arris --socket <run_dir>/kernel.sock` against a running `arris serve`; the inspector shows pages/groups/surfaces with arris's hints (hint branch); a shipped island `arris-canvas` (plugin, no host Swift) binds `{mount, document_id, page}` and shows the page as a PNG obtained by `ctx.op(mount:doc, "output.export_png", {document_id, page_id, path: <scratch>, scale})` — a read-effect export to a scratch file the island loads. **Refresh rule (RULED):** the island holds `ctx.subscribe(doc, {type: "arris.page"})` plus the mount's receipt events for that document; on any receipt it arms an idle timer (default 400 ms, `plugin.json` setting `idle_ms`); the export runs when the timer fires with no newer receipt, never more than one export in flight, and a receipt arriving during an export schedules exactly one follow-up. The pane shows the fence revision the picture was exported at. Gate 7 (product claim): *an arris page on screen updates after a commit, once, and not while idle* — guard: mount arris, show a page, commit three edits 100 ms apart through `loggia op`, assert one export within idle+export time and the revision label equals the third commit's revision; then 5 s idle with zero exports (the export count is published via `ctx.publish` and read with `state get`). Falsifier: `break_proxy --mode query` between loggia and arris; the picture must stay at the old revision and the pane must say so, not re-export blindly on a timer.
+
 ## 4. Explicitly unsupported in phase 3
 
-- `canvas-stream` or any frame transport (D1). Arris's canvas is a PNG on request.
+- `canvas-stream` or any frame transport (D1). Arris's canvas is a PNG re-exported on change behind an idle debounce (§3b), never a frame stream.
 - Remote descriptors (a kernel on another node) and SSH relays per mount; the code is carried, the leaf refuses `remote`.
 - Writing to a seat from loggia beyond what tmux's own attach mode gives (`take-control` is foundry's law, honoured, not extended).
 - HRC sessions as resources: contract §7 order 4, after HRC is a kernel.
@@ -78,4 +84,5 @@ The `resources` conformance class runs where discovery declares an attachable ty
 | `attachable` + `resource.attach` + `resources` class + probe + break mode | cardo | T-11003 (becomes the impl task; this page is its spec) | ruling |
 | `work.session` attachable + seat ops + acceptance check | foundry | new task under foundry | T-11003 |
 | Terminal/GhosttyKit return + resource leaf + gate 6 | loggia | T-11004 re-scoped, or new | T-11003, the foundry task |
-| arris speaks wire v2; inspector over arris; PNG on request | arris + loggia | T-11004 as re-scoped in D4 | independent |
+| arris speaks wire v2 (kernel socket) | arris | T-11004 (re-scoped) | independent |
+| mount arris in loggia; inspector over arris; refreshing PNG island; gate 7 | loggia | new task | T-11004 |
