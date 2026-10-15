@@ -17,6 +17,11 @@ check:
 install-proof prefix=(env_var('HOME') / ".cargo"):
     cargo install --locked --path crates/cardo-proof --root {{prefix}}
 
+# Install the ui-domain reference host beside cardo-proof (wire v2 §4, T-10990);
+# run it as `cardo-ui serve --socket PATH [--state DIR]`.
+install-ui prefix=(env_var('HOME') / ".cargo"):
+    cargo install --locked --path crates/cardo-ui --root {{prefix}}
+
 # Grade the reference hosts: the cardo wire (docs/cardo-wire-v1.md, T-08877) and
 # the cardo-agent effect wire (docs/cardo-agent-v1.md §3.6). The effect suite
 # owns its served processes (it SIGKILLs them), then proves every class red
@@ -26,16 +31,22 @@ install-proof prefix=(env_var('HOME') / ".cargo"):
 conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --locked -p cardo-proof
+    cargo build --locked -p cardo-proof -p cardo-ui
     work=$(mktemp -d /tmp/cardo-wire.XXXXXX)
     socket="$work/host.sock"
+    ui_socket="$work/ui.sock"
     ./target/debug/cardo-proof serve --socket "$socket" > "$work/serve.log" 2>&1 &
     host=$!
-    trap 'kill $host 2>/dev/null; wait $host 2>/dev/null || true; rm -rf "$work"' EXIT
-    for _ in $(seq 100); do [ -S "$socket" ] && break; sleep 0.1; done
+    ./target/debug/cardo-ui serve --socket "$ui_socket" --state "$work/ui-state" > "$work/ui-serve.log" 2>&1 &
+    ui_host=$!
+    trap 'kill $host $ui_host 2>/dev/null; wait $host $ui_host 2>/dev/null || true; rm -rf "$work"' EXIT
+    for _ in $(seq 100); do [ -S "$socket" ] && [ -S "$ui_socket" ] && break; sleep 0.1; done
     python3 conformance/wire_suite.py --target cardo --socket "$socket" --workdir "$work/docs"
     python3 conformance/wire_suite.py --target cardo --socket "$socket" --workdir "$work/docs-red" \
         --prove-red --log-dir "{{wire_red_logs}}"
+    python3 conformance/wire_suite.py --target cardo-ui --socket "$ui_socket" --workdir "$work/ui-docs"
+    python3 conformance/wire_suite.py --target cardo-ui --socket "$ui_socket" --workdir "$work/ui-docs-red" \
+        --prove-red --log-dir "{{wire_red_logs}}/cardo-ui"
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent"
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent-red" \
         --prove-red --log-dir "{{red_logs}}"

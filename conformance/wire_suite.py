@@ -227,6 +227,40 @@ class CardoProfile(Profile):
     EXTRA = ["ingest"]
 
 
+class UiProfile(CardoProfile):
+    """cardo-ui (wire v2 §4): the cardo wire with the `ui` domain. Scratch
+    documents carry window roots; the served document `ui` is the fixture."""
+
+    name = "cardo-ui"
+    format = "ui"
+    write_op = "ui.apply_batch"
+    fixture_document = "ui"
+    codes = dict(CardoProfile.codes, batch_refused="ui.unknown_node")
+
+    def new_edit(self, node_id):
+        return {"kind": "ui.create", "id": node_id, "type": "window", "payload": {"title": node_id}}
+
+    def bad_edit(self):
+        return {"kind": "ui.remove", "id": "no-such-node"}
+
+    PROVIDER = "ui"
+
+    def provider_declared(self, wire):
+        return any(name == self.write_op for name, _ in self.discovered(wire))
+
+    def provider_off(self, wire):
+        self.declarations = self.provider_declarations(wire)
+        return wire.ok("registry.disable", {"provider": self.PROVIDER})["result"]["generation"]
+
+    def provider_on(self, wire):
+        return wire.ok("registry.enable", self.declarations)["result"]["generation"]
+
+    def provider_declarations(self, wire):
+        raise NotImplementedError("rebuilt from wire v2 discovery")
+
+    EXTRA = []
+
+
 class ArrisProfile(Profile):
     name = "arris"
     WIRE = 1
@@ -625,7 +659,7 @@ def revision(run):
 
 def _history(p, doc, redo=False):
     op = {("cardo", False): "document.undo", ("cardo", True): "document.redo",
-          ("arris", False): "history.undo", ("arris", True): "history.redo"}[(p.name, redo)]
+          ("arris", False): "history.undo", ("arris", True): "history.redo"}[(p.name == "arris" and "arris" or "cardo", redo)]
     return op, p.fenced(doc, {})
 
 
@@ -1765,7 +1799,7 @@ def prove_red(args, profile, workdir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", choices=["cardo", "arris"], required=True)
+    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris"], required=True)
     parser.add_argument("--socket", required=True)
     parser.add_argument("--workdir", required=True)
     parser.add_argument("--artifact-dir", default=os.path.join(REPO, "var", "ingest-e2e"),
@@ -1777,7 +1811,7 @@ def main():
     args = parser.parse_args()
     os.makedirs(args.workdir, exist_ok=True)
     workdir = os.path.realpath(args.workdir)
-    profile = (CardoProfile if args.target == "cardo" else ArrisProfile)(workdir)
+    profile = {"cardo": CardoProfile, "cardo-ui": UiProfile, "arris": ArrisProfile}[args.target](workdir)
     if args.prove_red:
         return prove_red(args, profile, workdir)
     classes = CLASSES + (V2_CLASSES if profile.WIRE == 2 else [])

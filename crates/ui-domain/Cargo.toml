@@ -1,0 +1,15 @@
+[package]
+name = "ui-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The `ui` domain: the UI document's node types, tree hierarchy, edit kinds and pane law"
+
+[dependencies]
+cardo-core = { path = "../cardo-core" }
+cardo-runtime = { path = "../cardo-runtime" }
+im.workspace = true
+serde.workspace = true
+serde_json.workspace = true

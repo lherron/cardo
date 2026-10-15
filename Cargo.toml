@@ -8,6 +8,8 @@ members = [
   "crates/cardo-proof",
   "crates/cardo-runtime",
   "crates/nonvisual-domain",
+  "crates/cardo-ui",
+  "crates/ui-domain",
 ]
 
 [workspace.package]
