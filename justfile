@@ -20,8 +20,10 @@ install-proof prefix=(env_var('HOME') / ".cargo"):
 # Grade the reference hosts: the cardo wire (docs/cardo-wire-v1.md, T-08877) and
 # the cardo-agent effect wire (docs/cardo-agent-v1.md §3.6). The effect suite
 # owns its served processes (it SIGKILLs them), then proves every class red
-# behind its break and leaves one <class>.red.log each in `red_logs`.
-conformance red_logs="var/agent-effect-red":
+# behind its break and leaves one <class>.red.log each in `red_logs`. The wire
+# red leg (docs/cardo-wire-v2.md §0) proves each wire v2 class red behind
+# break_proxy.py and leaves its <class>.red.log in `wire_red_logs`.
+conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build --locked -p cardo-proof
@@ -32,6 +34,8 @@ conformance red_logs="var/agent-effect-red":
     trap 'kill $host 2>/dev/null; wait $host 2>/dev/null || true; rm -rf "$work"' EXIT
     for _ in $(seq 100); do [ -S "$socket" ] && break; sleep 0.1; done
     python3 conformance/wire_suite.py --target cardo --socket "$socket" --workdir "$work/docs"
+    python3 conformance/wire_suite.py --target cardo --socket "$socket" --workdir "$work/docs-red" \
+        --prove-red --log-dir "{{wire_red_logs}}"
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent"
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent-red" \
         --prove-red --log-dir "{{red_logs}}"

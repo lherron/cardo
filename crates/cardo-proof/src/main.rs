@@ -163,6 +163,8 @@ fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, Kern
             subscription_capacity: 4096,
             terminal_tombstone_capacity: NonZeroUsize::new(64).unwrap(),
             control_poll_millis: 1,
+            ring_events: DEFAULT_RING_EVENTS,
+            ring_bytes: DEFAULT_RING_BYTES,
         },
     );
     let client = owner.client(ClientRole::Tui);
@@ -194,6 +196,9 @@ fn nvext_declarations() -> ProviderDeclarations {
     };
     let mut provider = ProviderDeclarations::new("nvext", "1");
     provider.node_types.push(NodeTypeDeclaration {
+        description: "a counter the nvext worker increments".into(),
+        hints: Default::default(),
+        edits: Default::default(),
         name: "nvext.stamp".into(),
         schema_version: 1,
         family: None,
@@ -207,6 +212,9 @@ fn nvext_declarations() -> ProviderDeclarations {
         observation: false,
     });
     provider.operations.push(OperationDeclaration {
+        effect: Default::default(),
+        fences: Default::default(),
+        description: "increment a stamp node through the nvext worker".into(),
         name: "nvext.stamp".into(),
         kind: OperationKind::Command,
         writes: Vec::new(),
@@ -256,6 +264,9 @@ fn nvingest_declarations() -> ProviderDeclarations {
         domain_attributes: object(vec![("source", text())], &["source"]),
     });
     provider.node_types.push(NodeTypeDeclaration {
+        description: "one keyed fact tailed from a JSON Lines file".into(),
+        hints: Default::default(),
+        edits: Default::default(),
         name: "nvingest.fact".into(),
         schema_version: 1,
         family: Some("nvingest.fact".into()),
@@ -272,6 +283,9 @@ fn nvingest_declarations() -> ProviderDeclarations {
         observation: true,
     });
     provider.operations.push(OperationDeclaration {
+        effect: Default::default(),
+        fences: Default::default(),
+        description: "tail a JSON Lines file into nvingest.fact observations".into(),
         name: "nvingest.tail".into(),
         kind: OperationKind::Ingest,
         writes: vec!["nvingest.fact".into()],

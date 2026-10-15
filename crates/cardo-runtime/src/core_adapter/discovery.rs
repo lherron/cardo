@@ -1,0 +1,544 @@
+//! `registry.discover` (wire v2 §1.1): one object projecting the whole
+//! registry snapshot, the runtime's built-in operations and the ring bound.
+
+use cardo_core::{
+    EditKindDeclaration, ErrorDeclaration, OperationEffect, OperationFences, ProviderDeclarations,
+    RegistrySnapshot, Schema,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+/// The wire shape marker this projection answers.
+pub const WIRE: u64 = 2;
+
+/// The base provider's error vocabulary: what the runtime and the wire refuse
+/// with, whatever the domain.
+const ERRORS: &[(&str, &str)] = &[
+    (
+        "malformed_request",
+        "the line is not a request object with id, op and args",
+    ),
+    (
+        "invalid_input",
+        "the arguments do not match the operation's input",
+    ),
+    (
+        "invalid_argument",
+        "an argument is out of range or not allowed here",
+    ),
+    (
+        "invalid_target",
+        "the operation takes no fence, or the fence names the wrong form",
+    ),
+    ("target_required", "a write presents no fence"),
+    (
+        "input_schema",
+        "the arguments fail the operation's declared input schema",
+    ),
+    (
+        "output_schema",
+        "the provider's answer fails the operation's declared output schema",
+    ),
+    (
+        "unknown_declaration",
+        "the operation, type, edit kind or other declaration is not registered",
+    ),
+    (
+        "activation_refused",
+        "a provider's declarations do not compose; details name each violation",
+    ),
+    ("document_unknown", "no open document has this id"),
+    ("document_open", "a document with this id is already open"),
+    (
+        "stale_revision",
+        "the fence's revision is not the document's",
+    ),
+    (
+        "stale_session",
+        "the fence's session is not the document's current session",
+    ),
+    (
+        "stale_read",
+        "a node read predicate in the fence no longer holds",
+    ),
+    ("history_unavailable", "there is nothing to undo or redo"),
+    (
+        "edit_rejected",
+        "an edit is malformed or names nothing it can apply to",
+    ),
+    ("save_mode", "the document is not explicit-save"),
+    (
+        "save_path_required",
+        "save names no path and the document has none",
+    ),
+    (
+        "lag",
+        "the subscriber fell behind; resume from its last cursor",
+    ),
+    ("cancelled", "the command was cancelled before it ran"),
+    (
+        "owner_unavailable",
+        "the kernel's owner is not accepting work",
+    ),
+];
+
+/// The runtime's own declarations: the ingest cursor type, the core edit
+/// kinds every document accepts, and the error vocabulary.
+pub(super) fn base_declarations(mut provider: ProviderDeclarations) -> ProviderDeclarations {
+    let object = |fields: Value, required: &[&str]| -> Schema {
+        serde_json::from_value(json!({"kind": "object", "fields": fields, "required": required}))
+            .expect("base edit schema")
+    };
+    provider.edit_kinds = vec![
+        EditKindDeclaration {
+            name: "upsert".into(),
+            description: "create or update the node of a keyed type whose natural key matches"
+                .into(),
+            schema: object(
+                json!({"type": {"kind": "string", "nonblank": true}, "key": {"kind": "json"},
+                       "payload": {"kind": "json"}, "domain": {"kind": "json"}}),
+                &["type", "key", "payload"],
+            ),
+        },
+        EditKindDeclaration {
+            name: "remove_by_key".into(),
+            description: "delete the node of a keyed type whose natural key matches".into(),
+            schema: object(
+                json!({"type": {"kind": "string", "nonblank": true}, "key": {"kind": "json"}}),
+                &["type", "key"],
+            ),
+        },
+    ];
+    provider.errors = ERRORS
+        .iter()
+        .map(|(code, description)| ErrorDeclaration {
+            code: (*code).into(),
+            description: (*description).into(),
+        })
+        .collect();
+    provider
+}
+
+/// One built-in operation: the runtime answers it whatever the domain.
+struct BuiltIn {
+    name: &'static str,
+    fences_on: OperationFences,
+    effect: OperationEffect,
+    description: &'static str,
+    input: Value,
+    output: Value,
+}
+
+fn fields(pairs: &[(&str, Value)]) -> Value {
+    Value::Object(
+        pairs
+            .iter()
+            .map(|(name, schema)| ((*name).to_string(), schema.clone()))
+            .collect(),
+    )
+}
+
+fn object(pairs: &[(&str, Value)], required: &[&str]) -> Value {
+    json!({"kind": "object", "fields": fields(pairs), "required": required})
+}
+
+fn built_ins() -> Vec<BuiltIn> {
+    use OperationEffect::{Read, Write};
+    use OperationFences::{Document, None};
+    let text = || json!({"kind": "string", "nonblank": true});
+    let any = || json!({"kind": "json"});
+    let flag = || json!({"kind": "boolean"});
+    let count = || json!({"kind": "integer", "minimum": 0.0});
+    let strings = || json!({"kind": "array", "items": {"kind": "string"}});
+    let generation = || object(&[("generation", count())], &["generation"]);
+    let named = || object(&[("document_id", text())], &["document_id"]);
+    let fence = || {
+        object(
+            &[
+                ("document_id", text()),
+                ("session", text()),
+                ("revision", count()),
+            ],
+            &["document_id", "session", "revision"],
+        )
+    };
+    let document = || {
+        object(
+            &[
+                ("document_id", text()),
+                ("session", text()),
+                ("revision", count()),
+                ("registry_generation", count()),
+                ("nodes", any()),
+            ],
+            &["document_id", "session", "revision", "registry_generation"],
+        )
+    };
+    let receipt = || any();
+    let declarations = || {
+        object(
+            &[
+                ("provider", text()),
+                ("version", text()),
+                ("node_families", any()),
+                ("node_types", any()),
+                ("hierarchies", any()),
+                ("edit_kinds", any()),
+                ("operations", any()),
+                ("errors", any()),
+                ("ports", any()),
+                ("families", any()),
+            ],
+            &["provider", "version"],
+        )
+    };
+    let binding = || {
+        object(
+            &[("document_id", text()), ("binding", text())],
+            &["document_id", "binding"],
+        )
+    };
+    // document.query's filter; query.subscribe takes it without paging.
+    let query = |paging: &[(&str, Value)]| {
+        let mut pairs = vec![
+            ("document_id", text()),
+            ("type", text()),
+            ("where", any()),
+            ("fields", strings()),
+        ];
+        pairs.extend(paging.iter().cloned());
+        object(&pairs, &["document_id"])
+    };
+    let op = |name, fences_on, effect, description, input, output| BuiltIn {
+        name,
+        fences_on,
+        effect,
+        description,
+        input,
+        output,
+    };
+    vec![
+        op(
+            "document.open",
+            Document,
+            Write,
+            "open a document; durability is {mode: explicit_save, path?} | {mode: per_commit, \
+             path} | {mode: none}; history is the undo policy; source loads a saved file",
+            object(
+                &[
+                    ("document_id", text()),
+                    ("history", any()),
+                    ("source", text()),
+                    ("durability", any()),
+                    ("rebuildable", flag()),
+                ],
+                &["document_id", "durability"],
+            ),
+            fence(),
+        ),
+        op(
+            "document.close",
+            Document,
+            Write,
+            "close an open document",
+            named(),
+            named(),
+        ),
+        op(
+            "document.save",
+            Document,
+            Write,
+            "save an explicit-save document to its path, or to path",
+            object(
+                &[("document_id", text()), ("path", text())],
+                &["document_id"],
+            ),
+            object(
+                &[("document_id", text()), ("path", text())],
+                &["document_id", "path"],
+            ),
+        ),
+        op(
+            "document.inspect",
+            Document,
+            Read,
+            "read a document's session, revision and every node",
+            named(),
+            document(),
+        ),
+        op(
+            "document.query",
+            Document,
+            Read,
+            "filtered read over one document: rows, the whole-document fence they were read \
+             at, the event cursor, and next when more rows match",
+            query(&[
+                ("order", any()),
+                (
+                    "limit",
+                    json!({"kind": "integer", "minimum": 1.0, "maximum": 5000.0}),
+                ),
+                ("after", text()),
+            ]),
+            object(
+                &[
+                    ("fence", any()),
+                    ("cursor", count()),
+                    ("rows", any()),
+                    ("next", text()),
+                ],
+                &["fence", "cursor", "rows"],
+            ),
+        ),
+        op(
+            "query.subscribe",
+            None,
+            Read,
+            "turn this connection into a query stream: the matching rows, then a diff per \
+             receipt that changes them",
+            query(&[]),
+            object(
+                &[("fence", any()), ("cursor", count()), ("rows", any())],
+                &["fence", "cursor", "rows"],
+            ),
+        ),
+        op(
+            "document.undo",
+            Document,
+            Write,
+            "undo the last commit under a whole-document fence",
+            object(&[], &[]),
+            receipt(),
+        ),
+        op(
+            "document.redo",
+            Document,
+            Write,
+            "redo the last undone commit under a whole-document fence",
+            object(&[], &[]),
+            receipt(),
+        ),
+        op(
+            "ids.provision",
+            Document,
+            Write,
+            "reserve count fresh node ids in a document",
+            object(&[("count", count()), ("prefix", text())], &["count"]),
+            object(&[("ids", strings())], &["ids"]),
+        ),
+        op(
+            "ingest.attach",
+            Document,
+            Write,
+            "bind an ingest operation to a document",
+            object(
+                &[
+                    ("document_id", text()),
+                    ("binding", text()),
+                    ("operation", text()),
+                    ("config", any()),
+                    ("interval_ms", count()),
+                    ("source", flag()),
+                ],
+                &["document_id", "binding", "operation", "config"],
+            ),
+            any(),
+        ),
+        op(
+            "ingest.detach",
+            Document,
+            Write,
+            "remove an ingest binding",
+            binding(),
+            any(),
+        ),
+        op(
+            "ingest.wake",
+            Document,
+            Write,
+            "run an ingest binding now",
+            binding(),
+            any(),
+        ),
+        op(
+            "ingest.status",
+            None,
+            Read,
+            "every ingest binding's state, or one document's",
+            object(&[("document_id", text())], &[]),
+            object(&[("bindings", any())], &["bindings"]),
+        ),
+        op(
+            "registry.discover",
+            None,
+            Read,
+            "every declaration this kernel answers, its built-ins and its event ring bound",
+            object(&[], &[]),
+            any(),
+        ),
+        op(
+            "registry.enable",
+            None,
+            Write,
+            "activate a provider from its declarations",
+            declarations(),
+            generation(),
+        ),
+        op(
+            "registry.reload",
+            None,
+            Write,
+            "replace an active provider's declarations",
+            declarations(),
+            generation(),
+        ),
+        op(
+            "registry.disable",
+            None,
+            Write,
+            "remove an active provider",
+            object(&[("provider", text())], &["provider"]),
+            generation(),
+        ),
+        op(
+            "resync",
+            None,
+            Read,
+            "every open document and the event cursor they were read at",
+            object(&[], &[]),
+            object(
+                &[("cursor", count()), ("documents", any())],
+                &["cursor", "documents"],
+            ),
+        ),
+        op(
+            "events.subscribe",
+            None,
+            Read,
+            "turn this connection into an event stream, optionally filtered",
+            object(&[("documents", strings()), ("kinds", strings())], &[]),
+            object(&[("cursor", count())], &["cursor"]),
+        ),
+        op(
+            "session.shutdown",
+            None,
+            Read,
+            "detach this connection",
+            object(&[], &[]),
+            object(&[("detached", flag())], &["detached"]),
+        ),
+    ]
+}
+
+/// The event ring bound discovery reports (wire v2 §3.1).
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct RingBound {
+    pub events: usize,
+    pub bytes: usize,
+}
+
+fn tag<T: Serialize>(value: T) -> Value {
+    serde_json::to_value(value).expect("declaration serialises")
+}
+
+/// Projects a declaration with its provider, `extra` overriding keys the
+/// declaration's serde form omits when defaulted.
+fn entry<T: Serialize>(provider: &str, declaration: &T, extra: Value) -> Value {
+    let mut value = tag(declaration);
+    let map = value.as_object_mut().expect("declarations are objects");
+    map.insert("provider".into(), json!(provider));
+    for (key, item) in extra.as_object().into_iter().flatten() {
+        map.insert(key.clone(), item.clone());
+    }
+    value
+}
+
+pub(super) fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
+    let mut operations: Vec<Value> = built_ins()
+        .into_iter()
+        .map(|built_in| {
+            json!({
+                "name": built_in.name, "provider": "cardo", "kind": "command",
+                "fences_on": tag(built_in.fences_on), "effect": tag(built_in.effect),
+                "description": built_in.description,
+                "input": built_in.input, "output": built_in.output,
+            })
+        })
+        .collect();
+    operations.extend(snapshot.operations().iter().map(|(name, item)| {
+        let d = &item.declaration;
+        json!({
+            "name": name, "provider": item.provider, "kind": tag(d.kind),
+            "fences_on": tag(d.fences), "effect": tag(d.effect), "description": d.description,
+            "input": d.input, "output": d.output,
+        })
+    }));
+    operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let node_types: Vec<Value> = snapshot
+        .node_types()
+        .values()
+        .map(|item| {
+            let d = &item.declaration;
+            // Every key present, so a generator never branches on presence.
+            entry(
+                &item.provider,
+                d,
+                json!({
+                    "family": d.family, "parents": d.parents, "root": d.root,
+                    "natural_key": d.natural_key, "observation": d.observation,
+                    "capabilities": d.capabilities, "ports": d.ports,
+                    "edits": tag(d.edits), "hints": d.hints, "description": d.description,
+                }),
+            )
+        })
+        .collect();
+    let hierarchies: Vec<Value> = snapshot
+        .hierarchies()
+        .values()
+        .map(|item| {
+            let d = &item.declaration;
+            entry(
+                &item.provider,
+                d,
+                json!({"ordered": d.ordered, "sort_key": d.sort_key, "on_delete": d.on_delete}),
+            )
+        })
+        .collect();
+    let node_families: Vec<Value> = snapshot
+        .node_families()
+        .values()
+        .map(|item| entry(&item.provider, &item.declaration, json!({})))
+        .collect();
+    let edit_kinds: Vec<Value> = snapshot
+        .edit_kinds()
+        .values()
+        .map(|item| {
+            let description = &item.declaration.description;
+            entry(
+                &item.provider,
+                &item.declaration,
+                json!({"description": description}),
+            )
+        })
+        .collect();
+    json!({
+        "wire": WIRE,
+        "generation": snapshot.generation(),
+        "providers": snapshot
+            .providers()
+            .iter()
+            .map(|(name, version)| json!({"name": name, "version": version}))
+            .collect::<Vec<_>>(),
+        "ring": ring,
+        "operations": operations,
+        "node_types": node_types,
+        "node_families": node_families,
+        "hierarchies": hierarchies,
+        "edit_kinds": edit_kinds,
+        "errors": snapshot
+            .errors()
+            .values()
+            .map(|item| entry(&item.provider, &item.declaration, json!({})))
+            .collect::<Vec<_>>(),
+    })
+}

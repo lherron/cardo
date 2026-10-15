@@ -5,6 +5,12 @@ It talks to a running host over its Unix socket, never to an in-process API.
 The contract it grades is docs/cardo-wire-v1.md.
 
     wire_suite.py --target cardo|arris --socket PATH --workdir DIR [--class NAME]
+    wire_suite.py ... --prove-red [--log-dir DIR]
+
+A profile's WIRE (1 or 2) says which discovery shape it speaks; the wire v2
+checks (docs/cardo-wire-v2.md) grade only where WIRE == 2. --prove-red runs
+each RED_CLASSES class through break_proxy.py --mode <class> in front of the
+socket, requires it red, and writes <class>.red.log into --log-dir.
 
 Every assertion class runs against every target. A target's PROFILE (below)
 may rename operations and codes and encode the fence its own way; it never
@@ -21,6 +27,7 @@ import argparse
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -91,6 +98,11 @@ class CardoProfile(Profile):
     # The wire version this target speaks; the v2 classes run only on 2.
     WIRE = 2
     format = "nonvisual"
+    # A read operation the target declares beside the write op (wire v2 §1.2).
+    read_op = "nonvisual.inspect"
+    # Every edit kind the write op accepts.
+    edit_kinds = ["nonvisual.put", "nonvisual.remove", "nonvisual.create", "upsert", "remove_by_key"]
+    stale_codes = ["stale_revision", "stale_session", "stale_read"]
     # The wire revision of a created document; the persisted file carries
     # wire - CREATED_REVISION (cardo: equal).
     created_revision = 0
@@ -162,7 +174,7 @@ class CardoProfile(Profile):
         return wire.call("document.redo" if redo else "document.undo", self.fenced(doc, {}))
 
     def discovered(self, wire):
-        entries = wire.ok(self.discover_op)["result"]
+        entries = wire.ok(self.discover_op)["result"]["operations"]
         return [(entry["name"], entry["input"]) for entry in entries]
 
     def save(self, wire, doc, path):
@@ -403,6 +415,8 @@ def envelope(run):
 
 
 def discovery(run):
+    if run.p.WIRE == 2:  # first, so its break shows the v2 checks going red
+        _discovery_v2(run)
     entries = run.p.discovered(run.wire)
     names = [name for name, _ in entries]
     check(all(isinstance(name, str) and name for name in names), "every discovered operation has a name", names)
@@ -410,6 +424,147 @@ def discovery(run):
     schema = dict(entries).get(run.p.write_op)
     check(isinstance(schema, (dict, str)) and schema, "the write operation is discoverable with its input declaration",
           {"write_op": run.p.write_op, "names": names})
+
+
+# --- discovery, wire v2 §1 -------------------------------------------------------------
+
+DISCOVERY_KEYS = {"wire", "generation", "providers", "ring", "operations", "node_types", "node_families",
+                  "hierarchies", "edit_kinds", "errors"}
+NODE_TYPE_KEYS = {"name", "provider", "schema_version", "family", "description", "payload", "parents", "root",
+                  "natural_key", "observation", "capabilities", "ports", "edits", "hints"}
+HINT_KEYS = {"title_field", "summary_fields", "icon", "sort"}
+DOC, NONE, READ, WRITE = "document", "none", "read", "write"
+# Built-in -> (fences_on, effect), wire v2 §1.1.
+BUILT_INS = {
+    "document.open": (DOC, WRITE), "document.close": (DOC, WRITE), "document.save": (DOC, WRITE),
+    "document.inspect": (DOC, READ), "document.query": (DOC, READ), "query.subscribe": (NONE, READ),
+    "document.undo": (DOC, WRITE), "document.redo": (DOC, WRITE), "ids.provision": (DOC, WRITE),
+    "registry.discover": (NONE, READ), "registry.enable": (NONE, WRITE), "registry.disable": (NONE, WRITE),
+    "registry.reload": (NONE, WRITE), "resync": (NONE, READ), "events.subscribe": (NONE, READ),
+    "session.shutdown": (NONE, READ),
+}
+# A suite-owned provider: check 8 enables and disables it, and a bad hint on
+# it must refuse activation. It declares no operation, which would need a
+# worker; the generation class covers operations coming and going.
+PROBE = {
+    "provider": "wiresuite", "version": "1",
+    "hierarchies": [{"name": "wiresuite.tree", "ordered": False}],
+    "node_types": [{
+        "name": "wiresuite.item", "schema_version": 1, "root": True, "description": "a probe node",
+        "payload": {"kind": "object", "fields": {"label": {"kind": "string"}}},
+        "parents": {"wiresuite.tree": {"types": ["wiresuite.item"]}},
+        "hints": {"title_field": "label", "sort": {"field": "label", "dir": "asc"}}, "edits": "generic",
+    }],
+    "edit_kinds": [{"name": "wiresuite.touch", "description": "a probe edit",
+                    "schema": {"kind": "object", "fields": {"id": {"kind": "string"}}, "required": ["id"]}}],
+}
+
+
+def _discover(run):
+    response = run.wire.ok(run.p.discover_op)
+    return response["result"]
+
+
+def _named(entries, key="name"):
+    return {entry.get(key): entry for entry in entries if isinstance(entry, dict)}
+
+
+def _probe_names(result):
+    return {(family, entry.get("name")) for family in ("operations", "node_types", "edit_kinds", "hierarchies")
+            for entry in result.get(family, []) if entry.get("provider") == PROBE["provider"]}
+
+
+def _discovery_v2(run):
+    p = run.p
+    result = _discover(run)
+    # 1. one object with exactly the §1.1 keys
+    check(isinstance(result, dict) and set(result) == DISCOVERY_KEYS,
+          "discovery answers one object with exactly the wire v2 keys",
+          sorted(result) if isinstance(result, dict) else result)
+    check(result["wire"] == 2, "the shape marker is wire: 2", result["wire"])
+    check(isinstance(result["generation"], int), "discovery carries the registry generation", result["generation"])
+    for family, key in [("operations", "name"), ("node_types", "name"), ("node_families", "name"),
+                        ("hierarchies", "name"), ("edit_kinds", "name"), ("errors", "code"), ("providers", "name")]:
+        entries = result[family]
+        check(isinstance(entries, list), f"{family} is an array", entries)
+        listed = [entry.get(key) for entry in entries]
+        check(listed == sorted(listed), f"{family} is sorted by {key}", listed)
+        if family != "providers":
+            check(all(isinstance(entry.get("provider"), str) and entry["provider"] for entry in entries),
+                  f"every {family} entry names its provider", entries)
+    # 2. every operation is fully described; every built-in is present as listed
+    operations = _named(result["operations"])
+    for name, op in operations.items():
+        check(op.get("fences_on") in (DOC, NONE) and op.get("effect") in (READ, WRITE)
+              and op.get("kind") in ("command", "ingest") and isinstance(op.get("description"), str)
+              and isinstance(op.get("input"), dict) and op["input"].get("kind") == "object"
+              and isinstance(op.get("output"), dict) and isinstance(op["output"].get("kind"), str),
+              f"operation {name} carries fences_on, effect, kind, provider, description and schemas", op)
+    for name, (fences_on, effect) in BUILT_INS.items():
+        op = operations.get(name)
+        check(op is not None and op.get("provider") == "cardo", f"built-in {name} is discovered under cardo",
+              sorted(operations))
+        check((op["fences_on"], op["effect"]) == (fences_on, effect),
+              f"built-in {name} is fences_on {fences_on}, effect {effect}", op)
+    # 3. the write op writes; the read ops read
+    write = operations.get(p.write_op)
+    check(write is not None and write.get("effect") == WRITE, "the write operation's effect is write",
+          {"write_op": p.write_op, "entry": write})
+    for name in (p.read_op, "document.inspect"):
+        check(operations.get(name, {}).get("effect") == READ, f"{name}'s effect is read", operations.get(name))
+    # 4. node types are fully described
+    node_types = result["node_types"]
+    check(node_types, "node_types is non-empty", node_types)
+    hierarchies = set(_named(result["hierarchies"]))
+    for entry in node_types:
+        check(NODE_TYPE_KEYS <= set(entry), f"node type {entry.get('name')} carries every wire v2 key",
+              sorted(NODE_TYPE_KEYS - set(entry)))
+        check(entry["payload"].get("kind") == "object", f"node type {entry['name']}'s payload is an object", entry)
+        check(entry["edits"] in ("generic", "domain_only"), f"node type {entry['name']}'s edits is an enum", entry)
+        check(isinstance(entry["hints"], dict) and set(entry["hints"]) <= HINT_KEYS,
+              f"node type {entry['name']}'s hints has only the four allowed keys", entry["hints"])
+        check(isinstance(entry["description"], str), f"node type {entry['name']} has a string description", entry)
+        check(set(entry["parents"]) <= hierarchies, f"node type {entry['name']}'s parents name declared hierarchies",
+              {"parents": entry["parents"], "hierarchies": sorted(hierarchies)})
+    # 5. the write op's edit kinds, each with an object schema
+    edit_kinds = _named(result["edit_kinds"])
+    for name in p.edit_kinds:
+        kind = edit_kinds.get(name)
+        check(kind is not None, f"edit kind {name} is discovered", sorted(edit_kinds))
+        check(isinstance(kind.get("schema"), dict) and kind["schema"].get("kind") == "object",
+              f"edit kind {name} has an object schema", kind)
+    # 6. the error vocabulary
+    errors = _named(result["errors"], "code")
+    for code in p.stale_codes + ["lag"]:
+        check(code in errors and isinstance(errors[code].get("description"), str) and errors[code]["description"],
+              f"error {code} is declared with a description", sorted(errors))
+    # 7. the ring bound (the replay class cross-checks it against behaviour)
+    ring = result["ring"]
+    check(isinstance(ring, dict) and set(ring) == {"events", "bytes"}
+          and all(isinstance(ring[k], int) and ring[k] >= 1 for k in ring),
+          "ring is {events, bytes}, both positive", ring)
+    # 8. a provider's node types and edit kinds come and go with its operations
+    run.wire.call("registry.disable", {"provider": PROBE["provider"]})  # a crashed earlier run may have left it
+    bad = json.loads(json.dumps(PROBE))
+    bad["node_types"][0]["hints"] = {"title_field": "no_such_field"}
+    error = run.wire.refused("registry.enable", bad, "activation_refused", "a hint naming an undeclared field")
+    check("hint_field" in json.dumps(error), "the refusal names rule hint_field", error)
+    expected = {("node_types", "wiresuite.item"), ("edit_kinds", "wiresuite.touch"),
+                ("hierarchies", "wiresuite.tree")}
+    check(not _probe_names(_discover(run)), "the probe provider is absent before enable", None)
+    run.wire.ok("registry.enable", PROBE)
+    try:
+        on = _discover(run)
+        check(_probe_names(on) == expected, "enabling a provider adds its node types, edit kinds and hierarchies",
+              sorted(_probe_names(on)))
+        item = _named(on["node_types"])["wiresuite.item"]
+        check(item["hints"] == PROBE["node_types"][0]["hints"] and item["edits"] == "generic"
+              and item["description"] == "a probe node", "a node type's hints, edits and description round-trip",
+              item)
+    finally:
+        run.wire.ok("registry.disable", {"provider": PROBE["provider"]})
+    check(not _probe_names(_discover(run)), "disabling a provider removes its node types and edit kinds too",
+          sorted(_probe_names(_discover(run))))
 
 
 def fence(run):
@@ -540,6 +695,9 @@ def generation(run):
 
 
 CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generation]
+# The wire v2 classes the red leg proves red behind break_proxy.py --mode
+# <class> (wire v2 §0).
+RED_CLASSES = ["discovery", "query"]
 
 
 # --- wire v2 classes (docs/cardo-wire-v2.md), graded only where WIRE == 2 ----------
@@ -1443,6 +1601,53 @@ def arris_load_refuses_envelope_version_unsupported(run):
 # --- driver ----------------------------------------------------------------------
 
 
+def prove_red(args, profile, workdir):
+    """Each RED_CLASSES class behind its break must go red on a class
+    assertion. A crash is not red, and a proxy that never serves is a harness
+    failure, never evidence."""
+    selected = [name for name in RED_CLASSES if not args.only or name in args.only]
+    failures = 0
+    for name in selected:
+        # Beside the host socket: short, under the AF_UNIX path limit.
+        listen = os.path.join(os.path.dirname(os.path.realpath(args.socket)), f"red-{name}.sock")
+        proxy = subprocess.Popen(
+            [sys.executable, os.path.join(REPO, "conformance", "break_proxy.py"), "--listen", listen,
+             "--upstream", args.socket, "--mode", name, "--write-op", profile.write_op],
+            stdout=subprocess.PIPE, text=True)
+        try:
+            if '"serving"' not in (proxy.stdout.readline() or ""):
+                print(f"HARNESS {args.target} {name}: break_proxy --mode {name} did not serve", flush=True)
+                return 1
+            wire = Wire(listen)
+            try:
+                globals()[name](Run(wire, profile, workdir, listen, args.artifact_dir))
+                failure, went_red = None, False
+            except Red as red:
+                failure, went_red = str(red), True
+            except Exception:  # a crash under the break is not the class going red
+                failure, went_red = traceback.format_exc(limit=3).strip(), False
+            finally:
+                wire.sock.close()
+        finally:
+            proxy.kill()
+            proxy.wait()
+            if os.path.exists(listen):
+                os.unlink(listen)
+        if went_red:
+            print(f"RED   {args.target} {name} under break --mode {name} (as required)", flush=True)
+        else:
+            failures += 1
+            print(f"NOT RED {args.target} {name} under --mode {name}: {failure or 'the class held'}", flush=True)
+        os.makedirs(args.log_dir, exist_ok=True)
+        with open(os.path.join(args.log_dir, f"{name}.red.log"), "w") as handle:
+            handle.write(json.dumps({
+                "class": name, "break_mode": name, "went_red": went_red,
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "failure": failure,
+            }, indent=2) + "\n")
+    print(f"{args.target}: {len(selected) - failures}/{len(selected)} went red under their break")
+    return 1 if failures else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--target", choices=["cardo", "arris"], required=True)
@@ -1451,10 +1656,15 @@ def main():
     parser.add_argument("--artifact-dir", default=os.path.join(REPO, "var", "ingest-e2e"),
                         help="where the ingest class writes its <timestamp>.json")
     parser.add_argument("--class", dest="only", action="append", help="run only this class or cell (repeatable)")
+    parser.add_argument("--prove-red", action="store_true", help="run each RED_CLASSES class under its break; expect red")
+    parser.add_argument("--log-dir", default=os.path.join(REPO, "var", "wire-red"),
+                        help="with --prove-red: where <class>.red.log goes")
     args = parser.parse_args()
     os.makedirs(args.workdir, exist_ok=True)
     workdir = os.path.realpath(args.workdir)
     profile = (CardoProfile if args.target == "cardo" else ArrisProfile)(workdir)
+    if args.prove_red:
+        return prove_red(args, profile, workdir)
     classes = CLASSES + (V2_CLASSES if profile.WIRE == 2 else [])
     checks = [(f.__name__, f) for f in classes] + [(name, globals()[name]) for name in profile.EXTRA + profile.CELLS]
     red = 0

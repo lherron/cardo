@@ -39,6 +39,9 @@ pub(super) fn cursor_declarations() -> ProviderDeclarations {
     let string = || Schema::String(StringSchema::default());
     let mut provider = ProviderDeclarations::new("cardo", "1");
     provider.node_types.push(NodeTypeDeclaration {
+        description: "an ingest binding's cursor, written by the runtime".into(),
+        hints: Default::default(),
+        edits: Default::default(),
         name: INGEST_CURSOR_TYPE.into(),
         schema_version: 1,
         family: None,

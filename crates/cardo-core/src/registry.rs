@@ -85,6 +85,72 @@ pub struct NodeTypeDeclaration {
     /// observation types may live in a rebuildable document (§2.12).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub observation: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Advisory presentation hints (wire v2 §1.1). Nothing in the kernel
+    /// reads them; activation only checks the fields they name.
+    #[serde(default, skip_serializing_if = "NodeTypeHints::is_empty")]
+    pub hints: NodeTypeHints,
+    /// Which edits may change a node of this type (wire v2 §1.1). Phase 1
+    /// declares and reports it only.
+    #[serde(default, skip_serializing_if = "NodeEdits::is_domain_only")]
+    pub edits: NodeEdits,
+}
+
+/// A node type's presentation hints. Field names are dotted paths into the
+/// payload, or `domain.<field>` for a family attribute.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeTypeHints {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summary_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<HintSort>,
+}
+
+impl NodeTypeHints {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+    /// Every field the hints name.
+    pub fn fields(&self) -> impl Iterator<Item = &String> {
+        self.title_field
+            .iter()
+            .chain(&self.summary_fields)
+            .chain(self.sort.iter().map(|sort| &sort.field))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HintSort {
+    pub field: String,
+    pub dir: SortDirection,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeEdits {
+    Generic,
+    #[default]
+    DomainOnly,
+}
+
+impl NodeEdits {
+    pub fn is_domain_only(&self) -> bool {
+        *self == Self::DomainOnly
+    }
 }
 
 /// Type names with this prefix belong to cardo itself. Only
@@ -135,6 +201,8 @@ pub struct HierarchyDeclaration {
 pub struct EditKindDeclaration {
     pub name: String,
     pub schema: Schema,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -154,6 +222,46 @@ pub struct OperationDeclaration {
     /// Optional long-lived wake process for an ingest operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<SourceDeclaration>,
+    /// Whether the operation only reads (wire v2 §1.1). Defaults to `write`,
+    /// the conservative answer for a tool generator.
+    #[serde(default, skip_serializing_if = "OperationEffect::is_write")]
+    pub effect: OperationEffect,
+    /// How the operation is addressed: `<mount>:<document_id>` or `<mount>`.
+    #[serde(default, skip_serializing_if = "OperationFences::is_document")]
+    pub fences: OperationFences,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationEffect {
+    Read,
+    #[default]
+    Write,
+}
+
+impl OperationEffect {
+    pub fn is_write(&self) -> bool {
+        *self == Self::Write
+    }
+}
+
+/// `document`: addressed to one document (a write presents a fence on it, a
+/// read names it in its arguments). `none`: addressed to the kernel alone; a
+/// fence is refused.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationFences {
+    #[default]
+    Document,
+    None,
+}
+
+impl OperationFences {
+    pub fn is_document(&self) -> bool {
+        *self == Self::Document
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -717,6 +825,21 @@ impl RegistrySnapshot {
                     ));
                 }
             }
+            for field in entry.declaration.hints.fields() {
+                let declared = match field.strip_prefix("domain.") {
+                    Some(path) => snapshot
+                        .domain_attributes(name)
+                        .and_then(|schema| object_path(schema, path)),
+                    None => object_path(&entry.declaration.payload, field),
+                };
+                if declared.is_none() {
+                    out.push(violation(
+                        &format!("{path}.hints"),
+                        "hint_field",
+                        format!("hint field {field:?} is not a declared field"),
+                    ));
+                }
+            }
             for hierarchy in entry.declaration.parents.keys() {
                 if !snapshot.hierarchies.contains_key(hierarchy) {
                     out.push(violation(
@@ -822,6 +945,12 @@ fn object_field<'a>(schema: &'a Schema, field: &str) -> Option<&'a Schema> {
         Schema::Object(object) => object.fields.get(field),
         _ => None,
     }
+}
+
+/// A dotted path through nested object schemas.
+fn object_path<'a>(schema: &'a Schema, path: &str) -> Option<&'a Schema> {
+    path.split('.')
+        .try_fold(schema, |schema, field| object_field(schema, field))
 }
 
 fn key_kind(schema: &Schema) -> bool {

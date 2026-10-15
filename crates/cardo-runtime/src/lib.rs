@@ -49,12 +49,20 @@ pub mod service {
         Forced,
     }
 
+    /// The default event ring bound (wire v2 §3.1).
+    pub const DEFAULT_RING_EVENTS: usize = 4096;
+    pub const DEFAULT_RING_BYTES: usize = 32 * 1024 * 1024;
+
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct RuntimeConfig {
         pub command_capacity: usize,
         pub subscription_capacity: usize,
         pub terminal_tombstone_capacity: NonZeroUsize,
         pub control_poll_millis: u64,
+        /// The event ring bound (wire v2 §3.1): the most event lines kept,
+        /// and the most serialised bytes across them.
+        pub ring_events: usize,
+        pub ring_bytes: usize,
     }
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct AdmissionRefusal {
@@ -322,6 +330,8 @@ pub mod service {
         pub changes: Vec<AdapterChange>,
     }
     pub trait DispatchAdapter: Send + 'static {
+        /// Called once with the owner's configuration, before any dispatch.
+        fn configure(&mut self, _config: &RuntimeConfig) {}
         fn cancelled_command_outcome(&self) -> CommandOutcome {
             CommandOutcome::Unavailable {
                 failure: dispatch_failure("cancelled", "work was suppressed by cancellation"),
@@ -632,11 +642,12 @@ pub mod service {
     }
     impl RuntimeOwner {
         pub fn start<A: DispatchAdapter>(
-            adapter: A,
+            mut adapter: A,
             executor: Arc<dyn WorkExecutor>,
             lifecycle: Box<dyn LifecycleParticipant>,
             config: RuntimeConfig,
         ) -> Self {
+            adapter.configure(&config);
             let interrupt = adapter.interrupt_handle();
             let active_clients = Arc::new(Mutex::new(HashMap::new()));
             let capacity = Arc::new(Capacity::new(config.command_capacity));
@@ -1931,6 +1942,8 @@ pub mod service {
                     subscription_capacity: 1,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             )
         }
@@ -2079,6 +2092,8 @@ pub mod service {
                     subscription_capacity,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             )
         }
@@ -2227,6 +2242,8 @@ pub mod service {
                         subscription_capacity: 1,
                         terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                         control_poll_millis: 1,
+                        ring_events: DEFAULT_RING_EVENTS,
+                        ring_bytes: DEFAULT_RING_BYTES,
                     },
                 );
                 let command = owner
@@ -2419,6 +2436,8 @@ pub mod service {
                     subscription_capacity: 2,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             let mut sub = owner.client(ClientRole::Tui).subscribe().unwrap();
@@ -2531,6 +2550,8 @@ pub mod service {
                     subscription_capacity: 2,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             (owner, seen, final_calls)
@@ -2698,6 +2719,8 @@ pub mod service {
                     subscription_capacity: 2,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             let receipt = owner
@@ -2953,6 +2976,8 @@ pub mod service {
                     subscription_capacity: 8,
                     terminal_tombstone_capacity: NonZeroUsize::new(4).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             let mut sub = owner.client(ClientRole::Tui).subscribe().unwrap();
@@ -3153,6 +3178,8 @@ pub mod service {
                     subscription_capacity: 2,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             let receipt = owner
@@ -3301,6 +3328,8 @@ pub mod service {
                     subscription_capacity: 2,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             let receipt = owner
@@ -3376,6 +3405,8 @@ pub mod service {
                     subscription_capacity: 2,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             let receipt = owner
@@ -3558,6 +3589,8 @@ pub mod service {
                     subscription_capacity: 2,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             (owner, final_calls, stops)
@@ -3662,6 +3695,8 @@ pub mod service {
                     subscription_capacity: 2,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             let receipt = owner
@@ -3779,6 +3814,8 @@ pub mod service {
                     subscription_capacity: 4,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             assert_eq!(owner.test_subscriber_count(), 0);
@@ -3913,6 +3950,8 @@ pub mod service {
                     subscription_capacity: 8,
                     terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                     control_poll_millis: 1,
+                    ring_events: DEFAULT_RING_EVENTS,
+                    ring_bytes: DEFAULT_RING_BYTES,
                 },
             );
             let mut sub = owner.client(ClientRole::Tui).subscribe().unwrap();

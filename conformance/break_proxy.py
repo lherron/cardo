@@ -9,7 +9,8 @@ carry no breakage switch.
 
 Modes (the class each one breaks):
   envelope     answers an unparseable line with id "0" instead of null
-  discovery    drops the write operation from discovery
+  discovery    drops the write operation from discovery and, on a wire v2
+               discovery object, empties node_types
   fence        answers a stale-fence refusal as a success
   revision     reports a commit one revision further than it landed
   atomicity    commits the first edit of a batch the host refused
@@ -65,6 +66,8 @@ def broken(mode, write_op, upstream, text):
         entries = result.get("operations") if isinstance(result, dict) else result
         if isinstance(entries, list):
             entries[:] = [entry for entry in entries if not (isinstance(entry, dict) and entry.get("name") == write_op)]
+        if isinstance(result, dict) and isinstance(result.get("node_types"), list):
+            result["node_types"] = []
     elif mode == "fence" and ok is False and error.get("code") in STALE:
         response = {"id": response.get("id"), "ok": True, "result": {}}
     elif mode == "revision" and ok and op == write_op:

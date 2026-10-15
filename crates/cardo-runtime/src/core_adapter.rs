@@ -1,6 +1,7 @@
 //! Core documents and operation bindings on the existing service owner.
 //! Extension calls leave the owner through a per-document write lane.
 
+mod discovery;
 mod ingest;
 
 use crate::ingest::Bindings;
@@ -108,6 +109,8 @@ where
     /// Ingest commits the lane was handed to; the next poll commits each
     /// and releases its lane.
     ingest_holding: Vec<(String, ingest::RunResult)>,
+    /// The event ring bound the runtime was composed with (wire v2 §3.1).
+    ring: discovery::RingBound,
 }
 
 /// What waits in a document's write lane: a command, or an ingest run's
@@ -201,8 +204,10 @@ where
     ) -> Self {
         Self {
             documents: BTreeMap::new(),
-            registry: Registry::with_base(vec![ingest::cursor_declarations()])
-                .expect("the ingest cursor declarations compose"),
+            registry: Registry::with_base(vec![discovery::base_declarations(
+                ingest::cursor_declarations(),
+            )])
+            .expect("the base declarations compose"),
             domain: Arc::new(domain),
             decode_edits: Arc::new(decode_edits),
             bindings: OperationBindings::default(),
@@ -222,6 +227,10 @@ where
             ingest_runs: crossbeam_channel::unbounded(),
             ingest_turns: BTreeSet::new(),
             ingest_holding: Vec::new(),
+            ring: discovery::RingBound {
+                events: 0,
+                bytes: 0,
+            },
         }
     }
     pub fn with_format(mut self, format: Format) -> Self {
@@ -268,22 +277,24 @@ where
     pub fn source_worker(&mut self, provider: impl Into<String>, config: WorkerConfiguration) {
         self.source_workers.insert(provider.into(), config);
     }
+    /// `registry.discover`'s result (wire v2 §1.1).
     pub fn discovery(&self) -> Value {
-        json!(
-            self.registry
-                .snapshot()
-                .operations()
-                .iter()
-                .map(|(name, entry)| json!({
+        discovery::project(&self.registry.snapshot(), self.ring)
+    }
+    /// The same declarations supply agent tool names and input schemas, in
+    /// the `{name, provider, input, output}` shape the agent crates read.
+    pub fn agent_tools(&self) -> Value {
+        self.registry
+            .snapshot()
+            .operations()
+            .iter()
+            .map(|(name, entry)| {
+                json!({
                     "name": name, "provider": entry.provider, "input": entry.declaration.input,
                     "output": entry.declaration.output
-                }))
-                .collect::<Vec<_>>()
-        )
-    }
-    /// The same declarations supply agent tool names and input schemas.
-    pub fn agent_tools(&self) -> Value {
-        self.discovery()
+                })
+            })
+            .collect()
     }
 
     fn readback(document: &Document<D>) -> DocumentReadback {
@@ -1079,6 +1090,12 @@ impl<D: Domain + Send + 'static> DispatchAdapter for CoreAdapter<D>
 where
     D::Edit: Send,
 {
+    fn configure(&mut self, config: &RuntimeConfig) {
+        self.ring = discovery::RingBound {
+            events: config.ring_events,
+            bytes: config.ring_bytes,
+        };
+    }
     fn cancelled_command_outcome(&self) -> CommandOutcome {
         CommandOutcome::Refused {
             failure: failure("cancelled", "worker call cancelled"),

@@ -76,6 +76,9 @@ fn host() -> (RuntimeOwner, KernelClient) {
             })
             .expect("binding");
         provider.operations.push(OperationDeclaration {
+            effect: Default::default(),
+            fences: Default::default(),
+            description: String::new(),
             name: name.into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
@@ -93,6 +96,8 @@ fn host() -> (RuntimeOwner, KernelClient) {
             subscription_capacity: 64,
             terminal_tombstone_capacity: NonZeroUsize::new(32).unwrap(),
             control_poll_millis: 1,
+            ring_events: DEFAULT_RING_EVENTS,
+            ring_bytes: DEFAULT_RING_BYTES,
         },
     );
     let client = owner.client(ClientRole::External);

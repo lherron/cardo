@@ -187,11 +187,16 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             subscription_capacity: 2,
             terminal_tombstone_capacity: NonZeroUsize::new(32).unwrap(),
             control_poll_millis: 1,
+            ring_events: DEFAULT_RING_EVENTS,
+            ring_bytes: DEFAULT_RING_BYTES,
         },
     );
     let client = owner.client(ClientRole::Tui);
     let mut provider = ProviderDeclarations::new("demo", "1");
     provider.node_types.push(NodeTypeDeclaration {
+        description: String::new(),
+        hints: Default::default(),
+        edits: Default::default(),
         name: "demo.node".into(),
         schema_version: 1,
         family: None,
@@ -206,6 +211,9 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     });
     provider.operations = vec![
         OperationDeclaration {
+            effect: Default::default(),
+            fences: Default::default(),
+            description: String::new(),
             name: "demo.native".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
@@ -214,6 +222,9 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             output: object(&[("before", Schema::Integer(Default::default()))]),
         },
         OperationDeclaration {
+            effect: Default::default(),
+            fences: Default::default(),
+            description: String::new(),
             name: "demo.extension".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
@@ -225,6 +236,9 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             output: object(&[]),
         },
         OperationDeclaration {
+            effect: Default::default(),
+            fences: Default::default(),
+            description: String::new(),
             name: "demo.refuse".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
@@ -233,6 +247,9 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             output: object(&[]),
         },
         OperationDeclaration {
+            effect: Default::default(),
+            fences: Default::default(),
+            description: String::new(),
             name: "demo.create".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
@@ -244,6 +261,9 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     value(call(&client, "registry.enable", provider.to_json()));
     let mut crash = ProviderDeclarations::new("crash", "1");
     crash.operations.push(OperationDeclaration {
+        effect: Default::default(),
+        fences: Default::default(),
+        description: String::new(),
         name: "demo.crash".into(),
         kind: OperationKind::Command,
         writes: Vec::new(),
@@ -254,6 +274,9 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     value(call(&client, "registry.enable", crash.to_json()));
     let mut cancel_provider = ProviderDeclarations::new("cancel", "1");
     cancel_provider.operations.push(OperationDeclaration {
+        effect: Default::default(),
+        fences: Default::default(),
+        description: String::new(),
         name: "demo.cancel".into(),
         kind: OperationKind::Command,
         writes: Vec::new(),
@@ -268,13 +291,15 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         value(call(&client, "registry.enable", cancel_provider.to_json()))["generation"]
             .as_u64()
             .unwrap();
-    assert_eq!(
-        value(call(&client, "registry.discover", json!({})))
-            .as_array()
-            .unwrap()
-            .len(),
-        6
-    );
+    let discovered = value(call(&client, "registry.discover", json!({})));
+    assert_eq!(discovered["wire"], 2);
+    let declared = discovered["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|operation| operation["provider"] != "cardo")
+        .count();
+    assert_eq!(declared, 6);
     let first = value(call(
         &client,
         "document.open",
@@ -589,11 +614,16 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             subscription_capacity: 32,
             terminal_tombstone_capacity: NonZeroUsize::new(32).unwrap(),
             control_poll_millis: 1,
+            ring_events: DEFAULT_RING_EVENTS,
+            ring_bytes: DEFAULT_RING_BYTES,
         },
     );
     let client = owner.client(ClientRole::Tui);
     let mut provider = ProviderDeclarations::new("demo", "1");
     provider.node_types.push(NodeTypeDeclaration {
+        description: String::new(),
+        hints: Default::default(),
+        edits: Default::default(),
         name: "demo.node".into(),
         schema_version: 1,
         family: None,
@@ -611,6 +641,9 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
     });
     provider.operations = vec![
         OperationDeclaration {
+            effect: Default::default(),
+            fences: Default::default(),
+            description: String::new(),
             name: "demo.native".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
@@ -619,6 +652,9 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             output: object(&[("before", Schema::Integer(Default::default()))]),
         },
         OperationDeclaration {
+            effect: Default::default(),
+            fences: Default::default(),
+            description: String::new(),
             name: "demo.create".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
@@ -630,6 +666,9 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             output: object(&[]),
         },
         OperationDeclaration {
+            effect: Default::default(),
+            fences: Default::default(),
+            description: String::new(),
             name: "demo.extension".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),

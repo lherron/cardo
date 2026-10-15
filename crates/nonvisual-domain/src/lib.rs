@@ -19,8 +19,9 @@ use cardo_core::schema::{
 };
 use cardo_core::{
     Context, CoreEdit, Document, Domain, EditKindDeclaration, ErrorDeclaration, NamedSchema,
-    NodeTypeDeclaration, OperationDeclaration, OperationKind, PortDeclaration,
-    ProviderDeclarations, Refusal, Registry, Schema, decode_core_edit,
+    NodeEdits, NodeTypeDeclaration, NodeTypeHints, OperationDeclaration, OperationEffect,
+    OperationFences, OperationKind, PortDeclaration, ProviderDeclarations, Refusal, Registry,
+    Schema, decode_core_edit,
 };
 use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
@@ -370,6 +371,9 @@ fn operations() -> Vec<OperationDeclaration> {
     );
     vec![
         OperationDeclaration {
+            effect: OperationEffect::Read,
+            fences: OperationFences::Document,
+            description: "read every record in the document".into(),
             name: "nonvisual.inspect".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
@@ -378,6 +382,9 @@ fn operations() -> Vec<OperationDeclaration> {
             output: object(vec![("records", array(record()))], &["records"]),
         },
         OperationDeclaration {
+            effect: OperationEffect::Write,
+            fences: OperationFences::Document,
+            description: "apply a batch of nonvisual edits".into(),
             name: "nonvisual.apply_batch".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
@@ -389,6 +396,9 @@ fn operations() -> Vec<OperationDeclaration> {
             ),
         },
         OperationDeclaration {
+            effect: OperationEffect::Read,
+            fences: OperationFences::Document,
+            description: "count the document's records by family".into(),
             name: "nonvisual.summarize".into(),
             kind: OperationKind::Command,
             writes: Vec::new(),
@@ -414,6 +424,10 @@ pub fn contribution() -> ProviderDeclarations {
     declarations.node_types = RECORD_FAMILIES
         .iter()
         .map(|name| NodeTypeDeclaration {
+            description: format!("a nonvisual {name} record"),
+            // The zero-hint path (contract §4), exercised on purpose.
+            hints: NodeTypeHints::default(),
+            edits: NodeEdits::DomainOnly,
             name: (*name).into(),
             schema_version: 1,
             family: None,
@@ -429,6 +443,7 @@ pub fn contribution() -> ProviderDeclarations {
         .collect();
     declarations.edit_kinds = vec![
         EditKindDeclaration {
+            description: "create or replace a record of one family".into(),
             name: "nonvisual.put".into(),
             schema: object(
                 vec![("id", id()), ("family", family()), ("value", json_value())],
@@ -436,10 +451,12 @@ pub fn contribution() -> ProviderDeclarations {
             ),
         },
         EditKindDeclaration {
+            description: "delete a record".into(),
             name: "nonvisual.remove".into(),
             schema: object(vec![("id", id())], &["id"]),
         },
         EditKindDeclaration {
+            description: "create a node of any declared type with a payload".into(),
             name: "nonvisual.create".into(),
             schema: object(
                 vec![("id", id()), ("type", id()), ("payload", json_value())],
