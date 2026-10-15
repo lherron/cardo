@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "ecosystem-contract",
-  "revision": 6,
+  "revision": 7,
   "nodes": [
     {
       "id": "card.neutral",
@@ -241,7 +241,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -301,8 +301,8 @@
           "subtitle": "diagram.subtitle",
           "title": "diagram.title"
         },
-        "stamp": "DRAFT R1 · 2026-10-15",
-        "subtitle": "cardo ecosystem contract v1 · draft r1 · 2026-10-15",
+        "stamp": "DRAFT R2 · 2026-10-15",
+        "subtitle": "cardo ecosystem contract v1 · draft r2 · 2026-10-15",
         "theme": "transit",
         "title": "Membership is graded: kernels pass the wire, hosts pass it with their UI document"
       }
@@ -737,7 +737,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -776,7 +776,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 9.5,
-        "text": "DRAFT R1 · 2026-10-15",
+        "text": "DRAFT R2 · 2026-10-15",
         "tracking": 0.9
       }
     },
@@ -786,7 +786,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -825,7 +825,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 14.0,
-        "text": "cardo ecosystem contract v1 · draft r1 · 2026-10-15",
+        "text": "cardo ecosystem contract v1 · draft r2 · 2026-10-15",
         "tracking": 0.0
       }
     },
@@ -835,7 +835,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1145,7 +1145,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "host.group"
@@ -1155,7 +1155,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Host (new repo, new name)",
+        "display_name": "Loggia (host)",
         "order": 7,
         "order_authored": true,
         "placement": {
@@ -1170,7 +1170,7 @@
         "provider_version": "0.1.0"
       },
       "payload": {
-        "name": "Host (new repo, new name)",
+        "name": "Loggia (host)",
         "presentation": {
           "caption": "host.caption",
           "group": "host.group",
@@ -1184,7 +1184,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "host.group"
@@ -1232,7 +1232,7 @@
         "padding": 20.0,
         "runs": [
           {
-            "end": 25,
+            "end": 13,
             "face": "cond.semibold",
             "fill": {
               "token": "lead"
@@ -1243,7 +1243,7 @@
           }
         ],
         "size": 11.5,
-        "text": "HOST (NEW REPO, NEW NAME)",
+        "text": "LOGGIA (HOST)",
         "tracking": 0.0,
         "vertical_align": "top"
       }
@@ -1254,7 +1254,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1264,7 +1264,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Host (new repo, new name)",
+        "display_name": "Loggia (host)",
         "order": 0,
         "plane_index": 0
       },
@@ -1276,7 +1276,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "host.group"
@@ -1286,7 +1286,7 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Host (new repo, new name)",
+        "display_name": "Loggia (host)",
         "order": -20,
         "order_authored": true,
         "placement": {
@@ -2627,7 +2627,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -3352,7 +3352,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -4464,7 +4464,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -4643,7 +4643,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -4818,7 +4818,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -5737,7 +5737,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -5912,7 +5912,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -5957,7 +5957,7 @@
             },
             "placement": {
               "anchor": "center",
-              "distance": 937.49,
+              "distance": 942.92,
               "kind": "route-distance",
               "offset": [
                 0.0,
@@ -5985,14 +5985,7 @@
           "waypoints": [
             {
               "point": [
-                825.07,
-                924.0
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                825.07,
+                677.07,
                 308.0
               ],
               "space": "page"
@@ -6019,7 +6012,7 @@
             "fraction": 0.5,
             "kind": "side",
             "offset": 0.0,
-            "side": "right"
+            "side": "top"
           }
         },
         "target": {
@@ -7049,7 +7042,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -7238,7 +7231,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null

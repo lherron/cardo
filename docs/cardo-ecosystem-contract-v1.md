@@ -1,6 +1,6 @@
 # cardo ecosystem contract v1: kernels, hosts and the three kinds of verb
 
-Status: draft r1, 2026-10-15. Author mable. Not yet reviewed by daedalus. This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (the generic UI host, to be relocated out of `hrc-ios` under a new name). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
+Status: draft r2, 2026-10-15. Author mable. Not yet reviewed by daedalus. This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (loggia, the generic UI host built fresh from HRCMac's generic Swift in its own repo). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
 
 It builds on `cardo-core-semantics-v1.md`, `cardo-wire-v1.md`, `cardo-ingest-v1.md` and `cardo-agent-v1.md`. Where it names a wire behaviour that does not exist yet, that is wire v2 work (§5). Diagram: `diagrams/ecosystem-contract.arris.json` (PNG beside it); the two thinking-draft frames that preceded this page are in `hrc-ios/diagrams/ecosystem/`.
 
@@ -70,15 +70,21 @@ Each item is a new conformance class with a `break_proxy.py` mode that turns it 
 
 Out of wire v2: a durable journal (still deferred, semantics §12), auth (§10), client SDK generation (its own task once discovery is rich enough to generate from), cross-kernel references other than from the UI document (§10).
 
-## 6. The host
+## 6. The host: loggia **RULED**
 
-The generic host is HRCMac's plugin runtime, UI tree, island kit, native-hot tier and control CLI, with three changes:
+The generic host is **loggia** (a loggia is an open gallery that overlooks). It is a fresh copy of HRCMac's generic Swift out of `hrc-ios` into its own repo, with every HRC-specific plugin and event source left behind until the HRC kernel exists (§7, order 4). HRCMac stays as it is in `hrc-ios` and keeps driving praesidium while loggia is built; the two share no code path and no migration.
 
-1. **The UI document is a cardo document** served by a kernel (§2), not `WorkspaceModel` + `ContentStore`. `tree.op`, `ifRevision`, receipts and `tree.subscribe` become the wire's fence, receipt and `query.subscribe` on `document_id: ui`. The host keeps focus authority, geometry and the pane law in process; they are host state, not document state, exactly as `ui-tree.md` already splits them.
-2. **A mount table replaces hard-coded routes.** `hrc.state`'s fixed snapshot, the ACP route table and the closed leaf-kind enum become: mounts, live queries on mounted documents, and resource leaves. `hrc.state` survives as a parallel namespace under a bridge version bump until the HRC mount exists; nothing breaks the 24 shipped plugins.
-3. **A new repo and a new name.** HRCMac is interwoven with `hrc-ios` by file path (`GatewayClient`, SAF tokens, `project.yml` targets). The generic host moves out, keeps the control CLI and the guard discipline, and drops the HRC vocabulary from its SDK. Name: Lance's decision (§11). **RULED** that the spec lives here in cardo while the relocation happens.
+What loggia takes, unchanged in kind: the plugin runtime (`PluginKit`: JSContext per plugin, watchdog, registry, dispatcher, receipts, logs, storage, watcher, safe mode), the UI tree (`Content/`), the island kit, the native-hot tier and SDK, the design tokens, the control socket and the `hrcmac` CLI renamed `loggia`, the guard and falsification discipline, and the generic plugins (palette, plugin-manager, log-viewer, theme-presets, workspace-manager, workspace-provisioner, placement, hello-loop).
 
-What stays HRC-specific becomes the first *mount plugin* plus the `hrc` kernel (§7): session chat, inspector, attach-over-tmux, the project colour catalog.
+What loggia leaves behind: `GatewayClient`, `MacSessionIndexStore`, `AcpEventBroker` and `ProjectEventBroker` as event sources (the ring's *shape* is lifted into wire v2 §5, the ACP transport is not), the `hrc.*` bridge namespaces (`hrc.state`, `hrc.acpEvents`, `hrc.projectEvents`, `hrc.rest`), the `session` and `shell` leaf kinds, the typed HRC models in the native SDK, the project colour catalog, and every HRC/wrkq plugin (`session-*`, `agent-*`, `wrkq-*`, `wrkp-log`, `ui-concierge`, `acp-event-*`). None of it is carried forward against the current, non-cardo HRC; it returns as the HRC mount plugin when HRC is a kernel.
+
+Three changes to what is taken:
+
+1. **The UI document is a cardo document** served by a kernel (§2), not `WorkspaceModel` + `ContentStore`. `tree.op`, `ifRevision`, receipts and `tree.subscribe` become the wire's fence, receipt and `query.subscribe` on `document_id: ui`. Loggia keeps focus authority, geometry and the pane law in process; they are host state, not document state, exactly as `ui-tree.md` already splits them.
+2. **A mount table is the only data door.** The bridge's state namespace is `loggia.mounts` plus live queries on mounted documents; the leaf kinds are `empty`, `island` and `resource` (phase 3). There is no fixed state snapshot for plugins to depend on.
+3. **The bridge drops the HRC vocabulary.** `ctx.query(document_id, …)`, `ctx.subscribe(…)`, `ctx.op(…)` with a fence, `ctx.mounts`; contributions, commands, storage, logs and `eval` as today.
+
+**RULED** that this contract lives in cardo while loggia is set up; loggia's build spec lives in the loggia repo and cites this page.
 
 ## 7. Consumers, in order **RULED**
 
@@ -98,8 +104,8 @@ Five product claims. Each is a conformance class or an installed-surface guard w
 1. A generic inspector island renders and edits the nonvisual reference domain with zero domain-specific code (phase 1 + 2 classes against `cardo-proof`).
 2. A plugin mounts a second kernel with no change to host Swift.
 3. Reconnect inside the ring resumes without a resync; past the ring it resyncs; both are observable from the client (`replay` class, break mode: eat the ring).
-4. A stale fence on the UI document refuses and changes nothing (the existing `fence` class run against the host's UI kernel).
-5. The shipped plugins keep working under the parallel `hrc.state` namespace (host guard).
+4. A stale fence on the UI document refuses and changes nothing (the existing `fence` class run against loggia's UI kernel).
+5. The generic plugins copied from HRCMac (palette, plugin-manager, log-viewer, theme-presets, workspace-*) run in loggia with no `hrc.*` member on the bridge (host guard: the bridge has no `hrc` global, and each plugin's contributions appear in `registry dump`).
 
 ## 9. Lift sources
 
@@ -121,12 +127,11 @@ Recorded (Lance, 2026-10-15):
 
 - Process model: socket-attached cardo hosts with independent lifecycles; no child-process assumption (§2).
 - Consumer order: cardo-proof, foundry, arris, then HRC cardo-ized (§7).
-- The spec lives in cardo; the generic host relocates to its own repo with a new name (§6).
+- The spec lives in cardo; the generic host is **loggia**, a fresh copy of HRCMac's generic Swift in its own repo, with the HRC plugins and event sources left behind; HRCMac stays in `hrc-ios` as the working driver meanwhile (§6).
 - "mount", not "port" (§1).
 
 Open, for Lance:
 
-- **The host's name.** Candidates that fit the collective's naming and do not bind to a product: *decumanus* (the street that crosses the cardo; structurally exact, long to type), *loggia* (an open gallery that overlooks; short, `loggia` as the CLI), *oculus* (the eye; short, already used widely elsewhere). Recommendation: loggia.
 - **Ring bound.** Proposal: 4096 events or 32 MB per kernel, declared in discovery, matching twice HRCMac's current broker.
 - **Who serves the UI document.** A `cardo-proof`-style reference host with a `ui` domain crate inside cardo, started by the host when none is running. Alternative: a kernel inside the new host repo. Recommendation: the crate lives in cardo (it is the second non-visual domain and keeps the host repo Swift-only); the host starts and supervises it.
 
@@ -136,7 +141,7 @@ Open, for Lance:
 |---|---|---|---|
 | wire v2 phase 1 (`discovery`, `query`, `replay`) + reference host `ui` domain | cardo | `daedalus@cardo:T-…` | one spec, one task per class, each with its break mode |
 | wire v2 phase 2 (`node_verbs`, `refusal_detail`) | cardo | same thread | after phase 1 is graded on `cardo-proof` and foundry |
-| generic host extraction: new repo, mount table, UI document on the wire, parallel `hrc.state` | new host repo | `daedalus@<host>:T-…` | starts when phase 1 lands; gate 2 and 4 live here |
+| loggia: fresh copy of the generic Swift, mount table, UI document on the wire, HRC left behind | `loggia` | `daedalus@loggia:T-…` | the copy and the bridge rename can start now; the mount table starts when phase 1 lands; gates 2, 4 and 5 live here |
 | HRC cardo-ization | hrc-runtime / acp | later | not in scope |
 
 Daedalus verifies the two build specs against this page; this page itself goes to him once, with the open decisions ruled.
