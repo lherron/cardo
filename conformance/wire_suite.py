@@ -256,7 +256,25 @@ class UiProfile(CardoProfile):
         return wire.ok("registry.enable", self.declarations)["result"]["generation"]
 
     def provider_declarations(self, wire):
-        raise NotImplementedError("rebuilt from wire v2 discovery")
+        """The `ui` provider's declarations, rebuilt from the wire v2
+        discovery projection, so re-enabling restores what was disabled."""
+        result = wire.ok(self.discover_op)["result"]
+        mine = lambda key: [entry for entry in result[key] if entry["provider"] == self.PROVIDER]
+        strip = lambda entry, *keys: {k: v for k, v in entry.items() if k not in ("provider",) + keys}
+        operations = []
+        for entry in mine("operations"):
+            operation = strip(entry, "fences_on")
+            operation["fences"] = entry["fences_on"]
+            operations.append(operation)
+        version = next(p["version"] for p in result["providers"] if p["name"] == self.PROVIDER)
+        return {
+            "provider": self.PROVIDER, "version": version,
+            "node_types": [strip(entry) for entry in mine("node_types")],
+            "hierarchies": [strip(entry) for entry in mine("hierarchies")],
+            "edit_kinds": [strip(entry) for entry in mine("edit_kinds")],
+            "errors": [strip(entry) for entry in mine("errors")],
+            "operations": operations,
+        }
 
     EXTRA = []
 
