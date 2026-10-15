@@ -43,13 +43,13 @@ strong { font-weight: 600; }
 <h1
 id="cardo-ecosystem-contract-v1-kernels-hosts-and-the-three-kinds-of-verb">cardo
 ecosystem contract v1: kernels, hosts and the three kinds of verb</h1>
-<p>Status: draft r4, 2026-10-15. Author mable. Resubmitted to daedalus
-(cardo) after EN-30358; dispositions in §13. This page fixes the shared
-vocabulary and the split between the kernel side (cardo, wire v2) and
-the host side (loggia, the generic UI host built fresh from HRCMac's
-generic Swift in its own repo). The two build specs that follow cite it;
-neither restates it. Rulings by Lance on 2026-10-15 are marked
-<strong>RULED</strong>.</p>
+<p>Status: draft r4.1, 2026-10-15. Author mable. Resubmitted to daedalus
+(cardo) after EN-30358 and EN-30359; dispositions in §13. This page
+fixes the shared vocabulary and the split between the kernel side
+(cardo, wire v2) and the host side (loggia, the generic UI host built
+fresh from HRCMac's generic Swift in its own repo). The two build specs
+that follow cite it; neither restates it. Rulings by Lance on 2026-10-15
+are marked <strong>RULED</strong>.</p>
 <p>It builds on <code>cardo-core-semantics-v1.md</code>,
 <code>cardo-wire-v1.md</code>, <code>cardo-ingest-v1.md</code> and
 <code>cardo-agent-v1.md</code>. Where it names a wire behaviour that
@@ -826,13 +826,22 @@ snapshot of any kernel's state for a plugin to depend on. Host inventory
 <code>loggia.commands</code>, §3.4) is host state and stays a
 snapshot-plus-subscribe. The leaf kinds are <code>empty</code>,
 <code>island</code> and <code>resource</code> (phase 3).</li>
-<li><strong>The bridge drops the HRC vocabulary.</strong> Documents are
-addressed <code>&lt;mount&gt;:&lt;document_id&gt;</code>.
-<code>ctx.query(doc, filter)</code>,
-<code>ctx.subscribe(doc, filter, cb)</code>, <code>ctx.fence(doc)</code>
-(the whole-document fence from the mount's latest snapshot),
-<code>ctx.op(doc, name, args, {fence})</code>, <code>ctx.mounts</code>;
-a call against a mount that is down answers
+<li><strong>The bridge drops the HRC vocabulary, and every fence comes
+from a read.</strong> Documents are addressed
+<code>&lt;mount&gt;:&lt;document_id&gt;</code>.
+<code>ctx.query(doc, filter)</code> answers
+<code>{rows, cursor, fence}</code>: <code>fence</code> is the
+whole-document fence the rows were read at, and each row carries its
+<code>revision</code>, so a per-row edit can present the node-scoped
+read <code>{kind: "node", id, revision}</code> (semantics §3.1).
+<code>ctx.subscribe(doc, filter, cb)</code> delivers diffs that carry
+the same. <code>ctx.op(doc, name, args, {fence})</code> takes a fence
+that came from a read; there is no verb that hands out a "latest" fence,
+because a fence detached from the values it was read with is how a write
+silently overwrites a newer value. A stale read answers
+<code>stale_revision</code> or <code>stale_read</code>, which is the
+kernel doing its job. <code>ctx.mounts</code> as §3.4. A call against a
+mount that is down answers
 <code>{ok: false, error: {code: "mount_unavailable"}}</code> and is
 never queued. Contributions, commands, storage, logs and
 <code>eval</code> as today.</li>
@@ -1080,6 +1089,33 @@ the mount name, and a bare <code>document_id</code> is never a selector
 generation-tagged identity: two project foundries serving
 <code>observations</code> is the normal case and the address already
 distinguishes them.</li>
+</ul>
+<p><strong>r3.2 → r4.1 (EN-30359, REJECT; F1–F4 as above,
+plus).</strong></p>
+<ul>
+<li><strong>F5, the example pairs stale read values with a fresh
+fence.</strong> Accepted as a defect in the bridge <em>shape</em>, not
+as a race loggia will meet in the exit proof: it needs two writers on
+one record inside the window between a diff reaching the mount and the
+island applying it, and the exit proof has one person and one agent. No
+gate is added for it. The shape is fixed because it made the wrong thing
+easy: <code>ctx.fence(doc)</code> is removed; every read returns the
+fence it was taken at and every row its revision; the example edits with
+the row's node-scoped read, so a concurrent change to that row refuses
+<code>stale_read</code> and a change to another row does not (§6.3,
+walkthrough §5).</li>
+<li><strong>Fixture correction.</strong> Accepted:
+<code>cardo-proof serve</code> opens no document and restores nothing on
+restart. The walkthrough now has the agent open and seed
+<code>d-1</code> over the mount (<code>document.open</code> with
+per-commit durability to a file, then <code>apply_batch</code>), and
+re-open it after a restart; the new session makes every pre-restart
+fence stale, which is the designed behaviour, and bindings by id survive
+because the file did. This is consistent with §2: the <em>mount</em>
+opens nothing; a client may.</li>
+<li>The persisted mount nodes, zero-hint fallback, CLI mount selection,
+<code>mount_unavailable</code> and the ring-bound declaration were read
+as non-blockers and stay as written.</li>
 </ul>
 
 </main>

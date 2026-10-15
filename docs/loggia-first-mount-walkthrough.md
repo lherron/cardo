@@ -7,10 +7,24 @@ The nonvisual reference domain (`crates/nonvisual-domain`) has four record famil
 ## 0. Preconditions
 
 ```
-cardo-proof serve --socket ~/praesidium/var/run/nv/kernel.sock      # the kernel; it opens document d-1
+cardo-proof serve --socket ~/praesidium/var/run/nv/kernel.sock      # the kernel; it opens no document of its own
 open -a Loggia                                                       # starts and supervises cardo-ui on ui.sock
 loggia methods                                                       # the CLI teaches itself
 ```
+
+`cardo-proof serve` enables the nonvisual provider and starts with an empty document map (`serve.rs`, `main.rs`); it seeds nothing and restores nothing by itself. So the fixture is opened and seeded by the agent over the mount, after step 1:
+
+```
+loggia op nv document.open - <<'JSON'
+  {"document_id": "d-1", "durability": {"mode": "per_commit", "path": "~/praesidium/var/nv/d-1.doms.json"}}
+JSON
+loggia op nv:d-1 nonvisual.apply_batch --fence read - <<'JSON'
+  {"edits": [{"kind": "nonvisual.put", "id": "m-1", "family": "metric", "value": {"name": "file-loc", "n": 412}},
+             {"kind": "nonvisual.put", "id": "m-2", "family": "metric", "value": {"name": "file-loc", "n": 88}}]}
+JSON
+```
+
+(`--fence read` means the CLI reads the document first and presents the fence it read; there is no "latest fence" shortcut on the CLI either.)
 
 Person: "Mount that and show me what's in it."
 
@@ -93,16 +107,18 @@ Person: "Sort by `n`, biggest first, and let me change a number in place."
 The agent edits `pane.js`: sorts on `payload.value.n`, adds an input per row whose change handler writes back:
 
 ```
-const fence = await ctx.fence(doc)                      // {document_id, session, revision} from the mount's latest snapshot
+// `row` is the row this input was rendered from: it carries the revision it was read at.
 const r = await ctx.op(doc, "nonvisual.apply_batch", {
   edits: [{ kind: "nonvisual.put", id: row.id, family: "metric", value: { ...row.payload.value, n } }]
-}, { fence })
-if (!r.ok) showRefusal(r.error)                          // e.g. stale_revision: someone else moved the document
+}, { fence: { kind: "node_scoped", reads: [{ kind: "node", id: row.id, revision: row.revision }] } })
+if (!r.ok) showRefusal(r.error)                          // stale_read: this row changed under you; re-render and try again
 ```
+
+The fence is the row's own read, so a concurrent change to *this* row refuses `stale_read` and the pane re-renders from the diff before the person retries, while a change to another row does not interfere. The value and the fence come from the same read; there is no way to pair a stale value with a fresh fence.
 
 Save → reload → `loggia pane screenshot nv-metrics:board /tmp/v2.png`. Person: "good."
 
-Needs: `ctx.fence(doc)` and `ctx.op(doc, name, args, {fence})` on the bridge; the kernel's existing fence refusal; in phase 2, `refusal_detail` so a bad `value` shows its field instead of a sentence.
+Needs: rows that carry their revision and `ctx.op(doc, name, args, {fence})` on the bridge; the kernel's existing node-scoped fence (semantics §3.1); in phase 2, `refusal_detail` so a bad `value` shows its field instead of a sentence.
 
 ## 6. Prove it is live, from outside the window
 
@@ -114,7 +130,7 @@ JSON
 loggia pane screenshot nv-metrics:board /tmp/v3.png     # m-1 is now at the top
 ```
 
-The pane moved because `query.subscribe` delivered the diff; nothing polled. Kill and restart `cardo-proof serve`: the mount reattaches, resyncs, and the pane re-renders from the snapshot; a write made while it was down was refused by the bridge with `mount_unavailable`, not lost silently.
+The pane moved because `query.subscribe` delivered the diff; nothing polled. Kill and restart `cardo-proof serve`: the mount reattaches and resyncs to an empty kernel (the reference host restores nothing by itself), the pane shows "document not open", and the agent re-opens `d-1` from its per-commit file with the same `document.open` as step 0. The document comes back at its saved revision under a new session, so every fence read before the restart is stale by design, and the pane re-renders from the resync. A write attempted while the kernel was down was refused by the bridge with `mount_unavailable`, not queued and not lost silently.
 
 Needs: `query.subscribe` (phase 1); `replay` for the in-ring case; a `mount_unavailable` refusal on the bridge.
 
@@ -130,7 +146,8 @@ Everything in steps 1–7 was either already in the contract (`discovery`, `quer
 
 1. **A mount opens nothing.** Its documents are what the kernel has open; `resync` is the first snapshot (§2).
 2. **Mounts persist as `mount` nodes in the UI document**, so tree and mounts restore together and are fenced together (§6). Proposed by the walkthrough, not yet RULED.
-3. **Bridge verbs**: `ctx.query`, `ctx.subscribe`, `ctx.fence`, `ctx.op` with `<mount>:<document_id>` addressing (also what resolves daedalus F3 and F4), and a `mount_unavailable` refusal (§6).
+3. **Bridge verbs**: `ctx.query` and `ctx.subscribe` whose rows carry the fence they were read at, `ctx.op` taking a fence from a read, `<mount>:<document_id>` addressing (also what resolves daedalus F3 and F4), and a `mount_unavailable` refusal (§6). There is no "latest fence" verb: daedalus F5 showed that pairing a value from one read with a fence from another is a lost update, so the shape forbids it.
+7. **The reference host is an empty kernel.** `cardo-proof serve` opens and restores nothing; the walkthrough's agent opens and seeds the document over the mount, and re-opens it after a restart (daedalus's fixture correction).
 4. **CLI verbs**: `mount add/ls/rm`, `discover`, `query`, `op` beside the HRCMac set (§0).
 5. **Zero-hint rendering** is defined: id as title, one-line JSON summary of payload (§4).
 6. **Discovery declares the ring bound** so a client can size its own catch-up (§5).
