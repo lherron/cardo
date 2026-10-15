@@ -197,6 +197,17 @@ pub(crate) fn hierarchies(readback: &DocumentReadback) -> Option<Vec<String>> {
 }
 
 pub(crate) fn fence(readback: &DocumentReadback) -> Value {
+    // Product adapters may spell their outward read fence differently. Keep
+    // the typed owner identity as the paging authority; this is output only.
+    if let Some(fence) = readback
+        .authored
+        .as_ref()
+        .ok()
+        .and_then(|authored| authored.get("wire_fence"))
+        .filter(|fence| fence.is_object())
+    {
+        return fence.clone();
+    }
     json!({"document_id": readback.document_id, "session": readback.session_token,
            "revision": readback.revision})
 }
@@ -416,7 +427,8 @@ pub(crate) fn query(
                          type, where, fields, order and limit",
                     )
                 })?;
-            if state["s"] != fence["session"] || state["r"] != fence["revision"] {
+            if state["s"] != json!(readback.session_token) || state["r"] != json!(readback.revision)
+            {
                 return Err(Failure {
                     code: "stale_page".into(),
                     message: "the document moved since the previous page; restart".into(),
@@ -440,7 +452,8 @@ pub(crate) fn query(
         .map(|node| filter.row(node, readable.hierarchies.as_deref()))
         .collect();
     let next = (end < matched.len()).then(|| {
-        let state = json!({"s": fence["session"], "r": fence["revision"], "h": digest, "o": end});
+        let state =
+            json!({"s": readback.session_token, "r": readback.revision, "h": digest, "o": end});
         format!("p:{}", hex(&state.to_string()))
     });
     Ok(json!({"fence": fence, "cursor": cursor, "rows": rows, "next": next}))

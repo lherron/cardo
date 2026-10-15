@@ -98,6 +98,15 @@ class Profile:
     """What a target names differently. Methods build requests and read
     responses; they assert nothing."""
 
+    def query_fence(self, doc):
+        return {"document_id": doc["id"], "session": doc["session"], "revision": doc["revision"]}
+
+    def write_at_read_fence(self, run, doc, fence, edits):
+        return run.wire.call(self.write_op, dict(edits=edits, target={"fence": dict(kind="whole_document", **fence)}))
+
+    def fence_revision(self, fence):
+        return fence["revision"]
+
     def session_field(self):
         return "session"
 
@@ -657,6 +666,16 @@ class ArrisProfile(Profile):
     RING = {"events": 4096, "bytes": 33554432}
     query_types = {"metric": "arris.text", "ledger": "arris.group"}
 
+    def query_fence(self, doc):
+        return self.fenced(doc, {})
+
+    def write_at_read_fence(self, run, doc, fence, edits):
+        # No field translation: the read fence itself is presented verbatim.
+        return run.wire.call(self.write_op, dict(edits=edits, **fence))
+
+    def fence_revision(self, fence):
+        return fence["expected_revision"]
+
     def session_field(self):
         return "session_token"
 
@@ -692,7 +711,7 @@ class ArrisProfile(Profile):
         path = os.path.join(self.workdir, "query-reset.arris.json")
         self.save(wire, doc, path)
         session, revision = self.load(wire, doc, path)
-        return {"document_id": doc["id"], "session": session, "revision": revision}
+        return self.query_fence(dict(id=doc["id"], session=session, revision=revision))
 
     def logical(self, row):
         return None if row["type"] in ("arris.page", "arris.defs") else row["id"]
@@ -1274,11 +1293,18 @@ def query(run):
     _by_id(run, result["rows"], ["l-1", "m-1", "m-2"], "an unfiltered query returns every row ordered by id")
     check(all(set(row) == ROW_KEYS for row in result["rows"]), "a row is {id, type, revision, payload, domain, links}",
           result["rows"])
-    check(result["fence"] == {"document_id": doc["id"], "session": inspected[p.session_field()],
-                              "revision": inspected["revision"]},
+    check(result["fence"] == p.query_fence(dict(id=doc["id"], session=inspected[p.session_field()], revision=inspected["revision"])),
           "the query's fence is the inspected whole-document fence", [result["fence"], inspected])
     cursor = wire.ok("resync")["result"]["cursor"]
     check(result["cursor"] == cursor, "the query's cursor is resync's when nothing moved", [result["cursor"], cursor])
+
+    if client_write_ops(run):
+        presented = p.write_at_read_fence(run, doc, result["fence"],
+                                          [p.put_edit("m-1", metric, {"name": "loc", "n": 9})])
+        check(presented.get("ok") is True, "a read fence presented unchanged to a write commits", presented)
+        doc["revision"] = p.committed_revision(presented)
+    else:
+        print(f"N/A   {p.name} query read-fence write: no client write op declared")
 
     # 2. Filter, projection, numeric order and paging.
     _write(run, doc, [p.put_edit("m-3", metric, {"name": "files", "n": 2})])
@@ -1312,8 +1338,10 @@ def query(run):
     first = wire.ok("document.query", {"document_id": doc["id"], "limit": 1})["result"]
     check(first["next"], "limit 1 over four rows yields next", first)
     _write(run, doc, [p.put_edit("l-2", ledger, {"name": "other"})])
-    wire.refused("document.query", {"document_id": doc["id"], "limit": 1, "after": first["next"]}, "stale_page",
-                 "a page after a commit")
+    stale = wire.refused("document.query", {"document_id": doc["id"], "limit": 1, "after": first["next"]}, "stale_page",
+                         "a page after a commit")
+    check(stale.get("details", {}).get("fence") == p.query_fence(doc),
+          "stale_page carries the native current read fence", stale)
 
     # 3. A row's revision is a node read predicate. A fenced read needs a
     # client write op; a kernel without one (wire v2 §0 ruling) has no write
@@ -1366,7 +1394,8 @@ def query(run):
         actual["m-5"] = diff["upsert"][0]["id"]
         check(diff.get("receipt_id") == p.receipt_id(created), "the diff carries the commit's receipt id",
               [diff, created.get("receipt")])
-        check(diff.get("fence", {}).get("revision") == p.committed_revision(created),
+        check(diff["fence"] == p.query_fence(doc), "the diff carries the native write-presentable fence", diff)
+        check(p.fence_revision(diff["fence"]) == p.committed_revision(created),
               "the diff's fence is the revision after the commit", diff)
         _write(run, doc, [p.put_edit("l-1", ledger, {"name": "loc", "x": 1})])
         time.sleep(0.5)
@@ -1424,9 +1453,11 @@ def replay(run):
     # 1. Three commits seen live, then replayed after c0 byte-identically.
     first = Stream(path, filtered)
     c0 = first.response["result"]["cursor"]
-    for node_id in ("r1", "r2", "r3"):
-        run.commit(doc, node_id)
+    committed = [run.p.committed_revision(run.commit(doc, node_id)) for node_id in ("r1", "r2", "r3")]
     seen = _receipts(first, 3, "the first stream sees three receipts")
+    check([event["detail"]["revision_after"] for event in seen[:3]] == committed
+          and [event["detail"].get("revision", event["detail"]["revision_after"]) for event in seen[:3]] == committed,
+          "receipt revisions are in the same wire projection as write replies", [seen[:3], committed])
     first.close()
     resumed, result = _resume(path, doc, c0)
     check(result["replayed"] == 3 and result["cursor"] >= seen[2]["cursor"],
