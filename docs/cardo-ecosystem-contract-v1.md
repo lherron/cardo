@@ -1,0 +1,142 @@
+# cardo ecosystem contract v1: kernels, hosts and the three kinds of verb
+
+Status: draft r1, 2026-10-15. Author mable. Not yet reviewed by daedalus. This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (the generic UI host, to be relocated out of `hrc-ios` under a new name). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
+
+It builds on `cardo-core-semantics-v1.md`, `cardo-wire-v1.md`, `cardo-ingest-v1.md` and `cardo-agent-v1.md`. Where it names a wire behaviour that does not exist yet, that is wire v2 work (§5). Diagram: `diagrams/ecosystem-contract.arris.json` (PNG beside it); the two thinking-draft frames that preceded this page are in `hrc-ios/diagrams/ecosystem/`.
+
+## 0. The claim
+
+Every kernel in the collective speaks one wire, and a host draws any kernel from its discovered schema. Membership is graded, not declared: a process is a kernel when it passes cardo wire conformance, and a host is a host when its UI document passes the same classes. Three products already pass the kernel grade (`cardo-proof`, `arris serve`, `foundry-kernel`); nothing passes the host grade yet, because the only host (HRCMac) keeps its UI document in a hand-written Swift store that reimplements the kernel's primitives.
+
+## 1. Vocabulary
+
+| term | meaning |
+|---|---|
+| **kernel** | a cardo host process that owns one or more documents and serves the wire on a Unix socket. Membership is passing `conformance/wire_suite.py`. |
+| **document** | a `doms` graph under one owner, addressed by `document_id`, fenced by `{session, revision}` (semantics §4.1). |
+| **host** | a process that mounts kernels and renders their documents for a person, and that serves its own **UI document** through a kernel it runs or attaches to. |
+| **UI document** | the host's tree (window, workspace, slot, tab, container, leaf) as a cardo document, `document_id: ui`. It is served by a kernel like any other document. |
+| **mount** | one attached kernel socket, bound to the `document_id`s it serves, held in the host's **mount table** with a generation per attach. (Not "port": `port` is a reference kind in `cardo-core/src/schema.rs`.) |
+| **domain verb** | an operation that fences on a kernel's document. Owned by the kernel. Example: `nonvisual.apply_batch`, `watch.set`, `mutation.apply_batch`. |
+| **view verb** | an operation that fences on the UI document. Owned by the host. Example: `tree.op`, `workspace.switch`, `theme.set`. |
+| **binding** | a view verb whose arguments hold a reference `{document_id, id}` into a mounted document ("show this session in this leaf"). It is a view verb; it is not named after the domain. |
+| **host verb** | an operation on the host process with no document: `plugins.reload`, `logs.tail`, screenshots, `eval`. Served beside the wire on the control socket, never as a document op. |
+| **discovery** | the wire's description of a kernel: operations, node types, hierarchies, edit kinds, error vocabulary, and the document each operation fences on. |
+| **live query** | a filtered read over one document that returns rows and a cursor, and a subscription that delivers diffs for the same filter. |
+| **ring** | the bounded, in-memory event history a kernel serves on `events.subscribe {after}`; lag only when the cursor has fallen off it. |
+| **resource** | a node type a kernel declares attachable with a transport (`tmux-attach`, `canvas-stream`): what a host's resource leaf shows. Phase 3 (§5). |
+| **hint** | an optional, advisory presentation field on a node-type declaration (`title_field`, `summary_fields`, `icon`, `sort`). Never a pane, layout or widget. |
+
+## 2. Process model **RULED**
+
+Kernels and hosts are socket-attached processes with independent lifecycles. A host never assumes a kernel is its child: foundry's kernel is a long-running resident watching a project, arris's is started per document, the UI document's kernel may be started by the host or found running. The host's mount table records, per mount, the socket path, the generation of the current attach and the `document_id`s served; it reattaches with the same recovery the wire already specifies (subscribe again, `resync`, discard events at or before the resync cursor; wire v1 §9).
+
+Lifecycle supervision (lease, ready line, crash backoff, restart within a bridge bound) is the foundry host pattern (`foundry-on-cardo-v1.md` §6) and is reused, not respecified. A host that starts a kernel supervises it; a host that attaches to a resident does not.
+
+## 3. Three kinds of verb, routed by the fence
+
+The convolution in HRCMac today is one flat command namespace holding all three kinds, distinguished only by prefix (`session.new` is a domain verb, `session.openWindow` a binding, `session.parseScope` a pure function). The contract replaces naming with declaration:
+
+1. **Every operation declares the document it fences on.** Discovery carries `fences_on: <document_id | "none">` and `effect: read | write` per operation (foundry's tool table already carries `effect`). A host routes an op by its fence's `document_id`: `ui` to the UI document's kernel, any other id to the mount that serves it. There is no routing by prefix.
+2. **A binding is a view verb with a reference argument.** The UI document's leaf nodes hold `{document_id, id}` references into mounted documents, declared as cardo references with on-delete rules (schema §reference). A referent that disappears is a schema event the host renders ("session gone"), not a hand-written liveness check.
+3. **Host verbs are not document ops.** They keep their own namespace on the control socket and are not graded by wire conformance.
+
+A plugin, an agent and the CLI are all clients of the same socket; none of them needs to know which process serves which document.
+
+## 4. The hinge, held
+
+A kernel declares schema and hints. A host decides rendering. This is HRCMac's data/render split extended to the kernel boundary: a kernel never names a pane, a layout, a widget or a theme. The generic renderers (list, detail, tree, inspector) draw from discovered types and hints; islands (HTML panes) and native-hot code cover what schema cannot draw. A kernel that wants a specific picture ships a plugin for the host; it does not push the picture through the wire.
+
+## 5. Wire v2, phased
+
+Each item is a new conformance class with a `break_proxy.py` mode that turns it red. A class that cannot go red is not a class.
+
+**Phase 1, what a mount needs**
+
+| class | behaviour |
+|---|---|
+| `discovery` (widened) | node types with field schemas, hierarchies, edit kinds, error codes, descriptions, hints; per operation `fences_on` and `effect`. Generated agent tools and generic renderers both read this list. |
+| `query` | `document.query {document_id, type, where, fields, order, limit, after}` returns rows and a cursor. `query.subscribe` with the same filter delivers diffs tagged with the receipt that caused them. Shape lifted from HRCMac `tree.query` / `tree.subscribe`. |
+| `replay` | `events.subscribe {after: cursor}` serves from the ring; a cursor on the ring resumes without a resync; a cursor off it answers `lag` and the client resyncs. Ring size is declared per kernel in discovery (events and bytes). Shape lifted from HRCMac `AcpEventBroker` (cursor, gap, incarnation). |
+
+**Phase 2, what a generic editor needs**
+
+| class | behaviour |
+|---|---|
+| `node_verbs` | `node.set`, `node.patch`, `node.link`, `node.unlink`, `node.remove` for any declared type whose declaration says `edits: generic`. They go through `Domain::validate` like any edit; a type declared `edits: domain-only` refuses them with `edit_refused`. |
+| `refusal_detail` | `error.details` carries the structured violations `{path, rule, message, fix?}` that core already computes and the wire currently drops (`core_adapter.rs::refused`). |
+
+**Phase 3, resources** — a node type may declare `attachable: {transport}`; the host's resource leaf asks the mount for an attach descriptor. Specified only after phases 1–2 are graded on two kernels, because it is the one item that pulls product transports toward the wire.
+
+Out of wire v2: a durable journal (still deferred, semantics §12), auth (§10), client SDK generation (its own task once discovery is rich enough to generate from), cross-kernel references other than from the UI document (§10).
+
+## 6. The host
+
+The generic host is HRCMac's plugin runtime, UI tree, island kit, native-hot tier and control CLI, with three changes:
+
+1. **The UI document is a cardo document** served by a kernel (§2), not `WorkspaceModel` + `ContentStore`. `tree.op`, `ifRevision`, receipts and `tree.subscribe` become the wire's fence, receipt and `query.subscribe` on `document_id: ui`. The host keeps focus authority, geometry and the pane law in process; they are host state, not document state, exactly as `ui-tree.md` already splits them.
+2. **A mount table replaces hard-coded routes.** `hrc.state`'s fixed snapshot, the ACP route table and the closed leaf-kind enum become: mounts, live queries on mounted documents, and resource leaves. `hrc.state` survives as a parallel namespace under a bridge version bump until the HRC mount exists; nothing breaks the 24 shipped plugins.
+3. **A new repo and a new name.** HRCMac is interwoven with `hrc-ios` by file path (`GatewayClient`, SAF tokens, `project.yml` targets). The generic host moves out, keeps the control CLI and the guard discipline, and drops the HRC vocabulary from its SDK. Name: Lance's decision (§11). **RULED** that the spec lives here in cardo while the relocation happens.
+
+What stays HRC-specific becomes the first *mount plugin* plus the `hrc` kernel (§7): session chat, inspector, attach-over-tmux, the project colour catalog.
+
+## 7. Consumers, in order **RULED**
+
+| order | kernel | what it proves |
+|---|---|---|
+| 1 | `cardo-proof serve` (nonvisual domain) | a generic inspector renders and edits a document with zero domain code |
+| 2 | `foundry-kernel` (observations, fitkit) | a resident kernel mounted with its own lifecycle; the agent's steers and the host's panes are two subscribers to one event |
+| 3 | `arris serve` | a document with a resource (canvas) and a rich edit vocabulary; the arris profile stays its own (wire v1 §10) |
+| 4 | HRC | cardo-ized after 1–3 are proven and the direction is confirmed: sessions, brokers and projects as a rebuildable document fed from ACP. Not in this contract's scope. |
+
+The agent side is unchanged by this page: tools are generated from discovery (arris `catalog.rs`, foundry `tools.rs`), writes ride the effect wire (`cardo-agent-v1.md`), and foundry's watch/steer bridge is the agent's subscription in the same way a pane is the person's.
+
+## 8. Gates
+
+Five product claims. Each is a conformance class or an installed-surface guard with a falsification run. Latency is recorded, never gated.
+
+1. A generic inspector island renders and edits the nonvisual reference domain with zero domain-specific code (phase 1 + 2 classes against `cardo-proof`).
+2. A plugin mounts a second kernel with no change to host Swift.
+3. Reconnect inside the ring resumes without a resync; past the ring it resyncs; both are observable from the client (`replay` class, break mode: eat the ring).
+4. A stale fence on the UI document refuses and changes nothing (the existing `fence` class run against the host's UI kernel).
+5. The shipped plugins keep working under the parallel `hrc.state` namespace (host guard).
+
+## 9. Lift sources
+
+Builders lift these, they do not reinvent them: `AcpEventBroker` (ring, cursor, gap, incarnation; `HRCMac/Sources/PluginKit/AcpEvent*.swift`), `tree.query` / `tree.subscribe` (`HRCMac/Sources/Content/UITreeIndex.swift`), foundry's tool table with `effect` (`crates/foundry-domain/src/tools.rs`), arris's tools-from-discovery (`codex-prototype/crates/arris-agent-arris/src/catalog.rs`), foundry's host supervision (`foundry/host/src/{kernel,lease}.ts`), cardo's conformance harness (`conformance/wire_suite.py`, `break_proxy.py`).
+
+## 10. Explicitly unsupported
+
+- A kernel naming a pane, layout, widget or theme. Hints are advisory and closed (§1).
+- Replay past the ring. A durable journal stays deferred.
+- Authentication or authorization in the kernel or the wire. Trust is carried by the transport (ssh, HRC federation). The session is a fence, not a credential (wire v1 §3).
+- Cross-kernel references other than from the UI document into mounted documents.
+- Generic verbs on a type declared `edits: domain-only`.
+- A second host kind (TUI, iOS, web) in this contract. The host grade (§0) is defined so one can exist; none is specified.
+- Feature flags.
+
+## 11. Decisions
+
+Recorded (Lance, 2026-10-15):
+
+- Process model: socket-attached cardo hosts with independent lifecycles; no child-process assumption (§2).
+- Consumer order: cardo-proof, foundry, arris, then HRC cardo-ized (§7).
+- The spec lives in cardo; the generic host relocates to its own repo with a new name (§6).
+- "mount", not "port" (§1).
+
+Open, for Lance:
+
+- **The host's name.** Candidates that fit the collective's naming and do not bind to a product: *decumanus* (the street that crosses the cardo; structurally exact, long to type), *loggia* (an open gallery that overlooks; short, `loggia` as the CLI), *oculus* (the eye; short, already used widely elsewhere). Recommendation: loggia.
+- **Ring bound.** Proposal: 4096 events or 32 MB per kernel, declared in discovery, matching twice HRCMac's current broker.
+- **Who serves the UI document.** A `cardo-proof`-style reference host with a `ui` domain crate inside cardo, started by the host when none is running. Alternative: a kernel inside the new host repo. Recommendation: the crate lives in cardo (it is the second non-visual domain and keeps the host repo Swift-only); the host starts and supervises it.
+
+## 12. Build split and review
+
+| track | repo | review seat | tasks |
+|---|---|---|---|
+| wire v2 phase 1 (`discovery`, `query`, `replay`) + reference host `ui` domain | cardo | `daedalus@cardo:T-…` | one spec, one task per class, each with its break mode |
+| wire v2 phase 2 (`node_verbs`, `refusal_detail`) | cardo | same thread | after phase 1 is graded on `cardo-proof` and foundry |
+| generic host extraction: new repo, mount table, UI document on the wire, parallel `hrc.state` | new host repo | `daedalus@<host>:T-…` | starts when phase 1 lands; gate 2 and 4 live here |
+| HRC cardo-ization | hrc-runtime / acp | later | not in scope |
+
+Daedalus verifies the two build specs against this page; this page itself goes to him once, with the open decisions ruled.

@@ -1,0 +1,7367 @@
+{
+  "cardo_doms": 1,
+  "format": "arris",
+  "format_version": 1,
+  "document_id": "ecosystem-contract",
+  "revision": 6,
+  "nodes": [
+    {
+      "id": "card.neutral",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "card.neutral",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#7D8898"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "clients",
+      "type": "architecture.boundary",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "clients.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Clients of one socket",
+        "order": 5,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "name": "Clients of one socket",
+        "presentation": {
+          "caption": "clients.caption",
+          "group": "clients.group",
+          "shape": "clients.shape"
+        }
+      }
+    },
+    {
+      "id": "clients.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "clients.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "clients.shape"
+          }
+        ],
+        "display_name": "clients.caption",
+        "order": 4,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 20.0,
+        "runs": [
+          {
+            "end": 21,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.0,
+            "start": 0,
+            "tracking": 1.1
+          }
+        ],
+        "size": 11.5,
+        "text": "CLIENTS OF ONE SOCKET",
+        "tracking": 0.0,
+        "vertical_align": "top"
+      }
+    },
+    {
+      "id": "clients.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Clients of one socket",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "clients.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "clients.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Clients of one socket",
+        "order": -10,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              40.0,
+              854.44
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "ground"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "ground"
+          }
+        ]
+      },
+      "payload": {
+        "corner_radius": 10.0,
+        "fill": "#ffffff",
+        "height": 292.0,
+        "opacity": 1.0,
+        "stroke": "#171717",
+        "stroke_width": 0.0,
+        "width": 312.0
+      }
+    },
+    {
+      "id": "defs",
+      "type": "arris.defs",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 0,
+      "updated_revision": 0,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "diagram",
+      "type": "architecture.diagram",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Membership is graded: kernels pass the wire, hosts pass it with their UI document",
+        "order": 0,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "direction": "LR",
+        "legend_labels": [
+          {
+            "label": "host verb (no document)",
+            "role": "architecture.control_flow"
+          },
+          {
+            "label": "binding / reference",
+            "role": "architecture.dependency"
+          },
+          {
+            "label": "domain verb (fences on a kernel doc)",
+            "role": "architecture.flow"
+          },
+          {
+            "label": "view verb (fences on ui)",
+            "role": "architecture.result"
+          }
+        ],
+        "presentation": {
+          "legend": [
+            "diagram.legend.0.sample",
+            "diagram.legend.0",
+            "diagram.legend.1.sample",
+            "diagram.legend.1",
+            "diagram.legend.2.sample",
+            "diagram.legend.2",
+            "diagram.legend.3.sample",
+            "diagram.legend.3"
+          ],
+          "rule": "diagram.rule",
+          "stamp": "diagram.stamp",
+          "subtitle": "diagram.subtitle",
+          "title": "diagram.title"
+        },
+        "stamp": "DRAFT R1 · 2026-10-15",
+        "subtitle": "cardo ecosystem contract v1 · draft r1 · 2026-10-15",
+        "theme": "transit",
+        "title": "Membership is graded: kernels pass the wire, hosts pass it with their UI document"
+      }
+    },
+    {
+      "id": "diagram.legend.0",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 4,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "diagram.legend.0",
+        "order": 81,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1449.1345,
+              43.59975
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "size": 11.5,
+        "text": "domain verb (fences on a kernel doc)",
+        "tracking": 0.0
+      }
+    },
+    {
+      "id": "diagram.legend.0.sample",
+      "type": "arris.scenario.line_sample",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 4,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "diagram.legend.0.sample",
+        "order": 80,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1415.1345,
+              51.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "hue.cobalt.line"
+          }
+        ]
+      },
+      "payload": {
+        "head": true,
+        "length": 24.0,
+        "stroke": "#5C7BD9",
+        "width": 1.5
+      }
+    },
+    {
+      "id": "diagram.legend.1",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 4,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "diagram.legend.1",
+        "order": 83,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1449.1345,
+              65.59975
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "size": 11.5,
+        "text": "view verb (fences on ui)",
+        "tracking": 0.0
+      }
+    },
+    {
+      "id": "diagram.legend.1.sample",
+      "type": "arris.scenario.line_sample",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 4,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "diagram.legend.1.sample",
+        "order": 82,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1415.1345,
+              73.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "hue.viridian.line"
+          }
+        ]
+      },
+      "payload": {
+        "head": true,
+        "length": 24.0,
+        "stroke": "#2E9C84",
+        "width": 1.5
+      }
+    },
+    {
+      "id": "diagram.legend.2",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 4,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "diagram.legend.2",
+        "order": 85,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1449.1345,
+              87.59975
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "size": 11.5,
+        "text": "host verb (no document)",
+        "tracking": 0.0
+      }
+    },
+    {
+      "id": "diagram.legend.2.sample",
+      "type": "arris.scenario.line_sample",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 4,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "diagram.legend.2.sample",
+        "order": 84,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1415.1345,
+              95.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "hue.vermilion.line"
+          }
+        ]
+      },
+      "payload": {
+        "dash": [
+          5.0,
+          4.0
+        ],
+        "head": true,
+        "length": 24.0,
+        "stroke": "#E0754C",
+        "width": 1.25
+      }
+    },
+    {
+      "id": "diagram.legend.3",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 4,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "diagram.legend.3",
+        "order": 87,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1449.1345,
+              109.1685
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "size": 11.5,
+        "text": "binding / reference",
+        "tracking": 0.0
+      }
+    },
+    {
+      "id": "diagram.legend.3.sample",
+      "type": "arris.scenario.line_sample",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 4,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "diagram.legend.3.sample",
+        "order": 86,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1415.1345,
+              117.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "hue.graphite.line"
+          }
+        ]
+      },
+      "payload": {
+        "dash": [
+          1.5,
+          3.0
+        ],
+        "head": false,
+        "length": 24.0,
+        "stroke": "#7D8898",
+        "width": 1.25
+      }
+    },
+    {
+      "id": "diagram.rule",
+      "type": "arris.scenario.line_sample",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "diagram.rule",
+        "order": 79,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              40.0,
+              148.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "rule"
+          }
+        ]
+      },
+      "payload": {
+        "head": false,
+        "length": 1752.278,
+        "stroke": "#D8DEE5",
+        "width": 1.0
+      }
+    },
+    {
+      "id": "diagram.stamp",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "stamp",
+        "order": 3,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1679.126,
+              45.0625
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "silver"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "cond.semibold",
+        "fill": "#171717",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "size": 9.5,
+        "text": "DRAFT R1 · 2026-10-15",
+        "tracking": 0.9
+      }
+    },
+    {
+      "id": "diagram.subtitle",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "subtitle",
+        "order": 2,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              40.0,
+              84.136
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "size": 14.0,
+        "text": "cardo ecosystem contract v1 · draft r1 · 2026-10-15",
+        "tracking": 0.0
+      }
+    },
+    {
+      "id": "diagram.title",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "title",
+        "order": 1,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              40.0,
+              40.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "graphite"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.semibold",
+        "fill": "#171717",
+        "line_height": 1.25,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "size": 28.0,
+        "text": "Membership is graded: kernels pass the wire, hosts pass it with their UI document",
+        "tracking": -0.4
+      }
+    },
+    {
+      "id": "graded",
+      "type": "architecture.boundary",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "graded.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Graded by wire conformance",
+        "order": 9,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "name": "Graded by wire conformance",
+        "presentation": {
+          "caption": "graded.caption",
+          "group": "graded.group",
+          "shape": "graded.shape"
+        }
+      }
+    },
+    {
+      "id": "graded.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "graded.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "graded.shape"
+          }
+        ],
+        "display_name": "graded.caption",
+        "order": 8,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 20.0,
+        "runs": [
+          {
+            "end": 26,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.0,
+            "start": 0,
+            "tracking": 1.1
+          }
+        ],
+        "size": 11.5,
+        "text": "GRADED BY WIRE CONFORMANCE",
+        "tracking": 0.0,
+        "vertical_align": "top"
+      }
+    },
+    {
+      "id": "graded.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Graded by wire conformance",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "graded.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "graded.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Graded by wire conformance",
+        "order": -30,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1402.18,
+              180.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "ground"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "ground"
+          }
+        ]
+      },
+      "payload": {
+        "corner_radius": 10.0,
+        "fill": "#ffffff",
+        "height": 572.0,
+        "opacity": 1.0,
+        "stroke": "#171717",
+        "stroke_width": 0.0,
+        "width": 320.0
+      }
+    },
+    {
+      "id": "graphite",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "graphite",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#1A2330"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "ground",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "ground",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#F3F5F8"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "ground.waiting",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "ground.waiting",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#F6F7F9"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "host",
+      "type": "architecture.boundary",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "host.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Host (new repo, new name)",
+        "order": 7,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "name": "Host (new repo, new name)",
+        "presentation": {
+          "caption": "host.caption",
+          "group": "host.group",
+          "shape": "host.shape"
+        }
+      }
+    },
+    {
+      "id": "host.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "host.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "host.shape"
+          }
+        ],
+        "display_name": "host.caption",
+        "order": 6,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 20.0,
+        "runs": [
+          {
+            "end": 25,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.0,
+            "start": 0,
+            "tracking": 1.1
+          }
+        ],
+        "size": 11.5,
+        "text": "HOST (NEW REPO, NEW NAME)",
+        "tracking": 0.0,
+        "vertical_align": "top"
+      }
+    },
+    {
+      "id": "host.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Host (new repo, new name)",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "host.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": "host.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Host (new repo, new name)",
+        "order": -20,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              521.07,
+              812.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "ground"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "ground"
+          }
+        ]
+      },
+      "payload": {
+        "corner_radius": 10.0,
+        "fill": "#ffffff",
+        "height": 284.0,
+        "opacity": 1.0,
+        "stroke": "#171717",
+        "stroke_width": 0.0,
+        "width": 1044.51
+      }
+    },
+    {
+      "id": "hostverbs",
+      "type": "architecture.control",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "hostverbs.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Host verbs",
+        "order": 39,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "plugins, logs, screenshots, eval",
+        "bullets": [],
+        "emphasis": false,
+        "icon": "",
+        "kicker": "CONTROL · HOST",
+        "meta": "",
+        "name": "Host verbs",
+        "presentation": {
+          "caption": "hostverbs.caption",
+          "group": "hostverbs.group",
+          "mark": "hostverbs.mark",
+          "shadow": "hostverbs.shadow",
+          "shape": "hostverbs.shape"
+        }
+      }
+    },
+    {
+      "id": "hostverbs.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "hostverbs.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "hostverbs.shape"
+          }
+        ],
+        "display_name": "hostverbs.caption",
+        "order": 37,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 8.0,
+        "runs": [
+          {
+            "end": 1,
+            "face": "mono.regular",
+            "fill": {
+              "token": "hue.vermilion.ink"
+            },
+            "size": 10.0,
+            "start": 0,
+            "tracking": 6.0
+          },
+          {
+            "end": 15,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "hue.vermilion.ink"
+            },
+            "size": 9.5,
+            "start": 1,
+            "tracking": 0.9
+          },
+          {
+            "end": 16,
+            "start": 15
+          },
+          {
+            "end": 26,
+            "face": "sans.semibold",
+            "fill": {
+              "token": "graphite"
+            },
+            "size": 14.0,
+            "start": 16,
+            "tracking": 0.0
+          },
+          {
+            "end": 27,
+            "start": 26
+          },
+          {
+            "end": 59,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 27,
+            "tracking": 0.0
+          }
+        ],
+        "size": 11.5,
+        "text": " CONTROL · HOST\nHost verbs\nplugins, logs, screenshots, eval",
+        "tracking": 0.0,
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "hostverbs.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "host.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Host verbs",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "hostverbs.mark",
+      "type": "arris.scenario.kicker_mark",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "hostverbs.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "layout",
+            "output_port": "text_layout_v2",
+            "producer": "hostverbs.caption"
+          }
+        ],
+        "display_name": "hostverbs.mark",
+        "order": 38,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "hue.vermilion.line"
+          }
+        ]
+      },
+      "payload": {
+        "caption": "hostverbs.caption",
+        "fill": "#E0754C"
+      }
+    },
+    {
+      "id": "hostverbs.shadow",
+      "type": "arris.exterior_shadow",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "hostverbs.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "subject",
+            "output_port": "body",
+            "producer": "hostverbs.shape"
+          }
+        ],
+        "display_name": "shadow",
+        "order": 35,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "colour",
+            "slot": "colour",
+            "style": "graphite"
+          }
+        ]
+      },
+      "payload": {
+        "bands": 8,
+        "colour": "#1A2330",
+        "falloff": 2.0,
+        "offset": [
+          0.0,
+          1.5
+        ],
+        "opacity": 0.1,
+        "spread": 4.4
+      }
+    },
+    {
+      "id": "hostverbs.shape",
+      "type": "arris.hexagon",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "hostverbs.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
+        "display_name": "Host verbs",
+        "order": 36,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              573.07,
+              1004.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "paper"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "hue.vermilion.line"
+          }
+        ]
+      },
+      "payload": {
+        "chamfer": 16.0,
+        "fill": "#ffffff",
+        "height": 68.0,
+        "opacity": 1.0,
+        "stroke": "#171717",
+        "stroke_width": 1.25,
+        "width": 208.0
+      }
+    },
+    {
+      "id": "hue.cobalt.ink",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.cobalt.ink",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#2449B8"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.cobalt.line",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.cobalt.line",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#5C7BD9"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.cobalt.tint",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.cobalt.tint",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#EEF2FD"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.graphite.ink",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.graphite.ink",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#1A2330"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.graphite.line",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.graphite.line",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#7D8898"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.graphite.tint",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.graphite.tint",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#F6F7F9"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.ochre.ink",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.ochre.ink",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#8F5F00"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.ochre.line",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.ochre.line",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#CF9A2E"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.ochre.tint",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.ochre.tint",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#FBF3E1"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.plum.ink",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.plum.ink",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#6A3C9E"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.plum.line",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.plum.line",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#9877C9"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.plum.tint",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.plum.tint",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#F3EEFA"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.vermilion.ink",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.vermilion.ink",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#B4401A"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.vermilion.line",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.vermilion.line",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#E0754C"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.vermilion.tint",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.vermilion.tint",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#FCEFE9"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.viridian.ink",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.viridian.ink",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#0B6E5B"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.viridian.line",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.viridian.line",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#2E9C84"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "hue.viridian.tint",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "hue.viridian.tint",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#E8F5F1"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "kernel",
+      "type": "architecture.datastore",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "kernel.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Any domain kernel",
+        "order": 49,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "bullets": [
+          "discovery: types, hints, fences_on",
+          "query + subscribe with cursor",
+          "ring replay; generic node verbs"
+        ],
+        "emphasis": true,
+        "icon": "",
+        "kicker": "DATASTORE · CARDO",
+        "meta": "cardo-proof · foundry · arris · hrc",
+        "name": "Any domain kernel",
+        "presentation": {
+          "caption": "kernel.caption",
+          "group": "kernel.group",
+          "mark": "kernel.mark",
+          "shadow": "kernel.shadow",
+          "shape": "kernel.shape"
+        }
+      }
+    },
+    {
+      "id": "kernel.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "kernel.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "kernel.shape"
+          }
+        ],
+        "display_name": "kernel.caption",
+        "order": 47,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 8.0,
+        "runs": [
+          {
+            "end": 1,
+            "face": "mono.regular",
+            "fill": {
+              "token": "hue.graphite.ink"
+            },
+            "size": 10.0,
+            "start": 0,
+            "tracking": 6.0
+          },
+          {
+            "end": 18,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "hue.graphite.ink"
+            },
+            "size": 9.5,
+            "start": 1,
+            "tracking": 0.9
+          },
+          {
+            "end": 19,
+            "start": 18
+          },
+          {
+            "end": 36,
+            "face": "sans.semibold",
+            "fill": {
+              "token": "graphite"
+            },
+            "size": 14.0,
+            "start": 19,
+            "tracking": 0.0
+          },
+          {
+            "end": 37,
+            "start": 36
+          },
+          {
+            "end": 38,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 37,
+            "tracking": 0.0
+          },
+          {
+            "end": 39,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 38,
+            "tracking": 3.286
+          },
+          {
+            "end": 73,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 39,
+            "tracking": 0.0
+          },
+          {
+            "end": 74,
+            "start": 73
+          },
+          {
+            "end": 75,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 74,
+            "tracking": 0.0
+          },
+          {
+            "end": 76,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 75,
+            "tracking": 3.286
+          },
+          {
+            "end": 105,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 76,
+            "tracking": 0.0
+          },
+          {
+            "end": 106,
+            "start": 105
+          },
+          {
+            "end": 107,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 106,
+            "tracking": 0.0
+          },
+          {
+            "end": 108,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 107,
+            "tracking": 3.286
+          },
+          {
+            "end": 139,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 108,
+            "tracking": 0.0
+          },
+          {
+            "end": 140,
+            "start": 139
+          },
+          {
+            "end": 175,
+            "face": "mono.regular",
+            "fill": {
+              "token": "silver"
+            },
+            "size": 10.0,
+            "start": 140,
+            "tracking": 0.0
+          }
+        ],
+        "size": 11.5,
+        "text": " DATASTORE · CARDO\nAny domain kernel\n• discovery: types, hints, fences_on\n• query + subscribe with cursor\n• ring replay; generic node verbs\ncardo-proof · foundry · arris · hrc",
+        "tracking": 0.0,
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "kernel.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "graded.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Any domain kernel",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "kernel.mark",
+      "type": "arris.scenario.kicker_mark",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "kernel.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "layout",
+            "output_port": "text_layout_v2",
+            "producer": "kernel.caption"
+          }
+        ],
+        "display_name": "kernel.mark",
+        "order": 48,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "hue.graphite.line"
+          }
+        ]
+      },
+      "payload": {
+        "caption": "kernel.caption",
+        "fill": "#7D8898"
+      }
+    },
+    {
+      "id": "kernel.shadow",
+      "type": "arris.exterior_shadow",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "kernel.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "subject",
+            "output_port": "body",
+            "producer": "kernel.shape"
+          }
+        ],
+        "display_name": "shadow",
+        "order": 45,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "colour",
+            "slot": "colour",
+            "style": "graphite"
+          }
+        ]
+      },
+      "payload": {
+        "bands": 8,
+        "colour": "#1A2330",
+        "falloff": 2.0,
+        "offset": [
+          0.0,
+          1.5
+        ],
+        "opacity": 0.1,
+        "spread": 4.4
+      }
+    },
+    {
+      "id": "kernel.shape",
+      "type": "arris.cylinder",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "kernel.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
+        "display_name": "Any domain kernel",
+        "order": 46,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1446.18,
+              422.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "paper"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "card.neutral"
+          }
+        ]
+      },
+      "payload": {
+        "cap": 9.0,
+        "fill": "#ffffff",
+        "height": 144.0,
+        "lid": "start",
+        "opacity": 1.0,
+        "orientation": "vertical",
+        "stroke": "#171717",
+        "stroke_width": 2.0,
+        "width": 232.0
+      }
+    },
+    {
+      "id": "kernel__render",
+      "type": "architecture.flow",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "kernel__render",
+        "order": 70,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "kernel",
+        "label": "schema + diffs",
+        "presentation": {
+          "edge": "kernel__render.edge",
+          "label": "label"
+        },
+        "to": "render"
+      }
+    },
+    {
+      "id": "kernel__render.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "schema + diffs",
+        "edge_order": 69,
+        "end": {
+          "parameters": {
+            "length": 8.4,
+            "width": 7.05
+          },
+          "schema_version": 1,
+          "type": "arris.filled"
+        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.cobalt.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.cobalt.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "schema + diffs"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 307.57,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 69,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                1714.18,
+                494.0
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                1714.18,
+                916.0
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.cobalt.line"
+          },
+          "width": 1.5
+        },
+        "source": {
+          "ref": "kernel.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        },
+        "target": {
+          "ref": "render.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "kernel__suite",
+      "type": "architecture.dependency",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "kernel__suite",
+        "order": 78,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "kernel",
+        "label": "passes",
+        "presentation": {
+          "edge": "kernel__suite.edge",
+          "label": "label"
+        },
+        "to": "suite"
+      }
+    },
+    {
+      "id": "kernel__suite.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "passes",
+        "edge_order": 77,
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.graphite.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.graphite.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "passes"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 17.0,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 77,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": []
+        },
+        "shaft": {
+          "dash": [
+            1.5,
+            3.0
+          ],
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.graphite.line"
+          },
+          "width": 1.25
+        },
+        "source": {
+          "ref": "kernel.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "bottom"
+          }
+        },
+        "target": {
+          "ref": "suite.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "top"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "lead",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "lead",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#4A5565"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "line.main",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "line.main",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#2A3442"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "mounts",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "mounts.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Mount table",
+        "order": 29,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Socket, generation, served document ids, per mount",
+        "bullets": [],
+        "emphasis": false,
+        "icon": "",
+        "kicker": "COMPONENT · HOST",
+        "meta": "",
+        "name": "Mount table",
+        "presentation": {
+          "caption": "mounts.caption",
+          "group": "mounts.group",
+          "mark": "mounts.mark",
+          "shadow": "mounts.shadow",
+          "shape": "mounts.shape"
+        }
+      }
+    },
+    {
+      "id": "mounts.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "mounts.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "mounts.shape"
+          }
+        ],
+        "display_name": "mounts.caption",
+        "order": 27,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 14.0,
+        "runs": [
+          {
+            "end": 1,
+            "face": "mono.regular",
+            "fill": {
+              "token": "hue.graphite.ink"
+            },
+            "size": 10.0,
+            "start": 0,
+            "tracking": 6.0
+          },
+          {
+            "end": 17,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "hue.graphite.ink"
+            },
+            "size": 9.5,
+            "start": 1,
+            "tracking": 0.9
+          },
+          {
+            "end": 18,
+            "start": 17
+          },
+          {
+            "end": 29,
+            "face": "sans.semibold",
+            "fill": {
+              "token": "graphite"
+            },
+            "size": 14.0,
+            "start": 18,
+            "tracking": 0.0
+          },
+          {
+            "end": 30,
+            "start": 29
+          },
+          {
+            "end": 80,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 30,
+            "tracking": 0.0
+          }
+        ],
+        "size": 11.5,
+        "text": " COMPONENT · HOST\nMount table\nSocket, generation, served document ids, per mount",
+        "tracking": 0.0,
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "mounts.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "host.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Mount table",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "mounts.mark",
+      "type": "arris.scenario.kicker_mark",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "mounts.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "layout",
+            "output_port": "text_layout_v2",
+            "producer": "mounts.caption"
+          }
+        ],
+        "display_name": "mounts.mark",
+        "order": 28,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "hue.graphite.line"
+          }
+        ]
+      },
+      "payload": {
+        "caption": "mounts.caption",
+        "fill": "#7D8898"
+      }
+    },
+    {
+      "id": "mounts.shadow",
+      "type": "arris.exterior_shadow",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "mounts.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "subject",
+            "output_port": "body",
+            "producer": "mounts.shape"
+          }
+        ],
+        "display_name": "shadow",
+        "order": 25,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "colour",
+            "slot": "colour",
+            "style": "graphite"
+          }
+        ]
+      },
+      "payload": {
+        "bands": 8,
+        "colour": "#1A2330",
+        "falloff": 2.0,
+        "offset": [
+          0.0,
+          1.5
+        ],
+        "opacity": 0.1,
+        "spread": 4.4
+      }
+    },
+    {
+      "id": "mounts.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "mounts.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
+        "display_name": "Mount table",
+        "order": 26,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              973.62,
+              868.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "paper"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "card.neutral"
+          }
+        ]
+      },
+      "payload": {
+        "corner_radius": 6.0,
+        "fill": "#ffffff",
+        "height": 96.0,
+        "opacity": 1.0,
+        "stroke": "#171717",
+        "stroke_width": 1.25,
+        "width": 264.0
+      }
+    },
+    {
+      "id": "mounts__kernel",
+      "type": "architecture.flow",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "mounts__kernel",
+        "order": 68,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "mounts",
+        "label": "wire v2",
+        "presentation": {
+          "edge": "mounts__kernel.edge",
+          "label": "label"
+        },
+        "to": "kernel"
+      }
+    },
+    {
+      "id": "mounts__kernel.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "wire v2",
+        "edge_order": 67,
+        "end": {
+          "parameters": {
+            "length": 8.4,
+            "width": 7.05
+          },
+          "schema_version": 1,
+          "type": "arris.filled"
+        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.cobalt.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.cobalt.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "wire v2"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 239.57,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 67,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                1269.62,
+                916.0
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                1269.62,
+                494.0
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.cobalt.line"
+          },
+          "width": 1.5
+        },
+        "source": {
+          "ref": "mounts.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        },
+        "target": {
+          "ref": "kernel.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "left"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "page",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "page",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#FFFFFF"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "page-1",
+      "type": "arris.page",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 0,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "fill": {
+          "token": "page"
+        },
+        "height": 1194.0,
+        "order": 0,
+        "plane_index": 0,
+        "width": 1840.0
+      },
+      "payload": {}
+    },
+    {
+      "id": "paper",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "paper",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#FFFFFF"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "person",
+      "type": "architecture.actor",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "person.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Person",
+        "order": 19,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Sees renderers and islands",
+        "bullets": [],
+        "emphasis": false,
+        "icon": "",
+        "kicker": "ACTOR · OPERATOR",
+        "meta": "",
+        "name": "Person",
+        "presentation": {
+          "caption": "person.caption",
+          "group": "person.group",
+          "mark": "person.mark",
+          "shadow": "person.shadow",
+          "shape": "person.shape"
+        }
+      }
+    },
+    {
+      "id": "person.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "person.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "person.shape"
+          }
+        ],
+        "display_name": "person.caption",
+        "order": 17,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 8.0,
+        "runs": [
+          {
+            "end": 1,
+            "face": "mono.regular",
+            "fill": {
+              "token": "hue.vermilion.ink"
+            },
+            "size": 10.0,
+            "start": 0,
+            "tracking": 6.0
+          },
+          {
+            "end": 17,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "hue.vermilion.ink"
+            },
+            "size": 9.5,
+            "start": 1,
+            "tracking": 0.9
+          },
+          {
+            "end": 18,
+            "start": 17
+          },
+          {
+            "end": 24,
+            "face": "sans.semibold",
+            "fill": {
+              "token": "graphite"
+            },
+            "size": 14.0,
+            "start": 18,
+            "tracking": 0.0
+          },
+          {
+            "end": 25,
+            "start": 24
+          },
+          {
+            "end": 51,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 25,
+            "tracking": 0.0
+          }
+        ],
+        "size": 11.5,
+        "text": " ACTOR · OPERATOR\nPerson\nSees renderers and islands",
+        "tracking": 0.0,
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "person.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "clients.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Person",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "person.mark",
+      "type": "arris.scenario.kicker_mark",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "person.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "layout",
+            "output_port": "text_layout_v2",
+            "producer": "person.caption"
+          }
+        ],
+        "display_name": "person.mark",
+        "order": 18,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "hue.vermilion.line"
+          }
+        ]
+      },
+      "payload": {
+        "caption": "person.caption",
+        "fill": "#E0754C"
+      }
+    },
+    {
+      "id": "person.shadow",
+      "type": "arris.exterior_shadow",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "person.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "subject",
+            "output_port": "body",
+            "producer": "person.shape"
+          }
+        ],
+        "display_name": "shadow",
+        "order": 15,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "colour",
+            "slot": "colour",
+            "style": "graphite"
+          }
+        ]
+      },
+      "payload": {
+        "bands": 8,
+        "colour": "#1A2330",
+        "falloff": 2.0,
+        "offset": [
+          0.0,
+          1.5
+        ],
+        "opacity": 0.1,
+        "spread": 4.4
+      }
+    },
+    {
+      "id": "person.shape",
+      "type": "arris.actor_card",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "person.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
+        "display_name": "Person",
+        "order": 16,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              116.0,
+              1030.44
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "paper"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "hue.vermilion.line"
+          }
+        ]
+      },
+      "payload": {
+        "corner_radius": 6.0,
+        "fill": "#ffffff",
+        "height": 92.0,
+        "opacity": 1.0,
+        "stroke": "#171717",
+        "stroke_width": 1.25,
+        "width": 160.0
+      }
+    },
+    {
+      "id": "person__render",
+      "type": "architecture.result",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "person__render",
+        "order": 62,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "person",
+        "label": "uses",
+        "presentation": {
+          "edge": "person__render.edge",
+          "label": "label"
+        },
+        "to": "render"
+      }
+    },
+    {
+      "id": "person__render.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "uses",
+        "edge_order": 61,
+        "end": {
+          "parameters": {
+            "length": 8.4,
+            "width": 7.05
+          },
+          "schema_version": 1,
+          "type": "arris.filled"
+        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.viridian.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.viridian.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "uses"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 528.0,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 61,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                1244.0,
+                1076.44
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                1244.0,
+                940.0
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.viridian.line"
+          },
+          "width": 1.5
+        },
+        "source": {
+          "ref": "person.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        },
+        "target": {
+          "ref": "render.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.75,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "left"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "plugin",
+      "type": "architecture.client",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "plugin.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Plugin or agent",
+        "order": 14,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Sends ops; never knows which process serves a document",
+        "bullets": [],
+        "emphasis": false,
+        "icon": "",
+        "kicker": "CLIENT · SDK",
+        "meta": "",
+        "name": "Plugin or agent",
+        "presentation": {
+          "caption": "plugin.caption",
+          "group": "plugin.group",
+          "mark": "plugin.mark",
+          "shadow": "plugin.shadow",
+          "shape": "plugin.shape"
+        }
+      }
+    },
+    {
+      "id": "plugin.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "plugin.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "plugin.shape"
+          }
+        ],
+        "display_name": "plugin.caption",
+        "order": 12,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 14.0,
+        "runs": [
+          {
+            "end": 1,
+            "face": "mono.regular",
+            "fill": {
+              "token": "hue.cobalt.ink"
+            },
+            "size": 10.0,
+            "start": 0,
+            "tracking": 6.0
+          },
+          {
+            "end": 13,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "hue.cobalt.ink"
+            },
+            "size": 9.5,
+            "start": 1,
+            "tracking": 0.9
+          },
+          {
+            "end": 14,
+            "start": 13
+          },
+          {
+            "end": 29,
+            "face": "sans.semibold",
+            "fill": {
+              "token": "graphite"
+            },
+            "size": 14.0,
+            "start": 14,
+            "tracking": 0.0
+          },
+          {
+            "end": 30,
+            "start": 29
+          },
+          {
+            "end": 84,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 30,
+            "tracking": 0.0
+          }
+        ],
+        "size": 11.5,
+        "text": " CLIENT · SDK\nPlugin or agent\nSends ops; never knows which process serves a document",
+        "tracking": 0.0,
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "plugin.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "clients.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Plugin or agent",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "plugin.mark",
+      "type": "arris.scenario.kicker_mark",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "plugin.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "layout",
+            "output_port": "text_layout_v2",
+            "producer": "plugin.caption"
+          }
+        ],
+        "display_name": "plugin.mark",
+        "order": 13,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "hue.cobalt.line"
+          }
+        ]
+      },
+      "payload": {
+        "caption": "plugin.caption",
+        "fill": "#5C7BD9"
+      }
+    },
+    {
+      "id": "plugin.shadow",
+      "type": "arris.exterior_shadow",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "plugin.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "subject",
+            "output_port": "body",
+            "producer": "plugin.shape"
+          }
+        ],
+        "display_name": "shadow",
+        "order": 10,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "colour",
+            "slot": "colour",
+            "style": "graphite"
+          }
+        ]
+      },
+      "payload": {
+        "bands": 8,
+        "colour": "#1A2330",
+        "falloff": 2.0,
+        "offset": [
+          0.0,
+          1.5
+        ],
+        "opacity": 0.1,
+        "spread": 4.4
+      }
+    },
+    {
+      "id": "plugin.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "plugin.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
+        "display_name": "Plugin or agent",
+        "order": 11,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              64.0,
+              910.44
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "paper"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "hue.cobalt.line"
+          }
+        ]
+      },
+      "payload": {
+        "corner_radius": 14.0,
+        "fill": "#ffffff",
+        "height": 96.0,
+        "opacity": 1.0,
+        "stroke": "#171717",
+        "stroke_width": 1.25,
+        "width": 264.0
+      }
+    },
+    {
+      "id": "plugin__hostverbs",
+      "type": "architecture.control_flow",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "plugin__hostverbs",
+        "order": 60,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "plugin",
+        "label": "host verbs",
+        "presentation": {
+          "edge": "plugin__hostverbs.edge",
+          "label": "label"
+        },
+        "to": "hostverbs"
+      }
+    },
+    {
+      "id": "plugin__hostverbs.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "host verbs",
+        "edge_order": 59,
+        "end": {
+          "parameters": {
+            "length": 7.25,
+            "width": 6.075
+          },
+          "schema_version": 1,
+          "type": "arris.filled"
+        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.vermilion.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.vermilion.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "host verbs"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 81.53,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 59,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                499.07,
+                982.44
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                499.07,
+                1038.0
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash": [
+            5.0,
+            4.0
+          ],
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.vermilion.line"
+          },
+          "width": 1.25
+        },
+        "source": {
+          "ref": "plugin.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.75,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        },
+        "target": {
+          "ref": "hostverbs.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "left"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "plugin__socket",
+      "type": "architecture.flow",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "plugin__socket",
+        "order": 56,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "plugin",
+        "label": "domain verbs",
+        "presentation": {
+          "edge": "plugin__socket.edge",
+          "label": "label"
+        },
+        "to": "socket"
+      }
+    },
+    {
+      "id": "plugin__socket.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "domain verbs",
+        "edge_order": 55,
+        "end": {
+          "parameters": {
+            "length": 8.4,
+            "width": 7.05
+          },
+          "schema_version": 1,
+          "type": "arris.filled"
+        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.cobalt.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.cobalt.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "domain verbs"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 69.53,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 55,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                475.07,
+                934.44
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                475.07,
+                905.33
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.cobalt.line"
+          },
+          "width": 1.5
+        },
+        "source": {
+          "ref": "plugin.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.25,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        },
+        "target": {
+          "ref": "socket.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.3333035714285718,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "left"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "plugin__socket__2",
+      "type": "architecture.result",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "plugin__socket__2",
+        "order": 58,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "plugin",
+        "label": "view verbs",
+        "presentation": {
+          "edge": "plugin__socket__2.edge",
+          "label": "label"
+        },
+        "to": "socket"
+      }
+    },
+    {
+      "id": "plugin__socket__2.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "view verbs",
+        "edge_order": 57,
+        "end": {
+          "parameters": {
+            "length": 8.4,
+            "width": 7.05
+          },
+          "schema_version": 1,
+          "type": "arris.filled"
+        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.viridian.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.viridian.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "view verbs"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 79.53,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 57,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                487.07,
+                958.44
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.viridian.line"
+          },
+          "width": 1.5
+        },
+        "source": {
+          "ref": "plugin.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        },
+        "target": {
+          "ref": "socket.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.8075000000000004,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "left"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "render",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": "render.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Renderers + islands",
+        "order": 34,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              -606.7,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "List, detail, tree, inspector from schema; HTML for the rest",
+        "bullets": [],
+        "emphasis": false,
+        "icon": "",
+        "kicker": "COMPONENT · HOST",
+        "meta": "",
+        "name": "Renderers + islands",
+        "pinned": true,
+        "presentation": {
+          "caption": "render.caption",
+          "group": "render.group",
+          "mark": "render.mark",
+          "shadow": "render.shadow",
+          "shape": "render.shape"
+        }
+      }
+    },
+    {
+      "id": "render.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "render.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "render.shape"
+          }
+        ],
+        "display_name": "render.caption",
+        "order": 32,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 14.0,
+        "runs": [
+          {
+            "end": 1,
+            "face": "mono.regular",
+            "fill": {
+              "token": "hue.graphite.ink"
+            },
+            "size": 10.0,
+            "start": 0,
+            "tracking": 6.0
+          },
+          {
+            "end": 17,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "hue.graphite.ink"
+            },
+            "size": 9.5,
+            "start": 1,
+            "tracking": 0.9
+          },
+          {
+            "end": 18,
+            "start": 17
+          },
+          {
+            "end": 37,
+            "face": "sans.semibold",
+            "fill": {
+              "token": "graphite"
+            },
+            "size": 14.0,
+            "start": 18,
+            "tracking": 0.0
+          },
+          {
+            "end": 38,
+            "start": 37
+          },
+          {
+            "end": 98,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 38,
+            "tracking": 0.0
+          }
+        ],
+        "size": 11.5,
+        "text": " COMPONENT · HOST\nRenderers + islands\nList, detail, tree, inspector from schema; HTML for the rest",
+        "tracking": 0.0,
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "render.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "host.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Renderers + islands",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "render.mark",
+      "type": "arris.scenario.kicker_mark",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "render.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "layout",
+            "output_port": "text_layout_v2",
+            "producer": "render.caption"
+          }
+        ],
+        "display_name": "render.mark",
+        "order": 33,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "hue.graphite.line"
+          }
+        ]
+      },
+      "payload": {
+        "caption": "render.caption",
+        "fill": "#7D8898"
+      }
+    },
+    {
+      "id": "render.shadow",
+      "type": "arris.exterior_shadow",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "render.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "subject",
+            "output_port": "body",
+            "producer": "render.shape"
+          }
+        ],
+        "display_name": "shadow",
+        "order": 30,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "colour",
+            "slot": "colour",
+            "style": "graphite"
+          }
+        ]
+      },
+      "payload": {
+        "bands": 8,
+        "colour": "#1A2330",
+        "falloff": 2.0,
+        "offset": [
+          0.0,
+          1.5
+        ],
+        "opacity": 0.1,
+        "spread": 4.4
+      }
+    },
+    {
+      "id": "render.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": "render.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
+        "display_name": "Renderers + islands",
+        "order": 31,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1277.58,
+              868.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "paper"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "card.neutral"
+          }
+        ]
+      },
+      "payload": {
+        "corner_radius": 6.0,
+        "fill": "#ffffff",
+        "height": 96.0,
+        "opacity": 1.0,
+        "stroke": "#171717",
+        "stroke_width": 1.25,
+        "width": 264.0
+      }
+    },
+    {
+      "id": "rule",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "rule",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#D8DEE5"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "silver",
+      "type": "arris.style",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "defs"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "silver",
+        "kind": "colour",
+        "order": 0,
+        "plane_index": 0,
+        "value": {
+          "colour": "#8792A2"
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "socket",
+      "type": "architecture.component",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "socket.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Control socket",
+        "order": 24,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Routes by the fence's document_id; host verbs stay beside",
+        "bullets": [],
+        "emphasis": false,
+        "icon": "",
+        "kicker": "COMPONENT · HOST",
+        "meta": "fences_on · effect from discovery",
+        "name": "Control socket",
+        "presentation": {
+          "caption": "socket.caption",
+          "group": "socket.group",
+          "mark": "socket.mark",
+          "shadow": "socket.shadow",
+          "shape": "socket.shape"
+        }
+      }
+    },
+    {
+      "id": "socket.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "socket.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "socket.shape"
+          }
+        ],
+        "display_name": "socket.caption",
+        "order": 22,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 14.0,
+        "runs": [
+          {
+            "end": 1,
+            "face": "mono.regular",
+            "fill": {
+              "token": "hue.graphite.ink"
+            },
+            "size": 10.0,
+            "start": 0,
+            "tracking": 6.0
+          },
+          {
+            "end": 17,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "hue.graphite.ink"
+            },
+            "size": 9.5,
+            "start": 1,
+            "tracking": 0.9
+          },
+          {
+            "end": 18,
+            "start": 17
+          },
+          {
+            "end": 32,
+            "face": "sans.semibold",
+            "fill": {
+              "token": "graphite"
+            },
+            "size": 14.0,
+            "start": 18,
+            "tracking": 0.0
+          },
+          {
+            "end": 33,
+            "start": 32
+          },
+          {
+            "end": 90,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 33,
+            "tracking": 0.0
+          },
+          {
+            "end": 91,
+            "start": 90
+          },
+          {
+            "end": 124,
+            "face": "mono.regular",
+            "fill": {
+              "token": "silver"
+            },
+            "size": 10.0,
+            "start": 91,
+            "tracking": 0.0
+          }
+        ],
+        "size": 11.5,
+        "text": " COMPONENT · HOST\nControl socket\nRoutes by the fence's document_id; host verbs stay beside\nfences_on · effect from discovery",
+        "tracking": 0.0,
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "socket.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "host.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Control socket",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "socket.mark",
+      "type": "arris.scenario.kicker_mark",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "socket.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "layout",
+            "output_port": "text_layout_v2",
+            "producer": "socket.caption"
+          }
+        ],
+        "display_name": "socket.mark",
+        "order": 23,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "hue.graphite.line"
+          }
+        ]
+      },
+      "payload": {
+        "caption": "socket.caption",
+        "fill": "#7D8898"
+      }
+    },
+    {
+      "id": "socket.shadow",
+      "type": "arris.exterior_shadow",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "socket.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "subject",
+            "output_port": "body",
+            "producer": "socket.shape"
+          }
+        ],
+        "display_name": "shadow",
+        "order": 20,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "colour",
+            "slot": "colour",
+            "style": "graphite"
+          }
+        ]
+      },
+      "payload": {
+        "bands": 8,
+        "colour": "#1A2330",
+        "falloff": 2.0,
+        "offset": [
+          0.0,
+          1.5
+        ],
+        "opacity": 0.1,
+        "spread": 4.4
+      }
+    },
+    {
+      "id": "socket.shape",
+      "type": "arris.box",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "socket.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
+        "display_name": "Control socket",
+        "order": 21,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              545.07,
+              868.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "paper"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "card.neutral"
+          }
+        ]
+      },
+      "payload": {
+        "corner_radius": 6.0,
+        "fill": "#ffffff",
+        "height": 112.0,
+        "opacity": 1.0,
+        "stroke": "#171717",
+        "stroke_width": 1.25,
+        "width": 264.0
+      }
+    },
+    {
+      "id": "socket__mounts",
+      "type": "architecture.flow",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "socket__mounts",
+        "order": 66,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "socket",
+        "label": "other id",
+        "presentation": {
+          "edge": "socket__mounts.edge",
+          "label": "label"
+        },
+        "to": "mounts"
+      }
+    },
+    {
+      "id": "socket__mounts.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "other id",
+        "edge_order": 65,
+        "end": {
+          "parameters": {
+            "length": 8.4,
+            "width": 7.05
+          },
+          "schema_version": 1,
+          "type": "arris.filled"
+        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.cobalt.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.cobalt.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "other id"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 70.27,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 65,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                957.62,
+                942.67
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                957.62,
+                916.0
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.cobalt.line"
+          },
+          "width": 1.5
+        },
+        "source": {
+          "ref": "socket.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.6666964285714282,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        },
+        "target": {
+          "ref": "mounts.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "left"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "socket__uikernel",
+      "type": "architecture.result",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "socket__uikernel",
+        "order": 64,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "socket",
+        "label": "fence names ui",
+        "presentation": {
+          "edge": "socket__uikernel.edge",
+          "label": "label"
+        },
+        "to": "uikernel"
+      }
+    },
+    {
+      "id": "socket__uikernel.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "fence names ui",
+        "edge_order": 63,
+        "end": {
+          "parameters": {
+            "length": 8.4,
+            "width": 7.05
+          },
+          "schema_version": 1,
+          "type": "arris.filled"
+        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.viridian.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.viridian.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "fence names ui"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 937.49,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 63,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                825.07,
+                924.0
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                825.07,
+                308.0
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.viridian.line"
+          },
+          "width": 1.5
+        },
+        "source": {
+          "ref": "socket.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        },
+        "target": {
+          "ref": "uikernel.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "left"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "suite",
+      "type": "architecture.artifact",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "suite.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Conformance suite",
+        "order": 54,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "body": "Every class has a break mode that turns it red",
+        "bullets": [],
+        "emphasis": false,
+        "icon": "",
+        "kicker": "ARTIFACT · CARDO",
+        "meta": "conformance/wire_suite.py · break_proxy.py",
+        "name": "Conformance suite",
+        "presentation": {
+          "caption": "suite.caption",
+          "group": "suite.group",
+          "mark": "suite.mark",
+          "shadow": "suite.shadow",
+          "shape": "suite.shape"
+        }
+      }
+    },
+    {
+      "id": "suite.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "suite.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "suite.shape"
+          }
+        ],
+        "display_name": "suite.caption",
+        "order": 52,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 8.0,
+        "runs": [
+          {
+            "end": 1,
+            "face": "mono.regular",
+            "fill": {
+              "token": "hue.viridian.ink"
+            },
+            "size": 10.0,
+            "start": 0,
+            "tracking": 6.0
+          },
+          {
+            "end": 17,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "hue.viridian.ink"
+            },
+            "size": 9.5,
+            "start": 1,
+            "tracking": 0.9
+          },
+          {
+            "end": 18,
+            "start": 17
+          },
+          {
+            "end": 35,
+            "face": "sans.semibold",
+            "fill": {
+              "token": "graphite"
+            },
+            "size": 14.0,
+            "start": 18,
+            "tracking": 0.0
+          },
+          {
+            "end": 36,
+            "start": 35
+          },
+          {
+            "end": 82,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 36,
+            "tracking": 0.0
+          },
+          {
+            "end": 83,
+            "start": 82
+          },
+          {
+            "end": 125,
+            "face": "mono.regular",
+            "fill": {
+              "token": "silver"
+            },
+            "size": 10.0,
+            "start": 83,
+            "tracking": 0.0
+          }
+        ],
+        "size": 11.5,
+        "text": " ARTIFACT · CARDO\nConformance suite\nEvery class has a break mode that turns it red\nconformance/wire_suite.py · break_proxy.py",
+        "tracking": 0.0,
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "suite.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "graded.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "Conformance suite",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "suite.mark",
+      "type": "arris.scenario.kicker_mark",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "suite.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "layout",
+            "output_port": "text_layout_v2",
+            "producer": "suite.caption"
+          }
+        ],
+        "display_name": "suite.mark",
+        "order": 53,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "hue.viridian.line"
+          }
+        ]
+      },
+      "payload": {
+        "caption": "suite.caption",
+        "fill": "#2E9C84"
+      }
+    },
+    {
+      "id": "suite.shadow",
+      "type": "arris.exterior_shadow",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "suite.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "subject",
+            "output_port": "body",
+            "producer": "suite.shape"
+          }
+        ],
+        "display_name": "shadow",
+        "order": 50,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "colour",
+            "slot": "colour",
+            "style": "graphite"
+          }
+        ]
+      },
+      "payload": {
+        "bands": 8,
+        "colour": "#1A2330",
+        "falloff": 2.0,
+        "offset": [
+          0.0,
+          1.5
+        ],
+        "opacity": 0.1,
+        "spread": 4.4
+      }
+    },
+    {
+      "id": "suite.shape",
+      "type": "arris.document",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "suite.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
+        "display_name": "Conformance suite",
+        "order": 51,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1426.18,
+              608.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "paper"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "hue.viridian.line"
+          }
+        ]
+      },
+      "payload": {
+        "fill": "#ffffff",
+        "height": 120.0,
+        "opacity": 1.0,
+        "sheets": 2,
+        "stroke": "#171717",
+        "stroke_width": 1.25,
+        "wave": 7.0,
+        "width": 272.0
+      }
+    },
+    {
+      "id": "uikernel",
+      "type": "architecture.datastore",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "uikernel.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "UI document kernel",
+        "order": 44,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "bullets": [
+          "document_id: ui",
+          "window, workspace, slot, tab, leaf",
+          "leaf refs {document_id, id}"
+        ],
+        "emphasis": true,
+        "icon": "",
+        "kicker": "DATASTORE · CARDO",
+        "meta": "ui domain crate · started or found",
+        "name": "UI document kernel",
+        "presentation": {
+          "caption": "uikernel.caption",
+          "group": "uikernel.group",
+          "mark": "uikernel.mark",
+          "shadow": "uikernel.shadow",
+          "shape": "uikernel.shape"
+        }
+      }
+    },
+    {
+      "id": "uikernel.caption",
+      "type": "arris.styled_text",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "uikernel.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "caption_region",
+            "output_port": "caption",
+            "producer": "uikernel.shape"
+          }
+        ],
+        "display_name": "uikernel.caption",
+        "order": 42,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "lead"
+          }
+        ]
+      },
+      "payload": {
+        "align": "left",
+        "face": "sans.regular",
+        "fill": "#171717",
+        "line_height": 1.391,
+        "max_height": 0.0,
+        "max_width": 0.0,
+        "padding": 8.0,
+        "runs": [
+          {
+            "end": 1,
+            "face": "mono.regular",
+            "fill": {
+              "token": "hue.graphite.ink"
+            },
+            "size": 10.0,
+            "start": 0,
+            "tracking": 6.0
+          },
+          {
+            "end": 18,
+            "face": "cond.semibold",
+            "fill": {
+              "token": "hue.graphite.ink"
+            },
+            "size": 9.5,
+            "start": 1,
+            "tracking": 0.9
+          },
+          {
+            "end": 19,
+            "start": 18
+          },
+          {
+            "end": 37,
+            "face": "sans.semibold",
+            "fill": {
+              "token": "graphite"
+            },
+            "size": 14.0,
+            "start": 19,
+            "tracking": 0.0
+          },
+          {
+            "end": 38,
+            "start": 37
+          },
+          {
+            "end": 39,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 38,
+            "tracking": 0.0
+          },
+          {
+            "end": 40,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 39,
+            "tracking": 3.286
+          },
+          {
+            "end": 55,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 40,
+            "tracking": 0.0
+          },
+          {
+            "end": 56,
+            "start": 55
+          },
+          {
+            "end": 57,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 56,
+            "tracking": 0.0
+          },
+          {
+            "end": 58,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 57,
+            "tracking": 3.286
+          },
+          {
+            "end": 92,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 58,
+            "tracking": 0.0
+          },
+          {
+            "end": 93,
+            "start": 92
+          },
+          {
+            "end": 94,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 93,
+            "tracking": 0.0
+          },
+          {
+            "end": 95,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 94,
+            "tracking": 3.286
+          },
+          {
+            "end": 122,
+            "face": "sans.regular",
+            "fill": {
+              "token": "lead"
+            },
+            "size": 11.5,
+            "start": 95,
+            "tracking": 0.0
+          },
+          {
+            "end": 123,
+            "start": 122
+          },
+          {
+            "end": 157,
+            "face": "mono.regular",
+            "fill": {
+              "token": "silver"
+            },
+            "size": 10.0,
+            "start": 123,
+            "tracking": 0.0
+          }
+        ],
+        "size": 11.5,
+        "text": " DATASTORE · CARDO\nUI document kernel\n• document_id: ui\n• window, workspace, slot, tab, leaf\n• leaf refs {document_id, id}\nui domain crate · started or found",
+        "tracking": 0.0,
+        "vertical_align": "center"
+      }
+    },
+    {
+      "id": "uikernel.group",
+      "type": "arris.group",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "graded.group"
+        },
+        "owner": {
+          "parent": null
+        }
+      },
+      "domain_attributes": {
+        "display_name": "UI document kernel",
+        "order": 0,
+        "plane_index": 0
+      },
+      "payload": {}
+    },
+    {
+      "id": "uikernel.mark",
+      "type": "arris.scenario.kicker_mark",
+      "schema_version": 1,
+      "provider": "arris.scenario",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "uikernel.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "layout",
+            "output_port": "text_layout_v2",
+            "producer": "uikernel.caption"
+          }
+        ],
+        "display_name": "uikernel.mark",
+        "order": 43,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "hue.graphite.line"
+          }
+        ]
+      },
+      "payload": {
+        "caption": "uikernel.caption",
+        "fill": "#7D8898"
+      }
+    },
+    {
+      "id": "uikernel.shadow",
+      "type": "arris.exterior_shadow",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "uikernel.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "bindings": [
+          {
+            "input": "subject",
+            "output_port": "body",
+            "producer": "uikernel.shape"
+          }
+        ],
+        "display_name": "shadow",
+        "order": 40,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "colour",
+            "slot": "colour",
+            "style": "graphite"
+          }
+        ]
+      },
+      "payload": {
+        "bands": 8,
+        "colour": "#1A2330",
+        "falloff": 2.0,
+        "offset": [
+          0.0,
+          1.5
+        ],
+        "opacity": 0.1,
+        "spread": 4.4
+      }
+    },
+    {
+      "id": "uikernel.shape",
+      "type": "arris.cylinder",
+      "schema_version": 1,
+      "provider": "arris.reference-core",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": "uikernel.group"
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
+        "display_name": "UI document kernel",
+        "order": 41,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              1450.18,
+              236.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.6.0",
+        "style_bindings": [
+          {
+            "property": "fill",
+            "slot": "colour",
+            "style": "paper"
+          },
+          {
+            "property": "stroke",
+            "slot": "colour",
+            "style": "card.neutral"
+          }
+        ]
+      },
+      "payload": {
+        "cap": 9.0,
+        "fill": "#ffffff",
+        "height": 144.0,
+        "lid": "start",
+        "opacity": 1.0,
+        "orientation": "vertical",
+        "stroke": "#171717",
+        "stroke_width": 2.0,
+        "width": 224.0
+      }
+    },
+    {
+      "id": "uikernel__kernel",
+      "type": "architecture.dependency",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "uikernel__kernel",
+        "order": 74,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "uikernel",
+        "label": "binds",
+        "presentation": {
+          "edge": "uikernel__kernel.edge",
+          "label": "label"
+        },
+        "to": "kernel"
+      }
+    },
+    {
+      "id": "uikernel__kernel.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "binds",
+        "edge_order": 73,
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.graphite.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.graphite.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "binds"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 17.0,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 73,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": []
+        },
+        "shaft": {
+          "dash": [
+            1.5,
+            3.0
+          ],
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.graphite.line"
+          },
+          "width": 1.25
+        },
+        "source": {
+          "ref": "uikernel.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "bottom"
+          }
+        },
+        "target": {
+          "ref": "kernel.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "top"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "uikernel__render",
+      "type": "architecture.result",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "uikernel__render",
+        "order": 72,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "uikernel",
+        "label": "tree diffs",
+        "presentation": {
+          "edge": "uikernel__render.edge",
+          "label": "label"
+        },
+        "to": "render"
+      }
+    },
+    {
+      "id": "uikernel__render.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "tree diffs",
+        "edge_order": 71,
+        "end": {
+          "parameters": {
+            "length": 8.4,
+            "width": 7.05
+          },
+          "schema_version": 1,
+          "type": "arris.filled"
+        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.viridian.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.viridian.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "tree diffs"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 533.13,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 71,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                1562.18,
+                396.0
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                1410.18,
+                396.0
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                1410.18,
+                852.0
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                1453.58,
+                852.0
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.viridian.line"
+          },
+          "width": 1.5
+        },
+        "source": {
+          "ref": "uikernel.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "bottom"
+          }
+        },
+        "target": {
+          "ref": "render.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.6666666666666666,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "top"
+          }
+        }
+      },
+      "payload": {}
+    },
+    {
+      "id": "uikernel__suite",
+      "type": "architecture.dependency",
+      "schema_version": 1,
+      "provider": "arris.architecture",
+      "created_revision": 1,
+      "updated_revision": 1,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "uikernel__suite",
+        "order": 76,
+        "order_authored": true,
+        "placement": {
+          "transform": {
+            "translate": [
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "plane_index": 0,
+        "provider_version": "0.1.0"
+      },
+      "payload": {
+        "from": "uikernel",
+        "label": "passes",
+        "presentation": {
+          "edge": "uikernel__suite.edge",
+          "label": "label"
+        },
+        "to": "suite"
+      }
+    },
+    {
+      "id": "uikernel__suite.edge",
+      "type": "arris.edge",
+      "schema_version": 1,
+      "provider": "arris",
+      "created_revision": 1,
+      "updated_revision": 4,
+      "hierarchies": {
+        "group": {
+          "parent": null
+        },
+        "owner": {
+          "parent": "page-1"
+        }
+      },
+      "domain_attributes": {
+        "display_name": "passes",
+        "edge_order": 75,
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.graphite.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.graphite.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "passes"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 208.57,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "order": 75,
+        "plane_index": 0,
+        "route": {
+          "corner_radius": 8.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "point": [
+                1714.18,
+                308.0
+              ],
+              "space": "page"
+            },
+            {
+              "point": [
+                1714.18,
+                668.0
+              ],
+              "space": "page"
+            }
+          ]
+        },
+        "shaft": {
+          "dash": [
+            1.5,
+            3.0
+          ],
+          "dash_offset": 0.0,
+          "stroke": {
+            "token": "hue.graphite.line"
+          },
+          "width": 1.25
+        },
+        "source": {
+          "ref": "uikernel.shape"
+        },
+        "source_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        },
+        "target": {
+          "ref": "suite.shape"
+        },
+        "target_detail": {
+          "attachment": {
+            "approach": {
+              "min_straight": 0.0,
+              "mode": "normal"
+            },
+            "clearance": 0.0,
+            "fraction": 0.5,
+            "kind": "side",
+            "offset": 0.0,
+            "side": "right"
+          }
+        }
+      },
+      "payload": {}
+    }
+  ]
+}

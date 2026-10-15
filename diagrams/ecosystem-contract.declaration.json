@@ -1,0 +1,61 @@
+{
+  "package": "architecture",
+  "title": "Membership is graded: kernels pass the wire, hosts pass it with their UI document",
+  "subtitle": "cardo ecosystem contract v1 · draft r1 · 2026-10-15",
+  "stamp": "DRAFT R1 · 2026-10-15",
+  "direction": "LR",
+  "legend": {"flow": "domain verb (fences on a kernel doc)", "result": "view verb (fences on ui)", "control_flow": "host verb (no document)", "dependency": "binding / reference"},
+  "boundaries": [
+    {"id": "clients", "name": "Clients of one socket"},
+    {"id": "host", "name": "Host (new repo, new name)"},
+    {"id": "graded", "name": "Graded by wire conformance"}
+  ],
+  "nodes": [
+    {"id": "plugin", "name": "Plugin or agent", "role": "architecture.client",
+     "kicker": "CLIENT · SDK", "body": "Sends ops; never knows which process serves a document",
+     "boundary": "clients"},
+    {"id": "person", "name": "Person", "role": "architecture.actor", "kicker": "ACTOR · OPERATOR",
+     "body": "Sees renderers and islands", "boundary": "clients"},
+
+    {"id": "socket", "name": "Control socket", "role": "architecture.component",
+     "kicker": "COMPONENT · HOST", "body": "Routes by the fence's document_id; host verbs stay beside",
+     "meta": "fences_on · effect from discovery", "boundary": "host"},
+    {"id": "mounts", "name": "Mount table", "role": "architecture.component",
+     "kicker": "COMPONENT · HOST", "body": "Socket, generation, served document ids, per mount",
+     "boundary": "host"},
+    {"id": "render", "name": "Renderers + islands", "role": "architecture.component",
+     "kicker": "COMPONENT · HOST", "body": "List, detail, tree, inspector from schema; HTML for the rest",
+     "boundary": "host"},
+    {"id": "hostverbs", "name": "Host verbs", "role": "architecture.control",
+     "kicker": "CONTROL · HOST", "body": "plugins, logs, screenshots, eval",
+     "boundary": "host"},
+
+    {"id": "uikernel", "name": "UI document kernel", "role": "architecture.datastore",
+     "kicker": "DATASTORE · CARDO", "emphasis": true,
+     "bullets": ["document_id: ui", "window, workspace, slot, tab, leaf", "leaf refs {document_id, id}"],
+     "meta": "ui domain crate · started or found", "boundary": "graded"},
+    {"id": "kernel", "name": "Any domain kernel", "role": "architecture.datastore",
+     "kicker": "DATASTORE · CARDO", "emphasis": true,
+     "bullets": ["discovery: types, hints, fences_on", "query + subscribe with cursor", "ring replay; generic node verbs"],
+     "meta": "cardo-proof · foundry · arris · hrc", "boundary": "graded"},
+    {"id": "suite", "name": "Conformance suite", "role": "architecture.artifact",
+     "kicker": "ARTIFACT · CARDO", "body": "Every class has a break mode that turns it red",
+     "meta": "conformance/wire_suite.py · break_proxy.py", "boundary": "graded"}
+  ],
+  "relationships": [
+    {"from": "plugin", "to": "socket", "role": "architecture.flow", "label": "domain verbs"},
+    {"from": "plugin", "to": "socket", "role": "architecture.result", "label": "view verbs"},
+    {"from": "plugin", "to": "hostverbs", "role": "architecture.control_flow", "label": "host verbs"},
+    {"from": "person", "to": "render", "role": "architecture.result", "label": "uses"},
+
+    {"from": "socket", "to": "uikernel", "role": "architecture.result", "label": "fence names ui"},
+    {"from": "socket", "to": "mounts", "role": "architecture.flow", "label": "other id"},
+    {"from": "mounts", "to": "kernel", "role": "architecture.flow", "label": "wire v2"},
+    {"from": "kernel", "to": "render", "role": "architecture.flow", "label": "schema + diffs"},
+    {"from": "uikernel", "to": "render", "role": "architecture.result", "label": "tree diffs"},
+    {"from": "uikernel", "to": "kernel", "role": "architecture.dependency", "label": "binds"},
+
+    {"from": "uikernel", "to": "suite", "role": "architecture.dependency", "label": "passes"},
+    {"from": "kernel", "to": "suite", "role": "architecture.dependency", "label": "passes"}
+  ]
+}
