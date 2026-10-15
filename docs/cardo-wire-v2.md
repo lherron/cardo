@@ -15,6 +15,8 @@ Everything here is additive to v1. A v1 client keeps working against a v2 kernel
 
 Each class is a function of the same name in `conformance/wire_suite.py` and runs against every cardo target (`cardo-proof`, `cardo-ui`, later `foundry-kernel`). **RULED:** arris's profile keeps the v1 `discovery` shape and skips the three phase 1 classes until consumer 3 (contract §7); the profile carries `WIRE = 1 | 2` and the suite grades the v2 classes only where `WIRE == 2`. A target may never speak v2 for one class and v1 for another.
 
+**Kernels without client writes (RULED 2026-10-15, T-10998).** A kernel whose discovery declares no operation with `effect: write` and `fences_on: document` other than ingest-kind ops (foundry-kernel: observations are written only by ingest) cannot make the claims `fence`, `revision`, `atomicity` and `persistence` grade, so the suite reports them `N/A <target> <class>: no client write op declared`, counted apart from green and red. The suite derives this from `registry.discover`, never from a profile constant, so a kernel that later declares a fenced write op is graded on it automatically. No kernel grows a write surface for the grader's sake.
+
 `just conformance` grows a red leg for the wire suite, modelled on the agent effect suite's `--prove-red` (`agent_effect_suite.py:643-699`): for each of the three new classes it starts `break_proxy.py --mode <class>` in front of the served host, runs `wire_suite.py --class <class>` through the proxy, requires red, and writes `var/wire-red/<class>.red.log` (`{class, break_mode, went_red, at, failure}`). That is the artifact each task's done-when names. The existing hand-run modes stay runnable by hand.
 
 ## 1. `discovery` (widened) — T-10987
