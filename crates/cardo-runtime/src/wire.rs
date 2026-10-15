@@ -13,7 +13,14 @@
 //! committed also carries its receipt, taken from the event stream: the
 //! runtime publishes a command's changes before its settled event and reply.
 //! `document.inspect` and `resync` read the adapter's generic readback.
+//!
+//! `document.query` and `query.subscribe` (`docs/cardo-wire-v2.md` §2) are
+//! served here from an owner snapshot, not as registry operations: rows are
+//! the readback's nodes filtered by [`crate::query`]. A query subscription
+//! diffs its row set on every receipt for its document and resets on open
+//! and close.
 
+use crate::query::{self, Filter};
 use crate::service::*;
 use cardo_core::Fence;
 use serde_json::{Map, Value, json};
@@ -176,17 +183,17 @@ fn connection(
         if line.trim().is_empty() {
             continue;
         }
-        if first && is_subscribe(&line) {
-            match subscribe_request(client, &line) {
-                Ok((id, subscription, filter)) => {
-                    let cursor = subscription.cursor();
-                    if write_line(
-                        &mut writer,
-                        &json!({"id": id, "ok": true, "result": {"cursor": cursor}}),
-                    )
-                    .is_ok()
-                    {
-                        subscribed(reader, writer, subscription, filter);
+        let subscribe = subscribe_op(&line);
+        if first && subscribe.is_some() {
+            let accepted = if subscribe == Some("query.subscribe") {
+                query_subscribe_request(client, &line)
+            } else {
+                subscribe_request(client, &line)
+            };
+            match accepted {
+                Ok((reply, subscription, render)) => {
+                    if write_line(&mut writer, &reply).is_ok() {
+                        subscribed(reader, writer, subscription, render);
                     }
                     return;
                 }
@@ -211,22 +218,22 @@ fn write_line(writer: &mut UnixStream, value: &Value) -> std::io::Result<()> {
     writer.write_all(format!("{value}\n").as_bytes())
 }
 
-fn is_subscribe(line: &str) -> bool {
-    serde_json::from_str::<Value>(line)
-        .ok()
-        .and_then(|value| value.get("op").cloned())
-        .is_some_and(|op| op == "events.subscribe")
+/// The subscribe op a line names, if any.
+fn subscribe_op(line: &str) -> Option<&'static str> {
+    let value = serde_json::from_str::<Value>(line).ok()?;
+    ["events.subscribe", "query.subscribe"]
+        .into_iter()
+        .find(|op| value.get("op").is_some_and(|named| named == op))
 }
 
-struct EventFilter {
-    documents: Option<BTreeSet<String>>,
-    kinds: Option<BTreeSet<String>>,
-}
+/// Maps one change on a subscribed connection to the lines it emits.
+type Render = Box<dyn FnMut(&ServiceChange) -> Vec<Value> + Send>;
 
-fn subscribe_request(
-    client: &KernelClient,
-    line: &str,
-) -> Result<(Value, Subscription, EventFilter), Value> {
+/// A subscribe request's reply, its runtime subscription and its renderer.
+type Subscribed = (Value, Subscription, Render);
+
+/// A subscribe request's id and args, strictly shaped.
+fn subscribe_envelope(line: &str) -> Result<(Value, Value), Value> {
     let Ok(request) = serde_json::from_str::<Map<String, Value>>(line) else {
         return Err(error(Value::Null, "malformed_request", "not a JSON object"));
     };
@@ -238,6 +245,11 @@ fn subscribe_request(
         return Err(error(id, "malformed_request", "unknown request field"));
     }
     let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+    Ok((id, args))
+}
+
+fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Value> {
+    let (id, args) = subscribe_envelope(line)?;
     let Some(args) = args.as_object() else {
         return Err(error(id, "invalid_argument", "args must be an object"));
     };
@@ -287,14 +299,120 @@ fn subscribe_request(
     let subscription = client
         .subscribe()
         .map_err(|failure| error(id.clone(), &failure.code, &failure.message))?;
-    Ok((id, subscription, EventFilter { documents, kinds }))
+    let reply = json!({"id": id, "ok": true, "result": {"cursor": subscription.cursor()}});
+    let render: Render = Box::new(move |change| {
+        // An event that does not serialize is dropped, not fatal.
+        let Some(event) = event_body(change) else {
+            return vec![];
+        };
+        let document_id = event.get("document_id").and_then(Value::as_str);
+        let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
+        if document_id.is_some_and(|id| documents.as_ref().is_some_and(|ids| !ids.contains(id)))
+            || kinds.as_ref().is_some_and(|kinds| !kinds.contains(kind))
+        {
+            return vec![];
+        }
+        vec![json!({"event": event})]
+    });
+    Ok((reply, subscription, render))
+}
+
+/// `query.subscribe`: the matching rows of the subscription's own initial
+/// snapshot, then one `diff` per change to that row set.
+fn query_subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Value> {
+    let (id, args) = subscribe_envelope(line)?;
+    let refuse = |failure: query::Failure| {
+        json!({"id": id, "ok": false, "error": {
+            "code": failure.code, "message": failure.message, "details": failure.details}})
+    };
+    let (filter, _) = query::parse(&args, true).map_err(refuse)?;
+    let subscription = client
+        .subscribe()
+        .map_err(|failure| error(id.clone(), &failure.code, &failure.message))?;
+    let snapshot = subscription.initial();
+    let Some(readback) = snapshot.documents.get(&filter.document_id) else {
+        return Err(error(id, "document_unknown", &filter.document_id));
+    };
+    filter.check(readback).map_err(refuse)?;
+    let hierarchies = query::hierarchies(readback);
+    let rows = filter
+        .rows(readback, hierarchies.as_deref())
+        .map_err(refuse)?;
+    if rows.len() > query::MAX_ROWS {
+        return Err(refuse(query::Failure {
+            code: "invalid_argument".into(),
+            message: format!(
+                "the filter matches {} rows, more than {}; narrow it",
+                rows.len(),
+                query::MAX_ROWS
+            ),
+            details: json!({"rule": "subscribe_too_wide"}),
+        }));
+    }
+    let reply = json!({"id": id, "ok": true, "result": {
+        "fence": query::fence(readback), "cursor": subscription.cursor(),
+        "rows": rows.values().collect::<Vec<_>>()}});
+    let render = query_render(filter, hierarchies, rows);
+    Ok((reply, subscription, render))
+}
+
+fn query_render(
+    filter: Filter,
+    hierarchies: Option<Vec<String>>,
+    mut rows: BTreeMap<String, Value>,
+) -> Render {
+    Box::new(move |change| {
+        let Some(readback) = change
+            .change
+            .document
+            .as_ref()
+            .filter(|readback| readback.document_id == filter.document_id)
+        else {
+            return vec![];
+        };
+        let fresh = |readback| {
+            filter
+                .rows(readback, hierarchies.as_deref())
+                .unwrap_or_default()
+        };
+        match change.change.kind {
+            ChangeKind::Receipt => {
+                let after = fresh(readback);
+                let (upsert, remove) = query::diff(&rows, &after);
+                rows = after;
+                if upsert.is_empty() && remove.is_empty() {
+                    return vec![];
+                }
+                let receipt_id = change
+                    .change
+                    .detail
+                    .as_ref()
+                    .and_then(|receipt| receipt.get("receipt_id"))
+                    .cloned();
+                vec![json!({"diff": {
+                    "cursor": change.seq, "receipt_id": receipt_id, "cause": change.cause,
+                    "fence": query::fence(readback), "upsert": upsert, "remove": remove}})]
+            }
+            ChangeKind::DocumentOpened | ChangeKind::DocumentReplaced => {
+                rows = fresh(readback);
+                vec![json!({"diff": {"cursor": change.seq, "reset": true,
+                    "fence": query::fence(readback), "rows": rows.values().collect::<Vec<_>>()}})]
+            }
+            ChangeKind::DocumentClosed => {
+                rows.clear();
+                vec![json!({"diff": {"cursor": change.seq, "reset": true,
+                    "fence": null, "rows": []}})]
+            }
+            _ => vec![],
+        }
+    })
 }
 
 fn subscribed(
     mut reader: BufReader<UnixStream>,
     stream: UnixStream,
     mut subscription: Subscription,
-    filter: EventFilter,
+    mut render: Render,
 ) {
     let writer = Arc::new(Mutex::new(stream));
     let stopped = Arc::new(AtomicBool::new(false));
@@ -307,34 +425,17 @@ fn subscribed(
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
                 Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
             };
-            let line = match observation {
-                Observation::Change(change) => {
-                    // An event that does not serialize is dropped, not fatal.
-                    let Some(event) = event_body(&change) else {
-                        continue;
-                    };
-                    let document_id = event.get("document_id").and_then(Value::as_str);
-                    let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
-                    if document_id.is_some_and(|id| {
-                        filter
-                            .documents
-                            .as_ref()
-                            .is_some_and(|ids| !ids.contains(id))
-                    }) || filter
-                        .kinds
-                        .as_ref()
-                        .is_some_and(|kinds| !kinds.contains(kind))
-                    {
-                        continue;
-                    }
-                    json!({"event": event})
-                }
-                Observation::Lagged { .. } => json!({"event": {"kind": "lag"}}),
+            let (lines, lag) = match observation {
+                Observation::Change(change) => (render(&change), false),
+                Observation::Lagged { .. } => (vec![json!({"event": {"kind": "lag"}})], true),
                 Observation::Closed { .. } => break,
             };
-            let lag = line["event"]["kind"] == "lag";
             let mut socket = lock(&event_writer);
-            if write_line(&mut socket, &line).is_err() || lag {
+            if lines
+                .iter()
+                .any(|line| write_line(&mut socket, line).is_err())
+                || lag
+            {
                 let _ = socket.shutdown(Shutdown::Both);
                 break;
             }
@@ -443,12 +544,12 @@ fn answer(
     };
     let mut arguments = request.get("args").cloned().unwrap_or_else(|| json!({}));
     match operation {
-        "events.subscribe" => {
+        "events.subscribe" | "query.subscribe" => {
             return (
                 error(
                     id,
                     "invalid_argument",
-                    "events.subscribe must be the first request",
+                    &format!("{operation} must be the first request"),
                 ),
                 false,
             );
@@ -487,6 +588,7 @@ fn answer(
             );
         }
         "document.inspect" => return (inspect(client, id, &arguments), false),
+        "document.query" => return (document_query(client, id, &arguments), false),
         _ => {}
     }
     let fence = match fence(client, &mut arguments) {
@@ -604,6 +706,29 @@ fn receipt_of(events: &Events, command_id: CommandId) -> Option<Value> {
     }
     caused.settled.remove(&command_id);
     caused.receipts.remove(&command_id)
+}
+
+/// One page of a document's rows, read at one owner snapshot.
+fn document_query(client: &KernelClient, id: Value, arguments: &Value) -> Value {
+    let refuse = |failure: query::Failure| {
+        json!({"id": id, "ok": false, "error": {
+            "code": failure.code, "message": failure.message, "details": failure.details}})
+    };
+    let (filter, page) = match query::parse(arguments, false) {
+        Ok(parsed) => parsed,
+        Err(failure) => return refuse(failure),
+    };
+    let snapshot = match client.snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(failure) => return error(id, &failure.code, &failure.message),
+    };
+    let Some(readback) = snapshot.documents.get(&filter.document_id) else {
+        return error(id, "document_unknown", &filter.document_id);
+    };
+    match query::query(&filter, &page, readback, snapshot.cursor) {
+        Ok(result) => json!({"id": id, "ok": true, "result": result}),
+        Err(failure) => refuse(failure),
+    }
 }
 
 /// A document's readback: id, session, revision and its nodes.

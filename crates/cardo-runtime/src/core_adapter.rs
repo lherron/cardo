@@ -1243,11 +1243,24 @@ where
         })
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+        // A snapshot's readback also names the declared node types and
+        // hierarchies, which `document.query` checks `type` against and
+        // reports `links` for (wire v2 §2.1). Change readbacks omit them.
+        let registry = self.registry.snapshot();
+        let node_types: Vec<_> = registry.node_types().keys().collect();
+        let hierarchies: Vec<_> = registry.hierarchies().keys().collect();
         Ok(AdapterSnapshot {
             documents: self
                 .documents
                 .iter()
-                .map(|(id, doc)| (id.clone(), Self::readback(doc)))
+                .map(|(id, doc)| {
+                    let mut readback = Self::readback(doc);
+                    if let Ok(Value::Object(authored)) = &mut readback.authored {
+                        authored.insert("node_types".into(), json!(node_types));
+                        authored.insert("hierarchies".into(), json!(hierarchies));
+                    }
+                    (id.clone(), readback)
+                })
                 .collect(),
             persistence: None,
             registry_generation: self.registry.generation(),

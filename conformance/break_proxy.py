@@ -20,6 +20,8 @@ Modes (the class each one breaks):
   ingest       the ingest class: eats ingest.wake (answers a plausible ok
                without forwarding it) and, on an events.subscribe connection,
                drops every ingest.settled event from the stream
+  query        the query class: forwards query.subscribe and its reply but
+               drops every diff line on that connection
 """
 
 import argparse
@@ -97,11 +99,18 @@ def broken(mode, write_op, upstream, text):
     return response
 
 
-def subscribed(client, reader, upstream, first):
-    """An events.subscribe connection: pump both ways, dropping settled runs."""
+def dropped(mode, line):
+    """Whether a subscribed connection's line is eaten under `mode`."""
+    if mode == "ingest":
+        return line.get("event", {}).get("kind") == "ingest.settled"
+    return mode == "query" and "diff" in line
+
+
+def subscribed(client, reader, upstream, first, mode):
+    """A subscribed connection: pump both ways, dropping the mode's lines."""
     def events():
         for line in upstream.file:
-            if json.loads(line).get("event", {}).get("kind") == "ingest.settled":
+            if dropped(mode, json.loads(line)):
                 continue
             try:
                 client.sendall(line.encode())
@@ -125,8 +134,9 @@ def serve_client(client, args):
     for line in reader:
         if not line.strip():
             continue
-        if args.mode == "ingest" and '"events.subscribe"' in line:
-            subscribed(client, reader, upstream, line)
+        if (args.mode == "ingest" and '"events.subscribe"' in line
+                or args.mode == "query" and '"query.subscribe"' in line):
+            subscribed(client, reader, upstream, line, args.mode)
             break
         response = broken(args.mode, args.write_op, upstream, line.rstrip("\n"))
         client.sendall((json.dumps(response) + "\n").encode())
@@ -140,7 +150,7 @@ def main():
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
-        "ingest"])
+        "ingest", "query"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

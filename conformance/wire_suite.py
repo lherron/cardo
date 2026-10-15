@@ -88,6 +88,8 @@ class Profile:
 
 class CardoProfile(Profile):
     name = "cardo"
+    # The wire version this target speaks; the v2 classes run only on 2.
+    WIRE = 2
     format = "nonvisual"
     # The wire revision of a created document; the persisted file carries
     # wire - CREATED_REVISION (cardo: equal).
@@ -138,6 +140,17 @@ class CardoProfile(Profile):
 
     def bad_edit(self):
         return {"kind": "nonvisual.remove", "id": "no-such-node"}
+
+    def put_edit(self, node_id, node_type, value):
+        """A node of `node_type` whose payload is {"value": value}."""
+        return {"kind": "nonvisual.put", "id": node_id, "family": node_type, "value": value}
+
+    def remove_edit(self, node_id):
+        return {"kind": "nonvisual.remove", "id": node_id}
+
+    def node_scoped(self, doc, args, reads):
+        fence = {"kind": "node_scoped", "document_id": doc["id"], "session": doc["session"], "reads": reads}
+        return dict(args, target={"fence": fence})
 
     def committed_revision(self, response):
         return response["receipt"]["revision_after"]
@@ -202,6 +215,7 @@ class CardoProfile(Profile):
 
 class ArrisProfile(Profile):
     name = "arris"
+    WIRE = 1
     format = "arris"
     # Wire = core + 1: a created document is wire revision 1 and core 0, and
     # the saved file carries the core revision (arris-kernel-arris-domain
@@ -528,6 +542,149 @@ def generation(run):
 CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generation]
 
 
+# --- wire v2 classes (docs/cardo-wire-v2.md), graded only where WIRE == 2 ----------
+
+
+ROW_KEYS = {"id", "type", "revision", "payload", "domain", "links"}
+
+
+def _write(run, doc, edits, args=None):
+    """A fenced write of `edits` that must commit; returns its response."""
+    response = run.wire.call(run.p.write_op, args or run.p.fenced(doc, {"edits": edits}))
+    check(response.get("ok") is True, "the write commits", response)
+    doc["revision"] = run.p.committed_revision(response)
+    return response
+
+
+def _ids(result):
+    return [row["id"] for row in result["rows"]]
+
+
+def query(run):
+    p, wire = run.p, run.wire
+    doc = run.doc("query")
+    _write(run, doc, [p.put_edit("m-1", "metric", {"name": "loc", "n": 9}),
+                      p.put_edit("m-2", "metric", {"name": "loc", "n": 10}),
+                      p.put_edit("l-1", "ledger", {"name": "loc"})])
+
+    # 1. Every row, by id, at the inspected fence and the resync cursor.
+    result = wire.ok("document.query", {"document_id": doc["id"]})["result"]
+    check(_ids(result) == ["l-1", "m-1", "m-2"], "an unfiltered query returns every row ordered by id", result)
+    check(all(set(row) == ROW_KEYS for row in result["rows"]), "a row is {id, type, revision, payload, domain, links}",
+          result["rows"])
+    inspected = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]
+    check(result["fence"] == {"document_id": doc["id"], "session": inspected["session"],
+                              "revision": inspected["revision"]},
+          "the query's fence is the inspected whole-document fence", [result["fence"], inspected])
+    cursor = wire.ok("resync")["result"]["cursor"]
+    check(result["cursor"] == cursor, "the query's cursor is resync's when nothing moved", [result["cursor"], cursor])
+
+    # 2. Filter, projection, numeric order and paging.
+    _write(run, doc, [p.put_edit("m-3", "metric", {"name": "files", "n": 2})])
+    typed = wire.ok("document.query", {"document_id": doc["id"], "type": "metric"})["result"]
+    check(_ids(typed) == ["m-1", "m-2", "m-3"], "type filters", typed)
+    where = wire.ok("document.query", {"document_id": doc["id"], "where": {"value.name": "files"}})["result"]
+    check(_ids(where) == ["m-3"], "where filters on a nested payload path", where)
+    projected = wire.ok("document.query", {"document_id": doc["id"], "type": "metric",
+                                           "fields": ["value.n"]})["result"]
+    check([row["payload"] for row in projected["rows"]] == [{"value": {"n": 9}}, {"value": {"n": 10}},
+                                                            {"value": {"n": 2}}],
+          "fields projects the payload", projected)
+    ordered = wire.ok("document.query", {"document_id": doc["id"], "type": "metric",
+                                         "order": [{"field": "value.n", "dir": "desc"}]})["result"]
+    check(_ids(ordered) == ["m-2", "m-1", "m-3"], "order desc on a numeric path orders numerically", ordered)
+    seen, after = [], None
+    while True:
+        args = {"document_id": doc["id"], "limit": 1}
+        if after:
+            args["after"] = after
+        page = wire.ok("document.query", args)["result"]
+        check(len(page["rows"]) <= 1, "a page holds at most limit rows", page)
+        seen += _ids(page)
+        after = page["next"]
+        if after is None:
+            break
+    check(seen == ["l-1", "m-1", "m-2", "m-3"], "paging yields every row exactly once", seen)
+    first = wire.ok("document.query", {"document_id": doc["id"], "limit": 1})["result"]
+    check(first["next"], "limit 1 over four rows yields next", first)
+    _write(run, doc, [p.put_edit("l-2", "ledger", {"name": "other"})])
+    wire.refused("document.query", {"document_id": doc["id"], "limit": 1, "after": first["next"]}, "stale_page",
+                 "a page after a commit")
+
+    # 3. A row's revision is a node read predicate.
+    row = next(row for row in wire.ok("document.query", {"document_id": doc["id"]})["result"]["rows"]
+               if row["id"] == "m-1")
+    reads = [{"kind": "node", "id": "m-1", "revision": row["revision"]}]
+    edit = {"edits": [p.put_edit("m-1", "metric", {"name": "loc", "n": 8})]}
+    _write(run, doc, None, p.node_scoped(doc, edit, reads))
+    wire.refused(p.write_op, p.node_scoped(doc, edit, reads), "stale_read", "the row's read after it changed")
+
+    # 6. Refusals.
+    wire.refused("document.query", p.fenced(doc, {"document_id": doc["id"]}), "invalid_target",
+                 "a fence on document.query")
+    bad = Wire(run.socket_path)
+    try:
+        bad.refused("query.subscribe", {"document_id": doc["id"], "order": [{"field": "id"}]}, "invalid_argument",
+                    "order on query.subscribe")
+    finally:
+        bad.sock.close()
+
+    # 4. Subscribe: snapshot, then diffs tagged with the causing receipt.
+    loc = {"document_id": doc["id"], "type": "metric", "where": {"value.name": "loc"}}
+    stream = Stream(run.socket_path, loc, op="query.subscribe")
+    try:
+        check(stream.response.get("ok") is True, "query.subscribe succeeds", stream.response)
+        snapshot = stream.response["result"]
+        expected = wire.ok("document.query", loc)["result"]
+        check(snapshot["rows"] == expected["rows"] and snapshot["fence"] == expected["fence"],
+              "the subscribe reply is the matching snapshot", [snapshot, expected])
+        stream.wire.file.write(json.dumps({"id": "again", "op": "resync", "args": {}}) + "\n")
+        stream.wire.file.flush()
+        refused = wait_for(lambda: [line for _, line in stream.events if line.get("id") == "again"], 5,
+                           "a second request on a subscribed connection is answered", lambda: stream.events)[0]
+        check(refused.get("error", {}).get("code") == "connection_subscribed",
+              "a second request on a subscribed connection refuses connection_subscribed", refused)
+
+        def next_diff(count, claim):
+            return wait_for(lambda: len(stream.diffs()) >= count and stream.diffs()[count - 1], 5, claim,
+                            lambda: stream.events)
+
+        created = _write(run, doc, [p.put_edit("m-5", "metric", {"name": "loc", "n": 1})])
+        diff = next_diff(1, "a commit creating a matching node yields a diff")
+        check([row["id"] for row in diff.get("upsert", [])] == ["m-5"] and diff.get("remove") == [],
+              "the diff upserts exactly the created row", diff)
+        check(diff.get("receipt_id") == p.receipt_id(created), "the diff carries the commit's receipt id",
+              [diff, created.get("receipt")])
+        check(diff.get("fence", {}).get("revision") == p.committed_revision(created),
+              "the diff's fence is the revision after the commit", diff)
+        _write(run, doc, [p.put_edit("l-1", "ledger", {"name": "loc", "x": 1})])
+        time.sleep(0.5)
+        check(len(stream.diffs()) == 1, "a commit touching only a non-matching node yields no diff within 500 ms",
+              stream.diffs())
+        _write(run, doc, [p.remove_edit("m-5")])
+        diff = next_diff(2, "a delete yields a diff")
+        check(diff.get("remove") == ["m-5"] and diff.get("upsert") == [], "a delete yields remove", diff)
+        _write(run, doc, [p.put_edit("m-2", "metric", {"name": "gone", "n": 10})])
+        diff = next_diff(3, "a payload change leaving the filter yields a diff")
+        check(diff.get("remove") == ["m-2"], "a payload change that leaves the filter yields remove", diff)
+
+        # 5. Undo restores the row; close resets to nothing.
+        response = p.undo(wire, doc)
+        check(response.get("ok") is True, "undo succeeds", response)
+        diff = next_diff(4, "undo yields a diff")
+        check([row["id"] for row in diff.get("upsert", [])] == ["m-2"]
+              and diff["upsert"][0]["payload"]["value"]["name"] == "loc", "undo restores the row", diff)
+        wire.ok("document.close", {"document_id": doc["id"]})
+        diff = next_diff(5, "closing the document yields a diff")
+        check(diff.get("reset") is True and diff.get("fence") is None and diff.get("rows") == [],
+              "closing the document yields a reset with fence null", diff)
+    finally:
+        stream.close()
+
+
+V2_CLASSES = [query]
+
+
 # --- ingest class (cardo-proof, ingest v1 §12) -----------------------------------------
 
 
@@ -535,9 +692,9 @@ class Stream:
     """An events.subscribe connection. A thread drains it, stamping each line
     with its arrival time, unless it is opened stopped."""
 
-    def __init__(self, path, args=None, read=True):
+    def __init__(self, path, args=None, read=True, op="events.subscribe"):
         self.wire = Wire(path)
-        self.response = self.wire.call("events.subscribe", args or {})
+        self.response = self.wire.call(op, args or {})
         self.wire.sock.settimeout(None)
         self.events, self.closed = [], False
         if read:
@@ -552,6 +709,9 @@ class Stream:
                 pass
             self.closed = True
         threading.Thread(target=drain, daemon=True).start()
+
+    def diffs(self):
+        return [line["diff"] for _, line in self.events if "diff" in line]
 
     def of(self, kind):
         return [(at, line["event"]) for at, line in self.events if line.get("event", {}).get("kind") == kind]
@@ -1295,7 +1455,8 @@ def main():
     os.makedirs(args.workdir, exist_ok=True)
     workdir = os.path.realpath(args.workdir)
     profile = (CardoProfile if args.target == "cardo" else ArrisProfile)(workdir)
-    checks = [(f.__name__, f) for f in CLASSES] + [(name, globals()[name]) for name in profile.EXTRA + profile.CELLS]
+    classes = CLASSES + (V2_CLASSES if profile.WIRE == 2 else [])
+    checks = [(f.__name__, f) for f in classes] + [(name, globals()[name]) for name in profile.EXTRA + profile.CELLS]
     red = 0
     for name, run_check in checks:
         if args.only and name not in args.only:
