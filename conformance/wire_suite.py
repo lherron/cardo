@@ -98,6 +98,19 @@ class Profile:
     """What a target names differently. Methods build requests and read
     responses; they assert nothing."""
 
+    def session_field(self):
+        return "session"
+
+    def reset_session(self, wire, doc):
+        wire.ok("document.close", {"document_id": doc["id"]})
+        return None
+
+    def builtin_operations(self):
+        return {name: (name, "cardo", fences, effect) for name, (fences, effect) in BUILT_INS.items()}
+
+    def discovery_lifecycle(self, run):
+        _discovery_probe(run)
+
     def fenced(self, doc, args, session=None, revision=None, document_id=None):
         raise NotImplementedError
 
@@ -591,14 +604,78 @@ class UiProfile(CardoProfile):
 
 class ArrisProfile(Profile):
     name = "arris"
-    WIRE = 1
+    WIRE = 2
+    read_op = "document.inspect"
+    edit_kinds = []  # Arris's edit vocabulary is on discovery.geometry_contract.
+    stale_codes = ["revision_conflict", "session_mismatch"]
+    RING = {"events": 4096, "bytes": 33554432}
+    query_types = {"metric": "arris.text", "ledger": "arris.group"}
+
+    def session_field(self):
+        return "session_token"
+
+    def builtin_operations(self):
+        # Arris's existing lifecycle vocabulary; absent verbs are not added
+        # to its protocol merely to imitate the reference host.
+        aliases = {"document.open": "document.create", "document.undo": "history.undo",
+                   "document.redo": "history.redo", "registry.enable": "provider.enable",
+                   "registry.disable": "provider.disable", "registry.reload": "provider.reload"}
+        absent = {"document.close", "ids.provision", "registry.reload"}
+        result = {}
+        for name, (fences, effect) in BUILT_INS.items():
+            if name in absent:
+                continue
+            actual = aliases.get(name, name)
+            provider = "cardo" if actual in {"document.query", "query.subscribe", "registry.discover", "resync", "events.subscribe"} else "arris"
+            result[name] = (actual, provider, fences, effect)
+        return result
+
+    def discovery_lifecycle(self, run):
+        before = _discover(run)
+        mine = lambda d: {entry["name"] for entry in d["node_types"] if entry["provider"] == self.PROVIDER}
+        expected = mine(before)
+        check(expected, "the profile provider declares node types", before["providers"])
+        self.provider_off(run.wire)
+        try:
+            check(not mine(_discover(run)), "disabling a provider removes its node types", expected)
+        finally:
+            self.provider_on(run.wire)
+        check(mine(_discover(run)) == expected, "enabling restores every provider node type", expected)
+
+    def reset_session(self, wire, doc):
+        path = os.path.join(self.workdir, "query-reset.arris.json")
+        self.save(wire, doc, path)
+        session, revision = self.load(wire, doc, path)
+        return {"document_id": doc["id"], "session": session, "revision": revision}
+
+    def logical(self, row):
+        return None if row["type"] in ("arris.page", "arris.defs") else row["id"]
+
+    def value_path(self, field):
+        return {"name": "text", "n": "size"}.get(field, field)
+
+    def put_edit(self, node_id, node_type, value):
+        if node_type == "arris.group":
+            exists = node_id in self.query_nodes
+            self.query_nodes.add(node_id)
+            return {"kind": "rename_group" if exists else "create_group", "group_id": node_id,
+                    "display_name": value.get("name", node_id)}
+        payload = {"text": value.get("name", node_id), "size": value.get("n", 1), "face": "sans"}
+        exists = node_id in self.query_nodes
+        self.query_nodes.add(node_id)
+        return ({"kind": "set_properties", "object_id": node_id, "properties": payload} if exists else
+                {"kind": "create_object", "object_id": node_id, "type": node_type, "payload": payload})
+
+    def remove_edit(self, node_id):
+        self.query_nodes.discard(node_id)
+        return {"kind": "delete_object", "object_id": node_id}
     format = "arris"
     # Wire = core + 1: a created document is wire revision 1 and core 0, and
     # the saved file carries the core revision (arris-kernel-arris-domain
     # src/revision.rs).
     created_revision = 1
     write_op = "mutation.apply_batch"
-    discover_op = "discovery.operations"
+    discover_op = "registry.discover"
     # cardo guard rule -> arris legacy code.
     codes = {
         "unknown_operation": "unknown_operation",
@@ -618,8 +695,14 @@ class ArrisProfile(Profile):
 
     def __init__(self, workdir):
         self.workdir = workdir
+        self.query_nodes = set()
 
     def open(self, wire, document_id):
+        self.query_nodes.clear()
+        active = wire.call("document.inspect")
+        if active.get("ok"):
+            previous = active["result"]["document_id"]
+            wire.ok("document.save", {"document_id": previous, "path": os.path.join(self.workdir, "previous.arris.json")})
         result = wire.ok("document.create", {"document_id": document_id, "page": {"width": 100, "height": 100}})["result"]
         return {"id": document_id, "session": result["session_token"], "revision": result["revision"]}
 
@@ -657,7 +740,7 @@ class ArrisProfile(Profile):
 
     def discovered(self, wire):
         entries = wire.ok(self.discover_op)["result"]["operations"]
-        return [(entry["name"], entry["args"]) for entry in entries]
+        return [(entry["name"], entry["input"]) for entry in entries]
 
     def save(self, wire, doc, path):
         wire.ok("document.save", {"document_id": doc["id"], "path": path})
@@ -667,6 +750,7 @@ class ArrisProfile(Profile):
         return result["session_token"], result["revision"]
 
     def load_foreign(self, wire, doc, path, file_document_id):
+        self.save(wire, doc, os.path.join(self.workdir, "before-foreign.arris.json"))
         return wire.call("document.load", {"path": path})
 
     def provider_declared(self, wire):
@@ -870,9 +954,9 @@ def _discovery_v2(run):
               and isinstance(op.get("input"), dict) and op["input"].get("kind") == "object"
               and isinstance(op.get("output"), dict) and isinstance(op["output"].get("kind"), str),
               f"operation {name} carries fences_on, effect, kind, provider, description and schemas", op)
-    for name, (fences_on, effect) in BUILT_INS.items():
+    for canonical, (name, provider, fences_on, effect) in p.builtin_operations().items():
         op = operations.get(name)
-        check(op is not None and op.get("provider") == "cardo", f"built-in {name} is discovered under cardo",
+        check(op is not None and op.get("provider") == provider, f"built-in {name} is discovered under cardo",
               sorted(operations))
         check((op["fences_on"], op["effect"]) == (fences_on, effect),
               f"built-in {name} is fences_on {fences_on}, effect {effect}", op)
@@ -916,7 +1000,11 @@ def _discovery_v2(run):
     kinds = result["fence_kinds"]
     check(isinstance(kinds, list) and kinds and set(kinds) <= {"whole_document", "node_scoped"},
           "discovery declares supported fence kinds", kinds)
-    # 8. a provider's node types and edit kinds come and go with its operations
+    # 8. A profile supplies its kernel's provider lifecycle vocabulary.
+    p.discovery_lifecycle(run)
+
+
+def _discovery_probe(run):
     run.wire.call("registry.disable", {"provider": PROBE["provider"]})  # a crashed earlier run may have left it
     bad = json.loads(json.dumps(PROBE))
     bad["node_types"][0]["hints"] = {"title_field": "no_such_field"}
@@ -1135,12 +1223,12 @@ def query(run):
                       p.put_edit("l-1", ledger, {"name": "loc"})])
 
     # 1. Every row, by id, at the inspected fence and the resync cursor.
+    inspected = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]
     result = wire.ok("document.query", {"document_id": doc["id"]})["result"]
     _by_id(run, result["rows"], ["l-1", "m-1", "m-2"], "an unfiltered query returns every row ordered by id")
     check(all(set(row) == ROW_KEYS for row in result["rows"]), "a row is {id, type, revision, payload, domain, links}",
           result["rows"])
-    inspected = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]
-    check(result["fence"] == {"document_id": doc["id"], "session": inspected["session"],
+    check(result["fence"] == {"document_id": doc["id"], "session": inspected[p.session_field()],
                               "revision": inspected["revision"]},
           "the query's fence is the inspected whole-document fence", [result["fence"], inspected])
     cursor = wire.ok("resync")["result"]["cursor"]
@@ -1186,14 +1274,14 @@ def query(run):
     # to present it on.
     rows = wire.ok("document.query", {"document_id": doc["id"]})["result"]["rows"]
     actual = {p.logical(row): row["id"] for row in rows}
-    if client_write_ops(run):
+    if client_write_ops(run) and "node_scoped" in _discover(run)["fence_kinds"]:
         row = next(row for row in rows if p.logical(row) == "m-1")
         reads = [{"kind": "node", "id": row["id"], "revision": row["revision"]}]
         edit = {"edits": [p.put_edit("m-1", metric, {"name": "loc", "n": 8})]}
         _write(run, doc, None, p.node_scoped(doc, edit, reads))
         wire.refused(p.write_op, p.node_scoped(doc, edit, reads), "stale_read", "the row's read after it changed")
     else:
-        print(f"N/A   {p.name} query check 3 (a row's revision as a node read predicate): no client write op declared")
+        print(f"N/A   {p.name} query check 3: no client write op or node_scoped fence declared")
 
     # 6. Refusals.
     wire.refused("document.query", p.fenced(doc, {"document_id": doc["id"]}), "invalid_target",
@@ -1253,11 +1341,16 @@ def query(run):
         diff = next_diff(4, "undo yields a diff")
         check(_ids(run, diff.get("upsert", [])) == ["m-2"]
               and _at(diff["upsert"][0]["payload"], path("name")) == "loc", "undo restores the row", diff)
-        wire.ok("document.close", {"document_id": doc["id"]})
+        reset_fence = p.reset_session(wire, doc)
         diff = wait_for(lambda: [d for d in stream.diffs()[4:] if d.get("reset")], 5,
                         "closing the document yields a reset diff", lambda: stream.events)[0]
-        check(diff.get("fence") is None and diff.get("rows") == [],
-              "closing the document yields a reset with fence null", diff)
+        check(diff.get("fence") == reset_fence and isinstance(diff.get("rows"), list),
+              "a session change resets to the new fence (or null when closed)", diff)
+        if reset_fence is None:
+            check(diff["rows"] == [], "closing resets to no rows", diff)
+        else:
+            expected = wire.ok("document.query", loc)["result"]
+            check(diff["rows"] == expected["rows"], "replacement resets to the new session rows", diff)
     finally:
         stream.close()
 
@@ -1571,6 +1664,11 @@ def _refused(run, doc, edits, claim, code=None):
           f"{claim}: refused{' ' + code if code else ''}", response)
     run.unchanged(doc, before, claim)
     return response["error"]
+
+
+def refusal_details_supported(run):
+    errors = {entry["code"] for entry in _discover(run)["errors"]}
+    return {"schema_refused", "edit_refused"} <= errors
 
 
 def refusal_detail(run):
@@ -2571,6 +2669,8 @@ def prove_red(args, profile, workdir):
     try:
         if not generic_types(Run(wire, profile, workdir)):  # N/A here, so nothing to prove red
             selected = [name for name in selected if name not in GENERIC_CLASSES]
+        if profile.WIRE == 2 and not refusal_details_supported(Run(wire, profile, workdir)):
+            selected = [name for name in selected if name != "refusal_detail"]
         if profile.WIRE == 2 and not client_write_ops(Run(wire, profile, workdir)):
             selected = [name for name in selected if name not in CLIENT_WRITE_CLASSES]
         if profile.WIRE == 2 and not attachable_types(Run(wire, profile, workdir)):
@@ -2651,6 +2751,7 @@ def main():
         writes = client_write_ops(Run(wire, profile, workdir)) if profile.WIRE == 2 else [profile.write_op]
         generic = generic_types(Run(wire, profile, workdir)) if profile.WIRE == 2 else []
         attachable = attachable_types(Run(wire, profile, workdir)) if profile.WIRE == 2 else []
+        refusal_details = refusal_details_supported(Run(wire, profile, workdir)) if profile.WIRE == 2 else False
     finally:
         wire.sock.close()
     red = na = 0
@@ -2660,6 +2761,10 @@ def main():
         if name in CLIENT_WRITE_CLASSES and not writes:
             na += 1
             print(f"N/A   {args.target} {name}: no client write op declared")
+            continue
+        if name == "refusal_detail" and not refusal_details:
+            na += 1
+            print(f"N/A   {args.target} {name}: no schema_refused/edit_refused vocabulary declared")
             continue
         if name in GENERIC_CLASSES and not generic:
             na += 1
