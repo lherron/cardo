@@ -43,7 +43,7 @@ strong { font-weight: 600; }
 <h1
 id="cardo-ecosystem-contract-v1-kernels-hosts-and-the-three-kinds-of-verb">cardo
 ecosystem contract v1: kernels, hosts and the three kinds of verb</h1>
-<p>Status: draft r3.1, 2026-10-15. Author mable. Submitted to daedalus
+<p>Status: draft r3.2, 2026-10-15. Author mable. Submitted to daedalus
 (cardo). This page fixes the shared vocabulary and the split between the
 kernel side (cardo, wire v2) and the host side (loggia, the generic UI
 host built fresh from HRCMac's generic Swift in its own repo). The two
@@ -428,9 +428,11 @@ native-hot is always on.</li>
 CLI: <code>eval</code>, <code>tree get/query/op/subscribe</code>,
 <code>registry dump</code>, <code>plugins reload</code>,
 <code>native build/watch</code>, <code>pane/window screenshot</code>,
-<code>methods</code>; file-drop hot reload; discovery on every mount. An
-agent needs nothing that a person at the keyboard has and the CLI
-lacks.</li>
+<code>methods</code>, and the mount verbs <code>mount add/ls/rm</code>,
+<code>discover</code>, <code>query</code>, <code>op</code>; file-drop
+hot reload; discovery on every mount. An agent needs nothing that a
+person at the keyboard has and the CLI lacks. The worked example is
+<code>loggia-first-mount-walkthrough.md</code>.</li>
 <li><strong>Every change is visible.</strong> Screenshot gates decode
 pixels; a hot reload answers with a receipt; <code>registry dump</code>
 shows the contribution landed. The agent proves its change the way a
@@ -559,6 +561,10 @@ within a bridge bound) is the foundry host pattern
 (<code>foundry-on-cardo-v1.md</code> §6) and is reused, not respecified.
 A host that starts a kernel supervises it; a host that attaches to a
 resident does not.</p>
+<p>A mount opens nothing. Its documents are whatever the kernel has
+open; <code>resync</code> is the mount's first snapshot and cursor, and
+<code>events.subscribe {after}</code> follows it. A kernel whose
+document is not open yet is a valid, empty mount.</p>
 <h2 id="3-three-kinds-of-verb-routed-by-the-fence">3. Three kinds of
 verb, routed by the fence</h2>
 <p>The convolution in HRCMac today is one flat command namespace holding
@@ -594,6 +600,11 @@ never names a pane, a layout, a widget or a theme. The generic renderers
 islands (HTML panes) and native-hot code cover what schema cannot draw.
 A kernel that wants a specific picture ships a plugin for the host; it
 does not push the picture through the wire.</p>
+<p>Hints are optional, so the zero-hint path is defined: the generic
+renderers show a node's <code>id</code> as its title and a one-line JSON
+summary of its payload as its body, ordered by id. A kernel that
+declares <code>title_field</code> or <code>summary_fields</code>
+replaces that; one that declares nothing still renders.</p>
 <h2 id="5-wire-v2-phased">5. Wire v2, phased</h2>
 <p>Each item is a new conformance class with a
 <code>break_proxy.py</code> mode that turns it red. A class that cannot
@@ -626,9 +637,11 @@ lifted from HRCMac <code>tree.query</code> /
 <td><code>replay</code></td>
 <td><code>events.subscribe {after: cursor}</code> serves from the ring;
 a cursor on the ring resumes without a resync; a cursor off it answers
-<code>lag</code> and the client resyncs. Ring size is declared per
-kernel in discovery (events and bytes). Shape lifted from HRCMac
-<code>AcpEventBroker</code> (cursor, gap, incarnation).</td>
+<code>lag</code> and the client resyncs. The ring bound (4096 events or
+32 MB, RULED) is declared in discovery as
+<code>ring: {events, bytes}</code> so a client can size its own
+catch-up. Shape lifted from HRCMac <code>AcpEventBroker</code> (cursor,
+gap, incarnation).</td>
 </tr>
 </tbody>
 </table>
@@ -775,11 +788,22 @@ state namespace is <code>loggia.mounts</code> plus live queries on
 mounted documents; the leaf kinds are <code>empty</code>,
 <code>island</code> and <code>resource</code> (phase 3). There is no
 fixed state snapshot for plugins to depend on.</li>
-<li><strong>The bridge drops the HRC vocabulary.</strong>
-<code>ctx.query(document_id, …)</code>, <code>ctx.subscribe(…)</code>,
-<code>ctx.op(…)</code> with a fence, <code>ctx.mounts</code>;
-contributions, commands, storage, logs and <code>eval</code> as
-today.</li>
+<li><strong>The bridge drops the HRC vocabulary.</strong> Documents are
+addressed <code>&lt;mount&gt;:&lt;document_id&gt;</code>.
+<code>ctx.query(doc, filter)</code>,
+<code>ctx.subscribe(doc, filter, cb)</code>, <code>ctx.fence(doc)</code>
+(the whole-document fence from the mount's latest snapshot),
+<code>ctx.op(doc, name, args, {fence})</code>, <code>ctx.mounts</code>;
+a call against a mount that is down answers
+<code>{ok: false, error: {code: "mount_unavailable"}}</code> and is
+never queued. Contributions, commands, storage, logs and
+<code>eval</code> as today.</li>
+<li><strong>Mounts persist in the UI document</strong> as
+<code>mount</code> nodes (<code>socket</code>, served
+<code>document_id</code>s, last generation), declared by the
+<code>ui</code> domain, so a relaunch restores mounts and the tree
+together under one fence. Proposed by the walkthrough; not yet
+RULED.</li>
 </ol>
 <p><strong>RULED</strong> that this contract lives in cardo while loggia
 is set up; loggia's build spec lives in the loggia repo and cites this

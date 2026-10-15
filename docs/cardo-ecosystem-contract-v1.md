@@ -1,6 +1,6 @@
 # cardo ecosystem contract v1: kernels, hosts and the three kinds of verb
 
-Status: draft r3.1, 2026-10-15. Author mable. Submitted to daedalus (cardo). This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (loggia, the generic UI host built fresh from HRCMac's generic Swift in its own repo). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
+Status: draft r3.2, 2026-10-15. Author mable. Submitted to daedalus (cardo). This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (loggia, the generic UI host built fresh from HRCMac's generic Swift in its own repo). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
 
 It builds on `cardo-core-semantics-v1.md`, `cardo-wire-v1.md`, `cardo-ingest-v1.md` and `cardo-agent-v1.md`. Where it names a wire behaviour that does not exist yet, that is wire v2 work (§5). Diagram: `diagrams/ecosystem-contract.arris.json` (PNG beside it); the two thinking-draft frames that preceded this page are in `hrc-ios/diagrams/ecosystem/`.
 
@@ -11,7 +11,7 @@ It builds on `cardo-core-semantics-v1.md`, `cardo-wire-v1.md`, `cardo-ingest-v1.
 Three rules follow from the principle and bind loggia:
 
 - **Every surface is hot.** Plugins (JS), islands (HTML) and native-hot Swift surfaces reload in the running app. HRCMac gates native-hot to Debug builds and serves only the compiled fallback in Release; loggia removes that gate. Loggia is a developer's instrument, signed for the machine it runs on, never a TestFlight product, so native-hot is always on.
-- **Every door is open to an agent.** `loggia` CLI: `eval`, `tree get/query/op/subscribe`, `registry dump`, `plugins reload`, `native build/watch`, `pane/window screenshot`, `methods`; file-drop hot reload; discovery on every mount. An agent needs nothing that a person at the keyboard has and the CLI lacks.
+- **Every door is open to an agent.** `loggia` CLI: `eval`, `tree get/query/op/subscribe`, `registry dump`, `plugins reload`, `native build/watch`, `pane/window screenshot`, `methods`, and the mount verbs `mount add/ls/rm`, `discover`, `query`, `op`; file-drop hot reload; discovery on every mount. An agent needs nothing that a person at the keyboard has and the CLI lacks. The worked example is `loggia-first-mount-walkthrough.md`.
 - **Every change is visible.** Screenshot gates decode pixels; a hot reload answers with a receipt; `registry dump` shows the contribution landed. The agent proves its change the way a guard would.
 
 The claim: every kernel in the collective speaks one wire, and a host draws any kernel from its discovered schema. Membership is graded, not declared: a process is a kernel when it passes cardo wire conformance, and a host is a host when its UI document passes the same classes. Three products already pass the kernel grade (`cardo-proof`, `arris serve`, `foundry-kernel`); nothing passes the host grade yet, because the only host (HRCMac) keeps its UI document in a hand-written Swift store that reimplements the kernel's primitives.
@@ -41,6 +41,8 @@ Kernels and hosts are socket-attached processes with independent lifecycles. A h
 
 Lifecycle supervision (lease, ready line, crash backoff, restart within a bridge bound) is the foundry host pattern (`foundry-on-cardo-v1.md` §6) and is reused, not respecified. A host that starts a kernel supervises it; a host that attaches to a resident does not.
 
+A mount opens nothing. Its documents are whatever the kernel has open; `resync` is the mount's first snapshot and cursor, and `events.subscribe {after}` follows it. A kernel whose document is not open yet is a valid, empty mount.
+
 ## 3. Three kinds of verb, routed by the fence
 
 The convolution in HRCMac today is one flat command namespace holding all three kinds, distinguished only by prefix (`session.new` is a domain verb, `session.openWindow` a binding, `session.parseScope` a pure function). The contract replaces naming with declaration:
@@ -55,6 +57,8 @@ A plugin, an agent and the CLI are all clients of the same socket; none of them 
 
 A kernel declares schema and hints. A host decides rendering. This is HRCMac's data/render split extended to the kernel boundary: a kernel never names a pane, a layout, a widget or a theme. The generic renderers (list, detail, tree, inspector) draw from discovered types and hints; islands (HTML panes) and native-hot code cover what schema cannot draw. A kernel that wants a specific picture ships a plugin for the host; it does not push the picture through the wire.
 
+Hints are optional, so the zero-hint path is defined: the generic renderers show a node's `id` as its title and a one-line JSON summary of its payload as its body, ordered by id. A kernel that declares `title_field` or `summary_fields` replaces that; one that declares nothing still renders.
+
 ## 5. Wire v2, phased
 
 Each item is a new conformance class with a `break_proxy.py` mode that turns it red. A class that cannot go red is not a class.
@@ -65,7 +69,7 @@ Each item is a new conformance class with a `break_proxy.py` mode that turns it 
 |---|---|
 | `discovery` (widened) | node types with field schemas, hierarchies, edit kinds, error codes, descriptions, hints; per operation `fences_on` and `effect`. Generated agent tools and generic renderers both read this list. |
 | `query` | `document.query {document_id, type, where, fields, order, limit, after}` returns rows and a cursor. `query.subscribe` with the same filter delivers diffs tagged with the receipt that caused them. Shape lifted from HRCMac `tree.query` / `tree.subscribe`. |
-| `replay` | `events.subscribe {after: cursor}` serves from the ring; a cursor on the ring resumes without a resync; a cursor off it answers `lag` and the client resyncs. Ring size is declared per kernel in discovery (events and bytes). Shape lifted from HRCMac `AcpEventBroker` (cursor, gap, incarnation). |
+| `replay` | `events.subscribe {after: cursor}` serves from the ring; a cursor on the ring resumes without a resync; a cursor off it answers `lag` and the client resyncs. The ring bound (4096 events or 32 MB, RULED) is declared in discovery as `ring: {events, bytes}` so a client can size its own catch-up. Shape lifted from HRCMac `AcpEventBroker` (cursor, gap, incarnation). |
 
 **Phase 2, what a generic editor needs**
 
@@ -98,7 +102,8 @@ Three changes to what is taken:
 
 1. **The UI document is a cardo document** served by a kernel (§2), not `WorkspaceModel` + `ContentStore`. `tree.op`, `ifRevision`, receipts and `tree.subscribe` become the wire's fence, receipt and `query.subscribe` on `document_id: ui`. Loggia keeps focus authority, geometry and the pane law in process; they are host state, not document state, exactly as `ui-tree.md` already splits them.
 2. **A mount table is the only data door.** The bridge's state namespace is `loggia.mounts` plus live queries on mounted documents; the leaf kinds are `empty`, `island` and `resource` (phase 3). There is no fixed state snapshot for plugins to depend on.
-3. **The bridge drops the HRC vocabulary.** `ctx.query(document_id, …)`, `ctx.subscribe(…)`, `ctx.op(…)` with a fence, `ctx.mounts`; contributions, commands, storage, logs and `eval` as today.
+3. **The bridge drops the HRC vocabulary.** Documents are addressed `<mount>:<document_id>`. `ctx.query(doc, filter)`, `ctx.subscribe(doc, filter, cb)`, `ctx.fence(doc)` (the whole-document fence from the mount's latest snapshot), `ctx.op(doc, name, args, {fence})`, `ctx.mounts`; a call against a mount that is down answers `{ok: false, error: {code: "mount_unavailable"}}` and is never queued. Contributions, commands, storage, logs and `eval` as today.
+4. **Mounts persist in the UI document** as `mount` nodes (`socket`, served `document_id`s, last generation), declared by the `ui` domain, so a relaunch restores mounts and the tree together under one fence. Proposed by the walkthrough; not yet RULED.
 
 **RULED** that this contract lives in cardo while loggia is set up; loggia's build spec lives in the loggia repo and cites this page.
 
