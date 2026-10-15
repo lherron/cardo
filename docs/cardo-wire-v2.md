@@ -1,6 +1,6 @@
-# cardo wire v2, phase 1: discovery, query, replay, and the `ui` domain
+# cardo wire v2: phase 1 (discovery, query, replay, the `ui` domain) and phase 2 (node_verbs, refusal_detail)
 
-Status: r1, 2026-10-15. Author mable. Build spec for campaign P-00826 tasks T-10987 (`discovery`), T-10988 (`query`), T-10989 (`replay`) and T-10990 (`cardo-ui`). It cites `cardo-ecosystem-contract-v1.md` (r4.2, approved; "the contract") and `cardo-wire-v1.md` ("v1") and restates neither. Where this page fixes a detail the contract left open, it says **RULED** (mable, under Lance's 2026-10-15 grant to rule spec detail inside the approved contract without a daedalus cycle). Review seat: none; the contract was the reviewed design.
+Status: r2, 2026-10-15 (phase 2 added after phase 1 landed and was graded on cardo-proof, cardo-ui and foundry). Author mable. Build spec for campaign P-00826 tasks T-10987 (`discovery`), T-10988 (`query`), T-10989 (`replay`), T-10990 (`cardo-ui`), T-11001 (`node_verbs`, §7) and T-11002 (`refusal_detail`, §8). It cites `cardo-ecosystem-contract-v1.md` (r4.2, approved; "the contract") and `cardo-wire-v1.md` ("v1") and restates neither. Where this page fixes a detail the contract left open, it says **RULED** (mable, under Lance's 2026-10-15 grant to rule spec detail inside the approved contract without a daedalus cycle). Review seat: none; the contract was the reviewed design.
 
 Everything here is additive to v1. A v1 client keeps working against a v2 kernel, with one exception named in §1.1 (the shape of `registry.discover`'s result), and the suite's profile says which shape a target speaks.
 
@@ -15,7 +15,7 @@ Everything here is additive to v1. A v1 client keeps working against a v2 kernel
 
 Each class is a function of the same name in `conformance/wire_suite.py` and runs against every cardo target (`cardo-proof`, `cardo-ui`, later `foundry-kernel`). **RULED:** arris's profile keeps the v1 `discovery` shape and skips the three phase 1 classes until consumer 3 (contract §7); the profile carries `WIRE = 1 | 2` and the suite grades the v2 classes only where `WIRE == 2`. A target may never speak v2 for one class and v1 for another.
 
-**Kernels without client writes (RULED 2026-10-15, T-10998).** A kernel whose discovery declares no operation with `effect: write` and `fences_on: document` other than ingest-kind ops (foundry-kernel: observations are written only by ingest) cannot make the claims `fence`, `revision`, `atomicity` and `persistence` grade, so the suite reports them `N/A <target> <class>: no client write op declared`, counted apart from green and red. The suite derives this from `registry.discover`, never from a profile constant, so a kernel that later declares a fenced write op is graded on it automatically. No kernel grows a write surface for the grader's sake.
+**Kernels without client writes (RULED 2026-10-15, T-10998).** A kernel whose discovery declares no command operation with `effect: write` and `fences_on: document` from a provider other than `cardo` (the kernel's own `document.undo`/`redo`/`ids.provision` are not a client write surface; ingest-kind ops are not either) (foundry-kernel: observations are written only by ingest) cannot make the claims `fence`, `revision`, `atomicity` and `persistence` grade, so the suite reports them `N/A <target> <class>: no client write op declared`, counted apart from green and red. The suite derives this from `registry.discover`, never from a profile constant, so a kernel that later declares a fenced write op is graded on it automatically. No kernel grows a write surface for the grader's sake.
 
 `just conformance` grows a red leg for the wire suite, modelled on the agent effect suite's `--prove-red` (`agent_effect_suite.py:643-699`): for each of the three new classes it starts `break_proxy.py --mode <class>` in front of the served host, runs `wire_suite.py --class <class>` through the proxy, requires red, and writes `var/wire-red/<class>.red.log` (`{class, break_mode, went_red, at, failure}`). That is the artifact each task's done-when names. The existing hand-run modes stay runnable by hand.
 
@@ -219,7 +219,7 @@ One hierarchy, `tree`: `{ordered: true, sort_key: "authored", on_delete: "cascad
 
 These are HRCMac's node kinds (`UITreeIndex.build()`, `ContentRecords`) with the HRC fields (`project`, session/shell bindings) removed. Node ids are the client's; loggia keeps HRCMac's id scheme (`window:main`, `ws:<id>`, `slot:<ws>:<placement>`, tab ids, `leaf:<uuid>`).
 
-**RULED** on what belongs to the document and what the host keeps in process (contract §6.1 names focus, geometry and the pane law as host state): the document holds structure (who is under whom, in what order), identity (`binding`), and plugin-owned leaf `state` (opaque json, what HRCMac stores per leaf today). It does **not** hold window frames, slot widths, scroll positions, focus or selection; those are host state keyed by node id, exactly the `ui-tree.md` split (`WorkspaceGeometry`). **RULED** that a container's split `ratio` is in the document: HRCMac persists it with the tree (`workspace-content.json`), it is what a relaunch must restore, and one restore path was the reason for putting mounts in the document too. The pane law (exactly one slot per placement per workspace; a `container` has exactly 2 children; a `leaf` of kind `island` has `binding.pane`; a `leaf` of kind `resource` has `binding.mount` and `binding.id`) is validated in `UiDomain::validate` on the whole candidate and refuses `edit_rejected` with the rule name (`pane_law/one_main`, `pane_law/container_arity`, `pane_law/island_binding`, `pane_law/resource_binding`). `mount` nodes are roots beside windows; T-10994 writes them. `leaf.binding` fields are plain payload (contract §3.2): the kernel validates shape, never existence.
+**RULED** on what belongs to the document and what the host keeps in process (contract §6.1 names focus, geometry and the pane law as host state): the document holds structure (who is under whom, in what order), identity (`binding`), and plugin-owned leaf `state` (opaque json, what HRCMac stores per leaf today). It does **not** hold window frames, slot widths, scroll positions, focus or selection; those are host state keyed by node id, exactly the `ui-tree.md` split (`WorkspaceGeometry`). **RULED** that a container's split `ratio` is in the document: HRCMac persists it with the tree (`workspace-content.json`), it is what a relaunch must restore, and one restore path was the reason for putting mounts in the document too. The pane law (one `main` slot required and at most one slot per placement per workspace — as landed in T-10990; a `container` has exactly 2 children; a `leaf` of kind `island` has `binding.pane`; a `leaf` of kind `resource` has `binding.mount` and `binding.id`) is validated in `UiDomain::validate` on the whole candidate and refuses `edit_rejected` with the rule name (`pane_law/one_main`, `pane_law/container_arity`, `pane_law/island_binding`, `pane_law/resource_binding`). `mount` nodes are roots beside windows; T-10994 writes them. `leaf.binding` fields are plain payload (contract §3.2): the kernel validates shape, never existence.
 
 The `ui` domain declares `edits: domain_only` on every type in phase 1 (phase 2 may flip `leaf.state` and `mount` to `generic`). Its errors: `edit_rejected` (with the rule names above in the message until phase 2's `refusal_detail`), `ui.unknown_node`.
 
@@ -254,3 +254,81 @@ T-10987, T-10988 and T-10989 touch `cardo-runtime` (`wire.rs`, `lib.rs`, `core_a
 - Discovery of per-document state (which documents are open is `resync`'s job).
 - Hints beyond the four names; a kernel naming a pane or layout (contract §10).
 - Generic edit verbs (`node.set` …): phase 2.
+
+## 7. Phase 2: `node_verbs` — T-11001
+
+Generic edits for any declared type whose declaration says `edits: generic` (§1.1), so a generic editor (loggia's doms inspector, T-10996) can write without a domain edit kind. Phase 2 starts after phase 1 is graded on `cardo-proof` and foundry (contract §12); the `edits` field has been in discovery since phase 1 so nothing in the discovery shape changes.
+
+### 7.1 Operations
+
+Five built-in write operations under provider `cardo`, `fences_on: document`, `effect: write`, each taking `args.target` (whole-document or node-scoped fence, v1 §3) and committing through the owning domain's `validate` like any edit (semantics: they are `CoreEdit`s staged on the candidate, then `Domain::validate` runs on the whole candidate; a domain that refuses, refuses):
+
+| op | args (closed) | semantics | refusals beyond the kernel's |
+|---|---|---|---|
+| `node.set` | `{document_id, id, type, payload, domain?, links?}` | create the node (`Node::new(id, type, schema_version, provider, payload)`) or replace its payload and domain layers whole; `links` is `{hierarchy: {parent, order}}` for every registered hierarchy (required on create for each hierarchy, optional on replace) | `edit_refused` (type is `domain_only`), `node_type_mismatch` (existing node of another type) |
+| `node.patch` | `{document_id, id, set?: {path: value}, unset?: [path]}` | `set_field` / `remove_field` on the payload layer by dotted path; at least one of `set`/`unset` | `edit_refused`, `node_missing` |
+| `node.link` | `{document_id, id, hierarchy, parent, order?}` | `set_link(id, hierarchy, Link{parent: Some, order})` | `edit_refused`, `node_missing`, the hierarchy rules (`parent_missing`, `parent_not_allowed`, `parent_type`, `order_missing`, `order_on_unordered`, `hierarchy_cycle`) |
+| `node.unlink` | `{document_id, id, hierarchy}` | `set_link(id, hierarchy, Link{parent: None, order: None})`, i.e. make it a root | `edit_refused`, `node_missing`, `root_not_allowed` |
+| `node.remove` | `{document_id, id}` | `delete([id])`; children follow the hierarchy's `on_delete` | `edit_refused`, `node_missing`, `delete_has_child` |
+
+Rules:
+
+- `edit_refused` is a new base-provider error: `{code: "edit_refused", details: {type, edits: "domain_only"}}`. The check runs before staging, so nothing changes. A type unknown to the registry refuses `unknown_declaration`.
+- Natural keys: `node.set` on a keyed type is allowed and goes through the same key checks as `upsert` (`natural_key_conflict` etc.); `node.patch` of a key field refuses `natural_key_mismatch`.
+- Observation types (`observation: true`) and `cardo.*` types are `domain_only` regardless of declaration (`registry.enable` refuses `edits: generic` on them, `activation_refused`, rule `generic_edits_reserved`).
+- A receipt is issued as for any commit; `operation` is the verb name. `query.subscribe` diffs follow as for any commit.
+- The reference domain declares `metric` and `ledger` as `edits: generic`, `signal` and `memo` as `domain_only`, so the class can see both answers on one kernel. `ui` declares `leaf` and `mount` generic (loggia's inspector edits leaf `state` and the mount table through them), the rest `domain_only` (the pane law owns them; `ui.*` edit kinds stay the door). foundry declares nothing generic (observations are ingest-owned).
+
+### 7.2 Class assertions
+
+1. `node.set` creates a `metric` node under a whole-document fence; `document.inspect` shows it with the given payload; the receipt's `created` names it. `node.set` again with a changed payload replaces it (`touched`).
+2. `node.patch {set: {"value.n": 5}}` changes only that path; `unset` removes a path; a patch on a missing node refuses `node_missing` and changes nothing.
+3. `node.link`/`node.unlink` on a target that declares a hierarchy (the `wiresuite` probe provider from §1.2 check 8 declares one, so every target has a hierarchy to test; on `cardo-ui` the `tree` hierarchy is used directly): link a child under a parent with an order, inspect shows the link; unlink makes it a root; linking a `root: false` type as a root refuses `root_not_allowed`.
+4. `node.remove` deletes; on `cardo-ui`, removing a `workspace` cascades its slots (hierarchy `on_delete: cascade`); on the probe's `refuse` hierarchy, removing a parent with a child refuses `delete_has_child`.
+5. Every verb on a `domain_only` type (`signal` on cardo-proof; `window` on cardo-ui) refuses `edit_refused` with `details.type` and changes nothing (nodes, revision and session compared before and after).
+6. A node-scoped fence with a stale `node` read refuses `stale_read` on `node.patch`; a whole-document stale fence refuses `stale_revision`.
+7. A domain refusal still applies: on `cardo-ui`, `node.set` of a second `main` slot under one workspace refuses `edit_rejected` (`pane_law/one_main`) — generic verbs do not bypass `validate`.
+
+Break: `--mode node_verbs` turns an `edit_refused` refusal into `{ok: true, result: {}}` (the proxy answers without forwarding). Check 5 goes red.
+
+### 7.3 Implementation notes
+
+The five verbs are registry-level built-ins dispatched in `core_adapter.rs` beside `document.undo`/`redo` (they need the fence path, so they cannot live in `wire.rs`), staged as `CoreEdit`s through `CoreDomain`-style application on the owner's candidate, then committed through the owning domain's `validate` by the existing guard (`core_adapter.rs:1026-1035` is the write path to reuse). `edits: generic` is read from the registry snapshot per type. Discovery lists them under `cardo` as any built-in (§1.1); `agent_tools()` includes them so generated agent tools get a generic write surface for `generic` types.
+
+## 8. Phase 2: `refusal_detail` — T-11002
+
+`error.details` carries the structured violations core already computes and the wire drops (`core_adapter.rs::refused`, 1273-1283, always `{}`).
+
+### 8.1 Shape
+
+For every refusal whose `Refusal` carries violations, `details` is `{"violations": [{path, rule, message, fix?}]}`:
+
+- `path` is a JSON pointer-ish dotted path to the offending value relative to the request's `args` (e.g. `edits[1].value.n`, `target.fence.revision`, `payload.title`), or `""` when the refusal is about the whole request.
+- `rule` is the rule name (`schema/type`, `schema/required`, `schema/enum`, `natural_key_conflict`, `pane_law/one_main`, `hierarchy_cycle`, …) — the same string the error code or the message carried before, now addressable.
+- `message` is the human sentence for that one violation.
+- `fix` is optional and advisory: `{"expected": …}` or `{"use": …}` where core knows it (the schema's expected kind or enum values; the current revision for a stale fence; the existing node's type for `node_type_mismatch`).
+
+Every refusal keeps `code` and `message` as today, so a v1 client is unchanged. A refusal with no computed violations keeps `details: {}` (e.g. `malformed_request`, `connection_subscribed`). `activation_refused` on `registry.enable`/`reload` carries one violation per rejected declaration with `path` into the declarations. `edit_rejected` from a domain's `validate` carries `{path: "", rule: <the domain's rule>, message}` unless the domain supplies paths (the `ui` domain does for the pane law: `path` is the offending node id).
+
+### 8.2 Class assertions
+
+1. A schema violation in the write op's edit (`value` of the wrong kind on `nonvisual.put`, or a missing required field) refuses `schema_refused` with `details.violations[0].path` naming the edit index and field, `rule` starting `schema/`, and a `fix.expected`.
+2. Two violations in one batch (one per edit) are both listed, in edit order.
+3. `stale_revision` carries `violations: [{path: "target.fence.revision", rule: "stale_revision", fix: {use: <current revision>}}]`.
+4. `natural_key_conflict` carries the conflicting key and the existing node id in `fix`.
+5. `activation_refused` on an `enable` with a bad hint carries `path` to the hint field.
+6. On `cardo-ui`, a pane-law refusal carries `path` = the offending node id and `rule` = `pane_law/<name>`.
+7. Refusals with nothing to say still carry `details: {}` and the same codes as before (v1's `envelope` and `fence` classes stay green — the class asserts the suite's own earlier classes are unaffected by re-running `fence` after it).
+
+Break: `--mode refusal_detail` blanks `error.details` to `{}` on every refusal. Checks 1–6 go red.
+
+### 8.3 Implementation notes
+
+`Refusal` in cardo-core already carries a `Vec<Violation>` for schema and guard refusals (the message is built from it); `refused()` serialises it instead of dropping it. Where a rule is raised with a bare string today (`doms.rs::err`), the violation gets `path: ""` and the rule name, which already satisfies the class on every check but 6; the `ui` domain supplies the node id. Arris keeps its own `edit_rejected/<rule>` + `fix` projection (v1 §10), untouched; its profile is WIRE 1 and does not run this class.
+
+## 9. Explicitly unsupported in phase 2
+
+- Generic verbs on observation, `cardo.*` or `domain_only` types; a `force` flag to bypass a domain's `validate`.
+- Batching several `node.*` verbs in one request (one verb, one commit; a batch is a domain edit kind's job, or phase 3's `node.batch` if a consumer needs it).
+- Machine-applicable fixes (`fix` is advisory; nothing in the kernel applies it).
+- Localised messages.
