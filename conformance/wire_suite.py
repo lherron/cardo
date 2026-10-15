@@ -1031,7 +1031,7 @@ def replay(run):
     reader = threading.Thread(target=replies)
     reader.start()
     for i in range(commits):
-        args = run.p.fenced(dict(head, revision=head["revision"] + i), {"edits": [run.p.new_edit("o")]})
+        args = run.p.fenced(dict(head, revision=head["revision"] + i), {"edits": [run.p.put_edit("o", run.p.query_types["ledger"], {"name": "o"})]})
         writer.file.write(json.dumps({"id": f"o-{i}", "op": run.p.write_op, "args": args}) + "\n")
     writer.file.flush()
     reader.join()
