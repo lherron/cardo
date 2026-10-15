@@ -598,33 +598,7 @@ fn answer(
                 false,
             );
         }
-        "resync" => {
-            if arguments.as_object().is_none_or(|args| !args.is_empty()) {
-                return (
-                    error(id, "invalid_argument", "resync takes no arguments"),
-                    false,
-                );
-            }
-            return (
-                match client.snapshot() {
-                    Ok(snapshot) => {
-                        let documents: BTreeMap<_, _> = snapshot
-                            .documents
-                            .iter()
-                            .map(|(key, readback)| {
-                                (
-                                    key.clone(),
-                                    document_result(readback, snapshot.registry_generation),
-                                )
-                            })
-                            .collect();
-                        json!({"id": id, "ok": true, "result": {"cursor": snapshot.cursor, "documents": documents}})
-                    }
-                    Err(failure) => error(id, &failure.code, &failure.message),
-                },
-                false,
-            );
-        }
+        "resync" => return (resync(client, id, &arguments), false),
         "session.shutdown" => {
             return (
                 json!({"id": id, "ok": true, "result": {"detached": true}}),
@@ -750,6 +724,29 @@ fn receipt_of(events: &Events, command_id: CommandId) -> Option<Value> {
     }
     caused.settled.remove(&command_id);
     caused.receipts.remove(&command_id)
+}
+
+/// Recover the current owner cursor and every document's node readback.
+pub fn resync(client: &KernelClient, id: Value, arguments: &Value) -> Value {
+    if arguments.as_object().is_none_or(|args| !args.is_empty()) {
+        return error(id, "invalid_argument", "resync takes no arguments");
+    }
+    match client.snapshot() {
+        Ok(snapshot) => {
+            let documents: BTreeMap<_, _> = snapshot
+                .documents
+                .iter()
+                .map(|(key, readback)| {
+                    (
+                        key.clone(),
+                        document_result(readback, snapshot.registry_generation),
+                    )
+                })
+                .collect();
+            json!({"id": id, "ok": true, "result": {"cursor": snapshot.cursor, "documents": documents}})
+        }
+        Err(failure) => error(id, &failure.code, &failure.message),
+    }
 }
 
 /// One page of a document's rows, read at one owner snapshot.
