@@ -43,7 +43,7 @@ strong { font-weight: 600; }
 <h1
 id="cardo-ecosystem-contract-v1-kernels-hosts-and-the-three-kinds-of-verb">cardo
 ecosystem contract v1: kernels, hosts and the three kinds of verb</h1>
-<p>Status: draft r3, 2026-10-15. Author mable. Submitted to daedalus
+<p>Status: draft r3.1, 2026-10-15. Author mable. Submitted to daedalus
 (cardo). This page fixes the shared vocabulary and the split between the
 kernel side (cardo, wire v2) and the host side (loggia, the generic UI
 host built fresh from HRCMac's generic Swift in its own repo). The two
@@ -721,6 +721,45 @@ xcframework is the repo's heaviest build dependency; it returns as the
 first resource leaf in phase 3. None of this is carried forward against
 the current, non-cardo HRC; it returns as the HRC mount plugin when HRC
 is a kernel.</p>
+<p><strong>iOS constraints left behind (RULED, Lance 2026-10-15: carry
+forward no iOS constraint loggia does not want).</strong> HRCMac is one
+target in an XcodeGen project whose first product is an iPhone app, and
+several of its rules exist only for that. Loggia drops them, measured
+against <code>hrc-ios/project.yml</code> and <code>HRCMac/Sources</code>
+on 2026-10-15:</p>
+<ul>
+<li><strong>The Debug-only native-hot gate.</strong> 13
+<code>#if DEBUG</code> sites in 8 files, the whole
+<code>NativeHot/</code> tier among them; Release serves the compiled
+fallback only. Loggia has one build configuration and native-hot is
+always on (§0). The signing layer already permits it: HRCMac builds with
+<code>ENABLE_HARDENED_RUNTIME: NO</code>, ad-hoc signing
+(<code>CODE_SIGN_IDENTITY: "-"</code>), no App Sandbox and no
+entitlements file; loggia keeps exactly that and never adopts hardened
+runtime, library validation or a sandbox, because each one blocks
+<code>dlopen</code> of a freshly built dylib.</li>
+<li><strong>The shared project.</strong>
+<code>IPHONEOS_DEPLOYMENT_TARGET</code>,
+<code>PrivacyInfo.xcprivacy</code>, ATS rules in the iOS
+<code>Info.plist</code>, <code>CODE_SIGN_STYLE: Automatic</code> for the
+App Store targets, and <code>GatewayClient</code> compiled into the Mac
+target by file path. Loggia is its own project with one app target, the
+CLI and the test target; <code>xcodegen</code> stays because it works,
+the iOS settings do not.</li>
+<li><strong>Release machinery.</strong> TestFlight tagging, ASC upload,
+the signing runbook and the device-validation gate are hrc-ios doctrine
+for a distributed app. Loggia is never distributed; it is built and
+signed on the machine that runs it.</li>
+<li><strong>Simulator doctrine.</strong> UDID rules and "verify in the
+simulator" apply to the iPhone app. Loggia's verification surface is the
+running app plus <code>loggia</code> screenshots and
+<code>registry dump</code>.</li>
+<li><strong>"PluginKit depends only on Foundation +
+JavaScriptCore."</strong> This rule stays, but for layering (tests with
+no window server, ~5 s), not for an iOS port. Loggia makes no claim to
+run anywhere but macOS, and the host grade (§0) is what a second host
+kind would pass, not a shared binary.</li>
+</ul>
 <p>Three changes to what is taken:</p>
 <ol type="1">
 <li><strong>The UI document is a cardo document</strong> served by a
