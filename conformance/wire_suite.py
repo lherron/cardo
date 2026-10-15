@@ -481,19 +481,19 @@ class FoundryProfile(CardoProfile):
     def provider_declared(self, wire):
         return any(t["name"] == "wiresuite.gen" for t in wire.ok(self.discover_op)["result"]["node_types"])
 
-    # resources (phase 3 §2): a work.session row is a seat's window on its
-    # host's tmux. The kernel reads the host descriptor at its
-    # --host-descriptor, which scripts/wire_conformance.py puts beside the
-    # fixture; the profile publishes the suite's tmux server there as the
-    # host's, with this process as the live host.
-    attach_type = "work.session"
+    # resources (phase 3 §2, amended EN-30664): a work.seat row is a seat's
+    # window on its host's tmux, one row per seat across respawns. The kernel
+    # reads the host descriptor at its --host-descriptor, which
+    # scripts/wire_conformance.py puts beside the fixture; the profile
+    # publishes the suite's tmux server there as the host's, with this process
+    # as the live host.
+    attach_type = "work.seat"
 
-    def _session_edit(self, session, window, generation):
-        scope = "agent:foundry:project:wiresuite:task:primary"
-        return {"kind": "upsert", "type": "work.session", "key": {"session": session},
-                "payload": {"session": session, "scope": scope, "seat": "foundry", "task": "primary",
-                            "status": "started", "at": self.AT, "window": window, "generation": generation},
-                "domain": {"observed_at": self.AT, "writer_scope": scope}}
+    def _seat_edit(self, seat, window, generation):
+        return {"kind": "upsert", "type": "work.seat", "key": {"seat": seat},
+                "payload": {"seat": seat, "window": window, "generation": generation, "session": seat,
+                            "status": "started"},
+                "domain": {"observed_at": self.AT, "writer_scope": ""}}
 
     def _node_id(self, run, doc, node_type, field, value):
         ids = [node_id for node_id, node in _nodes(run, doc)[2].items()
@@ -503,16 +503,16 @@ class FoundryProfile(CardoProfile):
 
     def attach_node(self, run, doc, node_id, socket_path, session, window):
         host = {"hostPid": os.getpid(), "project": "wiresuite", "tmuxSocket": socket_path, "tmuxSession": session,
-                "seats": [{"seatId": "primary", "window": window, "hostSessionId": node_id}]}
+                "seats": [{"seatId": node_id, "window": window, "hostSessionId": node_id}]}
         with open(os.path.join(os.path.dirname(self.fixture), "foundry-host.json"), "w") as handle:
             json.dump(host, handle)
-        receipt = self.write(run, doc, [self._session_edit(node_id, window, 1)])["receipt"]
+        receipt = self.write(run, doc, [self._seat_edit(node_id, window, 1)])["receipt"]
         doc["revision"] = receipt["revision_after"]
-        return self._node_id(run, doc, "work.session", "session", node_id)
+        return self._node_id(run, doc, "work.seat", "seat", node_id)
 
     def attach_respawn(self, run, doc, node_id):
         node = _nodes(run, doc)[2][node_id]["payload"]
-        edit = self._session_edit(node["session"], node["window"], node["generation"] + 1)
+        edit = self._seat_edit(node["seat"], node["window"], node["generation"] + 1)
         doc["revision"] = self.write(run, doc, [edit])["receipt"]["revision_after"]
 
     def plain_node(self, run, doc):
