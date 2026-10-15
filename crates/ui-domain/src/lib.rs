@@ -461,6 +461,7 @@ fn node_type(
         } else {
             NodeEdits::DomainOnly
         },
+        attachable: None,
     }
 }
 

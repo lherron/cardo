@@ -75,6 +75,15 @@ const ERRORS: &[(&str, &str)] = &[
         "the edit names a node the document does not hold",
     ),
     ("node_type_mismatch", "the node exists with another type"),
+    (
+        "not_attachable",
+        "resource.attach names a node whose type declares no attachable",
+    ),
+    (
+        "resource_unavailable",
+        "the node is attachable but cannot be attached now; details.reason is ended, remote \
+         or no_tty",
+    ),
     ("save_mode", "the document is not explicit-save"),
     (
         "save_path_required",
@@ -414,6 +423,28 @@ fn built_ins() -> Vec<BuiltIn> {
             receipt(),
         ),
         op(
+            RESOURCE_ATTACH,
+            Document,
+            Read,
+            "the attach descriptor for a node of an attachable type: {transport, revision (the \
+             node's updated_revision at issue), descriptor {socket, target, mode, argv?, \
+             label?}, handshake? {begin, end, args?}}; mode asks for read-only (the default), \
+             normal or take-control where the kernel honours it",
+            object(
+                &[("document_id", text()), ("id", text()), ("mode", text())],
+                &["document_id", "id"],
+            ),
+            object(
+                &[
+                    ("transport", text()),
+                    ("revision", count()),
+                    ("descriptor", any()),
+                    ("handshake", any()),
+                ],
+                &["transport", "revision", "descriptor"],
+            ),
+        ),
+        op(
             "ingest.attach",
             Document,
             Write,
@@ -552,9 +583,22 @@ fn entry<T: Serialize>(provider: &str, declaration: &T, extra: Value) -> Value {
     value
 }
 
+/// The built-in a kernel gains with its first attachable type (phase 3 §1).
+pub(super) const RESOURCE_ATTACH: &str = "resource.attach";
+
+/// Whether any node type in `snapshot` declares `attachable`.
+pub(super) fn attaches(snapshot: &RegistrySnapshot) -> bool {
+    snapshot
+        .node_types()
+        .values()
+        .any(|item| item.declaration.attachable.is_some())
+}
+
 pub fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
+    let attaches = attaches(snapshot);
     let mut operations: Vec<Value> = built_ins()
         .into_iter()
+        .filter(|built_in| attaches || built_in.name != RESOURCE_ATTACH)
         .map(|built_in| {
             json!({
                 "name": built_in.name, "provider": "cardo", "kind": "command",

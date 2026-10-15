@@ -3,7 +3,8 @@
 //!
 //! The same composition as the proof (the nonvisual domain plus the `nvext`
 //! worker), plus the `nvingest` ingest provider (ingest spec §12), served by
-//! the runtime's wire library (`cardo_runtime::wire`).
+//! the runtime's wire library (`cardo_runtime::wire`), and the attachable
+//! `wiresuite.terminal` probe type (`terminal.rs`, wire v2 phase 3 §1).
 
 use crate::{
     INGEST_SOURCE, INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations,
@@ -24,13 +25,12 @@ pub fn serve(socket: &Path) {
     std::fs::write(worker_dir.join("nvingest_source.py"), INGEST_SOURCE)
         .expect("write ingest source");
     let (_owner, client) = start_runtime(Some(&worker_dir), true);
-    for declarations in [nvext_declarations(), nvingest_declarations()] {
-        expect_ok(send(
-            &client,
-            None,
-            "registry.enable",
-            declarations.to_json(),
-        ));
+    for declarations in [
+        nvext_declarations().to_json(),
+        nvingest_declarations().to_json(),
+        crate::terminal::declarations(),
+    ] {
+        expect_ok(send(&client, None, "registry.enable", declarations));
     }
 
     // Serve.

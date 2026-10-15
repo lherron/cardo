@@ -97,6 +97,29 @@ pub struct NodeTypeDeclaration {
     /// not declare it.
     #[serde(default, skip_serializing_if = "NodeEdits::is_domain_only")]
     pub edits: NodeEdits,
+    /// A node of this type can be attached to (wire v2 phase 3 §1): the
+    /// kernel answers `resource.attach` for it with a descriptor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachable: Option<Attachable>,
+}
+
+/// How a host attaches to a node, and which payload fields invalidate an
+/// issued descriptor when they change.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attachable {
+    pub transport: AttachTransport,
+    #[serde(default)]
+    pub fence: Vec<String>,
+}
+
+/// Closed. `canvas-stream` is reserved: it parses so activation can refuse it
+/// as `transport_unsupported` until a kernel serves frames.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AttachTransport {
+    TmuxAttach,
+    CanvasStream,
 }
 
 /// A node type's presentation hints. Field names are dotted paths into the
@@ -835,6 +858,24 @@ impl RegistrySnapshot {
                     "generic_edits_reserved",
                     format!("{name:?} is an observation or cardo type; its edits are domain_only"),
                 ));
+            }
+            if let Some(attachable) = &entry.declaration.attachable {
+                if attachable.transport != AttachTransport::TmuxAttach {
+                    out.push(violation(
+                        &format!("{path}.attachable.transport"),
+                        "transport_unsupported",
+                        "only tmux-attach is served in phase 3",
+                    ));
+                }
+                for (index, field) in attachable.fence.iter().enumerate() {
+                    if object_path(&entry.declaration.payload, field).is_none() {
+                        out.push(violation(
+                            &format!("{path}.attachable.fence[{index}]"),
+                            "attach_fence_field",
+                            format!("fence field {field:?} is not a declared payload field"),
+                        ));
+                    }
+                }
             }
             for (at, field) in entry.declaration.hints.located_fields() {
                 let declared = match field.strip_prefix("domain.") {

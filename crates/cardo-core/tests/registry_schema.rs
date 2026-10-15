@@ -411,6 +411,7 @@ fn node_type(name: &str, payload: Schema) -> NodeTypeDeclaration {
         description: String::new(),
         hints: Default::default(),
         edits: Default::default(),
+        attachable: None,
         name: name.into(),
         schema_version: 1,
         family: None,

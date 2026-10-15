@@ -14,6 +14,7 @@
 
 mod agent_serve;
 mod serve;
+mod terminal;
 
 use cardo_core::schema::{
     BooleanSchema, JsonSchema, NumberSchema, ObjectSchema, Schema, StringSchema,
@@ -126,6 +127,8 @@ fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, Kern
     for binding in bindings() {
         adapter.bind(binding).expect("nonvisual binding");
     }
+    // Answers only once `serve` enables the probe type it attaches.
+    adapter.attacher(terminal::TYPE, terminal::attach);
     if let Some(dir) = worker_dir {
         adapter.worker(
             "nvext",
@@ -199,6 +202,7 @@ fn nvext_declarations() -> ProviderDeclarations {
         description: "a counter the nvext worker increments".into(),
         hints: Default::default(),
         edits: Default::default(),
+        attachable: None,
         name: "nvext.stamp".into(),
         schema_version: 1,
         family: None,
@@ -267,6 +271,7 @@ fn nvingest_declarations() -> ProviderDeclarations {
         description: "one keyed fact tailed from a JSON Lines file".into(),
         hints: Default::default(),
         edits: Default::default(),
+        attachable: None,
         name: "nvingest.fact".into(),
         schema_version: 1,
         family: Some("nvingest.fact".into()),

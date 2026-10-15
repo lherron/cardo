@@ -427,6 +427,7 @@ pub fn contribution() -> ProviderDeclarations {
             description: format!("a nonvisual {name} record"),
             // The zero-hint path (contract §4), exercised on purpose.
             hints: NodeTypeHints::default(),
+            attachable: None,
             edits: if GENERIC.contains(name) {
                 NodeEdits::Generic
             } else {

@@ -30,6 +30,9 @@ Modes (the class each one breaks):
                without after are forwarded
   node_verbs   answers every edit_refused refusal as {ok: true, result: {}}
                (a refused verb changed nothing, so the lie is the answer)
+  resources    drops the window suffix from every resource.attach
+               descriptor.target (the HRCMac failure that lands a surface on
+               the blank broker window)
 """
 
 import argparse
@@ -77,6 +80,10 @@ def broken(mode, write_op, upstream, text):
             result["node_types"] = []
     elif mode == "node_verbs" and ok is False and error.get("code") == "edit_refused":
         response = {"id": response.get("id"), "ok": True, "result": {}}
+    elif mode == "resources" and ok and op == "resource.attach" and isinstance(result, dict):
+        descriptor = result.get("descriptor") or {}
+        if isinstance(descriptor.get("target"), str):
+            descriptor["target"] = descriptor["target"].split(":")[0]
     elif mode == "fence" and ok is False and error.get("code") in STALE:
         response = {"id": response.get("id"), "ok": True, "result": {}}
     elif mode == "revision" and ok and op == write_op:
@@ -185,7 +192,7 @@ def main():
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
-        "ingest", "query", "replay", "node_verbs", "refusal_detail"])
+        "ingest", "query", "replay", "node_verbs", "refusal_detail", "resources"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

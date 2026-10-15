@@ -4,6 +4,7 @@
 pub mod discovery;
 mod ingest;
 mod node_verbs;
+pub mod resources;
 
 use crate::ingest::Bindings;
 use crate::lane::{QUEUED_WORK_KIND, WriteLanes};
@@ -112,6 +113,8 @@ where
     ingest_holding: Vec<(String, ingest::RunResult)>,
     /// The event ring bound the runtime was composed with (wire v2 §3.1).
     ring: discovery::RingBound,
+    /// `resource.attach` answers, by attachable node type (phase 3 §1).
+    attachers: BTreeMap<String, resources::Attacher>,
 }
 
 /// What waits in a document's write lane: a command, or an ingest run's
@@ -232,6 +235,7 @@ where
                 events: 0,
                 bytes: 0,
             },
+            attachers: BTreeMap::new(),
         }
     }
     pub fn with_format(mut self, format: Format) -> Self {
@@ -246,6 +250,19 @@ where
         self.bindings
             .bind(binding)
             .map_err(|duplicate| failure("duplicate_operation", &duplicate.0))
+    }
+    /// Compose the `resource.attach` answer for nodes of `type_name`, a type
+    /// some provider declares `attachable` (wire v2 phase 3 §1).
+    pub fn attacher(
+        &mut self,
+        type_name: impl Into<String>,
+        attacher: impl Fn(&Node, &str) -> Result<resources::Attachment, DispatchFailure>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        self.attachers
+            .insert(type_name.into(), std::sync::Arc::new(attacher));
     }
     /// Register a provider's request worker configuration. The process is
     /// created on enable and replaced when that provider reloads.
@@ -929,6 +946,18 @@ where
                     Some(snapshot.generation()),
                 ));
                 json!({"generation": snapshot.generation()})
+            }
+            discovery::RESOURCE_ATTACH if discovery::attaches(&self.registry.snapshot()) => {
+                if fence.is_some() {
+                    return Err(failure("invalid_target", "resource.attach takes no fence"));
+                }
+                let id = arguments
+                    .as_object_mut()
+                    .and_then(|map| map.remove("document_id"))
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .ok_or_else(|| failure("invalid_input", "resource.attach needs document_id"))?;
+                let doms = self.document(&id)?.doms();
+                resources::attach(doms, &self.context(), &self.attachers, arguments)?
             }
             "registry.discover" => {
                 if fence.is_some() || arguments != json!({}) {

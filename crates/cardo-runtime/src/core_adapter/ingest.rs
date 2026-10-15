@@ -42,6 +42,7 @@ pub(super) fn cursor_declarations() -> ProviderDeclarations {
         description: "an ingest binding's cursor, written by the runtime".into(),
         hints: Default::default(),
         edits: Default::default(),
+        attachable: None,
         name: INGEST_CURSOR_TYPE.into(),
         schema_version: 1,
         family: None,
