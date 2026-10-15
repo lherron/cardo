@@ -43,12 +43,13 @@ strong { font-weight: 600; }
 <h1
 id="cardo-ecosystem-contract-v1-kernels-hosts-and-the-three-kinds-of-verb">cardo
 ecosystem contract v1: kernels, hosts and the three kinds of verb</h1>
-<p>Status: draft r3.2, 2026-10-15. Author mable. Submitted to daedalus
-(cardo). This page fixes the shared vocabulary and the split between the
-kernel side (cardo, wire v2) and the host side (loggia, the generic UI
-host built fresh from HRCMac's generic Swift in its own repo). The two
-build specs that follow cite it; neither restates it. Rulings by Lance
-on 2026-10-15 are marked <strong>RULED</strong>.</p>
+<p>Status: draft r4, 2026-10-15. Author mable. Resubmitted to daedalus
+(cardo) after EN-30358; dispositions in §13. This page fixes the shared
+vocabulary and the split between the kernel side (cardo, wire v2) and
+the host side (loggia, the generic UI host built fresh from HRCMac's
+generic Swift in its own repo). The two build specs that follow cite it;
+neither restates it. Rulings by Lance on 2026-10-15 are marked
+<strong>RULED</strong>.</p>
 <p>It builds on <code>cardo-core-semantics-v1.md</code>,
 <code>cardo-wire-v1.md</code>, <code>cardo-ingest-v1.md</code> and
 <code>cardo-agent-v1.md</code>. Where it names a wire behaviour that
@@ -482,10 +483,17 @@ like any other document.</td>
 </tr>
 <tr>
 <td><strong>mount</strong></td>
-<td>one attached kernel socket, bound to the <code>document_id</code>s
-it serves, held in the host's <strong>mount table</strong> with a
-generation per attach. (Not "port": <code>port</code> is a reference
-kind in <code>cardo-core/src/schema.rs</code>.)</td>
+<td>one attached kernel socket under a host-local <strong>mount
+name</strong>, bound to the <code>document_id</code>s it serves, held in
+the host's <strong>mount table</strong> with a generation per attach.
+Mount names are unique in one host; <code>mount add</code> with a name
+in use refuses <code>mount_exists</code>. The same kernel binary may be
+mounted twice under two names (two project foundries both serve a
+document named <code>observations</code>). Documents are always
+addressed <code>&lt;mount&gt;:&lt;document_id&gt;</code>; a bare
+<code>document_id</code> is never a selector. (Not "port":
+<code>port</code> is a reference kind in
+<code>cardo-core/src/schema.rs</code>.)</td>
 </tr>
 <tr>
 <td><strong>domain verb</strong></td>
@@ -501,10 +509,14 @@ Example: <code>tree.op</code>, <code>workspace.switch</code>,
 </tr>
 <tr>
 <td><strong>binding</strong></td>
-<td>a view verb whose arguments hold a reference
-<code>{document_id, id}</code> into a mounted document ("show this
-session in this leaf"). It is a view verb; it is not named after the
-domain.</td>
+<td>a view verb whose arguments hold a plain address
+<code>{mount, document_id, id}</code> into a mounted document ("show
+this record in this leaf"). It is a view verb; it is not named after the
+domain. The address is ordinary payload in the <code>ui</code> domain,
+not a cardo reference: cardo references are document-local
+(<code>cardo-core/src/schema.rs</code>, <code>doms.rs</code>) and no
+kernel validates or cascades across processes. The host owns a binding's
+liveness (§3.2).</td>
 </tr>
 <tr>
 <td><strong>host verb</strong></td>
@@ -573,22 +585,39 @@ is a domain verb, <code>session.openWindow</code> a binding,
 <code>session.parseScope</code> a pure function). The contract replaces
 naming with declaration:</p>
 <ol type="1">
-<li><strong>Every operation declares the document it fences on.</strong>
-Discovery carries <code>fences_on: &lt;document_id | "none"&gt;</code>
-and <code>effect: read | write</code> per operation (foundry's tool
-table already carries <code>effect</code>). A host routes an op by its
-fence's <code>document_id</code>: <code>ui</code> to the UI document's
-kernel, any other id to the mount that serves it. There is no routing by
-prefix.</li>
-<li><strong>A binding is a view verb with a reference argument.</strong>
-The UI document's leaf nodes hold <code>{document_id, id}</code>
-references into mounted documents, declared as cardo references with
-on-delete rules (schema §reference). A referent that disappears is a
-schema event the host renders ("session gone"), not a hand-written
-liveness check.</li>
+<li><strong>Every operation is addressed to a mount, and declares what
+it fences on.</strong> A client addresses an op as
+<code>&lt;mount&gt;:&lt;document_id&gt;</code> for a document op or
+<code>&lt;mount&gt;</code> for a kernel op that takes no document
+(<code>registry.discover</code>, <code>registry.reload</code>, foundry's
+<code>watch.set</code>, which fences on nothing because watches live in
+foundry's SQLite store). The host routes by the address: <code>ui</code>
+is the mount name of <code>cardo-ui</code>, every other name is a row in
+the mount table. The fence is the kernel's check, never the host's
+router. Discovery carries
+<code>fences_on: &lt;document_id | "none"&gt;</code> and
+<code>effect: read | write</code> per operation (foundry's tool table
+already carries <code>effect</code>) so that tool generation and
+renderers know which ops need a fence and which write. There is no
+routing by name prefix.</li>
+<li><strong>A binding is a view verb with an address argument, and the
+host owns its liveness.</strong> The UI document's leaf nodes hold
+<code>{mount, document_id, id}</code> as plain payload. Loggia keeps a
+live query open on each mounted document for the ids its leaves bind; a
+diff that removes a bound id, or a mount that goes unavailable, is
+rendered by the host ("record gone", "mount down") and recorded on the
+leaf. No kernel is asked to validate or cascade a reference it cannot
+see; that is explicitly unsupported (§10).</li>
 <li><strong>Host verbs are not document ops.</strong> They keep their
 own namespace on the control socket and are not graded by wire
 conformance.</li>
+<li><strong>Host inventory is host state, on the bridge.</strong> The
+plugin inventory, the mount table and the command catalog are published
+to plugins as <code>loggia.plugins</code>, <code>loggia.mounts</code>
+and <code>loggia.commands</code>, each a snapshot plus subscribe. They
+are what plugin-manager and palette read today under
+<code>hrc.state.plugins</code>; they are not kernel documents and are
+not addressed as mounts.</li>
 </ol>
 <p>A plugin, an agent and the CLI are all clients of the same socket;
 none of them needs to know which process serves which document.</p>
@@ -700,13 +729,19 @@ the UI tree (<code>Content/</code>, ~4.8k), <code>IslandKit</code>
 the <code>hrcmac</code> CLI renamed <code>loggia</code> (~3.2k), and the
 guard and falsification discipline. The plugin layer it takes is small,
 measured on 2026-10-15 against the 24 shipped packages (~13.5k lines of
-JS): <strong>plugin-manager</strong> (468), <strong>log-viewer</strong>
-(335) and <strong>workspace-manager</strong> (31) copy untouched;
-<strong>palette</strong> (820) copies after its session-scoped entries
-are removed; <strong>placement</strong> (205) is the leaf-placement
-policy and branches on the <code>session</code> leaf kind, so it is
-rewritten for loggia's leaf kinds (<code>empty</code>,
-<code>island</code>, <code>resource</code>) rather than copied;
+JS): <strong>log-viewer</strong> (335) and
+<strong>workspace-manager</strong> (31) copy untouched;
+<strong>plugin-manager</strong> (468) and <strong>palette</strong> (820)
+copy with one rename, <code>hrc.state.plugins</code> →
+<code>loggia.plugins</code> (their snapshot-and-subscribe on the plugin
+inventory, <code>plugin-manager/mac/plugin.js:41-44</code>,
+<code>panes/manager/pane.js:357-369</code>,
+<code>palette/mac/panes/commands/pane.js:600,708</code>, is host
+inventory and stays, §3.4), palette also losing its session-scoped
+entries; <strong>placement</strong> (205) is the leaf-placement policy
+and branches on the <code>session</code> leaf kind, so it is rewritten
+for loggia's leaf kinds (<code>empty</code>, <code>island</code>,
+<code>resource</code>) rather than copied;
 <strong>theme-presets</strong> keeps its themes and drops its layout
 presets, which name HRC panes. About 1.9k lines in all.
 <code>workspace-provisioner</code> stays (its templates are all HRC and
@@ -783,11 +818,14 @@ the wire's fence, receipt and <code>query.subscribe</code> on
 <code>document_id: ui</code>. Loggia keeps focus authority, geometry and
 the pane law in process; they are host state, not document state,
 exactly as <code>ui-tree.md</code> already splits them.</li>
-<li><strong>A mount table is the only data door.</strong> The bridge's
-state namespace is <code>loggia.mounts</code> plus live queries on
-mounted documents; the leaf kinds are <code>empty</code>,
-<code>island</code> and <code>resource</code> (phase 3). There is no
-fixed state snapshot for plugins to depend on.</li>
+<li><strong>Mounts are the only door to kernel data.</strong> Kernel
+documents reach plugins only through live queries on
+<code>&lt;mount&gt;:&lt;document_id&gt;</code>; there is no fixed
+snapshot of any kernel's state for a plugin to depend on. Host inventory
+(<code>loggia.plugins</code>, <code>loggia.mounts</code>,
+<code>loggia.commands</code>, §3.4) is host state and stays a
+snapshot-plus-subscribe. The leaf kinds are <code>empty</code>,
+<code>island</code> and <code>resource</code> (phase 3).</li>
 <li><strong>The bridge drops the HRC vocabulary.</strong> Documents are
 addressed <code>&lt;mount&gt;:&lt;document_id&gt;</code>.
 <code>ctx.query(doc, filter)</code>,
@@ -877,11 +915,12 @@ resyncs; both are observable from the client (<code>replay</code> class,
 break mode: eat the ring).</li>
 <li>A stale fence on the UI document refuses and changes nothing (the
 existing <code>fence</code> class run against loggia's UI kernel).</li>
-<li>The five plugins copied from HRCMac (plugin-manager, log-viewer,
-workspace-manager, palette, placement, plus theme-presets' themes) run
-in loggia with no <code>hrc</code> global on the bridge, and each one's
-contributions appear in <code>registry dump</code> (host guard;
-falsified by reintroducing one <code>hrc.state</code> read).</li>
+<li>The plugins copied from HRCMac (log-viewer, workspace-manager,
+plugin-manager and palette with the <code>loggia.plugins</code> rename,
+placement rewritten, theme-presets' themes) run in loggia with no
+<code>hrc</code> global on the bridge, and each one's contributions
+appear in <code>registry dump</code> (host guard; falsified by
+reintroducing one <code>hrc.state</code> read).</li>
 </ol>
 <p><strong>Exit proof for the campaign (after 1b, §7):</strong> with
 foundry mounted and loggia running, an agent given only the
@@ -916,8 +955,14 @@ and closed (§1).</li>
 <li>Authentication or authorization in the kernel or the wire. Trust is
 carried by the transport (ssh, HRC federation). The session is a fence,
 not a credential (wire v1 §3).</li>
-<li>Cross-kernel references other than from the UI document into mounted
-documents.</li>
+<li>Cross-document references enforced by any kernel: validation,
+on-delete cascade or refusal across processes. A binding is host-owned
+payload (§3.2); no kernel sees another kernel's documents. Bindings from
+anywhere other than the UI document into mounted documents.</li>
+<li>A document selector without a mount name. <code>document_id</code>
+is unique only within one kernel; across mounts it is not, by design
+(two project foundries), and the contract never relies on it being
+so.</li>
 <li>Generic verbs on a type declared
 <code>edits: domain-only</code>.</li>
 <li>A second host kind (TUI, iOS, web) in this contract. The host grade
@@ -998,6 +1043,44 @@ when phase 1 lands; gates 2, 4 and 5 live here</td>
 </table>
 <p>Daedalus verifies the two build specs against this page; this page
 itself goes to him once, with the open decisions ruled.</p>
+<h2 id="13-review-dispositions">13. Review dispositions</h2>
+<p><strong>r3.1 → r4 (EN-30358, REJECT with four flaws).</strong></p>
+<ul>
+<li><strong>F1, cross-document binding claimed to ride cardo
+references.</strong> Accepted as a factual error in r3.1: cardo
+references are document-local. Fixed by simplification, not machinery: a
+binding is plain <code>{mount, document_id, id}</code> payload in the
+<code>ui</code> domain (§1), and the host owns liveness through the live
+queries it already holds on each mounted document (§3.2).
+Kernel-enforced cross-process references are explicitly unsupported
+(§10); no kernel will be asked to see another kernel's documents.</li>
+<li><strong>F2, plugin-manager and palette need the plugin inventory the
+page removed.</strong> Accepted: the inventory is host state, not HRC.
+r3.1's "no fixed state snapshot" was too broad; it now says no fixed
+snapshot of <em>kernel</em> state. Host inventory is
+<code>loggia.plugins</code>, <code>loggia.mounts</code>,
+<code>loggia.commands</code> on the bridge (§3.4), and the two plugins
+copy with that rename (§6, gate 5).</li>
+<li><strong>F3, unfenced kernel operations have no routing
+destination.</strong> Resolved at r3.2 (f45d0f2, before this ruling was
+read) and tightened here: ops are addressed to a mount,
+<code>&lt;mount&gt;:&lt;document_id&gt;</code> or
+<code>&lt;mount&gt;</code> alone; the address routes, the fence is the
+kernel's check (§3.1). <code>watch.set</code> stays an unfenced domain
+verb owned by foundry; nothing about its producer contract changes. The
+ownership framing is not accepted: the kernel owns the verb, the address
+names the destination, and there is no third party.</li>
+<li><strong>F4, <code>document_id</code> is not unique across
+mounts.</strong> Resolved at r3.2 by
+<code>&lt;mount&gt;:&lt;document_id&gt;</code> addressing and made
+explicit here: mount names are host-local and unique, a duplicate
+<code>mount add</code> refuses <code>mount_exists</code>, bindings store
+the mount name, and a bare <code>document_id</code> is never a selector
+(§1, §10). No ecosystem-wide uniqueness constraint and no
+generation-tagged identity: two project foundries serving
+<code>observations</code> is the normal case and the address already
+distinguishes them.</li>
+</ul>
 
 </main>
 </body>

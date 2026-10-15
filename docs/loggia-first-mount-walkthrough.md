@@ -130,7 +130,7 @@ Everything in steps 1–7 was either already in the contract (`discovery`, `quer
 
 1. **A mount opens nothing.** Its documents are what the kernel has open; `resync` is the first snapshot (§2).
 2. **Mounts persist as `mount` nodes in the UI document**, so tree and mounts restore together and are fenced together (§6). Proposed by the walkthrough, not yet RULED.
-3. **Bridge verbs**: `ctx.query`, `ctx.subscribe`, `ctx.fence`, `ctx.op` with `<mount>:<document_id>` addressing, and a `mount_unavailable` refusal (§6).
+3. **Bridge verbs**: `ctx.query`, `ctx.subscribe`, `ctx.fence`, `ctx.op` with `<mount>:<document_id>` addressing (also what resolves daedalus F3 and F4), and a `mount_unavailable` refusal (§6).
 4. **CLI verbs**: `mount add/ls/rm`, `discover`, `query`, `op` beside the HRCMac set (§0).
 5. **Zero-hint rendering** is defined: id as title, one-line JSON summary of payload (§4).
 6. **Discovery declares the ring bound** so a client can size its own catch-up (§5).
