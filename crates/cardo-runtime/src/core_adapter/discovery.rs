@@ -552,7 +552,7 @@ fn entry<T: Serialize>(provider: &str, declaration: &T, extra: Value) -> Value {
     value
 }
 
-pub(super) fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
+pub fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
     let mut operations: Vec<Value> = built_ins()
         .into_iter()
         .map(|built_in| {

@@ -1,7 +1,7 @@
 //! Core documents and operation bindings on the existing service owner.
 //! Extension calls leave the owner through a per-document write lane.
 
-mod discovery;
+pub mod discovery;
 mod ingest;
 mod node_verbs;
 

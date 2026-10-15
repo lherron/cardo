@@ -200,7 +200,7 @@ fn connection(
                             .and_then(|()| writer.write_all(format!("{}\n", line.line).as_bytes()));
                     }
                     if sent.is_ok() {
-                        subscribed(reader, writer, subscription, render);
+                        subscribed(&mut reader, writer, subscription, render);
                     }
                     return;
                 }
@@ -225,6 +225,30 @@ fn connection(
 
 fn write_line(writer: &mut UnixStream, value: &Value) -> std::io::Result<()> {
     writer.write_all(format!("{value}\n").as_bytes())
+}
+
+/// Serve a wire-v2 subscription on an already bound product connection.
+/// Refusals leave the connection available to its caller; success consumes it.
+pub fn serve_subscription(
+    client: &KernelClient,
+    line: &str,
+    reader: &mut BufReader<UnixStream>,
+    mut writer: UnixStream,
+) -> Result<(), Value> {
+    let accepted = if subscribe_op(line) == Some("query.subscribe") {
+        query_subscribe_request(client, line)
+    } else {
+        subscribe_request(client, line)
+    };
+    let (answer, subscription, render, replay) = accepted?;
+    let mut sent = write_line(&mut writer, &answer);
+    for line in replay {
+        sent = sent.and_then(|()| writer.write_all(format!("{}\n", line.line).as_bytes()));
+    }
+    if sent.is_ok() {
+        subscribed(reader, writer, subscription, render);
+    }
+    Ok(())
 }
 
 /// The subscribe op a line names, if any.
@@ -463,7 +487,7 @@ fn query_render(
 }
 
 fn subscribed(
-    mut reader: BufReader<UnixStream>,
+    reader: &mut BufReader<UnixStream>,
     stream: UnixStream,
     mut subscription: Subscription,
     mut render: Render,
@@ -729,7 +753,7 @@ fn receipt_of(events: &Events, command_id: CommandId) -> Option<Value> {
 }
 
 /// One page of a document's rows, read at one owner snapshot.
-fn document_query(client: &KernelClient, id: Value, arguments: &Value) -> Value {
+pub fn document_query(client: &KernelClient, id: Value, arguments: &Value) -> Value {
     let refuse = |failure: query::Failure| {
         json!({"id": id, "ok": false, "error": {
             "code": failure.code, "message": failure.message, "details": failure.details}})
