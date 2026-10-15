@@ -43,9 +43,9 @@ strong { font-weight: 600; }
 <h1
 id="cardo-ecosystem-contract-v1-kernels-hosts-and-the-three-kinds-of-verb">cardo
 ecosystem contract v1: kernels, hosts and the three kinds of verb</h1>
-<p>Status: draft r4.1, 2026-10-15. Author mable. Resubmitted to daedalus
-(cardo) after EN-30358 and EN-30359; dispositions in §13. This page
-fixes the shared vocabulary and the split between the kernel side
+<p>Status: draft r4.2, 2026-10-15. Author mable. Resubmitted to daedalus
+(cardo) after EN-30358, EN-30359 and EN-30361; dispositions in §13. This
+page fixes the shared vocabulary and the split between the kernel side
 (cardo, wire v2) and the host side (loggia, the generic UI host built
 fresh from HRCMac's generic Swift in its own repo). The two build specs
 that follow cite it; neither restates it. Rulings by Lance on 2026-10-15
@@ -836,12 +836,18 @@ whole-document fence the rows were read at, and each row carries its
 read <code>{kind: "node", id, revision}</code> (semantics §3.1).
 <code>ctx.subscribe(doc, filter, cb)</code> delivers diffs that carry
 the same. <code>ctx.op(doc, name, args, {fence})</code> takes a fence
-that came from a read; there is no verb that hands out a "latest" fence,
-because a fence detached from the values it was read with is how a write
-silently overwrites a newer value. A stale read answers
-<code>stale_revision</code> or <code>stale_read</code>, which is the
-kernel doing its job. <code>ctx.mounts</code> as §3.4. A call against a
-mount that is down answers
+that came from a read, complete: a whole-document fence is the read's
+<code>{document_id, session, revision}</code>, a node-scoped fence is
+the read's <code>{document_id, session}</code> plus <code>reads</code>
+built from row revisions, as <code>cardo_core::NodeScopedFence</code>
+requires. The bridge never completes a fence from a later snapshot; an
+incomplete fence is passed through and refused by the kernel
+(<code>invalid_target</code>). There is no verb that hands out a
+"latest" fence, because a fence detached from the values it was read
+with is how a write silently overwrites a newer value. A stale read
+answers <code>stale_revision</code> or <code>stale_read</code>, which is
+the kernel doing its job. <code>ctx.mounts</code> as §3.4. A call
+against a mount that is down answers
 <code>{ok: false, error: {code: "mount_unavailable"}}</code> and is
 never queued. Contributions, commands, storage, logs and
 <code>eval</code> as today.</li>
@@ -1116,6 +1122,31 @@ opens nothing; a client may.</li>
 <li>The persisted mount nodes, zero-hint fallback, CLI mount selection,
 <code>mount_unavailable</code> and the ring-bound declaration were read
 as non-blockers and stay as written.</li>
+</ul>
+<p><strong>r4.1 → r4.2 (EN-30361, REJECT on F5 only; F1–F4
+resolved).</strong></p>
+<ul>
+<li><strong>F5, second cycle: the per-row example dropped the read's
+session.</strong> Accepted as a bug in the example, not a new scenario:
+the node-scoped fence it showed had <code>kind</code> and
+<code>reads</code> only, and cardo's <code>NodeScopedFence</code> is
+<code>{document_id, session, reads}</code>; the wire would have refused
+it <code>invalid_target</code>. The contract's rule ("every fence comes
+from a read") was right and the example did not follow it. Fixed: the
+example passes <code>rows.fence.document_id</code> and
+<code>rows.fence.session</code> with the row's read, and §6.3 states
+that the bridge passes fences through complete and never fills a field
+from a later snapshot. With the session carried, the restart case is
+what the page always claimed: a pre-restart fence is refused
+<code>stale_session</code>. Escalated to Lance by daedalus under the
+two-cycle rule; Lance's instruction was to fix it as an example error,
+which this is.</li>
+<li><strong>Nonbinding corrections.</strong> Both taken: restore after a
+restart is <code>document.open</code> <em>with</em> <code>source</code>
+(without it the adapter creates an empty document and only sets the
+per-commit destination); the leftover <code>--fence latest</code> is
+gone and the mount result before the client open shows no
+documents.</li>
 </ul>
 
 </main>

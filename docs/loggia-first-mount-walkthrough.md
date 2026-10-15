@@ -32,10 +32,10 @@ Person: "Mount that and show me what's in it."
 
 ```
 loggia mount add nv --socket ~/praesidium/var/run/nv/kernel.sock
-→ {mount: "nv", generation: 1, documents: [{document_id: "d-1", revision: 12, session: "s-…"}], cursor: 41}
+→ {mount: "nv", generation: 1, documents: [], cursor: 0}
 ```
 
-What happens: loggia connects, runs `resync` (wire v1 §9) for the first snapshot and cursor, then `events.subscribe {after: 41}`. The mount's documents are whatever the kernel has open; loggia opens nothing. The mount is recorded as a `mount` node in the UI document so a relaunch restores it with the tree.
+What happens: loggia connects, runs `resync` (wire v1 §9) for the first snapshot and cursor, then `events.subscribe {after: 0}`. The mount's documents are whatever the kernel has open, which for the reference host is none until the client opens one (§0); loggia opens nothing itself. After the §0 open and seed, `loggia mount ls` shows `documents: [{document_id: "d-1", revision: 2, session: "s-…"}]`. The mount is recorded as a `mount` node in the UI document so a relaunch restores it with the tree.
 
 Needs: `resync` (exists), `events.subscribe` with `after` (`replay`, phase 1), a `mount` node type in the `ui` domain.
 
@@ -107,14 +107,17 @@ Person: "Sort by `n`, biggest first, and let me change a number in place."
 The agent edits `pane.js`: sorts on `payload.value.n`, adds an input per row whose change handler writes back:
 
 ```
-// `row` is the row this input was rendered from: it carries the revision it was read at.
+// `rows` is the query result this table was rendered from; `rows.fence` is the
+// whole-document fence it was read at ({document_id, session, revision}), and
+// each `row` carries the revision it was read at.
 const r = await ctx.op(doc, "nonvisual.apply_batch", {
   edits: [{ kind: "nonvisual.put", id: row.id, family: "metric", value: { ...row.payload.value, n } }]
-}, { fence: { kind: "node_scoped", reads: [{ kind: "node", id: row.id, revision: row.revision }] } })
-if (!r.ok) showRefusal(r.error)                          // stale_read: this row changed under you; re-render and try again
+}, { fence: { kind: "node_scoped", document_id: rows.fence.document_id, session: rows.fence.session,
+              reads: [{ kind: "node", id: row.id, revision: row.revision }] } })
+if (!r.ok) showRefusal(r.error)   // stale_read: this row changed under you; stale_session: the document was reloaded; re-render and retry
 ```
 
-The fence is the row's own read, so a concurrent change to *this* row refuses `stale_read` and the pane re-renders from the diff before the person retries, while a change to another row does not interfere. The value and the fence come from the same read; there is no way to pair a stale value with a fresh fence.
+The fence is the read's own session plus the row's own revision, exactly the `NodeScopedFence` cardo requires (`cardo-core/src/lib.rs`): a concurrent change to *this* row refuses `stale_read`, a reload of the document refuses `stale_session`, and a change to another row does not interfere. The value, the session and the revision all come from the same read; the bridge never fills any of them in from a later snapshot, so there is no way to pair a stale value with a fresh fence.
 
 Save → reload → `loggia pane screenshot nv-metrics:board /tmp/v2.png`. Person: "good."
 
@@ -123,14 +126,14 @@ Needs: rows that carry their revision and `ctx.op(doc, name, args, {fence})` on 
 ## 6. Prove it is live, from outside the window
 
 ```
-loggia op nv nonvisual.apply_batch --fence latest - <<'JSON'
+loggia op nv:d-1 nonvisual.apply_batch --fence read - <<'JSON'
   {"edits": [{"kind": "nonvisual.put", "id": "m-1", "family": "metric", "value": {"name": "file-loc", "n": 9001}}]}
 JSON
 → {ok: true, receipt: {revision: 13}}
 loggia pane screenshot nv-metrics:board /tmp/v3.png     # m-1 is now at the top
 ```
 
-The pane moved because `query.subscribe` delivered the diff; nothing polled. Kill and restart `cardo-proof serve`: the mount reattaches and resyncs to an empty kernel (the reference host restores nothing by itself), the pane shows "document not open", and the agent re-opens `d-1` from its per-commit file with the same `document.open` as step 0. The document comes back at its saved revision under a new session, so every fence read before the restart is stale by design, and the pane re-renders from the resync. A write attempted while the kernel was down was refused by the bridge with `mount_unavailable`, not queued and not lost silently.
+The pane moved because `query.subscribe` delivered the diff; nothing polled. Kill and restart `cardo-proof serve`: the mount reattaches and resyncs to an empty kernel (the reference host restores nothing by itself), the pane shows "document not open", and the agent re-opens `d-1` *from its saved file*, which is a different request from step 0's create: `document.open {document_id: "d-1", source: "~/praesidium/var/nv/d-1.doms.json", durability: {mode: "per_commit", path: …}}`. Without `source`, `document.open` creates an empty document and only sets the per-commit destination (`core_adapter.rs`); with it, the saved nodes and revision are restored under a new session. Every fence read before the restart carries the old session and is refused `stale_session` by the kernel, by design, and the pane re-renders from the resync. A write attempted while the kernel was down was refused by the bridge with `mount_unavailable`, not queued and not lost silently.
 
 Needs: `query.subscribe` (phase 1); `replay` for the in-ring case; a `mount_unavailable` refusal on the bridge.
 
