@@ -1,12 +1,20 @@
 # cardo ecosystem contract v1: kernels, hosts and the three kinds of verb
 
-Status: draft r2, 2026-10-15. Author mable. Not yet reviewed by daedalus. This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (loggia, the generic UI host built fresh from HRCMac's generic Swift in its own repo). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
+Status: draft r3, 2026-10-15. Author mable. Submitted to daedalus (cardo). This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (loggia, the generic UI host built fresh from HRCMac's generic Swift in its own repo). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
 
 It builds on `cardo-core-semantics-v1.md`, `cardo-wire-v1.md`, `cardo-ingest-v1.md` and `cardo-agent-v1.md`. Where it names a wire behaviour that does not exist yet, that is wire v2 work (§5). Diagram: `diagrams/ecosystem-contract.arris.json` (PNG beside it); the two thinking-draft frames that preceded this page are in `hrc-ios/diagrams/ecosystem/`.
 
-## 0. The claim
+## 0. The claim, and the principle it serves
 
-Every kernel in the collective speaks one wire, and a host draws any kernel from its discovered schema. Membership is graded, not declared: a process is a kernel when it passes cardo wire conformance, and a host is a host when its UI document passes the same classes. Three products already pass the kernel grade (`cardo-proof`, `arris serve`, `foundry-kernel`); nothing passes the host grade yet, because the only host (HRCMac) keeps its UI document in a hand-written Swift store that reimplements the kernel's primitives.
+**The principle (RULED, Lance 2026-10-15): an agent self-modifies the UI and iterates with the user.** Every decision below is in service of that loop. A person sits with a mounted kernel and says what they want to see; an agent reads the kernel's discovered schema, writes or edits a plugin, a pane or a hot Swift surface, the running loggia picks it up without a rebuild, the agent screenshots it, and the two iterate. The kernel side exists so the agent can learn any document without reading product source; the host side exists so the agent's change lands in the window the person is looking at. The first real exercise of the loop is a dashboard for one fitkit measurement (file-loc) over the mounted foundry kernel, built entirely from loggia's doors (§8, exit proof).
+
+Three rules follow from the principle and bind loggia:
+
+- **Every surface is hot.** Plugins (JS), islands (HTML) and native-hot Swift surfaces reload in the running app. HRCMac gates native-hot to Debug builds and serves only the compiled fallback in Release; loggia removes that gate. Loggia is a developer's instrument, signed for the machine it runs on, never a TestFlight product, so native-hot is always on.
+- **Every door is open to an agent.** `loggia` CLI: `eval`, `tree get/query/op/subscribe`, `registry dump`, `plugins reload`, `native build/watch`, `pane/window screenshot`, `methods`; file-drop hot reload; discovery on every mount. An agent needs nothing that a person at the keyboard has and the CLI lacks.
+- **Every change is visible.** Screenshot gates decode pixels; a hot reload answers with a receipt; `registry dump` shows the contribution landed. The agent proves its change the way a guard would.
+
+The claim: every kernel in the collective speaks one wire, and a host draws any kernel from its discovered schema. Membership is graded, not declared: a process is a kernel when it passes cardo wire conformance, and a host is a host when its UI document passes the same classes. Three products already pass the kernel grade (`cardo-proof`, `arris serve`, `foundry-kernel`); nothing passes the host grade yet, because the only host (HRCMac) keeps its UI document in a hand-written Swift store that reimplements the kernel's primitives.
 
 ## 1. Vocabulary
 
@@ -88,10 +96,11 @@ Three changes to what is taken:
 
 ## 7. Consumers, in order **RULED**
 
-| order | kernel | what it proves |
+| order | step | what it proves |
 |---|---|---|
-| 1 | `cardo-proof serve` (nonvisual domain) | a generic inspector renders and edits a document with zero domain code |
-| 2 | `foundry-kernel` (observations, fitkit) | a resident kernel mounted with its own lifecycle; the agent's steers and the host's panes are two subscribers to one event |
+| 1 | `cardo-proof serve` (nonvisual domain) mounted in loggia | a generic inspector renders and edits a document with zero domain code; the UI document lives in `cardo-ui` |
+| 1b | **foundry uplift**: `foundry-kernel` adopts wire v2 phase 1 (widened discovery with hints, `query`, `replay`); its own grade stays green | a product kernel meets the new classes without a host in the room; this is cardo-side work, done before any loggia work touches foundry |
+| 2 | `foundry-kernel` mounted in loggia; the **file-loc dashboard** built as the first UI | a resident kernel mounted with its own lifecycle; the agent's steers and the host's panes are two subscribers to one event; the loop in §0 runs end to end as a loggia-only activity with no loggia rebuild |
 | 3 | `arris serve` | a document with a resource (canvas) and a rich edit vocabulary; the arris profile stays its own (wire v1 §10) |
 | 4 | HRC | cardo-ized after 1–3 are proven and the direction is confirmed: sessions, brokers and projects as a rebuildable document fed from ACP. Not in this contract's scope. |
 
@@ -106,6 +115,8 @@ Five product claims. Each is a conformance class or an installed-surface guard w
 3. Reconnect inside the ring resumes without a resync; past the ring it resyncs; both are observable from the client (`replay` class, break mode: eat the ring).
 4. A stale fence on the UI document refuses and changes nothing (the existing `fence` class run against loggia's UI kernel).
 5. The five plugins copied from HRCMac (plugin-manager, log-viewer, workspace-manager, palette, placement, plus theme-presets' themes) run in loggia with no `hrc` global on the bridge, and each one's contributions appear in `registry dump` (host guard; falsified by reintroducing one `hrc.state` read).
+
+**Exit proof for the campaign (after 1b, §7):** with foundry mounted and loggia running, an agent given only the `loggia` CLI and the mount's discovery builds a file-loc dashboard (the `fitkit.finding` / `metric.window` rows for one project, live) as a plugin, iterates it at least once on the person's feedback, and screenshots the result, **with no loggia rebuild and no loggia source change**. The guard records: the discovery call, each hot-reload receipt, the `registry dump` showing the contribution, the two screenshots, and the elapsed time (recorded, not gated). Falsification: disable the watcher; the second reload must not land.
 
 ## 9. Lift sources
 
@@ -130,11 +141,13 @@ Recorded (Lance, 2026-10-15):
 - The spec lives in cardo; the generic host is **loggia**, a fresh copy of HRCMac's generic Swift in its own repo, with the HRC plugins and event sources left behind; HRCMac stays in `hrc-ios` as the working driver meanwhile (§6).
 - "mount", not "port" (§1).
 
-Open, for Lance:
+- The principle: an agent self-modifies the UI and iterates with the user; every surface hot, every door open, every change visible (§0). Native-hot is always on in loggia.
+- `Terminal/` + GhosttyKit stay behind; first resource leaf in phase 3 (§6).
+- Ring bound: 4096 events or 32 MB per kernel, declared in discovery.
+- The UI document is served by `cardo-ui`, a `cardo-proof`-style Rust kernel with a `ui` domain crate inside cardo, started and supervised by loggia when none is running (foundry's host pattern); loggia attaches instead when one is already serving. At the end of phase 1 loggia owns two processes (`Loggia.app`, `cardo-ui`) and mounts kernels it does not own (§2).
+- A foundry uplift step (1b) precedes mounting foundry (§7).
 
-- **`Terminal/` + GhosttyKit.** Recommendation: leave behind; first resource leaf in phase 3 (§6).
-- **Ring bound.** Proposal: 4096 events or 32 MB per kernel, declared in discovery, matching twice HRCMac's current broker.
-- **Who serves the UI document.** A `cardo-proof`-style reference host with a `ui` domain crate inside cardo, started by the host when none is running. Alternative: a kernel inside the new host repo. Recommendation: the crate lives in cardo (it is the second non-visual domain and keeps the host repo Swift-only); the host starts and supervises it.
+Open, for Lance: none. The page is ready for daedalus.
 
 ## 12. Build split and review
 
