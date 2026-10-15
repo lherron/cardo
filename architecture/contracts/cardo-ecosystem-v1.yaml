@@ -1,0 +1,100 @@
+id: cardo.ecosystem-v1
+kind: contract
+status: active
+owner: cardo
+title: Cardo ecosystem contract v1
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-10-15
+task: T-10984
+task_slug: ecosystem-contract-v1
+
+approved_source:
+  revision: e2950c8273f1ec93a99d5e862a99dfb5fa699665
+  draft: r4.2
+  contract: docs/cardo-ecosystem-contract-v1.md
+  walkthrough: docs/loggia-first-mount-walkthrough.md
+  normative_sections: "0-12"
+  review_history_section: "13"
+
+scope: >-
+  The approved source fixes the shared boundary cited by the cardo wire v2
+  phase 1 build spec and the loggia extraction build spec. Its acceptance
+  preserves Lance's recorded decisions and the exclusions in section 10.
+  The subsequent build specs remain subject to their specified reviews.
+
+boundaries:
+  - >-
+    Host-local unique mount names select kernels. A document address includes
+    its mount name; an unfenced kernel operation addresses its mount alone.
+    The address routes the call. The destination kernel checks its fence.
+  - >-
+    UI bindings store ordinary payload containing mount, document_id and id.
+    Loggia owns their liveness through mounted-document queries. Cardo's
+    document-local reference validation and deletion rules do not cross
+    kernel processes.
+  - >-
+    Kernel data reaches plugins through mounted-document queries. Plugin
+    inventory, the mount table and the command catalog retain host-owned
+    snapshot and subscription surfaces.
+  - >-
+    A write's complete fence comes from the read that supplied its values.
+    A node-scoped fence retains that read's document_id and session together
+    with the row read predicates. The bridge never fills fence fields from
+    a later snapshot; incomplete fences are refused by the kernel.
+  - >-
+    Mounting opens no document. Clients may explicitly create or restore
+    documents. A restore uses document.open with source; a persistence
+    destination alone does not load a saved document.
+  - >-
+    Kernel lifecycles remain independent of host attachment. A host supervises
+    a kernel it starts and does not supervise an attached resident.
+  - >-
+    Kernels declare schema and optional advisory hints. Host renderers,
+    plugins, islands and native-hot surfaces own presentation. The UI document
+    is served by cardo-ui; persisted mount nodes belong to that UI domain.
+
+acceptance:
+  wire_phases: >-
+    Phase 1 widens discovery and adds query and bounded replay. Phase 2 adds
+    generic node verbs with generic/domain-only declarations and structured
+    refusal details. Resources remain phase 3 under the approved sequencing.
+  product_claims: >-
+    Preserve section 8's five claims and their falsification runs: generic
+    inspector rendering/editing, adding a second kernel without host Swift
+    changes, observable in-ring replay and out-of-ring recovery, unchanged
+    state on a stale UI fence, and retained plugins on the loggia bridge.
+  exit_proof: >-
+    Preserve the discovered-foundry file-loc dashboard exercise, hot reload
+    receipts, registry evidence, user-directed iteration, screenshots and
+    watcher falsification in section 8. Latency is recorded, not gated.
+
+review_disposition:
+  F1: Resolved by host-owned binding payload and liveness.
+  F2: Resolved by preserving host inventory separately from kernel state.
+  F3: Resolved by mount-address routing independent of fence checking.
+  F4: Resolved by mount-qualified selectors and bindings.
+  F5: Resolved by retaining the read's session and row revision in the fence.
+  fixture: Create and restore are explicitly distinguished in the walkthrough.
+
+verification:
+  method: Source and document reading.
+  gates_run: []
+  implementation_grade: Not assessed by this ruling.
+  evidence:
+    - crates/cardo-core/src/lib.rs
+    - crates/cardo-core/src/document.rs
+    - crates/cardo-core/src/schema.rs
+    - crates/cardo-core/src/doms.rs
+    - crates/cardo-runtime/src/wire.rs
+    - crates/cardo-runtime/src/core_adapter.rs
+    - crates/cardo-proof/src/serve.rs
+    - crates/cardo-proof/src/main.rs
+    - docs/cardo-core-semantics-v1.md
+    - docs/cardo-wire-v1.md
+
+law_disposition: >-
+  Accepts the reviewed ecosystem contract as a durable shared boundary.
+  No existing invariant or accepted risk is superseded. This record does not
+  introduce repository-wide architecture-record governance or claim that any
+  implementation gate has passed.
