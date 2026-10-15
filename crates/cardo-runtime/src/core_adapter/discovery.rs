@@ -622,6 +622,7 @@ pub fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
         .collect();
     json!({
         "wire": WIRE,
+        "fence_kinds": ["whole_document", "node_scoped"],
         "generation": snapshot.generation(),
         "providers": snapshot
             .providers()
