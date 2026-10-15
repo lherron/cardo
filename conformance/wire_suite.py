@@ -772,7 +772,7 @@ def discovery(run):
 # --- discovery, wire v2 §1 -------------------------------------------------------------
 
 DISCOVERY_KEYS = {"wire", "generation", "providers", "ring", "operations", "node_types", "node_families",
-                  "hierarchies", "edit_kinds", "errors"}
+                  "hierarchies", "edit_kinds", "errors", "fence_kinds"}
 NODE_TYPE_KEYS = {"name", "provider", "schema_version", "family", "description", "payload", "parents", "root",
                   "natural_key", "observation", "capabilities", "ports", "edits", "hints"}
 HINT_KEYS = {"title_field", "summary_fields", "icon", "sort"}
@@ -894,6 +894,9 @@ def _discovery_v2(run):
     check(isinstance(ring, dict) and set(ring) == {"events", "bytes"}
           and all(isinstance(ring[k], int) and ring[k] >= 1 for k in ring),
           "ring is {events, bytes}, both positive", ring)
+    kinds = result["fence_kinds"]
+    check(isinstance(kinds, list) and kinds and set(kinds) <= {"whole_document", "node_scoped"},
+          "discovery declares supported fence kinds", kinds)
     # 8. a provider's node types and edit kinds come and go with its operations
     run.wire.call("registry.disable", {"provider": PROBE["provider"]})  # a crashed earlier run may have left it
     bad = json.loads(json.dumps(PROBE))
