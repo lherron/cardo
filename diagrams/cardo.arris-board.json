@@ -50,6 +50,11 @@
       "id": "ecosystem-contract",
       "src": "ecosystem-contract.arris.json",
       "title": "ecosystem-contract"
+    },
+    {
+      "id": "cardo-town",
+      "src": "cardo-town.arris.json",
+      "title": "cardo-town"
     }
   ],
   "title": "cardo architecture"
