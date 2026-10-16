@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-layers",
-  "revision": 4,
+  "revision": 9,
   "nodes": [
     {
       "id": "core",
@@ -459,7 +459,7 @@
       "schema_version": 1,
       "provider": "arris.flowchart",
       "created_revision": 3,
-      "updated_revision": 4,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "core_ingest.group"
@@ -469,9 +469,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Core additions · built",
+        "plane_index": 0,
         "order": 29,
-        "order_authored": true,
+        "display_name": "Core additions · built",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -480,11 +481,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "Natural keys, upsert / remove-by-key, rebuildable durability none and node / absent fence predicates.",
+        "body": "Natural keys, upsert, rebuildable docs, node fences.",
+        "bullets": [],
         "name": "Core additions · built",
         "presentation": {
           "caption": "core_ingest.caption",
@@ -499,7 +500,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 3,
-      "updated_revision": 4,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "core_ingest.group"
@@ -509,16 +510,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "core_ingest.shape"
-          }
-        ],
-        "display_name": "core_ingest.caption",
+        "plane_index": 0,
         "order": 28,
-        "order_authored": true,
+        "display_name": "core_ingest.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -527,8 +522,14 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "core_ingest.shape",
+            "output_port": "caption"
+          }
+        ]
       },
       "payload": {
         "align": "center",
@@ -540,15 +541,15 @@
         "padding": 10.0,
         "runs": [
           {
+            "start": 0,
             "end": 22,
             "face": "sans.bold",
             "fill": "#1f2937",
-            "size": 13.0,
-            "start": 0
+            "size": 13.0
           }
         ],
         "size": 11.5,
-        "text": "Core additions · built\nNatural keys, upsert / remove-by-key, rebuildable durability none and node / absent fence predicates.",
+        "text": "Core additions · built\nNatural keys, upsert, rebuildable docs, node fences.",
         "vertical_align": "center"
       }
     },
@@ -558,7 +559,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 3,
-      "updated_revision": 4,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -568,9 +569,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Core additions · built",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Core additions · built"
       },
       "payload": {}
     },
@@ -580,7 +581,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 3,
-      "updated_revision": 4,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "core_ingest.group"
@@ -590,17 +591,10 @@
         }
       },
       "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "Core additions · built",
+        "plane_index": 0,
         "order": 27,
-        "order_authored": true,
+        "display_name": "Core additions · built",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -609,8 +603,15 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        }
       },
       "payload": {
         "corner_radius": 4.0,
@@ -2748,7 +2749,7 @@
       "schema_version": 1,
       "provider": "arris.flowchart",
       "created_revision": 3,
-      "updated_revision": 3,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "runtime_owner.group"
@@ -2758,9 +2759,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Runtime owner · built",
+        "plane_index": 0,
         "order": 17,
-        "order_authored": true,
+        "display_name": "Runtime owner · built",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2769,11 +2771,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "Admission, operations and ordered in-process events.",
+        "body": "Admission, operations, ordered events and the wire v2 socket.",
+        "bullets": [],
         "name": "Runtime owner · built",
         "presentation": {
           "caption": "runtime_owner.caption",
@@ -2788,7 +2790,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 3,
-      "updated_revision": 3,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "runtime_owner.group"
@@ -2798,16 +2800,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "runtime_owner.shape"
-          }
-        ],
-        "display_name": "runtime_owner.caption",
+        "plane_index": 0,
         "order": 16,
-        "order_authored": true,
+        "display_name": "runtime_owner.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2816,8 +2812,14 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "runtime_owner.shape",
+            "output_port": "caption"
+          }
+        ]
       },
       "payload": {
         "align": "center",
@@ -2829,15 +2831,15 @@
         "padding": 10.0,
         "runs": [
           {
+            "start": 0,
             "end": 21,
             "face": "sans.bold",
             "fill": "#1f2937",
-            "size": 13.0,
-            "start": 0
+            "size": 13.0
           }
         ],
         "size": 11.5,
-        "text": "Runtime owner · built\nAdmission, operations and ordered in-process events.",
+        "text": "Runtime owner · built\nAdmission, operations, ordered events and the wire v2 socket.",
         "vertical_align": "center"
       }
     },
@@ -2847,7 +2849,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 3,
-      "updated_revision": 3,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "runtime.group"
@@ -2857,9 +2859,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Runtime owner · built",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Runtime owner · built"
       },
       "payload": {}
     },
@@ -2869,7 +2871,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 3,
-      "updated_revision": 4,
+      "updated_revision": 6,
       "hierarchies": {
         "group": {
           "parent": "runtime_owner.group"
@@ -2879,17 +2881,10 @@
         }
       },
       "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "Runtime owner · built",
+        "plane_index": 0,
         "order": 15,
-        "order_authored": true,
+        "display_name": "Runtime owner · built",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2898,8 +2893,15 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        }
       },
       "payload": {
         "corner_radius": 4.0,

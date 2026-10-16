@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-worked-edit",
-  "revision": 2,
+  "revision": 9,
   "nodes": [
     {
       "id": "agent",
@@ -2919,7 +2919,7 @@
       "schema_version": 1,
       "provider": "arris.flowchart",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "stale.group"
@@ -2929,9 +2929,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Refused: stale fence",
+        "plane_index": 0,
         "order": 15,
-        "order_authored": true,
+        "display_name": "Refused: stale fence",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2940,11 +2941,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "no change · re-read r42 and retry",
+        "body": "or generation moved · re-read, retry",
+        "bullets": [],
         "name": "Refused: stale fence",
         "presentation": {
           "caption": "stale.caption",
@@ -2961,7 +2962,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "stale.group"
@@ -2971,16 +2972,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "stale.shape"
-          }
-        ],
-        "display_name": "stale.caption",
+        "plane_index": 0,
         "order": 14,
-        "order_authored": true,
+        "display_name": "stale.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2989,8 +2984,14 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "stale.shape",
+            "output_port": "caption"
+          }
+        ]
       },
       "payload": {
         "align": "center",
@@ -3002,15 +3003,15 @@
         "padding": 10.0,
         "runs": [
           {
+            "start": 0,
             "end": 20,
             "face": "sans.bold",
             "fill": "#1f2937",
-            "size": 13.0,
-            "start": 0
+            "size": 13.0
           }
         ],
         "size": 11.5,
-        "text": "Refused: stale fence\nno change · re-read r42 and retry",
+        "text": "Refused: stale fence\nor generation moved · re-read, retry",
         "vertical_align": "center"
       }
     },
@@ -3020,7 +3021,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": null
@@ -3030,9 +3031,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Refused: stale fence",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Refused: stale fence"
       },
       "payload": {}
     },
@@ -3042,7 +3043,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "stale.group"
@@ -3052,17 +3053,10 @@
         }
       },
       "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "Refused: stale fence",
+        "plane_index": 0,
         "order": 13,
-        "order_authored": true,
+        "display_name": "Refused: stale fence",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -3071,8 +3065,15 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        }
       },
       "payload": {
         "corner_radius": 28.0,

@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "fence-lifecycle",
-  "revision": 4,
+  "revision": 9,
   "nodes": [
     {
       "id": "committed",
@@ -1646,7 +1646,7 @@
       "schema_version": 1,
       "provider": "arris.flowchart",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "reloaded.group"
@@ -1656,9 +1656,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "(d1 · s8 · r41): session re-minted",
+        "plane_index": 0,
         "order": 27,
-        "order_authored": true,
+        "display_name": "(d1 · s8 · r41): session re-minted",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1667,11 +1668,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "revision restored from the saved document. The new session alone fences any request from before the load.",
+        "body": "revision restored, history cleared; older requests refused",
+        "bullets": [],
         "name": "(d1 · s8 · r41): session re-minted",
         "presentation": {
           "caption": "reloaded.caption",
@@ -1688,7 +1689,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "reloaded.group"
@@ -1698,16 +1699,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "reloaded.shape"
-          }
-        ],
-        "display_name": "reloaded.caption",
+        "plane_index": 0,
         "order": 26,
-        "order_authored": true,
+        "display_name": "reloaded.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1716,8 +1711,14 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "reloaded.shape",
+            "output_port": "caption"
+          }
+        ]
       },
       "payload": {
         "align": "center",
@@ -1729,15 +1730,15 @@
         "padding": 10.0,
         "runs": [
           {
+            "start": 0,
             "end": 34,
             "face": "sans.bold",
             "fill": "#1f2937",
-            "size": 13.0,
-            "start": 0
+            "size": 13.0
           }
         ],
         "size": 11.5,
-        "text": "(d1 · s8 · r41): session re-minted\nrevision restored from the saved document. The new session alone fences any request from before the load.",
+        "text": "(d1 · s8 · r41): session re-minted\nrevision restored, history cleared; older requests refused",
         "vertical_align": "center"
       }
     },
@@ -1747,7 +1748,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1757,9 +1758,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "(d1 · s8 · r41): session re-minted",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "(d1 · s8 · r41): session re-minted"
       },
       "payload": {}
     },
@@ -1769,7 +1770,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "reloaded.group"
@@ -1779,17 +1780,10 @@
         }
       },
       "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "(d1 · s8 · r41): session re-minted",
+        "plane_index": 0,
         "order": 25,
-        "order_authored": true,
+        "display_name": "(d1 · s8 · r41): session re-minted",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1798,8 +1792,15 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        }
       },
       "payload": {
         "corner_radius": 28.0,
@@ -2159,7 +2160,7 @@
       "schema_version": 1,
       "provider": "arris.flowchart",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2169,9 +2170,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "staged__committed",
+        "plane_index": 0,
         "order": 33,
-        "order_authored": true,
+        "display_name": "staged__committed",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2180,12 +2182,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
         "from": "staged",
-        "label": "commit: fence + gen re-checked (release builds)",
+        "label": "commit: fence + gen re-checked (every build)",
         "presentation": {
           "edge": "staged__committed.edge",
           "label": "label"
@@ -2201,7 +2202,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 4,
+      "updated_revision": 5,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2211,8 +2212,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "commit: fence + gen re-checked (release builds)",
-        "edge_order": 32,
         "end": {
           "parameters": {
             "length": 8.0,
@@ -2221,33 +2220,14 @@
           "schema_version": 1,
           "type": "arris.filled"
         },
-        "labels": [
-          {
-            "clearance": 4.0,
-            "label_id": "label",
-            "parameters": {
-              "align": "left",
-              "face": "sans.regular",
-              "fill": "#1f2937",
-              "line_height": 1.25,
-              "size": 11.0,
-              "text": "commit: fence + gen re-checked (release builds)"
-            },
-            "placement": {
-              "anchor": "left",
-              "fraction": 0.646,
-              "kind": "route-fraction",
-              "offset": [
-                0.0,
-                0.0
-              ]
-            },
-            "schema_version": 1,
-            "type": "arris.label"
-          }
-        ],
+        "display_name": "commit: fence + gen re-checked (every build)",
         "order": 32,
-        "plane_index": 0,
+        "source": {
+          "ref": "staged.shape"
+        },
+        "target": {
+          "ref": "committed.shape"
+        },
         "route": {
           "corner_radius": 0.0,
           "obstacles": {
@@ -2280,9 +2260,33 @@
           "stroke": "#1f2937",
           "width": 2.6
         },
-        "source": {
-          "ref": "staged.shape"
-        },
+        "labels": [
+          {
+            "clearance": 4.0,
+            "label_id": "label",
+            "parameters": {
+              "align": "left",
+              "face": "sans.regular",
+              "fill": "#1f2937",
+              "line_height": 1.25,
+              "size": 11.0,
+              "text": "commit: fence + gen re-checked (every build)"
+            },
+            "placement": {
+              "anchor": "left",
+              "fraction": 0.646,
+              "kind": "route-fraction",
+              "offset": [
+                0.0,
+                0.0
+              ]
+            },
+            "schema_version": 1,
+            "type": "arris.label"
+          }
+        ],
+        "plane_index": 0,
+        "edge_order": 32,
         "source_detail": {
           "attachment": {
             "approach": {
@@ -2295,9 +2299,6 @@
             "offset": 0.0,
             "side": "right"
           }
-        },
-        "target": {
-          "ref": "committed.shape"
         },
         "target_detail": {
           "attachment": {

@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-core-fence",
-  "revision": 6,
+  "revision": 7,
   "nodes": [
     {
       "id": "agent",
@@ -547,7 +547,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -557,8 +557,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "apply__validate",
-        "edge_order": 87,
         "end": {
           "parameters": {
             "length": 8.0,
@@ -567,9 +565,14 @@
           "schema_version": 1,
           "type": "arris.filled"
         },
-        "labels": [],
+        "display_name": "apply__validate",
         "order": 87,
-        "plane_index": 0,
+        "source": {
+          "ref": "apply.shape"
+        },
+        "target": {
+          "ref": "validate.shape"
+        },
         "route": {
           "corner_radius": 0.0,
           "obstacles": {
@@ -582,18 +585,18 @@
           },
           "waypoints": [
             {
+              "space": "page",
               "point": [
-                2322.13,
+                2263.24,
                 845.98
-              ],
-              "space": "page"
+              ]
             },
             {
+              "space": "page",
               "point": [
-                2322.13,
-                772.33
-              ],
-              "space": "page"
+                2263.24,
+                784.89
+              ]
             }
           ]
         },
@@ -602,36 +605,33 @@
           "stroke": "#2f5f9e",
           "width": 1.6
         },
-        "source": {
-          "ref": "apply.shape"
-        },
+        "labels": [],
+        "plane_index": 0,
+        "edge_order": 87,
         "source_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.4999999999999992,
             "kind": "side",
+            "side": "right",
+            "fraction": 0.4999999999999992,
             "offset": 0.0,
-            "side": "right"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
-        },
-        "target": {
-          "ref": "validate.shape"
         },
         "target_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.6666666666666667,
             "kind": "side",
+            "side": "left",
+            "fraction": 0.8,
             "offset": 0.0,
-            "side": "left"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
         }
       },
@@ -1504,7 +1504,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1514,8 +1514,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "passed in",
-        "edge_order": 91,
         "end": {
           "parameters": {
             "length": 8.0,
@@ -1523,6 +1521,31 @@
           },
           "schema_version": 1,
           "type": "arris.filled"
+        },
+        "display_name": "passed in",
+        "order": 91,
+        "source": {
+          "ref": "ctx.shape"
+        },
+        "target": {
+          "ref": "validate.shape"
+        },
+        "route": {
+          "corner_radius": 0.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": []
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": "#2f5f9e",
+          "width": 1.6
         },
         "labels": [
           {
@@ -1537,96 +1560,44 @@
               "text": "passed in"
             },
             "placement": {
-              "anchor": "left",
-              "fraction": 0.5809,
               "kind": "route-fraction",
+              "fraction": 0.5,
               "offset": [
                 0.0,
                 0.0
-              ]
+              ],
+              "anchor": "left"
             },
             "schema_version": 1,
             "type": "arris.label"
           }
         ],
-        "order": 91,
         "plane_index": 0,
-        "route": {
-          "corner_radius": 0.0,
-          "obstacles": {
-            "mode": "none"
-          },
-          "strategy": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.polyline"
-          },
-          "waypoints": [
-            {
-              "point": [
-                2007.08,
-                768.23
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                2007.08,
-                756.68
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                2310.13,
-                756.68
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                2310.13,
-                752.63
-              ],
-              "space": "page"
-            }
-          ]
-        },
-        "shaft": {
-          "dash_offset": 0.0,
-          "stroke": "#2f5f9e",
-          "width": 1.6
-        },
-        "source": {
-          "ref": "ctx.shape"
-        },
+        "edge_order": 91,
         "source_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.3333333333333334,
             "kind": "side",
+            "side": "right",
+            "fraction": 0.3895184135977337,
             "offset": 0.0,
-            "side": "right"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
-        },
-        "target": {
-          "ref": "validate.shape"
         },
         "target_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.3333333333333336,
             "kind": "side",
+            "side": "left",
+            "fraction": 0.6566265060240958,
             "offset": 0.0,
-            "side": "left"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
         }
       },
@@ -1782,7 +1753,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "doc.group"
@@ -1792,9 +1763,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Document<Domain>",
+        "plane_index": 0,
         "order": 28,
-        "order_authored": true,
+        "display_name": "Document<Domain>",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1803,11 +1775,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "Core transaction authority: stage(ctx, target, edits), validate, commit(ctx, stage), undo and redo.",
+        "body": "Core transaction authority: stage(ctx, target, edits), validate, commit(ctx, stage) once extension checks clear, undo and redo.",
+        "bullets": [],
         "name": "Document<Domain>",
         "presentation": {
           "caption": "doc.caption",
@@ -1822,7 +1794,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "doc.group"
@@ -1832,16 +1804,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "doc.shape"
-          }
-        ],
-        "display_name": "doc.caption",
+        "plane_index": 0,
         "order": 27,
-        "order_authored": true,
+        "display_name": "doc.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1850,8 +1816,14 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "doc.shape",
+            "output_port": "caption"
+          }
+        ]
       },
       "payload": {
         "align": "left",
@@ -1863,15 +1835,15 @@
         "padding": 12.0,
         "runs": [
           {
+            "start": 0,
             "end": 16,
             "face": "sans.bold",
             "fill": "#1d7a5f",
-            "size": 15.0,
-            "start": 0
+            "size": 15.0
           }
         ],
         "size": 12.0,
-        "text": "Document<Domain>\nCore transaction authority: stage(ctx, target, edits), validate, commit(ctx, stage), undo and redo.",
+        "text": "Document<Domain>\nCore transaction authority: stage(ctx, target, edits), validate, commit(ctx, stage) once extension checks clear, undo and redo.",
         "vertical_align": "center"
       }
     },
@@ -1881,7 +1853,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -1891,9 +1863,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Document<Domain>",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Document<Domain>"
       },
       "payload": {}
     },
@@ -1903,7 +1875,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "doc.group"
@@ -1913,6 +1885,19 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 26,
+        "display_name": "Document<Domain>",
+        "provider_version": "0.6.0",
+        "placement": {
+          "transform": {
+            "translate": [
+              829.73,
+              480.44
+            ]
+          }
+        },
+        "order_authored": true,
         "attachments": {
           "geometry": {
             "parameters": {},
@@ -1920,29 +1905,16 @@
             "type": "arris.attachment.box"
           },
           "ports": []
-        },
-        "display_name": "Document<Domain>",
-        "order": 26,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              834.73,
-              488.24
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        }
       },
       "payload": {
         "corner_radius": 8.0,
         "fill": "#e3f2ec",
-        "height": 90.3,
+        "height": 105.9,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
         "stroke_width": 1.5,
-        "width": 250.0
+        "width": 260.0
       }
     },
     {
@@ -1991,7 +1963,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2001,8 +1973,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "candidate",
-        "edge_order": 85,
         "end": {
           "parameters": {
             "length": 8.0,
@@ -2010,6 +1980,46 @@
           },
           "schema_version": 1,
           "type": "arris.filled"
+        },
+        "display_name": "candidate",
+        "order": 85,
+        "source": {
+          "ref": "doc.shape"
+        },
+        "target": {
+          "ref": "apply.shape"
+        },
+        "route": {
+          "corner_radius": 0.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "space": "page",
+              "point": [
+                1568.4,
+                571.21
+              ]
+            },
+            {
+              "space": "page",
+              "point": [
+                1568.4,
+                855.83
+              ]
+            }
+          ]
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": "#2f5f9e",
+          "width": 1.6
         },
         "labels": [
           {
@@ -2024,110 +2034,44 @@
               "text": "candidate"
             },
             "placement": {
-              "anchor": "left",
-              "fraction": 0.4795,
               "kind": "route-fraction",
+              "fraction": 0.6455,
               "offset": [
                 0.0,
                 0.0
-              ]
+              ],
+              "anchor": "left"
             },
             "schema_version": 1,
             "type": "arris.label"
           }
         ],
-        "order": 85,
         "plane_index": 0,
-        "route": {
-          "corner_radius": 0.0,
-          "obstacles": {
-            "mode": "none"
-          },
-          "strategy": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.polyline"
-          },
-          "waypoints": [
-            {
-              "point": [
-                1225.87,
-                565.64
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1225.87,
-                907.19
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1622.48,
-                907.19
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1622.48,
-                939.53
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                2019.08,
-                939.53
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                2019.08,
-                855.83
-              ],
-              "space": "page"
-            }
-          ]
-        },
-        "shaft": {
-          "dash_offset": 0.0,
-          "stroke": "#2f5f9e",
-          "width": 1.6
-        },
-        "source": {
-          "ref": "doc.shape"
-        },
+        "edge_order": 85,
         "source_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.8571428571428569,
             "kind": "side",
+            "side": "right",
+            "fraction": 0.8571428571428569,
             "offset": 0.0,
-            "side": "right"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
-        },
-        "target": {
-          "ref": "apply.shape"
         },
         "target_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.6666666666666663,
             "kind": "side",
+            "side": "left",
+            "fraction": 0.6666666666666663,
             "offset": 0.0,
-            "side": "left"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
         }
       },
@@ -2179,7 +2123,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2189,8 +2133,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "check target",
-        "edge_order": 75,
         "end": {
           "parameters": {
             "length": 8.0,
@@ -2198,6 +2140,50 @@
           },
           "schema_version": 1,
           "type": "arris.filled"
+        },
+        "display_name": "check target",
+        "order": 75,
+        "source": {
+          "ref": "doc.shape"
+        },
+        "target": {
+          "ref": "fence.shape"
+        },
+        "route": {
+          "corner_radius": 0.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "space": "page",
+              "point": [
+                1169.73,
+                495.57
+              ]
+            },
+            {
+              "space": "page",
+              "point": [
+                1169.73,
+                241.94
+              ]
+            }
+          ]
+        },
+        "shaft": {
+          "dash": [
+            5.0,
+            4.0
+          ],
+          "dash_offset": 0.0,
+          "stroke": "#b85c38",
+          "width": 1.6
         },
         "labels": [
           {
@@ -2212,86 +2198,44 @@
               "text": "check target"
             },
             "placement": {
-              "anchor": "left",
-              "fraction": 0.5334,
               "kind": "route-fraction",
+              "fraction": 0.4812,
               "offset": [
                 0.0,
                 0.0
-              ]
+              ],
+              "anchor": "left"
             },
             "schema_version": 1,
             "type": "arris.label"
           }
         ],
-        "order": 75,
         "plane_index": 0,
-        "route": {
-          "corner_radius": 0.0,
-          "obstacles": {
-            "mode": "none"
-          },
-          "strategy": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.polyline"
-          },
-          "waypoints": [
-            {
-              "point": [
-                1189.87,
-                501.14
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1189.87,
-                241.94
-              ],
-              "space": "page"
-            }
-          ]
-        },
-        "shaft": {
-          "dash": [
-            5.0,
-            4.0
-          ],
-          "dash_offset": 0.0,
-          "stroke": "#b85c38",
-          "width": 1.6
-        },
-        "source": {
-          "ref": "doc.shape"
-        },
+        "edge_order": 75,
         "source_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.1428571428571426,
             "kind": "side",
+            "side": "right",
+            "fraction": 0.1428571428571426,
             "offset": 0.0,
-            "side": "right"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
-        },
-        "target": {
-          "ref": "fence.shape"
         },
         "target_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.5000000000000001,
             "kind": "side",
+            "side": "left",
+            "fraction": 0.5000000000000001,
             "offset": 0.0,
-            "side": "left"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
         }
       },
@@ -2341,7 +2285,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2351,8 +2295,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "doc__history",
-        "edge_order": 77,
         "end": {
           "parameters": {
             "length": 8.0,
@@ -2361,9 +2303,14 @@
           "schema_version": 1,
           "type": "arris.filled"
         },
-        "labels": [],
+        "display_name": "doc__history",
         "order": 77,
-        "plane_index": 0,
+        "source": {
+          "ref": "doc.shape"
+        },
+        "target": {
+          "ref": "history.shape"
+        },
         "route": {
           "corner_radius": 0.0,
           "obstacles": {
@@ -2376,18 +2323,18 @@
           },
           "waypoints": [
             {
+              "space": "page",
               "point": [
-                1201.87,
-                514.04
-              ],
-              "space": "page"
+                1177.8,
+                506.92
+              ]
             },
             {
+              "space": "page",
               "point": [
-                1201.87,
+                1177.8,
                 385.79
-              ],
-              "space": "page"
+              ]
             }
           ]
         },
@@ -2396,36 +2343,33 @@
           "stroke": "#2f5f9e",
           "width": 1.6
         },
-        "source": {
-          "ref": "doc.shape"
-        },
+        "labels": [],
+        "plane_index": 0,
+        "edge_order": 77,
         "source_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.2857142857142852,
             "kind": "side",
+            "side": "right",
+            "fraction": 0.25,
             "offset": 0.0,
-            "side": "right"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
-        },
-        "target": {
-          "ref": "history.shape"
         },
         "target_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.4999999999999998,
             "kind": "side",
+            "side": "left",
+            "fraction": 0.4999999999999998,
             "offset": 0.0,
-            "side": "left"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
         }
       },
@@ -2477,7 +2421,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 6,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2487,8 +2431,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "check reads",
-        "edge_order": 98,
         "end": {
           "parameters": {
             "length": 8.0,
@@ -2496,6 +2438,50 @@
           },
           "schema_version": 1,
           "type": "arris.filled"
+        },
+        "display_name": "check reads",
+        "order": 98,
+        "source": {
+          "ref": "doc.shape"
+        },
+        "target": {
+          "ref": "node_fence.shape"
+        },
+        "route": {
+          "corner_radius": 0.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": [
+            {
+              "space": "page",
+              "point": [
+                1169.73,
+                556.08
+              ]
+            },
+            {
+              "space": "page",
+              "point": [
+                1169.73,
+                772.49
+              ]
+            }
+          ]
+        },
+        "shaft": {
+          "dash": [
+            5.0,
+            4.0
+          ],
+          "dash_offset": 0.0,
+          "stroke": "#b85c38",
+          "width": 1.6
         },
         "labels": [
           {
@@ -2510,86 +2496,44 @@
               "text": "check reads"
             },
             "placement": {
-              "anchor": "center",
-              "fraction": 0.1904,
               "kind": "route-fraction",
+              "fraction": 0.4794,
               "offset": [
                 0.0,
                 0.0
-              ]
+              ],
+              "anchor": "left"
             },
             "schema_version": 1,
             "type": "arris.label"
           }
         ],
-        "order": 98,
         "plane_index": 0,
-        "route": {
-          "corner_radius": 0.0,
-          "obstacles": {
-            "mode": "none"
-          },
-          "strategy": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.polyline"
-          },
-          "waypoints": [
-            {
-              "point": [
-                1237.87,
-                552.74
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1237.87,
-                772.49
-              ],
-              "space": "page"
-            }
-          ]
-        },
-        "shaft": {
-          "dash": [
-            5.0,
-            4.0
-          ],
-          "dash_offset": 0.0,
-          "stroke": "#b85c38",
-          "width": 1.6
-        },
-        "source": {
-          "ref": "doc.shape"
-        },
+        "edge_order": 98,
         "source_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.7142857142857143,
             "kind": "side",
+            "side": "right",
+            "fraction": 0.7142857142857143,
             "offset": 0.0,
-            "side": "right"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
-        },
-        "target": {
-          "ref": "node_fence.shape"
         },
         "target_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.5000000000000004,
             "kind": "side",
+            "side": "left",
+            "fraction": 0.5000000000000004,
             "offset": 0.0,
-            "side": "left"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
         }
       },
@@ -2641,7 +2585,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2651,8 +2595,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "on commit",
-        "edge_order": 79,
         "end": {
           "parameters": {
             "length": 8.0,
@@ -2660,6 +2602,31 @@
           },
           "schema_version": 1,
           "type": "arris.filled"
+        },
+        "display_name": "on commit",
+        "order": 79,
+        "source": {
+          "ref": "doc.shape"
+        },
+        "target": {
+          "ref": "receipts.shape"
+        },
+        "route": {
+          "corner_radius": 0.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": []
+        },
+        "shaft": {
+          "dash_offset": 0.0,
+          "stroke": "#1d7a5f",
+          "width": 1.6
         },
         "labels": [
           {
@@ -2674,82 +2641,44 @@
               "text": "on commit"
             },
             "placement": {
-              "anchor": "center",
-              "fraction": 0.3182,
               "kind": "route-fraction",
+              "fraction": 0.765,
               "offset": [
                 0.0,
                 0.0
-              ]
+              ],
+              "anchor": "left"
             },
             "schema_version": 1,
             "type": "arris.label"
           }
         ],
-        "order": 79,
         "plane_index": 0,
-        "route": {
-          "corner_radius": 0.0,
-          "obstacles": {
-            "mode": "none"
-          },
-          "strategy": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.polyline"
-          },
-          "waypoints": [
-            {
-              "point": [
-                1213.87,
-                526.94
-              ],
-              "space": "page"
-            },
-            {
-              "point": [
-                1213.87,
-                504.29
-              ],
-              "space": "page"
-            }
-          ]
-        },
-        "shaft": {
-          "dash_offset": 0.0,
-          "stroke": "#1d7a5f",
-          "width": 1.6
-        },
-        "source": {
-          "ref": "doc.shape"
-        },
+        "edge_order": 79,
         "source_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.4285714285714291,
             "kind": "side",
+            "side": "right",
+            "fraction": 0.36260623229461786,
             "offset": 0.0,
-            "side": "right"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
-        },
-        "target": {
-          "ref": "receipts.shape"
         },
         "target_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.5000000000000018,
             "kind": "side",
+            "side": "left",
+            "fraction": 0.6947791164658639,
             "offset": 0.0,
-            "side": "left"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
         }
       },
@@ -2799,7 +2728,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2809,8 +2738,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "doc__state",
-        "edge_order": 81,
         "end": {
           "parameters": {
             "length": 8.0,
@@ -2819,9 +2746,14 @@
           "schema_version": 1,
           "type": "arris.filled"
         },
-        "labels": [],
+        "display_name": "doc__state",
         "order": 81,
-        "plane_index": 0,
+        "source": {
+          "ref": "doc.shape"
+        },
+        "target": {
+          "ref": "state.shape"
+        },
         "route": {
           "corner_radius": 0.0,
           "obstacles": {
@@ -2834,18 +2766,18 @@
           },
           "waypoints": [
             {
+              "space": "page",
               "point": [
-                1249.87,
-                539.84
-              ],
-              "space": "page"
+                1177.8,
+                540.95
+              ]
             },
             {
+              "space": "page",
               "point": [
-                1249.87,
+                1177.8,
                 630.59
-              ],
-              "space": "page"
+              ]
             }
           ]
         },
@@ -2854,36 +2786,33 @@
           "stroke": "#2f5f9e",
           "width": 1.6
         },
-        "source": {
-          "ref": "doc.shape"
-        },
+        "labels": [],
+        "plane_index": 0,
+        "edge_order": 81,
         "source_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.5714285714285717,
             "kind": "side",
+            "side": "right",
+            "fraction": 0.5714285714285717,
             "offset": 0.0,
-            "side": "right"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
-        },
-        "target": {
-          "ref": "state.shape"
         },
         "target_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.5000000000000004,
             "kind": "side",
+            "side": "left",
+            "fraction": 0.5000000000000004,
             "offset": 0.0,
-            "side": "left"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
         }
       },
@@ -2895,7 +2824,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 2,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "domain.group"
@@ -2905,9 +2834,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "DOMAIN: arris / nonvisual / Foundry",
+        "plane_index": 0,
         "order": 8,
-        "order_authored": true,
+        "display_name": "DOMAIN: arris / nonvisual / ui / Foundry",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2916,14 +2846,13 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
         "hints": {
           "tier": 3
         },
-        "name": "DOMAIN: arris / nonvisual / Foundry",
+        "name": "DOMAIN: arris / nonvisual / ui / Foundry",
         "presentation": {
           "caption": "domain.caption",
           "group": "domain.group",
@@ -2937,7 +2866,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "domain.group"
@@ -2947,16 +2876,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "domain.shape"
-          }
-        ],
-        "display_name": "domain.caption",
+        "plane_index": 0,
         "order": 7,
-        "order_authored": true,
+        "display_name": "domain.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2965,8 +2888,14 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "domain.shape",
+            "output_port": "caption"
+          }
+        ]
       },
       "payload": {
         "align": "left",
@@ -2978,15 +2907,15 @@
         "padding": 14.0,
         "runs": [
           {
-            "end": 35,
+            "start": 0,
+            "end": 40,
             "face": "sans.bold",
             "fill": "#1c2b36",
-            "size": 13.0,
-            "start": 0
+            "size": 13.0
           }
         ],
         "size": 12.0,
-        "text": "DOMAIN: arris / nonvisual / Foundry",
+        "text": "DOMAIN: arris / nonvisual / ui / Foundry",
         "vertical_align": "top"
       }
     },
@@ -2996,7 +2925,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -3006,9 +2935,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "DOMAIN: arris / nonvisual / Foundry",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "DOMAIN: arris / nonvisual / ui / Foundry"
       },
       "payload": {}
     },
@@ -3018,7 +2947,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "domain.group"
@@ -3028,9 +2957,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "DOMAIN: arris / nonvisual / Foundry",
+        "plane_index": 0,
         "order": -30,
-        "order_authored": true,
+        "display_name": "DOMAIN: arris / nonvisual / ui / Foundry",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -3039,8 +2969,7 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true
       },
       "payload": {
         "corner_radius": 12.0,
@@ -4260,7 +4189,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "receipts.group"
@@ -4270,9 +4199,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Receipts",
+        "plane_index": 0,
         "order": 37,
-        "order_authored": true,
+        "display_name": "Receipts",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -4281,11 +4211,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "One per commit with new fence and changed nodes.",
+        "body": "One per commit, undo and redo, with new fence, fence form and changed nodes.",
+        "bullets": [],
         "name": "Receipts",
         "presentation": {
           "caption": "receipts.caption",
@@ -4300,7 +4230,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "receipts.group"
@@ -4310,16 +4240,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "receipts.shape"
-          }
-        ],
-        "display_name": "receipts.caption",
+        "plane_index": 0,
         "order": 36,
-        "order_authored": true,
+        "display_name": "receipts.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -4328,8 +4252,14 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "receipts.shape",
+            "output_port": "caption"
+          }
+        ]
       },
       "payload": {
         "align": "left",
@@ -4341,15 +4271,15 @@
         "padding": 12.0,
         "runs": [
           {
+            "start": 0,
             "end": 8,
             "face": "sans.bold",
             "fill": "#1d7a5f",
-            "size": 15.0,
-            "start": 0
+            "size": 15.0
           }
         ],
         "size": 12.0,
-        "text": "Receipts\nOne per commit with new fence and changed nodes.",
+        "text": "Receipts\nOne per commit, undo and redo, with new fence, fence form and changed nodes.",
         "vertical_align": "center"
       }
     },
@@ -4359,7 +4289,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -4369,9 +4299,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Receipts",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Receipts"
       },
       "payload": {}
     },
@@ -4381,7 +4311,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "receipts.group"
@@ -4391,6 +4321,19 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 35,
+        "display_name": "Receipts",
+        "provider_version": "0.6.0",
+        "placement": {
+          "transform": {
+            "translate": [
+              1260.87,
+              466.94
+            ]
+          }
+        },
+        "order_authored": true,
         "attachments": {
           "geometry": {
             "parameters": {},
@@ -4398,20 +4341,7 @@
             "type": "arris.attachment.box"
           },
           "ports": []
-        },
-        "display_name": "Receipts",
-        "order": 35,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              1265.87,
-              466.94
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        }
       },
       "payload": {
         "corner_radius": 8.0,
@@ -4420,7 +4350,7 @@
         "opacity": 1.0,
         "stroke": "#8cc3a8",
         "stroke_width": 1.5,
-        "width": 250.0
+        "width": 260.0
       }
     },
     {
@@ -4632,7 +4562,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": null
@@ -4642,8 +4572,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "stage / commit",
-        "edge_order": 73,
         "end": {
           "parameters": {
             "length": 8.0,
@@ -4651,6 +4579,35 @@
           },
           "schema_version": 1,
           "type": "arris.filled"
+        },
+        "display_name": "stage / commit",
+        "order": 73,
+        "source": {
+          "ref": "owner.shape"
+        },
+        "target": {
+          "ref": "doc.shape"
+        },
+        "route": {
+          "corner_radius": 0.0,
+          "obstacles": {
+            "mode": "none"
+          },
+          "strategy": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.polyline"
+          },
+          "waypoints": []
+        },
+        "shaft": {
+          "dash": [
+            5.0,
+            4.0
+          ],
+          "dash_offset": 0.0,
+          "stroke": "#b85c38",
+          "width": 1.6
         },
         "labels": [
           {
@@ -4677,59 +4634,32 @@
             "type": "arris.label"
           }
         ],
-        "order": 73,
         "plane_index": 0,
-        "route": {
-          "corner_radius": 0.0,
-          "obstacles": {
-            "mode": "none"
-          },
-          "strategy": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.polyline"
-          },
-          "waypoints": []
-        },
-        "shaft": {
-          "dash": [
-            5.0,
-            4.0
-          ],
-          "dash_offset": 0.0,
-          "stroke": "#b85c38",
-          "width": 1.6
-        },
-        "source": {
-          "ref": "owner.shape"
-        },
+        "edge_order": 73,
         "source_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.5719298245614033,
             "kind": "side",
+            "side": "right",
+            "fraction": 0.5719298245614033,
             "offset": 0.0,
-            "side": "right"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
-        },
-        "target": {
-          "ref": "doc.shape"
         },
         "target_detail": {
           "attachment": {
-            "approach": {
-              "min_straight": 0.0,
-              "mode": "normal"
-            },
-            "clearance": 2.0,
-            "fraction": 0.400221483942414,
             "kind": "side",
+            "side": "left",
+            "fraction": 0.41491973559962225,
             "offset": 0.0,
-            "side": "left"
+            "clearance": 0.0,
+            "approach": {
+              "mode": "normal",
+              "min_straight": 0.0
+            }
           }
         }
       },
@@ -5399,7 +5329,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "validate.group"
@@ -5409,9 +5339,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "validate(candidate)",
+        "plane_index": 0,
         "order": 52,
-        "order_authored": true,
+        "display_name": "validate(candidate)",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -5420,11 +5351,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "Checks the whole candidate",
+        "body": "Checks the candidate: whole, or changed nodes only",
+        "bullets": [],
         "name": "validate(candidate)",
         "presentation": {
           "caption": "validate.caption",
@@ -5439,7 +5370,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "validate.group"
@@ -5449,16 +5380,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "validate.shape"
-          }
-        ],
-        "display_name": "validate.caption",
+        "plane_index": 0,
         "order": 51,
-        "order_authored": true,
+        "display_name": "validate.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -5467,8 +5392,14 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "validate.shape",
+            "output_port": "caption"
+          }
+        ]
       },
       "payload": {
         "align": "left",
@@ -5480,15 +5411,15 @@
         "padding": 12.0,
         "runs": [
           {
+            "start": 0,
             "end": 19,
             "face": "sans.bold",
             "fill": "#1d7a5f",
-            "size": 15.0,
-            "start": 0
+            "size": 15.0
           }
         ],
         "size": 12.0,
-        "text": "validate(candidate)\nChecks the whole candidate",
+        "text": "validate(candidate)\nChecks the candidate: whole, or changed nodes only",
         "vertical_align": "center"
       }
     },
@@ -5498,7 +5429,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "domain.group"
@@ -5508,9 +5439,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "validate(candidate)",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "validate(candidate)"
       },
       "payload": {}
     },
@@ -5520,7 +5451,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 7,
       "hierarchies": {
         "group": {
           "parent": "validate.group"
@@ -5530,6 +5461,19 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 50,
+        "display_name": "validate(candidate)",
+        "provider_version": "0.6.0",
+        "placement": {
+          "transform": {
+            "translate": [
+              2304.803828125,
+              725.13
+            ]
+          }
+        },
+        "order_authored": true,
         "attachments": {
           "geometry": {
             "parameters": {},
@@ -5537,29 +5481,16 @@
             "type": "arris.attachment.box"
           },
           "ports": []
-        },
-        "display_name": "validate(candidate)",
-        "order": 50,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              2338.13,
-              732.93
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        }
       },
       "payload": {
         "corner_radius": 8.0,
         "fill": "#e3f2ec",
-        "height": 59.1,
+        "height": 74.7,
         "opacity": 1.0,
         "stroke": "#8cc3a8",
         "stroke_width": 1.5,
-        "width": 193.34765625
+        "width": 260.0
       }
     }
   ]

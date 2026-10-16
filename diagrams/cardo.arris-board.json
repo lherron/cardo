@@ -1,0 +1,56 @@
+{
+  "format": "arris.board",
+  "format_version": 1,
+  "flow": {
+    "columns": 3,
+    "gap": 160
+  },
+  "frames": [
+    {
+      "id": "cardo-components",
+      "src": "cardo-components.arris.json",
+      "title": "cardo-components"
+    },
+    {
+      "id": "cardo-layers",
+      "src": "cardo-layers.arris.json",
+      "title": "cardo-layers"
+    },
+    {
+      "id": "cardo-core-fence",
+      "src": "cardo-core-fence.arris.json",
+      "title": "cardo-core-fence"
+    },
+    {
+      "id": "cardo-worked-edit",
+      "src": "cardo-worked-edit.arris.json",
+      "title": "cardo-worked-edit"
+    },
+    {
+      "id": "fence-lifecycle",
+      "src": "fence-lifecycle.arris.json",
+      "title": "fence-lifecycle"
+    },
+    {
+      "id": "arris-on-cardo",
+      "src": "arris-on-cardo.arris.json",
+      "title": "arris-on-cardo"
+    },
+    {
+      "id": "cardo-agent",
+      "src": "cardo-agent.arris.json",
+      "title": "cardo-agent"
+    },
+    {
+      "id": "cardo-agent-recovery",
+      "src": "cardo-agent-recovery.arris.json",
+      "title": "cardo-agent-recovery"
+    },
+    {
+      "id": "ecosystem-contract",
+      "src": "ecosystem-contract.arris.json",
+      "title": "ecosystem-contract"
+    }
+  ],
+  "title": "cardo architecture"
+}
