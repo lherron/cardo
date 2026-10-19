@@ -399,10 +399,11 @@ impl ExternalHandler for Target {
 
     fn intend(
         &mut self,
-        tx: &Transaction<'_>,
+        _tx: &Transaction<'_>,
         row: &LedgerRow,
+        at: &Cursor,
     ) -> Result<Intend<Mail>, HandlerError> {
-        let key = format!("{}:{}", incarnation(tx, ORDERS), row.seq);
+        let key = format!("{}:{}", at.incarnation, at.seq);
         Ok(Intend::Effect {
             correlation: json!({"seq": row.seq}),
             intent: Mail {

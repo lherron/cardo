@@ -226,12 +226,14 @@ impl<H: ExternalHandler + 'static> Effects for ExternalEffects<H> {
         rows: Vec<LedgerRow>,
         through: Cursor,
     ) -> Result<bool, Fault> {
-        let incarnation = core.position.cursor.incarnation.clone();
+        // The batch's incarnation: next_step resets on any other.
+        let incarnation = through.incarnation.clone();
         // Phase 1: the claims, and not the cursor.
         let tx = immediate(&mut core.store)?;
         let mut plans = Vec::with_capacity(rows.len());
         for row in &rows {
-            let (key, correlation_, intent) = match self.handler.intend(&tx, row)? {
+            let at = Cursor::new(incarnation.clone(), row.seq);
+            let (key, correlation_, intent) = match self.handler.intend(&tx, row, &at)? {
                 Intend::Skip => {
                     plans.push(Plan::Advance);
                     continue;
@@ -248,7 +250,7 @@ impl<H: ExternalHandler + 'static> Effects for ExternalEffects<H> {
             }
             let origin = Origin {
                 source: core.source.source().to_owned(),
-                at: Cursor::new(incarnation.clone(), row.seq),
+                at,
             };
             let stored = correlation(correlation_, &intent)?;
             plans.push(

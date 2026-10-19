@@ -30,7 +30,7 @@ pub use status::{
 };
 pub use step::{Position, Reset, ResetReason, Step, StepSpec, next_step};
 
-use crate::cursors::{OnReset, Start};
+use crate::cursors::{Cursor, OnReset, Start};
 use crate::ledger::{LedgerRow, LedgerSource, SourceError};
 use crossbeam_channel::Sender;
 use rusqlite::{Connection, Transaction};
@@ -186,11 +186,14 @@ pub enum Evidence {
 /// its row's correlation under `intent`.
 pub trait ExternalHandler: Send {
     type Intent: Serialize + DeserializeOwned;
-    /// In the transaction: skip the row, or an intent keyed from it.
+    /// In the transaction: skip the row, or an intent keyed from it. `at` is
+    /// the row's position, `{incarnation, seq}` of the batch it was read in,
+    /// so a key derived from it can include the incarnation (§4).
     fn intend(
         &mut self,
         tx: &Transaction<'_>,
         row: &LedgerRow,
+        at: &Cursor,
     ) -> Result<Intend<Self::Intent>, HandlerError>;
     /// Outside any transaction, bounded by `deadline`.
     fn perform(&mut self, intent: &Self::Intent, deadline: Instant) -> Evidence;
