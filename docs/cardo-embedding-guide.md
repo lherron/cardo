@@ -2,7 +2,7 @@
 
 Status: r1, 2026-10-19, clod@cardo (T-11409, item A3 of `docs/explorations/pre-hrc-cardo-gaps.md` §3). How a product links cardo as a library and runs a kernel inside its own process. Foundry's kernel (`~/praesidium/foundry`, `crates/foundry-kernel` and `crates/foundry-domain`) is the worked example; HRC is the next product to follow it. There is one embedding style, and this is it.
 
-Two sections are stubs until their work lands: the async adapter (§7, A1) and `LedgerSource` (§9, spec 1).
+One section is a stub until its work lands: `LedgerSource` (§9, spec 1).
 
 References are `file:line`. Foundry paths are relative to `~/praesidium/foundry`, cardo paths to this repo.
 
@@ -35,6 +35,7 @@ Rules:
 | `cardo-core` | The `Domain` trait (`crates/cardo-core/src/document.rs:23`), `Document`, `CoreEdit` and `decode_core_edit` (`document.rs:64`, `:170`), `Refusal` (`lib.rs:123`), `Context`, `Format`. The declarations: `ProviderDeclarations` (`registry.rs:21`), `OperationDeclaration` (`registry.rs:243`), `OperationFences` (`registry.rs:288`), node type and family declarations, `Schema`. | Both crates |
 | `cardo-runtime` | `CoreAdapter`, `OperationBinding` and `OperationResult` (`core_adapter`, `operation`); `RuntimeOwner`, `KernelClient`, `RuntimeConfig` and the request types (`service`, `lib.rs:13`); the wire server (`wire`). | Both crates |
 | `cardo-execution` | `WorkerConfiguration`, but only if the product runs process workers (Python providers, ingest sources). | `foundry-kernel` |
+| `cardo-runtime-tokio` | `AsyncKernelClient`, `SubscriptionStream`, `ResumeStream`, `spawn_wire` and `WireTask`, for a product built on tokio (§7). | Not used; HRC will be the first user |
 | `cardo-agent`, `cardo-agent-contracts` | The durable effect wire for agent tools: `HostExecutor` (`crates/cardo-agent/src/lib.rs:205`), `start_host_service` (`lib.rs:1539`), `cardo_agent::wire::bind` (`wire.rs:44`). Only if the product serves agent tools with durable outcomes. | `foundry-kernel` (`src/agent.rs:23-24`) |
 
 The rest of the workspace is not for linking. `cardo-proof` is the reference host and the conformance target, `cardo-ui` is loggia's UI kernel, and `nonvisual-domain` and `ui-domain` are reference domains. Copy `nonvisual-domain`'s shape for a new domain crate, and `cardo-proof`'s `start_runtime` (`crates/cardo-proof/src/main.rs:123`) and `serve` (`crates/cardo-proof/src/serve.rs:17`) for the kernel. Foundry did both (foundry-on-cardo-v1 §3.1).
@@ -46,11 +47,11 @@ Foundry splits its code into a domain crate (domain, declarations, bindings and 
 The order matters. Foundry's `main` (`crates/foundry-kernel/src/main.rs:329-414`), step by step:
 
 1. **Open the product store first** (`main.rs:336-338`), and share it as `Arc<Mutex<Store>>`. The bindings and the product's own threads both hold it (§4).
-2. **Build the adapter** (`main.rs:252-254`): `CoreAdapter::<D>::new(domain_factory, decode_edits, call_timeout)` (`crates/cardo-runtime/src/core_adapter.rs:204`), then `.with_format(Format::new(name, version))` (`core_adapter.rs:241`).
-3. **Bind the Rust operations** (`main.rs:258-267`) with `CoreAdapter::bind` (`core_adapter.rs:246`). A duplicate name is refused `duplicate_operation`. Treat that as a build defect and exit.
-4. **Optional hooks**: `attacher` for `resource.attach` (`core_adapter.rs:256`; `main.rs:269-271`); `worker` and `source_worker` for process providers (`core_adapter.rs:269`, `:295`; `main.rs:272-274`).
-5. **Start the owner** (`main.rs:275-287`): `RuntimeOwner::start(adapter, executor, lifecycle, config)` (`crates/cardo-runtime/src/lib.rs:739`). A product that runs no async work passes a `WorkExecutor` that refuses (`main.rs:162-173`) and a trivial `LifecycleParticipant` (`main.rs:175-203`). `RuntimeConfig` (`lib.rs:57`) sets the queue capacities and the wire ring (`DEFAULT_RING_EVENTS`, `DEFAULT_RING_BYTES`, `lib.rs:53-54`). Keep the `RuntimeOwner` alive for the life of the process (`main.rs:348`).
-6. **Take a client and set up** (`main.rs:288-309`): `owner.client(ClientRole::…)` (`lib.rs:774`), then `registry.enable` for each `ProviderDeclarations`, `document.open`, and `ingest.attach`. Each is a `KernelCommand` sent through `KernelClient::request` (`lib.rs:601`). Foundry wraps that in `send` (`main.rs:205-225`).
+2. **Build the adapter** (`main.rs:252-254`): `CoreAdapter::<D>::new(domain_factory, decode_edits, call_timeout)` (`crates/cardo-runtime/src/core_adapter.rs:208`), then `.with_format(Format::new(name, version))` (`core_adapter.rs:245`).
+3. **Bind the Rust operations** (`main.rs:258-267`) with `CoreAdapter::bind` (`core_adapter.rs:250`). A duplicate name is refused `duplicate_operation`. Treat that as a build defect and exit.
+4. **Optional hooks**: `attacher` for `resource.attach` (`core_adapter.rs:260`; `main.rs:269-271`); `worker` and `source_worker` for process providers (`core_adapter.rs:273`, `:299`; `main.rs:272-274`).
+5. **Start the owner** (`main.rs:275-287`): `RuntimeOwner::start(adapter, executor, lifecycle, config)` (`crates/cardo-runtime/src/lib.rs:779`). A product that runs no async work passes a `WorkExecutor` that refuses (`main.rs:162-173`) and a trivial `LifecycleParticipant` (`main.rs:175-203`). `RuntimeConfig` (`lib.rs:57`) sets the queue capacities and the wire ring (`DEFAULT_RING_EVENTS`, `DEFAULT_RING_BYTES`, `lib.rs:53-54`). Keep the `RuntimeOwner` alive for the life of the process (`main.rs:348`).
+6. **Take a client and set up** (`main.rs:288-309`): `owner.client(ClientRole::…)` (`lib.rs:822`), then `registry.enable` for each `ProviderDeclarations`, `document.open`, and `ingest.attach`. Each is a `KernelCommand` sent through `KernelClient::request` (`lib.rs:607`). Foundry wraps that in `send` (`main.rs:205-225`).
 7. **Subscribe before serving** (`main.rs:355-364`), so no commit after start is missed (§6).
 8. **Bind and serve the wire** (`main.rs:369-387`): `wire::bind(client, socket)` (`crates/cardo-runtime/src/wire.rs:87`), then `.with_current(...)` (§5), then `run()` (`wire.rs:138`) on its own thread. `stop_handle()` returns a `WireStop` (`wire.rs:127`, `:74`) that ends `run`.
 
@@ -64,7 +65,7 @@ The product's database belongs to the product. cardo never opens it, migrates it
 - **The document is a projection, and the store is the record.** Foundry opens its one document with `{"durability": {"mode": "none"}, "rebuildable": true}` (`main.rs:295-298`). It starts empty and is rebuilt by ingest on every start. Facts that must survive a restart live in the product's SQLite.
 - **No transaction spans the store and a document.** A binding that writes the store commits its own transaction and returns `OperationResult::read` (foundry `watch.set`, `crates/foundry-domain/src/bindings.rs:122-137`). The document commit, if there is one, is separate. Gaps §4 B6 makes this a written rule for projections: only ingest writes a projection.
 - **Idempotency lives in the store's transaction.** Foundry records an `operation_key` receipt in the same transaction as the write, and a replay answers the stored result (`store.rs:53-74`; the key is read at `bindings.rs:43-45`). C4 (T-11412) generalises this.
-- **Sharing.** The bindings run on the owner thread; the product's other threads (foundry's watch matcher, `main.rs:404`, and agent host, `main.rs:390`) use the same `Arc<Mutex<Store>>`. Foundry recovers a poisoned lock, because a panicked handler leaves the store as consistent as it was before the call (`bindings.rs:47-51`).
+- **Sharing.** The bindings run on the owner thread; the product's other threads (foundry's watch matcher, `main.rs:404`, and agent host, `main.rs:390`) use the same `Arc<Mutex<Store>>`. A panic in a binding ends the process: the owner runs under `fatal_on_panic` and exits `OWNER_PANIC_EXIT` (101) with the reason on stderr (`crates/cardo-runtime/src/lib.rs:742`, `:750`, A2). Foundry's recovery of a poisoned lock (`bindings.rs:47-51`) is therefore only for a panic on one of its own threads.
 - **A binding blocks the owner.** Every command, on every document, waits behind a running binding. Keep store transactions short in bindings, and move long work to a worker or a product thread.
 - **Readers outside the daemon** open the product's database read-only (gaps §4 E4). Foundry opens a database it doesn't own with `SQLITE_OPEN_READ_ONLY` (`crates/foundry-domain/src/fitkit_skill_lifecycle.rs:20`). The safe-open rules for a foreign store (B7) are spec 2's (T-11419).
 
@@ -91,7 +92,7 @@ Foundry's helper and type aliases are at `crates/foundry-domain/src/bindings.rs:
 Most product ops don't edit a document: they read a projection, or write the product's store. Such an op is declared unfenced and addressed to the mount, not to a document (wire v2 §1, `docs/cardo-wire-v2.md:63`). Two settings make that work, and they must agree:
 
 1. **The declaration**: `operation.fences = OperationFences::None` (`crates/cardo-core/src/registry.rs:264`, `:288`; foundry `declarations.rs:261-263`). Discovery then reports `fences_on: "none"`, and tool generation and routers know to send no fence and no `document_id`.
-2. **The wire map**: `WireServer::with_current(f)` (`crates/cardo-runtime/src/wire.rs:107-124`; foundry `main.rs:378-382`). A Rust binding still needs a receiver document. When a request carries no `args.target` and `f(op)` returns `Some(document_id)`, the server fills in `document_id` and `target: "current"` and submits the request in-process (`wire.rs:672-678`). A client-sent `"current"` is still refused `fence_required` (`wire.rs:726`), and a client-sent fence passes through untouched.
+2. **The wire map**: `WireServer::with_current(f)` (`crates/cardo-runtime/src/wire.rs:107-124`; foundry `main.rs:378-382`). A Rust binding still needs a receiver document. When a request carries no `args.target` and `f(op)` returns `Some(document_id)`, the server fills in `document_id` and `target: "current"` and submits the request in-process (`wire.rs:711-717`). A client-sent `"current"` is still refused `fence_required` (`wire.rs:765`), and a client-sent fence passes through untouched.
 
 **Derive both from one list.** cardo checks neither setting against the other: the declaration is discovery metadata, and the map decides what the wire does (`docs/cardo-runtime-v1.md:39`). Foundry keeps one constant, `UNFENCED_OPERATIONS` (`crates/foundry-domain/src/lib.rs:93-117`), and reads it in both places.
 
@@ -103,15 +104,44 @@ Choosing what to map:
 
 ## 6. Subscriptions today: the live class
 
-`KernelClient::subscribe` (`crates/cardo-runtime/src/lib.rs:650`) is lossy. A subscriber that falls behind gets its queued changes, then exactly one `Observation::Lagged` (`lib.rs:495`), and must resubscribe; the changes in between are skipped. Foundry's watch matcher and recovery supervisor both do this (`crates/foundry-kernel/src/watches.rs:402-435`, `recovery.rs:214-220`). Use it for steers and panes, where a skip is acceptable. Gaps §1 S4 names this the `live` class.
+`KernelClient::subscribe` (`crates/cardo-runtime/src/lib.rs:656`) is lossy. A subscriber that falls behind gets its queued changes, then exactly one `Observation::Lagged` (`lib.rs:495`), and must resubscribe; the changes in between are skipped. Foundry's watch matcher and recovery supervisor both do this (`crates/foundry-kernel/src/watches.rs:402-435`, `recovery.rs:214-220`). Use it for steers and panes, where a skip is acceptable. Gaps §1 S4 names this the `live` class.
 
 Anything that must see every event uses a cursored subscription over a durable ledger (§9). That is not built yet.
 
-## 7. Async products (A1, T-11407) — stub
+## 7. Async products: `cardo-runtime-tokio` (A1, T-11407)
 
-*Not landed. This section is filled in when `cardo-runtime-tokio` merges.*
+The core is synchronous. `KernelClient::request` returns a receipt whose `reply` is a blocking channel (foundry `main.rs:215-220`), `WireServer::run` blocks its thread, and a subscription's receive blocks. An async product (HRC is a tokio HTTP server) must never call these from an async task, because they would park a tokio worker on the owner channel. `cardo-runtime-tokio` wraps them. The core gains no dependency. Add the crate at the same `rev` as the other cardo crates (§1). It needs `tokio` with `rt` and `sync`, and `futures-core` (`crates/cardo-runtime-tokio/Cargo.toml`). Every call needs a tokio runtime context. Citations below are `crates/cardo-runtime-tokio/src/lib.rs`.
 
-Until then, the core is synchronous. `KernelClient::request` returns a receipt whose `reply` is a blocking channel (foundry `main.rs:215-220`). `WireServer::run` blocks its thread. A subscription's receive blocks too. An async product calls them from dedicated threads or the runtime's blocking pool, never from an async task.
+**`AsyncKernelClient`** (`lib.rs:53`; `new` `:58`) wraps a `KernelClient` and is `Clone`, as the client is.
+- `request(Request)` (`:69`) resolves on admission or refusal. It returns a `Receipt` (`:139`) with the `command_id`, for a cancel, and a `Reply` future (`:150`).
+- `call(Request)` (`:79`) awaits both, and fails with `CallFailure::Refused` or `ReplyLost` (`:132`).
+- `cancel`, `snapshot`, `subscribe` and `resume` (`:84`, `:91`, `:98`, `:107`) run their owner round trips on tokio's blocking pool (`blocking`, `:367`).
+- A `Reply` starts waiting on the blocking pool at its first poll, so dropping one that was never polled holds no thread (`:164-169`).
+- `blocking()` (`:63`) returns the wrapped synchronous client, for code that is already off the executor.
+- A panic in the core reaches the awaiting caller as the same panic (`rethrow`, `:375`). Under A2, an owner panic has already ended the process (§4).
+
+**`SubscriptionStream`** (`:188`) is a live subscription (§6) as a `Stream<Item = Observation>` (`:235`).
+- It yields changes in seq order. On overflow it yields exactly one `Lagged`, or `Closed` when the owner shuts down, and then the stream ends. Recover from a lag by subscribing again; `resync()` (`:228`) is a plain snapshot and does not re-arm an ended stream.
+- `initial()` and `cursor()` (`:215`, `:221`) give the starting snapshot and the seq of the last change yielded.
+- The buffer between the pump and the stream holds one item (`:199-201`). The runtime's own queue (`RuntimeConfig.subscription_capacity`) still decides when a slow consumer lags, exactly as for a synchronous reader.
+- Dropping the stream unsubscribes.
+
+**`ResumeStream`** (`:291`) is what `resume(after)` returns as `Resumed::Replay` (`:269`). It yields every ring line retained after `after` as `Resumption::Retained`, then live observations as `Resumption::Live` (`:282`), from a subscription taken atomically with the ring read, so no line is missed or repeated (`:303-314`). `Resumed::Lagged` means the ring no longer holds every line after `after`, and nothing was subscribed. `into_live()` (`:298`) drops the retained half.
+
+**`spawn_wire(server)`** (`:318`) runs a `WireServer` on its own thread and returns a **`WireTask`** (`:331`).
+- `WireTask::stop().await` (`:345`) asks the server to stop, which closes every connection and joins its thread, then waits for `run` to return. The wake-up connect of the stop runs on the blocking pool.
+- `stop_handle()` (`:338`) is a `WireStop` usable from sync or async code.
+- Awaiting the task itself (`:352`) waits for `run` to return on its own, with `Err` if the server thread panicked.
+- `wire::bind` subscribes through the synchronous client (`crates/cardo-runtime/src/wire.rs:194-197`). Call it during startup, before the server enters async code, or inside `spawn_blocking`, then hand the server to `spawn_wire`. The adapter's E2E does exactly that (`crates/cardo-runtime-tokio/tests/e2e.rs:461-463`).
+
+**`join(owner)`** (`:363`) awaits `RuntimeOwner::join` without parking a worker.
+
+**What it costs** (module doc, `:20-26`):
+- **One OS thread per stream.** Each `SubscriptionStream`, including the live half of each `ResumeStream`, owns a pump thread (`pump`, `:250-266`) for as long as it lives. The thread has a 256 KiB stack (`PUMP_STACK`, `:48`). Hundreds of streams are hundreds of threads. If that matters at HRC's live-set size (A5, T-11426), a shared pump is the follow-up.
+- **A dropped stream's thread lingers briefly.** The pump can't select on the runtime's queue, so on a quiet runtime it notices the drop within `PUMP_IDLE_CHECK` (250 ms, `:46`), or at its next send.
+- **Each awaited reply holds a blocking-pool thread while it waits.** tokio's default bound is 512 threads. Past that, waits queue behind each other; nothing is refused.
+
+Cursored subscriptions (S3) are not in the crate yet. They join it once they exist in the core (§9).
 
 ## 8. One SQLite build (A4, T-11410)
 
