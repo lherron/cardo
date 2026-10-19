@@ -271,7 +271,7 @@ The shadow projector's source reads `hrc_events` from HRC's `state.sqlite`. It n
 - **`head`** is read from `sqlite_sequence` (§9.3). A read-only connection can read it.
 - **`floor`** is the owner's own floor. For HRC that is `retentionFloorSeq`.
 - **`fence_database()` returns `None`** (§9.6).
-- **`wake()`** is `Wake::never()`, or a `Wake::pair()` that the product feeds from the owner's change feed. For HRC that is `/v1/events/follow` (gaps §1 S1). A follow line is only a hint, so a dropped connection costs latency and never an event.
+- **`wake()`** is `Wake::never()`, or a `Wake::pair()` that the product feeds from the owner's change feed. For HRC that is `GET /v1/events/bounded-stream?follow=true&ledgerIncarnationId=…&afterSeq=…`, the stream HRC's projector follows (mable, EN-32380). A follow line is only a hint, so a dropped connection costs latency and never an event.
 
 ### 9.9 Prove it with the conformance kit
 
