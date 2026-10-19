@@ -59,7 +59,7 @@ The rest of the process is product code, not cardo: the single-instance lock (`m
 
 ## 4. The product's SQLite beside the kernel
 
-The product's database belongs to the product. cardo never opens it, migrates it or takes a lock on it. The kernel's documents sit beside it.
+The product's database belongs to the product. cardo never opens it for writing, migrates it or takes a lock on it; the one open cardo provides is B7's read-only open for readers outside the daemon (below). The kernel's documents sit beside it.
 
 - **The product owns the connection, the schema and the pragmas.** Foundry's `Store::open` (`crates/foundry-domain/src/store.rs:39-51`) opens `foundry.db`, sets WAL and creates its tables. Shared migration and store primitives (`cardo-store`, gaps §5: C1 is T-11422, C3, C4 and C7 are T-11412) are helpers over the product's own connection. They don't change who owns it.
 - **The document is a projection, and the store is the record.** Foundry opens its one document with `{"durability": {"mode": "none"}, "rebuildable": true}` (`main.rs:295-298`). It starts empty and is rebuilt by ingest on every start. Facts that must survive a restart live in the product's SQLite.
@@ -67,7 +67,15 @@ The product's database belongs to the product. cardo never opens it, migrates it
 - **Idempotency lives in the store's transaction.** Foundry records an `operation_key` receipt in the same transaction as the write, and a replay answers the stored result (`store.rs:53-74`; the key is read at `bindings.rs:43-45`). C4 (T-11412) generalises this.
 - **Sharing.** The bindings run on the owner thread; the product's other threads (foundry's watch matcher, `main.rs:404`, and agent host, `main.rs:390`) use the same `Arc<Mutex<Store>>`. A panic in a binding ends the process: the owner runs under `fatal_on_panic` and exits `OWNER_PANIC_EXIT` (101) with the reason on stderr (`crates/cardo-runtime/src/lib.rs:742`, `:750`, A2). Foundry's recovery of a poisoned lock (`bindings.rs:47-51`) is therefore only for a panic on one of its own threads.
 - **A binding blocks the owner.** Every command, on every document, waits behind a running binding. Keep store transactions short in bindings, and move long work to a worker or a product thread.
-- **Readers outside the daemon** open the product's database read-only (gaps §4 E4). Foundry opens a database it doesn't own with `SQLITE_OPEN_READ_ONLY` (`crates/foundry-domain/src/fitkit_skill_lifecycle.rs:20`). The safe-open rules for a foreign store (B7) are spec 2's (T-11419).
+- **Readers outside the daemon** (E4, `docs/cardo-projections-v1.md` §7). Other processes may open the product's store read-only: HRC's CLI, its prune job, its capture verifier and the shadow projector. Each one uses B7's `cardo_store::foreign::open_readonly(state_root, relative, opts)` (`crates/cardo-store/src/foreign.rs`) or follows the same rules:
+  - **Name the file under the state root.** `relative` is under the product's declared `state_root`, and an absolute path or a `..` is refused (`foreign_path_invalid`). Never search for or guess a filename: HRC's root holds a 0-byte `hrc.sqlite` decoy beside the real `state.sqlite`.
+  - **Never create.** A missing file is refused (`store_missing`), and so is a zero-length one (`store_empty`), before the open. The open is `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NO_MUTEX` on `file:<percent-encoded absolute path>?mode=ro`. A bare `<path>?mode=ro` without the URI flag makes SQLite create a file literally named that.
+  - **Never take a write lock** on a store cardo doesn't own.
+  - **Keep reads short.** `ReadOnlyStore::read(|tx| ...)` runs one deferred read transaction. SQLite execution is bounded by `opts.max_read` (default 250 ms): a progress handler interrupts a statement past the deadline, and a read that returns past it answers `read_overrun`, even with a value, and counts in `status().overruns`. Rust code between statements can't be preempted, so **copy rows out inside the closure and process them after it returns**. `busy_timeout` is short (50 ms), because a WAL reader doesn't wait on writers.
+  - **Tests use `Isolation::Test`** (`OpenOptions::test()`), which refuses (`live_root_refused`) a state root outside the temp directory and `opts.fixture_dirs`, so a test pointed at `~/praesidium/var/state` fails before it opens anything.
+  - A product that runs `PRAGMA wal_checkpoint(TRUNCATE)` must expect readers. Bounded reads keep the checkpoint from waiting long, and cardo makes no other promise.
+
+  A product whose errors are `cardo_store::Error` takes a `ForeignError` with `?`: it wraps as `Error::Foreign` and keeps its code. Foundry already opens a database it doesn't own with `SQLITE_OPEN_READ_ONLY` (`crates/foundry-domain/src/fitkit_skill_lifecycle.rs:20`).
 
 ## 5. Rust operation bindings, unfenced ops and `with_current`
 

@@ -1,7 +1,8 @@
 //! Product-neutral SQLite primitives over a connection the product supplies
 //! (docs/explorations/pre-hrc-cardo-gaps.md §5). The crate never opens or owns
-//! a database: every primitive takes the product's `rusqlite::Connection` or
-//! `Transaction`.
+//! the product's database: every primitive takes the product's
+//! `rusqlite::Connection` or `Transaction`. Its one open is [`foreign`]'s,
+//! read-only, of a store another process owns.
 //!
 //! - [`migrate`] (C1): the numbered migrations runner.
 //! - [`schema()`]: cardo-store's own tables, as one C1 component.
@@ -9,9 +10,12 @@
 //! - [`cursors`] (C3): consumer cursors and the durable retention fence.
 //! - [`idempotency`] (C4): idempotency keys and intents.
 //! - [`retention`] (C7): fenced bounds, chunked deletes and the vacuum drain.
+//! - [`foreign`] (B7): the safe read-only open of a store the product doesn't
+//!   own.
 
 pub mod cursors;
 pub mod error;
+pub mod foreign;
 pub mod idempotency;
 pub mod migrate;
 mod redproof;

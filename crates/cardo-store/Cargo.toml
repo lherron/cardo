@@ -17,6 +17,7 @@ redproof = []
 
 [dependencies]
 # modern_sqlite exposes transaction_state, which fenced_bound and register use
-# to refuse a transaction that does not hold the write lock.
-rusqlite = { workspace = true, features = ["modern_sqlite"] }
+# to refuse a transaction that does not hold the write lock. hooks exposes the
+# progress handler that bounds a foreign read (src/foreign.rs).
+rusqlite = { workspace = true, features = ["hooks", "modern_sqlite"] }
 serde_json.workspace = true

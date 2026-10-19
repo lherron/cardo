@@ -2,6 +2,7 @@
 //! stable [`Error::code`] (docs/cardo-subscriptions-v1.md §9).
 
 use crate::cursors::Cursor;
+use crate::foreign::ForeignError;
 use crate::idempotency::IntentState;
 use crate::migrate::MigrateError;
 use std::fmt;
@@ -56,6 +57,9 @@ pub enum Error {
     /// The schema check refused: the file is ahead of this binary or its
     /// ledger diverges.
     Migrate(MigrateError),
+    /// A B7 open or read of a store the product doesn't own refused; the code
+    /// is the [`ForeignError`]'s own.
+    Foreign(ForeignError),
     Sqlite(rusqlite::Error),
 }
 
@@ -71,6 +75,7 @@ impl Error {
             Self::UnknownKey { .. } => "unknown_key",
             Self::IntentState { .. } => "intent_state",
             Self::Migrate(_) => "schema_refused",
+            Self::Foreign(source) => source.code(),
             Self::Sqlite(_) => "sqlite",
         }
     }
@@ -114,6 +119,7 @@ impl fmt::Display for Error {
                 op,
             } => write!(f, "{op} does not apply to {scope}/{key} in state {state}"),
             Self::Migrate(source) => write!(f, "{source}"),
+            Self::Foreign(source) => write!(f, "{source}"),
             Self::Sqlite(source) => write!(f, "{source}"),
         }
     }
@@ -123,6 +129,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Migrate(source) => Some(source),
+            Self::Foreign(source) => Some(source),
             Self::Sqlite(source) => Some(source),
             _ => None,
         }
@@ -138,6 +145,12 @@ impl From<rusqlite::Error> for Error {
 impl From<MigrateError> for Error {
     fn from(source: MigrateError) -> Self {
         Self::Migrate(source)
+    }
+}
+
+impl From<ForeignError> for Error {
+    fn from(source: ForeignError) -> Self {
+        Self::Foreign(source)
     }
 }
 
