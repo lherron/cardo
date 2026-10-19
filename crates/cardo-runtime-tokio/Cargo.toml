@@ -1,0 +1,23 @@
+[package]
+name = "cardo-runtime-tokio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Tokio adapter for the synchronous cardo runtime: awaitable client calls, subscriptions as Streams, async wire stop"
+
+[lib]
+name = "cardo_runtime_tokio"
+
+[dependencies]
+cardo-runtime = { path = "../cardo-runtime" }
+futures-core = "0.3"
+tokio = { version = "1", features = ["rt", "sync"] }
+
+[dev-dependencies]
+cardo-core = { path = "../cardo-core" }
+crossbeam-channel.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio-stream = "0.1"

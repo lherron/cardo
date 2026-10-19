@@ -1,0 +1,377 @@
+//! A tokio adapter over the synchronous cardo runtime (pre-HRC gaps A1).
+//!
+//! The runtime core stays synchronous: one owner thread behind bounded
+//! crossbeam channels. Everything here keeps a tokio worker off those
+//! channels.
+//!
+//! - [`AsyncKernelClient`] runs each owner round trip (admission, snapshot,
+//!   subscribe, resume) on the blocking pool, and a [`Reply`] waits there
+//!   too, so awaiting one never parks a worker.
+//! - A [`SubscriptionStream`] is a `Stream` of [`Observation`]s. A dedicated
+//!   thread per subscription pumps the runtime's queue into a one-slot tokio
+//!   channel and blocks on it when the consumer is slow, so the runtime's
+//!   overflow rule is unchanged: a slow consumer fills its own runtime queue
+//!   and gets exactly one `Lagged`, then the stream ends.
+//! - A [`ResumeStream`] yields the ring's retained lines and then the live
+//!   observations of the subscription taken atomically with that read.
+//! - [`spawn_wire`] runs a [`WireServer`] on its own thread and returns a
+//!   [`WireTask`] that is stopped and awaited from async code.
+//!
+//! Every call needs a tokio runtime context; the blocking pool's default
+//! bound (512 threads) caps how many replies can be awaited at once before
+//! the rest queue. Cursored subscriptions (S3) join this crate once they
+//! exist in the core.
+
+use cardo_runtime::service::{
+    AdmissionRefusal, CommandId, CorrelatedReply, DispatchFailure, KernelClient, Observation,
+    OwnerFailure, ReplyWaiter, Request, RingLine, RuntimeOwner, ServiceSeq, ServiceSnapshot,
+    ShutdownReport, Subscription,
+};
+use cardo_runtime::wire::{WireServer, WireStop};
+use futures_core::Stream;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{JoinError, JoinHandle, spawn_blocking};
+
+/// How often an idle pump thread checks whether its stream was dropped. The
+/// runtime's queue cannot be selected on from outside, so a quiet runtime
+/// would otherwise keep a dropped subscription registered.
+const PUMP_IDLE_CHECK: Duration = Duration::from_millis(250);
+/// A pump thread only receives, matches and sends.
+const PUMP_STACK: usize = 256 * 1024;
+
+/// A [`KernelClient`] whose calls are awaited. Cloneable, like the client
+/// it wraps.
+#[derive(Clone)]
+pub struct AsyncKernelClient {
+    client: KernelClient,
+}
+
+impl AsyncKernelClient {
+    pub fn new(client: KernelClient) -> Self {
+        Self { client }
+    }
+
+    /// The wrapped synchronous client, for code already off the executor.
+    pub fn blocking(&self) -> &KernelClient {
+        &self.client
+    }
+
+    /// Submits `request`. Resolves once the owner admits or refuses it; the
+    /// receipt's [`Reply`] resolves when the command is terminal.
+    pub async fn request(&self, request: Request) -> Result<Receipt, AdmissionRefusal> {
+        let client = self.client.clone();
+        let receipt = blocking(move || client.request(request)).await?;
+        Ok(Receipt {
+            command_id: receipt.command_id,
+            reply: Reply::new(receipt.reply),
+        })
+    }
+
+    /// Submits `request` and awaits its terminal reply.
+    pub async fn call(&self, request: Request) -> Result<CorrelatedReply, CallFailure> {
+        let receipt = self.request(request).await.map_err(CallFailure::Refused)?;
+        receipt.reply.await.map_err(|_| CallFailure::ReplyLost)
+    }
+
+    pub async fn cancel(&self, target_command_id: CommandId) -> Result<Receipt, AdmissionRefusal> {
+        self.request(Request::Cancel(cardo_runtime::service::CancelRequest::new(
+            target_command_id,
+        )))
+        .await
+    }
+
+    pub async fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
+        let client = self.client.clone();
+        blocking(move || client.snapshot()).await
+    }
+
+    /// A live subscription (the runtime's snapshot, cursor and change queue,
+    /// taken atomically) as a `Stream`.
+    pub async fn subscribe(&self) -> Result<SubscriptionStream, AdmissionRefusal> {
+        let client = self.client.clone();
+        let subscription = blocking(move || client.subscribe()).await?;
+        Ok(SubscriptionStream::new(subscription, self.clone()))
+    }
+
+    /// Resumes after `after` (wire v2 §3.2): a `Stream` of the retained ring
+    /// lines and then live observations, or `Lagged` when the ring no longer
+    /// holds every line after `after`.
+    pub async fn resume(&self, after: ServiceSeq) -> Result<Resumed, AdmissionRefusal> {
+        let client = self.client.clone();
+        Ok(match blocking(move || client.resume(after)).await? {
+            cardo_runtime::service::Resumed::Replay {
+                lines,
+                subscription,
+            } => Resumed::Replay(ResumeStream {
+                lines: lines.into_iter(),
+                live: SubscriptionStream::new(subscription, self.clone()),
+            }),
+            cardo_runtime::service::Resumed::Lagged {
+                after,
+                oldest,
+                newest,
+            } => Resumed::Lagged {
+                after,
+                oldest,
+                newest,
+            },
+        })
+    }
+}
+
+/// Why [`AsyncKernelClient::call`] produced no reply.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallFailure {
+    Refused(AdmissionRefusal),
+    /// The owner stopped without answering.
+    ReplyLost,
+}
+
+/// An admitted command: its id, for a cancel, and its awaitable reply.
+pub struct Receipt {
+    pub command_id: CommandId,
+    pub reply: Reply,
+}
+
+/// The owner stopped without answering a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyLost;
+
+/// A command's terminal reply. The wait starts on the blocking pool at the
+/// first poll; dropping an unpolled `Reply` holds no thread.
+pub struct Reply {
+    waiter: Option<ReplyWaiter>,
+    wait: Option<JoinHandle<Option<CorrelatedReply>>>,
+}
+
+impl Reply {
+    fn new(waiter: ReplyWaiter) -> Self {
+        Self {
+            waiter: Some(waiter),
+            wait: None,
+        }
+    }
+}
+
+impl Future for Reply {
+    type Output = Result<CorrelatedReply, ReplyLost>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(waiter) = self.waiter.take() {
+            self.wait = Some(spawn_blocking(move || waiter.recv().ok()));
+        }
+        let Some(wait) = self.wait.as_mut() else {
+            return Poll::Ready(Err(ReplyLost));
+        };
+        let reply = ready!(Pin::new(wait).poll(cx));
+        self.wait = None;
+        Poll::Ready(
+            reply
+                .unwrap_or_else(|failure| rethrow(failure))
+                .ok_or(ReplyLost),
+        )
+    }
+}
+
+/// A live subscription as a `Stream`: changes in seq order, then on overflow
+/// exactly one `Lagged`, or `Closed` when the owner shuts down, and then the
+/// end of the stream. Recover from a lag by subscribing again. Dropping the
+/// stream unsubscribes.
+pub struct SubscriptionStream {
+    initial: ServiceSnapshot,
+    cursor: ServiceSeq,
+    receiver: mpsc::Receiver<Observation>,
+    client: AsyncKernelClient,
+}
+
+impl SubscriptionStream {
+    fn new(subscription: Subscription, client: AsyncKernelClient) -> Self {
+        let initial = subscription.initial().clone();
+        let cursor = subscription.cursor();
+        // One slot: the runtime's own bounded queue stays the buffer that
+        // decides a lag.
+        let (sender, receiver) = mpsc::channel(1);
+        std::thread::Builder::new()
+            .name("cardo-subscription".into())
+            .stack_size(PUMP_STACK)
+            .spawn(move || pump(subscription, sender))
+            .expect("spawn subscription pump");
+        Self {
+            initial,
+            cursor,
+            receiver,
+            client,
+        }
+    }
+
+    pub fn initial(&self) -> &ServiceSnapshot {
+        &self.initial
+    }
+
+    /// The seq of the last change this stream yielded, or the subscription's
+    /// starting cursor.
+    pub fn cursor(&self) -> ServiceSeq {
+        self.cursor
+    }
+
+    /// A plain snapshot of the current documents and cursor. It does not
+    /// re-arm a lagged stream: that one has ended, and the caller subscribes
+    /// again.
+    pub async fn resync(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
+        let snapshot = self.client.snapshot().await?;
+        self.cursor = snapshot.cursor;
+        Ok(snapshot)
+    }
+}
+
+impl Stream for SubscriptionStream {
+    type Item = Observation;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Observation>> {
+        let observation = ready!(self.receiver.poll_recv(cx));
+        if let Some(Observation::Change(change)) = &observation {
+            self.cursor = change.seq;
+        }
+        Poll::Ready(observation)
+    }
+}
+
+/// Moves one subscription's observations into its stream until either side
+/// ends. A slow consumer blocks the send, so the runtime queue behind it
+/// fills and lags exactly as it would for a synchronous reader.
+fn pump(mut subscription: Subscription, sender: mpsc::Sender<Observation>) {
+    loop {
+        match subscription.recv_timeout(PUMP_IDLE_CHECK) {
+            Ok(observation) => {
+                if sender.blocking_send(observation).is_err() {
+                    return;
+                }
+            }
+            Err(crossbeam_timeout) if crossbeam_timeout.is_timeout() => {
+                if sender.is_closed() {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// The answer to [`AsyncKernelClient::resume`].
+pub enum Resumed {
+    Replay(ResumeStream),
+    /// The cursor is older than the ring retains, or newer than the newest
+    /// seq; nothing was subscribed.
+    Lagged {
+        after: ServiceSeq,
+        oldest: ServiceSeq,
+        newest: ServiceSeq,
+    },
+}
+
+/// One item of a [`ResumeStream`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resumption {
+    /// A retained ring line after the resume cursor, as a live wire
+    /// subscriber received it.
+    Retained(RingLine),
+    Live(Observation),
+}
+
+/// Every retained line after the resume cursor, then the live subscription
+/// taken atomically with that read: no line is missed or repeated.
+pub struct ResumeStream {
+    lines: std::vec::IntoIter<RingLine>,
+    live: SubscriptionStream,
+}
+
+impl ResumeStream {
+    /// The live half, once the retained lines are no longer wanted.
+    pub fn into_live(self) -> SubscriptionStream {
+        self.live
+    }
+}
+
+impl Stream for ResumeStream {
+    type Item = Resumption;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Resumption>> {
+        if let Some(line) = self.lines.next() {
+            return Poll::Ready(Some(Resumption::Retained(line)));
+        }
+        Pin::new(&mut self.live)
+            .poll_next(cx)
+            .map(|observation| observation.map(Resumption::Live))
+    }
+}
+
+/// Runs `server` on its own thread. The returned task stops it from async
+/// code; awaiting the task waits for `run` to return on its own.
+pub fn spawn_wire(server: WireServer) -> WireTask {
+    let stop = server.stop_handle();
+    let (sender, done) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("cardo-wire".into())
+        .spawn(move || {
+            let _ = sender.send(server.run());
+        })
+        .expect("spawn wire server");
+    WireTask { stop, done }
+}
+
+/// A [`WireServer`] running on its own thread.
+pub struct WireTask {
+    stop: WireStop,
+    done: oneshot::Receiver<io::Result<()>>,
+}
+
+impl WireTask {
+    /// A handle that ends the server from anywhere, sync or async.
+    pub fn stop_handle(&self) -> WireStop {
+        self.stop.clone()
+    }
+
+    /// Stops the server and waits until every connection is closed, its
+    /// thread joined and `run` returned. The stop's wake-up connect runs on
+    /// the blocking pool.
+    pub async fn stop(self) -> io::Result<()> {
+        let stop = self.stop.clone();
+        blocking(move || stop.stop()).await;
+        self.await
+    }
+}
+
+impl Future for WireTask {
+    type Output = io::Result<()>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.done)
+            .poll(cx)
+            .map(|ran| ran.unwrap_or_else(|_| Err(io::Error::other("wire server thread panicked"))))
+    }
+}
+
+/// Joins `owner` without parking a worker; see [`RuntimeOwner::join`].
+pub async fn join(owner: RuntimeOwner) -> Result<ShutdownReport, OwnerFailure> {
+    blocking(move || owner.join()).await
+}
+
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    spawn_blocking(work)
+        .await
+        .unwrap_or_else(|failure| rethrow(failure))
+}
+
+/// A panic on the blocking pool is the core's panic: carry it to the caller.
+/// The only other failure is a runtime shutting down under the call.
+fn rethrow(failure: JoinError) -> ! {
+    if failure.is_panic() {
+        std::panic::resume_unwind(failure.into_panic())
+    }
+    panic!("tokio runtime shut down during a cardo runtime call: {failure}")
+}
