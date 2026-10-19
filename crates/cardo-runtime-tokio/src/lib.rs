@@ -19,8 +19,11 @@
 //!
 //! Every call needs a tokio runtime context; the blocking pool's default
 //! bound (512 threads) caps how many replies can be awaited at once before
-//! the rest queue. Cursored subscriptions (S3) join this crate once they
-//! exist in the core.
+//! the rest queue. Each [`SubscriptionStream`] costs one OS thread (256 KiB
+//! stack) for as long as it lives, so hundreds of streams are hundreds of
+//! threads; if that matters at the live-set size (A5), a shared pump is the
+//! follow-up. Cursored subscriptions (S3) join this crate once they exist in
+//! the core.
 
 use cardo_runtime::service::{
     AdmissionRefusal, CommandId, CorrelatedReply, DispatchFailure, KernelClient, Observation,
