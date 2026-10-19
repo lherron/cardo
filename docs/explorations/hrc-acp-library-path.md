@@ -1,6 +1,6 @@
 # HRC and ACP on cardo: the library path
 
-Status: draft r2, 2026-10-19, clod@cardo:primary. Campaign P-00862. **Lance ruled Q1 (T-11381) for HRC: library.** HRC becomes a Rust binary that embeds `cardo-runtime`, as foundry does. It is not a provider in someone else's kernel. This page lists every piece of cardo work that should land before the HRC port starts, and the work that should land before the ACP port, so that neither port has to stop and wait for cardo. r2 takes mable@hrc-runtime:primary's review of r1 (EN-32339, summarized in §9) and adds one open decision for Lance (§0.1).
+Status: r3, 2026-10-19, clod@cardo:primary. Campaign P-00862. **Lance ruled Q1 (T-11381) for HRC: library**, and **§0.1: option (i), port first and consolidate later.** HRC becomes a Rust binary that embeds `cardo-runtime`, as foundry does. It is not a provider in someone else's kernel. This page lists every piece of cardo work that should land before the HRC port starts, and the work that should land before the ACP port, so that neither port has to stop and wait for cardo. Aligned with mable@hrc-runtime:primary (EN-32339, EN-32342; §9).
 
 Evidence comes from two surveys of the TypeScript code (hrc-runtime and agent-control-plane, 2026-10-19), from the cardo specs, and from the live HRC store. Paths are relative to each repo.
 
@@ -15,19 +15,15 @@ Evidence comes from two surveys of the TypeScript code (hrc-runtime and agent-co
 
 What cardo adds is a set of **projection documents** (seats and runtimes as `doms`) that loggia mounts, discovery-generated agent tools, `query.subscribe`, `resource.attach` for tmux, and shared Rust primitives that HRC and ACP would otherwise each re-write.
 
-### 0.1 Open decision for Lance: what the HRC binary contains
+### 0.1 RULED (Lance, 2026-10-19): port first, consolidate later
 
-Earlier on 2026-10-19 Lance set goals that the library ruling sits inside: minimize running processes; recombine aspc, the harness broker, HRC and the injector; install the injector with one kernel reload command; and Loggia-style hot-reload plugins under plugin model (a), meaning cardo providers extended with an in-process JS host and actor capabilities. Library mode does not rule these out, because a Rust HRC that embeds cardo can still host broker tasks and a reloadable injector provider. The plan differs depending on which binary is meant:
+Earlier on 2026-10-19 Lance set goals that the library ruling sits inside: minimize running processes; recombine aspc, the harness broker, HRC and the injector; install the injector with one kernel reload; and Loggia-style hot-reload plugins under plugin model (a). Library mode doesn't rule those out: a Rust HRC that embeds cardo could host broker tasks and a reloadable injector provider. Lance chose **(i)**: the port rewrites today's daemon in Rust, and consolidation waits. His reason: **there is no good strategy yet for restarting HRC with brokers inside it.** Brokers survive an HRC restart today only because they are separate processes in leased tmux servers that reattach by `eventsSince(lastProjectedSeq)`.
 
-| | **(i) Port first, consolidate later** | **(ii) Consolidated HRC binary** |
-|---|---|---|
-| HRC binary | today's daemon in Rust | the daemon, broker tasks, aspc, and the injector as a reloadable provider |
-| Processes | unchanged for now: about 70 broker processes (3.5 GB, six ASP releases live, measured by mable 2026-10-19) plus aspd and the injector | one HRC process per node, plus tmux |
-| Injector's home | moves with ACP (stage 3) | the HRC binary; it already owns presentation, the stop gate and hint decisions |
-| Off the path (§8) | G3, G4, G5 in-process JS host, Q5, exec-in-place | **back on the path**: G4 actor model, G5 in-process JS host, G3 provider subscriptions, G10 timers on reload, Q5 plugin reach, and E2 exec-in-place once brokers fold in |
-| Process-count goal | explicitly deferred | met |
-
-The rest of this page is written for (i), because every (i) item is also needed under (ii). Under (ii), Track G (§7a) is added and the order in §10 changes. Stage 1 (the shadow projector) is the same under both.
+What follows:
+- **The process-count goal is deferred, explicitly.** The port runs the same processes as today: about 70 broker processes (3.5 GB, six ASP releases live, measured by mable 2026-10-19), plus aspd, the injector, and one `wrkq rpc --stdio` child per consumer. E6 records the budget, so the deferral is visible rather than forgotten.
+- **The injector moves with ACP** (stage 3), and D2 is stage-3 work.
+- **Consolidation (Track G, §7a) is deferred, with a named trigger:** a finding on a broker-restart strategy, meaning how an HRC upgrade keeps in-process broker tasks and their harness pipes alive. Until that finding exists, nothing in Track G goes on the critical path.
+- Stage 1 is unchanged.
 
 ## 1. The migration shape
 
@@ -88,7 +84,7 @@ HRC's external effects (tmux `send-keys -l`, broker spawn and kill, file writes)
 | # | Work | Why | Stage |
 |---|---|---|---|
 | D1 | **Q3 finding: delivery promises.** Per effect: pane input is **at-most-once with the uncertainty surfaced**, never retried automatically once it may have been written; dispatch and steer are **at-least-once, deduplicated by key** (C4); receipts are idempotent at wrkq. Cite the incidents. | Every later effect API rests on this. | 1 |
-| D2 | **Generalize the cardo-agent action journal for product effects** (G6). Its lifecycle (Proposed → Running → OutcomeKnown/OutcomeUncertain → DeliveryPending → Delivered, with reconcile on reopen; `cardo-agent-v1.md` §3.2–3.5) has the same shape as the injector's intents. It needs to open on a product's connection, so that an intent and its state commit together (today it has its own `action-journal.sqlite3`); it needs a host route with no agent caller; and it needs a domain `reconcile` hook. | The injector and HRC's `active_input_deliveries` get one tested recovery model. | 3, or 2 under (ii) |
+| D2 | **Generalize the cardo-agent action journal for product effects** (G6). Its lifecycle (Proposed → Running → OutcomeKnown/OutcomeUncertain → DeliveryPending → Delivered, with reconcile on reopen; `cardo-agent-v1.md` §3.2–3.5) has the same shape as the injector's intents. It needs to open on a product's connection, so that an intent and its state commit together (today it has its own `action-journal.sqlite3`); it needs a host route with no agent caller; and it needs a domain `reconcile` hook. | The injector and HRC's `active_input_deliveries` get one tested recovery model. | 3 |
 | D3 | **Idempotency keys on wire ops** (G7, the wire half). An op declares `idempotency: {field}` in discovery and its binding dedupes through C4, so a call cut off by `registry_generation_moved` is safe to resend under the same key. | HRC ops reached from a loggia pane or a generated agent tool must keep HRC's dedupe. | 2 |
 | D4 | **Cause on receipts** (Q6). The product supplies an optional `cause` (an `hrcSeq`, an envelope id or an action id), carried on the receipt and on `ingest.settled`. | Agents debugging delivery can then answer "why did this change?" with one lookup. | 2 |
 
@@ -97,7 +93,7 @@ HRC's external effects (tmux `send-keys -l`, broker spawn and kill, file writes)
 | # | Work | Why | Stage |
 |---|---|---|---|
 | E1 | **Restart contract, written before the shadow projector ships.** A kernel restart mints a new `host_incarnation`, so every wire cursor goes stale and mounts resync (wire v2 §3.1). The order is: socket accepting, then projections bootstrapping (reads answer `bootstrapping: true`), then ready. Brokers reattach on their own clock. | HRC restarts on every install that touches the daemon, so mounts will see restarts routinely. Brokers reattach (39/39 and 50/50) must not wait on cardo. | 1, first |
-| E2 | **The G11 finding, scoped.** launchd stays the supervisor. Exec-in-place is **not needed while brokers stay out of process**: they are separate harness-broker processes that reattach, so the daemon holds no harness pipes. Under (ii), folding brokers in brings it back. | Takes the spike off the (i) path, and names the condition that brings it back. | 1 |
+| E2 | **The G11 finding, scoped.** launchd stays the supervisor. Exec-in-place is **not needed while brokers stay out of process**: they are separate harness-broker processes that reattach, so the daemon holds no harness pipes. Track G brings it back. | Takes the spike off the port, and names the condition that brings it back. | 1 |
 | E3 | **Generalized process worker** (the escape-hatch half of G5): `WorkerConfiguration` accepts any executable, not only `python -m`. | Only needed if ACP supervises gateway-discord (Node-only discord.js) as a cardo worker. The recommended alternative needs nothing from cardo: keep it a standalone bun sidecar talking HTTP. | 3, optional |
 | E4 | **Readers outside the daemon stay supported.** A cardo-embedding product's store may be opened read-only by other processes, and cardo never holds a write lock on the product's file. | `hrc` CLI monitor reads, the capture verifier, the prune job. | 1 |
 | E5 | **Install, activation and fleet for a Rust daemon** (HRC-side, with a cardo pin rule). Today activation is atomic releases, install then restart, status `sourceCommit`, and `verify-hrc-runtime`. Rust changes the release artifact, release pruning, and the svc/hrcdev deploy (a single binary helps). Cargo joins hrc-runtime's verify and pre-push, and the cardo pin moves under the same discipline as foundry's. | Without this, stage 2 has no way to ship. | 2 |
@@ -115,16 +111,16 @@ HRC's external effects (tmux `send-keys -l`, broker spawn and kill, file writes)
 | F7 | **The existing TS end-to-end suites pass against the Rust daemon as a black box.** hrc-server has about 116 k lines of tests, and they are the spec. This is the stage-2 gate that matters most. | HRC-side, per slice of the Rust front (§1) | 2 |
 | F3 | The post-commit hub never announces an uncommitted row, and never announces out of order. | cardo-store property test with a kill between commit and announce | 3 (with C2) |
 
-## 7a. Track G: added only under decision (ii)
+## 7a. Track G: consolidation, deferred (§0.1)
 
-G4 actor model (handlers, timers, state, reload and dispose) for in-process providers; the G5 in-process JS host (rquickjs, JSC or deno_core) with reload; G3 provider subscriptions; G10 timers that survive reload (with C5); Q5 the reach of a buggy plugin and how to stop it; broker tasks inside the binary and the exec-in-place upgrade (E2); aspc in-process; the injector as a reloadable provider with D2 moved to stage 2. These are the campaign's existing tasks, and they move onto the critical path.
+**Trigger:** a broker-restart finding, meaning how an HRC upgrade keeps in-process broker tasks and their harness pipes alive (exec-in-place, a pipe-holder process, or a broker reattach protocol that survives losing the pipe). That finding comes first, and is the first thing to file when consolidation is picked up. Then: broker tasks in the binary; aspc in-process; the G4 actor model and the G5 in-process JS host, so the injector can become a reloadable provider; G3 provider subscriptions; G10 timers that survive reload (on C5); Q5 plugin reach. Everything in Tracks A–F is a prerequisite for this track, so none of the port's work is lost.
 
-## 8. Off the HRC path under (i), stated so nobody builds them by accident
+## 8. Off the HRC path, stated so nobody builds them by accident
 
 | Item | Disposition |
 |---|---|
-| Q4 combined blast radius | Moot under (i): HRC and ACP stay separate processes. Under (ii) it returns, scoped to the HRC binary. |
-| G3, G4, G5 JS host, Q5, Q9 | The platform and plugin story; Track G under (ii). |
+| Q4 combined blast radius | Moot for the port: HRC and ACP stay separate processes. It returns with Track G, scoped to the HRC binary. |
+| G3, G4, G5 JS host, Q5, Q9 | Track G (deferred), and the platform and plugin story. |
 | G8 calls between kernels | Moot: HRC serves its own ops. |
 | G12 federation in cardo | Unsupported: federation stays HRC code. A mount of another node's HRC goes over an ssh-forwarded socket. |
 | Durable wire journal (semantics §12) | Stays deferred. Event followers use HRC's ledger API. |
@@ -149,13 +145,15 @@ Taken into r2:
 - E5 install and fleet, and E6 the process budget;
 - E1 is written first.
 
+§0.1 ruled (i) by Lance; mable confirmed alignment on r2 (EN-32342).
+
 Open:
-- **the §0.1 decision (Lance);**
 - **ACP's twelve direct reads of HRC's database:** move them onto the API before stage 2, which shrinks the compatibility contract (mable recommends this; it is ACP's debt), or freeze those columns into the contract.
 
 ## 10. Order
 
-1. **Now (no code):** Lance rules §0.1. Revise ecosystem contract §7 step 4 to this shape. Write D1 (Q3), E1 and E2 as findings, E1 first. Re-scope the campaign tasks per §8 or §7a.
+1. **Now (no code):** Revise ecosystem contract §7 step 4 to this shape. Write E1, D1 (Q3) and E2 as findings, E1 first. Re-scope the campaign tasks per §8 and §7a.
 2. **Cardo stage-1 build:** A1, A2, A4, B1, B2 (follow wake), B3, B4, B6, B7, E4, F1, F2, F4. Then the shadow projector (HRC-side), graded by F6, with A5 measured on it. One spec to Daedalus covers B1–B4 and B7 (Rust ingest); A1 and A2 go direct to build.
-3. **Before the HRC port:** the cardo-store spec to Daedalus (C1, C3, C4, C5, C7), plus D3, D4, B5 and E5. On the HRC side, the stage-2 strangler finding, and ACP's direct reads moved onto the API. Under (ii), Track G's specs come in here too.
+3. **Before the HRC port:** the cardo-store spec to Daedalus (C1, C3, C4, C5, C7), plus D3, D4, B5 and E5. On the HRC side, the stage-2 strangler finding, and ACP's direct reads moved onto the API.
 4. **Before the ACP port:** C2 lifted from HRC's Rust ledger, F3, C6, D2, and E3 if it's wanted.
+5. **Later, on its trigger:** Track G, starting with the broker-restart finding.
