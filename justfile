@@ -77,5 +77,8 @@ redproof-store red_logs="var/cardo-store-red":
     prune_by_floor_only|idempotency|prune_ledger_keys_spares_a_key_above_the_committed_cursor|F1 prune race:
     unqualified_floor|idempotency|prune_ledger_keys_ignores_a_floor_from_another_incarnation|F1 replacement:
     clear_on_rearm|idempotency|rearm_keeps_the_row_in_flight|F1 rearm:
+    announce_on_append|ledger|f4_hub_announces_only_committed_rows_in_order|F4: the hub announced
+    dense_scan|ledger|s1_conformance_kit_over_s2_with_holes|S1 invariant 3 (coverage)
+    overscan|ledger|s1_conformance_kit_over_s2_with_holes|S1 invariant 3 (coverage)
     ROWS
     exit $status

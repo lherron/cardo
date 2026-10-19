@@ -12,11 +12,14 @@
 //! - [`retention`] (C7): fenced bounds, chunked deletes and the vacuum drain.
 //! - [`foreign`] (B7): the safe read-only open of a store the product doesn't
 //!   own.
+//! - [`ledger`] (S1, S2): the `LedgerSource` interface and its conformance
+//!   kit, and the reference ledger with its post-commit hub.
 
 pub mod cursors;
 pub mod error;
 pub mod foreign;
 pub mod idempotency;
+pub mod ledger;
 pub mod migrate;
 mod redproof;
 pub mod retention;

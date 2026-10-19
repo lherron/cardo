@@ -17,7 +17,11 @@ pub const TIMERS: u32 = 1;
 /// `cardo_idempotency` (docs/cardo-subscriptions-v1.md §3, §4).
 pub const CURSORS: u32 = 2;
 
-const MIGRATIONS: [Migration; 2] = [
+/// The migration that creates S2's `cardo_ledger_rows` and `cardo_ledgers`
+/// (docs/cardo-subscriptions-v1.md §2.4).
+pub const LEDGER: u32 = 3;
+
+const MIGRATIONS: [Migration; 3] = [
     Migration {
         version: TIMERS,
         name: "timers",
@@ -83,6 +87,25 @@ const MIGRATIONS: [Migration; 2] = [
              CREATE INDEX cardo_idempotency_by_state ON cardo_idempotency (scope, state);
              CREATE INDEX cardo_idempotency_by_event
                  ON cardo_idempotency (scope, source, incarnation, seq);",
+        ),
+    },
+    Migration {
+        version: LEDGER,
+        name: "ledger",
+        step: Step::Sql(
+            "CREATE TABLE cardo_ledger_rows (
+                 seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+                 ledger   TEXT NOT NULL,
+                 kind     TEXT NOT NULL,
+                 identity TEXT NOT NULL,
+                 payload  TEXT NOT NULL
+             );
+             CREATE INDEX cardo_ledger_rows_by_ledger ON cardo_ledger_rows (ledger, seq);
+             CREATE TABLE cardo_ledgers (
+                 ledger      TEXT PRIMARY KEY,
+                 incarnation TEXT NOT NULL,
+                 floor       INTEGER NOT NULL DEFAULT 0
+             );",
         ),
     },
 ];

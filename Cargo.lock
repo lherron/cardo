@@ -132,8 +132,10 @@ dependencies = [
 name = "cardo-store"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
  "rusqlite",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
