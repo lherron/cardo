@@ -164,3 +164,36 @@ After HRC, for ACP: a leased work queue, the action journal on a product connect
 6. **Measured and graded on the shadow projector** once HRC builds it: A5, F2 on real data, F7.
 
 The HRC port can start once items 1–5 have landed. Item 6 runs alongside the port's first stage.
+
+## 10. Task index
+
+Findings (campaign P-00862): P1+P3 T-11400, P2 T-11383, S0 T-11390.
+
+Build campaign `cardo/pre-hrc`:
+
+| Item(s) | Task |
+|---|---|
+| P4 ecosystem contract | T-11406 |
+| A1 tokio adapter | T-11407 |
+| A2 panic policy | T-11408 |
+| A3 embedding guide | T-11409 |
+| A4 SQLite FTS5 | T-11410 |
+| Spec 1: subscriptions v1 | T-11411 |
+| 1a: C3, C4, C7 | T-11412 |
+| 1b: S1, S2, F4 | T-11413 |
+| 1c: S3, S4, F0, F1, F3 | T-11414 |
+| 1d: S6 | T-11415 |
+| Spec 2: projections | T-11416 |
+| 2a: S5, B1, B3 | T-11417 |
+| 2b: B4, B6, F2 | T-11418 |
+| 2c: B7, E4 | T-11419 |
+| S7 + F5 | T-11420 |
+| S8 | T-11421 |
+| C1 | T-11422 |
+| C5 | T-11423 |
+| D1 + F6 | T-11424 |
+| D2 | T-11425 |
+| A5 | T-11426 |
+| F7 | T-11427 |
+
+Deferred in P-00862 (label `deferred-consolidation`): T-11385 Q5, T-11392 G3, T-11393 G4, T-11394 G5, T-11395 G6, T-11399 G10.
