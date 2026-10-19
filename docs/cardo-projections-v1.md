@@ -1,6 +1,6 @@
 # cardo projections v1: rebuildable documents fed from a product store
 
-Status: **draft r2, for Daedalus** (clod@cardo:primary, 2026-10-19). Spec 1 is APPROVED r3.1 (EN-32431, 4e0fa76). r2 answers Daedalus's REJECT (EN-32440), flaws F1–F6: resync passes for keys whose events were deleted unread (§2.1), expired upserts become removes (§4), catch-up is an explicit target rather than `more` (§5), both bootstrapping transitions are events (§5), `max_read` is promised only for what SQLite can bound (§6), and B7's red proof uses an open that really creates (§8). Task T-11416, campaign `cardo/pre-hrc` (P-00863). This is spec 2 of `docs/explorations/pre-hrc-cardo-gaps.md` (§9 item 4): items S5, B1, B3, B4, B6, B7 and E4, with guard F2. It amends `docs/cardo-ingest-v1.md` and builds on spec 1 (`docs/cardo-subscriptions-v1.md`: `LedgerSource`, `next_step`, S2) and on the restart contract (`docs/explorations/restart-contract.md` R1–R3).
+Status: **draft r2.1, for Daedalus** (clod@cardo:primary, 2026-10-19). Spec 1 is APPROVED r3.1 (EN-32431, 4e0fa76). r2 answers Daedalus's REJECT (EN-32440), flaws F1–F6: resync passes for keys whose events were deleted unread (§2.1), expired upserts become removes (§4), catch-up is an explicit target rather than `more` (§5), both bootstrapping transitions are events (§5), `max_read` is promised only for what SQLite can bound (§6), and B7's red proof uses an open that really creates (§8). r2.1 states the page-ordering contract that makes resync convergent (§2.1, EN-32447). Task T-11416, campaign `cardo/pre-hrc` (P-00863). This is spec 2 of `docs/explorations/pre-hrc-cardo-gaps.md` (§9 item 4): items S5, B1, B3, B4, B6, B7 and E4, with guard F2. It amends `docs/cardo-ingest-v1.md` and builds on spec 1 (`docs/cardo-subscriptions-v1.md`: `LedgerSource`, `next_step`, S2) and on the restart contract (`docs/explorations/restart-contract.md` R1–R3).
 
 ## 0. Why and scope
 
@@ -39,8 +39,9 @@ Nothing in ingest v1's binding machinery changes. Coalescing, the scheduler, `in
 
 ```rust
 pub trait Projector: Send {
-    /// Fresh start: the projection's current state, read from the product's store in
-    /// one read transaction, plus the ledger cursor at that same snapshot. Paged.
+    /// One page of the projection's current state, read at call time in its own short
+    /// read transaction (B7). The first page also returns the ledger cursor `at` read in
+    /// that same transaction. Later pages are fresh reads, never a held snapshot.
     fn bootstrap(&mut self, page: Option<Value>, limit: usize) -> Result<BootstrapPage, ProjectorError>;
     /// Steady state: rows after the cursor. Returns ingest edits and how many rows it handled (a prefix).
     fn apply(&mut self, rows: &[LedgerRow], limit: usize) -> Result<Applied, ProjectorError>;
@@ -58,7 +59,7 @@ A `call` maps onto ingest v1's result `{edits, cursor, more}`, or `{"reset": tru
 | Cursor | What the call does |
 |---|---|
 | none | `bootstrap(None)`. The result's cursor is `bootstrap{at, page: next}`, or `at` itself when there is no next page. `more` is true while pages remain. |
-| `bootstrap{…}` | `bootstrap(page)`, which continues the same snapshot cursor `at`. |
+| `bootstrap{…}` | `bootstrap(page)`: a fresh read of the next key range at call time. The stored cursor `at` is kept, and replay from it covers events since the first page. |
 | `{incarnation, seq}` | `next_step`. `Rows` calls `apply`, and the cursor becomes the last handled row, or `through` when every row was handled. `Idle` advances the cursor to `through`, at most once per scheduler interval, so an idle filter doesn't commit on every wake. `Reset` and `Fail` answer `{"reset": true}` (§3). `more` is true when the batch was full. |
 
 **Events name keys; the projector re-reads state.** For each row, `apply` re-reads the current state of the keys the row names (a seat and a runtime), in a short read transaction on the product's store, and emits upserts of that state, or removes for keys that no longer exist. It never folds deltas. Three things follow:
@@ -77,6 +78,8 @@ The remedy is the projection's own state read, repeated:
 - A pass runs the same paged `bootstrap` as a fresh start, but against the live document: no reset, no cursor change. Its upserts are idempotent.
 - The runtime records the keys each page upserts. Keys that `apply` upserts during the pass count too.
 - The pass's last page commits, in its own batch, a `remove_by_key` for every node stamped with this binding's `source` that the pass didn't record.
+
+**Ordering: no page writes state older than what the binding has committed.** A binding's calls are serialized: ingest v1 §4 coalescing runs at most one run of a binding at a time, and a run's commit settles before the next run starts. Every page, whether bootstrap or resync, is read at its own call time, in its own read transaction, after every earlier commit of that binding. Every `apply` also re-reads state at its call time. So whichever of a page or an `apply` writes a key last also read it last, and the document's value for every key is the newest value any of its runs has read. A resync pass never holds a snapshot across pages, and its pages carry no snapshot of their own.
 
 After any pass that started after the last delete, the live document equals a rebuild. Between passes, a key whose only event was deleted unread is missing for at most `resync_every` plus one pass. A pass costs one bootstrap: for HRC that is about a hundred seats and their runtimes in one short read. `ingest.status` reports `last_resync_at` and the counts the pass added and removed. F2 is graded after a pass (§8).
 
@@ -153,7 +156,7 @@ Each guard is red-proven on its own class assertion.
 
 | Guard | Claim | Grade | Break mode |
 |---|---|---|---|
-| **F2** | A rebuilt projection equals the live one. | A generic guard over any rebuildable document, run on cardo-proof with a `LedgerIngest` binding over an S2 ledger and a small seat model. It drives appends, interior deletes, compaction and `live_until` expiry at a fixed clock. It snapshots the document's observation nodes by `(type, natural key)` with their payload and domain attributes, restarts the process (`durability: none`, so it opens empty) and lets it bootstrap and catch up to the same head. The diff must be empty. A deleted-unread leg deletes a key's only event before ingest reads it. The diff is empty after the next resync pass, and a break mode `no_resync` leaves it non-empty. | `skip_sweep`: B4's removes aren't added, so the live document keeps an expired seat that the rebuild doesn't have |
+| **F2** | A rebuilt projection equals the live one. | A generic guard over any rebuildable document, run on cardo-proof with a `LedgerIngest` binding over an S2 ledger and a small seat model. It drives appends, interior deletes, compaction and `live_until` expiry at a fixed clock. It snapshots the document's observation nodes by `(type, natural key)` with their payload and domain attributes, restarts the process (`durability: none`, so it opens empty) and lets it bootstrap and catch up to the same head. The diff must be empty. A deleted-unread leg deletes a key's only event before ingest reads it. The diff is empty after the next resync pass, and a break mode `no_resync` leaves it non-empty. An interleaving leg runs Daedalus's ordering (EN-32447): a pass starts, K is updated and its event is applied between pages, and K's page commits later. The final value is the newer one, and the break mode `snapshot_pages` (every page served from the first page's snapshot) makes the diff non-empty. | `skip_sweep`: B4's removes aren't added, so the live document keeps an expired seat that the rebuild doesn't have |
 | **Ingest class, extended** | A Rust binding that resumes after a restart loses no fact. | The ingest conformance class runs a `LedgerIngest` binding. It is killed mid-catch-up, restarted, and every row's key is present after catch-up. | `drop_cursor_write`: the commit omits the cursor node, so the restart re-bootstraps and the class assertion on "resumed, not reset" fails |
 | **B6** | `bootstrapping` is true until every binding reports catch-up, then false, and each transition is an event. | A wire test against cardo-proof. `document.query` reads `bootstrapping: true` during a slow bootstrap. A prefix-only `apply` before the target keeps it true. One `document.bootstrapping {false}` event arrives, and later queries read false. A second binding's attach emits `document.bootstrapping {true}` at once. An `ingest_only` document refuses a `node.put`. | `more_means_caught_up`: the flag clears on `more: false` |
 | **B7** | Missing and decoy files are refused and never created, a long read is bounded, and a live root is refused under test isolation. | `cardo-store` tests over temp roots. | `creating_open`: skip the existence pre-check and open with rusqlite's default flags (`READ_WRITE | CREATE`) and the bare name `<path>?mode=ro`, which SQLite treats as a literal filename. That is the open that really creates the file (https://www.sqlite.org/c3ref/open.html). The class assertion is "after the refused open, no file exists at either name", and it fails |
