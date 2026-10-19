@@ -3608,8 +3608,11 @@ class SeatHost:
         return _seats(os.path.join(REPO, "target", "debug", self.run.p.host_binary), self.ledger, *args)
 
     def set_clock(self, minutes):
-        with open(self.clock, "w") as handle:
+        # Replaced whole, never rewritten in place: the host reads the file
+        # on every poll tick, and a torn read is not a time.
+        with open(self.clock + ".next", "w") as handle:
             handle.write(_minutes(minutes) + "\n")
+        os.replace(self.clock + ".next", self.clock)
 
     def start(self, pause_ms=0):
         argv = self.run.p.serve_argv(self.binary, self.socket, os.path.join(self.work, "state"))
@@ -3617,7 +3620,17 @@ class SeatHost:
         env = dict(self.env, CARDO_PROOF_SEAT_PAUSE_MS=str(pause_ms))
         self.host = Host(argv, os.path.join(self.work, "host.log"), env)
         self.wire = Wire(self.path)
+        # A loaded machine slows the host, never the claims: a call may take
+        # minutes before the class gives up on the harness, not on a claim.
+        self.wire.sock.settimeout(180)
         return self.wire
+
+    def alive(self):
+        """A host that exited is a harness failure, never a claim."""
+        if self.host is not None and self.host.process.poll() is not None:
+            with open(os.path.join(self.work, "host.log")) as handle:
+                tail = handle.read()[-600:]
+            raise RuntimeError(f"the seat host exited {self.host.process.returncode}: {tail}")
 
     def open(self):
         """The projection: rebuildable, ingest_only, never persisted."""
@@ -3646,6 +3659,7 @@ class SeatHost:
         """Idle with every run settled, caught up, the cursor at the
         ledger's head, and a run settled since `after_ms`."""
         def done():
+            self.alive()
             status = self.status()
             cursor = status["cursor"] or {}
             last = status["last_run"] or {}
