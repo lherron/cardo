@@ -1,6 +1,6 @@
 # cardo ecosystem contract v1: kernels, hosts and the three kinds of verb
 
-Status: r4.2, 2026-10-15. Author mable. APPROVED by daedalus at e2950c8 (EN-30364; record architecture/contracts/cardo-ecosystem-v1.yaml, fff24ce). Dispositions in §13. This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (loggia, the generic UI host built fresh from HRCMac's generic Swift in its own repo). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
+Status: r5, 2026-10-19, amendment for review. Author mable; r5 amendment by clod (T-11406). r4.2 APPROVED by daedalus at e2950c8 (EN-30364; record architecture/contracts/cardo-ecosystem-v1.yaml, fff24ce). r5 changes §7 step 4 and §10 to the library shape HRC is being ported to, and notes three additive wire items (§5); nothing else moves. Dispositions in §13. This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (loggia, the generic UI host built fresh from HRCMac's generic Swift in its own repo). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
 
 It builds on `cardo-core-semantics-v1.md`, `cardo-wire-v1.md`, `cardo-ingest-v1.md` and `cardo-agent-v1.md`. Where it names a wire behaviour that does not exist yet, that is wire v2 work (§5). Diagram: `diagrams/ecosystem-contract.arris.json` (PNG beside it); the two thinking-draft frames that preceded this page are in `hrc-ios/diagrams/ecosystem/`.
 
@@ -31,7 +31,7 @@ The claim: every kernel in the collective speaks one wire, and a host draws any 
 | **host verb** | an operation on the host process with no document: `plugins.reload`, `logs.tail`, screenshots, `eval`. Served beside the wire on the control socket, never as a document op. |
 | **discovery** | the wire's description of a kernel: operations, node types, hierarchies, edit kinds, error vocabulary, and the document each operation fences on. |
 | **live query** | a filtered read over one document that returns rows and a cursor, and a subscription that delivers diffs for the same filter. |
-| **ring** | the bounded, in-memory event history a kernel serves on `events.subscribe {after}`; lag only when the cursor has fallen off it. |
+| **ring** | the bounded, in-memory event history a kernel serves on `events.subscribe {after}`; lag only when the cursor has fallen off it and the source is ring-only (§5, §10). It is a mount change stream, not a ledger. |
 | **resource** | a node type a kernel declares attachable with a transport (`tmux-attach`, `canvas-stream`): what a host's resource leaf shows. Phase 3 (§5). |
 | **hint** | an optional, advisory presentation field on a node-type declaration (`title_field`, `summary_fields`, `icon`, `sort`). Never a pane, layout or widget. |
 
@@ -70,7 +70,7 @@ Each item is a new conformance class with a `break_proxy.py` mode that turns it 
 |---|---|
 | `discovery` (widened) | node types with field schemas, hierarchies, edit kinds, error codes, descriptions, hints; per operation `fences_on` and `effect`. Generated agent tools and generic renderers both read this list. |
 | `query` | `document.query {document_id, type, where, fields, order, limit, after}` returns rows and a cursor. `query.subscribe` with the same filter delivers diffs tagged with the receipt that caused them. Shape lifted from HRCMac `tree.query` / `tree.subscribe`. |
-| `replay` | `events.subscribe {after: cursor}` serves from the ring; a cursor on the ring resumes without a resync; a cursor off it answers `lag` and the client resyncs. The ring bound (4096 events or 32 MB, RULED) is declared in discovery as `ring: {events, bytes}` so a client can size its own catch-up. Shape lifted from HRCMac `AcpEventBroker` (cursor, gap, incarnation). |
+| `replay` | `events.subscribe {after: cursor}` serves from the ring; a cursor on the ring resumes without a resync; a cursor off it answers `lag` and the client resyncs, unless the source declares itself durable (below). The ring bound (4096 events or 32 MB, RULED) is declared in discovery as `ring: {events, bytes}` so a client can size its own catch-up. Shape lifted from HRCMac `AcpEventBroker` (cursor, gap, incarnation). |
 
 **Phase 2, what a generic editor needs**
 
@@ -81,7 +81,13 @@ Each item is a new conformance class with a `break_proxy.py` mode that turns it 
 
 **Phase 3, resources** — a node type may declare `attachable: {transport}`; the host's resource leaf asks the mount for an attach descriptor. Specified only after phases 1–2 are graded on two kernels, because it is the one item that pulls product transports toward the wire.
 
-Out of wire v2: a durable journal (still deferred, semantics §12), auth (§10), client SDK generation (its own task once discovery is rich enough to generate from), cross-kernel references other than from the UI document (§10).
+**Additive items after approval (r5).** Each is recorded in its own spec; this page only notes them so the shared boundary is complete:
+
+- **Subscriptions in discovery** (`cardo-subscriptions-v1.md` §7, S4 and S6). Discovery gains one optional `subscriptions` key, one entry per registered cursored subscription `{consumer, class, source, filter, must_see, mode}` plus a summary `{class: "live", count}`; the ring entry gains `"class": "live"`; and the read-only built-in `subscriptions.status {consumer?}` reports each consumer's cursor, head, lag, state and last error. No existing shape changes.
+- **`host_incarnation` minted per process** (T-11428, `explorations/restart-contract.md` K1–K4). Today every owner starts at the constant `1`, so a restarted kernel accepts an old process's cursor as on its ring and a mount silently misses the rebuild. The fix restores wire v2 §3.1 as ruled: the owner mints `host_incarnation` at start, `resync` and the `events.subscribe` reply carry it, and `events.subscribe` takes an optional `incarnation` beside `after` and refuses `lag` when it does not match. The argument is optional, so a client that sends none behaves as today; only a client presenting an old incarnation sees the new refusal. Recorded in `cardo-wire-v2.md` §3; loggia's mount sends the incarnation on resume (K5, a loggia task).
+- **Durable replay past the ring** (S7, T-11420). Discovery declares per source `durability: ring | ledger` and its retention. A cursor off the ring on a `ledger` source replays from the product's ledger (`LedgerSource::read_after`) instead of refusing `lag`; a `ring` source keeps the refusal. The `replay` class is extended to grade both (F5). The mechanism is T-11420's, reviewed on the wire thread.
+
+Out of wire v2: a durable journal of cardo's own (still deferred, semantics §12; the product's ledger is the journal, S0 §7), auth (§10), client SDK generation (its own task once discovery is rich enough to generate from), cross-kernel references other than from the UI document (§10).
 
 ## 6. The host: loggia **RULED**
 
@@ -116,7 +122,7 @@ Three changes to what is taken:
 | 1b | **foundry uplift**: `foundry-kernel` adopts wire v2 phase 1 (widened discovery with hints, `query`, `replay`); its own grade stays green | a product kernel meets the new classes without a host in the room; this is cardo-side work, done before any loggia work touches foundry |
 | 2 | `foundry-kernel` mounted in loggia; the **file-loc dashboard** built as the first UI | a resident kernel mounted with its own lifecycle; the agent's steers and the host's panes are two subscribers to one event; the loop in §0 runs end to end as a loggia-only activity with no loggia rebuild |
 | 3 | `arris serve` | a document with a resource (canvas) and a rich edit vocabulary; the arris profile stays its own (wire v1 §10) |
-| 4 | HRC | cardo-ized after 1–3 are proven and the direction is confirmed: sessions, brokers and projects as a rebuildable document fed from ACP. Not in this contract's scope. |
+| 4 | HRC | HRC becomes a Rust binary that embeds `cardo-runtime` as a library, as foundry does (Q1, T-11381). Its projection documents `hrc.seat` (keyed by sessionRef), `hrc.runtime` (keyed by runtimeId) and `hrc.project` (keyed by projectId) are rebuildable documents fed from HRC's own store (`state.sqlite`, whose `hrc_events` ledger stays the event record) through cursored subscriptions; loggia mounts them like any kernel's. The port and its stages are HRC's (`hrc-runtime/docs/proposals/hrc-rust-migration.md`); what cardo builds first is `explorations/pre-hrc-cardo-gaps.md` (campaign `cardo/pre-hrc`). The port itself is not in this contract's scope. | a product kernel whose documents are projections of a ledger the product owns, mounted with the product's own lifecycle; replay past the ring from a durable source (§10) |
 
 The agent side is unchanged by this page: tools are generated from discovery (arris `catalog.rs`, foundry `tools.rs`), writes ride the effect wire (`cardo-agent-v1.md`), and foundry's watch/steer bridge is the agent's subscription in the same way a pane is the person's.
 
@@ -126,7 +132,7 @@ Five product claims. Each is a conformance class or an installed-surface guard w
 
 1. A generic inspector island renders and edits the nonvisual reference domain with zero domain-specific code (phase 1 + 2 classes against `cardo-proof`).
 2. A plugin mounts a second kernel with no change to host Swift.
-3. Reconnect inside the ring resumes without a resync; past the ring it resyncs; both are observable from the client (`replay` class, break mode: eat the ring).
+3. Reconnect inside the ring resumes without a resync; past the ring a ring-only source resyncs; both are observable from the client (`replay` class, break mode: eat the ring). A durable source replays past the ring instead, graded by the same class's F5 extension (T-11420).
 4. A stale fence on the UI document refuses and changes nothing (the existing `fence` class run against loggia's UI kernel).
 5. The plugins copied from HRCMac (log-viewer, workspace-manager, plugin-manager and palette with the `loggia.plugins` rename, placement rewritten, theme-presets' themes) run in loggia with no `hrc` global on the bridge, and each one's contributions appear in `registry dump` (host guard; falsified by reintroducing one `hrc.state` read).
 
@@ -139,7 +145,7 @@ Builders lift these, they do not reinvent them: `AcpEventBroker` (ring, cursor, 
 ## 10. Explicitly unsupported
 
 - A kernel naming a pane, layout, widget or theme. Hints are advisory and closed (§1).
-- Replay past the ring. A durable journal stays deferred.
+- Replay past the ring from a ring-only source: an off-ring cursor answers `lag` and the client resyncs. A source that declares itself durable (`durability: ledger`, §5, S7) replays past the ring from the product's ledger instead. A durable journal of cardo's own stays deferred.
 - Authentication or authorization in the kernel or the wire. Trust is carried by the transport (ssh, HRC federation). The session is a fence, not a credential (wire v1 §3).
 - Cross-document references enforced by any kernel: validation, on-delete cascade or refusal across processes. A binding is host-owned payload (§3.2); no kernel sees another kernel's documents. Bindings from anywhere other than the UI document into mounted documents.
 - A document selector without a mount name. `document_id` is unique only within one kernel; across mounts it is not, by design (two project foundries), and the contract never relies on it being so.
@@ -163,6 +169,11 @@ Recorded (Lance, 2026-10-15):
 - A foundry uplift step (1b) precedes mounting foundry (§7).
 - Mounts persist in the UI document as `mount` nodes declared by the `ui` domain (§6.4). Ruled after daedalus approval; a clarification of an item he read as a non-blocker (§13), not a scope change.
 
+Recorded (2026-10-19, for r5):
+
+- Q1 (T-11381): library. HRC embeds `cardo-runtime`; it is consumer 4 in §7, in the same order.
+- Port first, consolidate later (Lance, 2026-10-19): HRC's processes stay as they are, and in-process brokers are deferred. Nothing in this page depends on them.
+
 Open, for Lance: none. The page is ready for daedalus.
 
 ## 12. Build split and review
@@ -172,7 +183,7 @@ Open, for Lance: none. The page is ready for daedalus.
 | wire v2 phase 1 (`discovery`, `query`, `replay`) + reference host `ui` domain | cardo | `daedalus@cardo:T-…` | one spec, one task per class, each with its break mode |
 | wire v2 phase 2 (`node_verbs`, `refusal_detail`) | cardo | same thread | after phase 1 is graded on `cardo-proof` and foundry |
 | loggia: fresh copy of the generic Swift, mount table, UI document on the wire, HRC left behind | `loggia` | `daedalus@loggia:T-…` | the copy and the bridge rename can start now; the mount table starts when phase 1 lands; gates 2, 4 and 5 live here |
-| HRC cardo-ization | hrc-runtime / acp | later | not in scope |
+| HRC port (Rust binary embedding cardo) | hrc-runtime | mable@hrc-runtime | not in scope; cardo's prerequisites are campaign `cardo/pre-hrc` (`explorations/pre-hrc-cardo-gaps.md`) |
 
 Daedalus verifies the two build specs against this page; this page itself goes to him once, with the open decisions ruled.
 
@@ -195,3 +206,9 @@ Daedalus verifies the two build specs against this page; this page itself goes t
 
 - **F5, second cycle: the per-row example dropped the read's session.** Accepted as a bug in the example, not a new scenario: the node-scoped fence it showed had `kind` and `reads` only, and cardo's `NodeScopedFence` is `{document_id, session, reads}`; the wire would have refused it `invalid_target`. The contract's rule ("every fence comes from a read") was right and the example did not follow it. Fixed: the example passes `rows.fence.document_id` and `rows.fence.session` with the row's read, and §6.3 states that the bridge passes fences through complete and never fills a field from a later snapshot. With the session carried, the restart case is what the page always claimed: a pre-restart fence is refused `stale_session`. Escalated to Lance by daedalus under the two-cycle rule; Lance's instruction was to fix it as an example error, which this is.
 - **Nonbinding corrections.** Both taken: restore after a restart is `document.open` *with* `source` (without it the adapter creates an empty document and only sets the per-commit destination); the leftover `--fence latest` is gone and the mount result before the client open shows no documents.
+
+**r4.2 → r5 (amendment, T-11406; P4 of `explorations/pre-hrc-cardo-gaps.md`).** Not a response to a rejection: the contract was approved at r4.2, and two of its statements no longer match the shape HRC is being ported to.
+
+- **§7 step 4.** r4.2 described HRC as "a rebuildable document fed from ACP", written before Q1 was ruled. Q1 (T-11381) ruled library: HRC is a Rust binary that embeds cardo, with `hrc.seat`, `hrc.runtime` and `hrc.project` fed from its own store. The consumer order (RULED) does not change; step 4 is still fourth and the port is still out of scope. §12's HRC row and §11's recorded decisions follow.
+- **§10, replay past the ring.** r4.2 made it unsupported outright, because a durable journal was deferred. S0 (`explorations/g1-durable-consumer-subscriptions.md` §7–§8, the Q2 answer) keeps cardo's journal deferred but makes the product's ledger the durable record. So replay past the ring stays unsupported for ring-only sources and becomes supported for a source that declares itself durable (S7, T-11420). §1's `ring`, §5's `replay` row and gate 3 are changed to match; the gate adds no new claim, it names T-11420's extension of the same class.
+- **§5, three additive wire items.** Subscriptions in discovery and `subscriptions.status` (spec 1 §7), `host_incarnation` minted per process (T-11428), and durable replay (T-11420). Each is specified and reviewed in its own document; the contract notes them so the boundary it fixes is complete. The only new refusal is K3's `lag` on an incarnation mismatch, and a client meets it only by presenting an incarnation, which no existing client does; it restores wire v2 §3.1 as ruled rather than changing it.
