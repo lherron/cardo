@@ -162,6 +162,9 @@ class Profile:
     # The restart class (wire v2 §3.5) starts and restarts its own host from
     # target/debug/<host_binary>; a target the suite cannot start grades N/A.
     host_binary = None
+    # The durable class (wire v2 §3.7) serves its host with `--ledger PATH`
+    # and writes that ledger with `<host_binary> ledger`; False grades N/A.
+    serves_ledger = False
 
     def serve_argv(self, binary, socket_path, state):
         return [binary, "serve", "--socket", socket_path]
@@ -381,6 +384,7 @@ class CardoProfile(Profile):
     # Classes only this target hosts (cardo-proof's ingest runtime, wire §9).
     EXTRA = ["ingest"]
     host_binary = "cardo-proof"
+    serves_ledger = True
 
 
 class FoundryProfile(CardoProfile):
@@ -626,6 +630,7 @@ class UiProfile(CardoProfile):
 
     PROVIDER = "ui"
     host_binary = "cardo-ui"
+    serves_ledger = False
 
     def serve_argv(self, binary, socket_path, state):
         return [binary, "serve", "--socket", socket_path, "--state", state]
@@ -1063,7 +1068,8 @@ def _discovery_v2(run):
     p = run.p
     result = _discover(run)
     # 1. one object with exactly the §1.1 keys
-    check(isinstance(result, dict) and set(result) == DISCOVERY_KEYS,
+    # `sources` (§3.7) is optional: a kernel that has not taken it (arris) omits it.
+    check(isinstance(result, dict) and set(result) - {"sources"} == DISCOVERY_KEYS,
           "discovery answers one object with exactly the wire v2 keys",
           sorted(result) if isinstance(result, dict) else result)
     check(result["wire"] == 2, "the shape marker is wire: 2", result["wire"])
@@ -1298,7 +1304,7 @@ CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generat
 CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence", "refusal_detail"]
 # The wire v2 classes the red leg proves red behind break_proxy.py --mode
 # <class> (wire v2 §0).
-RED_CLASSES = ["discovery", "query", "replay", "restart", "node_verbs", "refusal_detail", "resources",
+RED_CLASSES = ["discovery", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
                "idempotency"]
 
 
@@ -1713,6 +1719,157 @@ def restart(run):
             finally:
                 host.stop()
     finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# --- durable, wire v2 §3.7 (F5) ---------------------------------------------------
+
+# The classes that serve their own host with a ledger source.
+DURABLE_CLASSES = ["durable"]
+LEDGER = "proof"
+
+
+def _ledger(binary, path, verb, value):
+    """The product writing the host's ledger from another process."""
+    done = subprocess.run([binary, "ledger", "--ledger", path, verb, str(value)],
+                          capture_output=True, text=True, check=True)
+    return json.loads(done.stdout)
+
+
+def _rows(path, args, claim, timeout=30):
+    """A ledger stream's reply, the row cursors before its caught_up, and the
+    open stream."""
+    stream = Stream(path, args)
+    check(stream.response.get("ok") is True, claim, stream.response)
+    wait_for(lambda: stream.of("caught_up"), timeout, f"{claim}: the stream reaches caught_up",
+             lambda: {"events": len(stream.events), "last": stream.events[-1:]})
+    rows = []
+    for _, line in stream.events:
+        event = line.get("event", {})
+        if event.get("kind") == "caught_up":
+            break
+        rows.append(event.get("cursor"))
+    return stream.response["result"], rows, stream
+
+
+def durable(run):
+    """wire v2 §3.7 (F5): a ledger source replays past the ring and across a
+    restart from the ledger's own {incarnation, seq} cursor; the kernel's
+    ring source still refuses lag."""
+    binary = os.path.join(REPO, "target", "debug", run.p.host_binary)
+    if not os.path.exists(binary):
+        raise RuntimeError(f"no {binary}: build it before the durable class")
+    # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
+    work = tempfile.mkdtemp(prefix="cardo-durable.", dir="/tmp")
+    host_socket = os.path.join(work, "host.sock")
+    ledger = os.path.join(work, "ledger.sqlite")
+    argv = run.p.serve_argv(binary, host_socket, os.path.join(work, "state")) + ["--ledger", ledger]
+    log = os.path.join(work, "host.log")
+    host = None
+    try:
+        with run.front(host_socket) as path:
+            host = Host(argv, log)
+            wire = Wire(path)
+            try:
+                result = wire.ok("registry.discover")["result"]
+            finally:
+                wire.sock.close()
+            # 1. discovery declares both sources
+            sources = result.get("sources")
+            check(isinstance(sources, list) and [s.get("name") for s in sources] == sorted(s.get("name") for s in sources),
+                  "discovery's sources is an array sorted by name", sources)
+            named = _named(sources)
+            check(named.get("kernel") == {"name": "kernel", "durability": "ring", "retention": result["ring"]},
+                  "the kernel source is durability ring with the ring as its retention", named.get("kernel"))
+            proof = named.get(LEDGER) or {}
+            check(proof.get("durability") == "ledger" and isinstance(proof.get("retention", {}).get("description"), str)
+                  and isinstance(proof.get("filter"), dict) and "kind" in proof["filter"],
+                  "the proof source is durability ledger with a retention description and a filter schema", proof)
+            # 2. off the ring: more rows than a ring lane holds replay from c0
+            start = Stream(path, {"source": LEDGER})
+            start.close()
+            check(start.response.get("ok") is True, "a subscribe without after on a ledger source starts", start.response)
+            c0, incarnation = start.response["result"]["cursor"], start.response["result"]["incarnation"]
+            host_incarnation = start.response["result"]["host_incarnation"]
+            seqs = _ledger(binary, ledger, "append", result["ring"]["events"] + 64)["seqs"]
+            hole = seqs[len(seqs) // 2]
+            _ledger(binary, ledger, "delete", hole)
+            expected = [seq for seq in seqs if seq != hole]
+            claim = "events.subscribe {source, after, incarnation} on a ledger source replays from the ledger"
+            reply, rows, stream = _rows(path, {"source": LEDGER, "after": c0, "incarnation": incarnation}, claim)
+            check(reply.get("cursor") == c0 and reply.get("incarnation") == incarnation,
+                  "the resume reply answers its cursor and the ledger's incarnation", reply)
+            check(rows == expected, "a resume off the ring replays every existing row once, in seq order, past the hole",
+                  {"ring": result["ring"]["events"], "expected": len(expected), "got": len(rows),
+                   "missing": sorted(set(expected) - set(rows))[:5], "duplicated": len(rows) - len(set(rows))})
+            live = _ledger(binary, ledger, "append", 1)["seqs"][0]
+            wait_for(lambda: any(e.get("cursor") == live for _, e in stream.of("ledger.row")), 10,
+                     "a row appended after caught_up arrives live on the same connection")
+            stream.close()
+            expected.append(live)
+            # 3. a resume after the i-th row replays exactly the rows after it
+            middle = expected[100]
+            _, rows, stream = _rows(path, {"source": LEDGER, "after": middle, "incarnation": incarnation},
+                                    "a resume from the middle of the ledger")
+            stream.close()
+            check(rows == [seq for seq in expected if seq > middle],
+                  "a resume after a row replays exactly the rows after it", {"after": middle, "got": len(rows)})
+            # 4. across a restart, the ledger cursor still resumes
+            host.stop()
+            host = Host(argv, log)
+            reply, rows, stream = _rows(path, {"source": LEDGER, "after": c0, "incarnation": incarnation},
+                                        "a ledger resume after the host restarted")
+            stream.close()
+            check(reply.get("host_incarnation") != host_incarnation,
+                  "the restarted host has a new host_incarnation", [host_incarnation, reply.get("host_incarnation")])
+            check(rows == expected, "a ledger cursor from before the restart replays the same rows",
+                  {"expected": len(expected), "got": len(rows)})
+            # 5. refusals
+            def lag(args, details, claim):
+                wire = Wire(path)
+                try:
+                    error = wire.refused("events.subscribe", args, "lag", claim)
+                    check(error.get("details") == details, f"{claim}: lag details", error)
+                    check(wire.call("events.subscribe", {"source": LEDGER}).get("ok") is True,
+                          f"{claim}: the connection subscribes again", None)
+                finally:
+                    wire.sock.close()
+            lag({"source": LEDGER, "after": c0, "incarnation": "not-" + incarnation},
+                {"source": LEDGER, "after": c0, "incarnation": "not-" + incarnation,
+                 "current_incarnation": incarnation}, "a resume at another ledger incarnation")
+            ahead = expected[-1] + 1000
+            lag({"source": LEDGER, "after": ahead, "incarnation": incarnation},
+                {"source": LEDGER, "after": ahead, "head": expected[-1]}, "a resume ahead of the ledger's head")
+            _ledger(binary, ledger, "prune", expected[10])
+            lag({"source": LEDGER, "after": expected[5], "incarnation": incarnation},
+                {"source": LEDGER, "after": expected[5], "floor": expected[10]}, "a resume below the ledger's floor")
+            for args, code, claim in [
+                ({"source": LEDGER, "after": c0}, "invalid_argument", "after without incarnation on a ledger source"),
+                ({"source": LEDGER, "documents": []}, "invalid_argument", "documents on a ledger source"),
+                ({"source": "no-such-source"}, "source_unknown", "an unknown source"),
+            ]:
+                wire = Wire(path)
+                try:
+                    wire.refused("events.subscribe", args, code, claim)
+                finally:
+                    wire.sock.close()
+            # 6. the kernel's ring source still refuses an off-ring cursor
+            wire = Wire(path)
+            try:
+                newest = wire.ok("resync")["result"]["cursor"]
+            finally:
+                wire.sock.close()
+            wire = Wire(path)
+            try:
+                error = wire.refused("events.subscribe", {"source": "kernel", "after": newest + 1_000_000}, "lag",
+                                     "an off-ring cursor on the kernel's ring source")
+                check(set(error.get("details") or {}) == {"after", "oldest", "newest"},
+                      "the ring source's lag names after, oldest and newest", error)
+            finally:
+                wire.sock.close()
+    finally:
+        if host is not None:
+            host.stop()
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -2267,7 +2424,7 @@ def idempotency(run):
     finally:
         p.idempotent_reload(run.wire)
 
-V2_CLASSES = [query, replay, restart, node_verbs, refusal_detail, resources, idempotency]
+V2_CLASSES = [query, replay, restart, durable, node_verbs, refusal_detail, resources, idempotency]
 
 
 # --- ingest class (cardo-proof, ingest v1 §12) -----------------------------------------
@@ -3059,6 +3216,8 @@ def prove_red(args, profile, workdir):
             selected = [name for name in selected if name not in ATTACH_CLASSES]
         if not profile.host_binary:
             selected = [name for name in selected if name not in RESTART_CLASSES]
+        if not (profile.host_binary and profile.serves_ledger):
+            selected = [name for name in selected if name not in DURABLE_CLASSES]
         if profile.WIRE == 2 and not idempotent_ops(Run(wire, profile, workdir)):
             selected = [name for name in selected if name not in IDEMPOTENCY_CLASSES]
     finally:
@@ -3163,6 +3322,10 @@ def main():
         if name in IDEMPOTENCY_CLASSES and not idempotent:
             na += 1
             print(f"N/A   {args.target} {name}: no operation declares idempotency")
+            continue
+        if name in DURABLE_CLASSES and not (profile.host_binary and profile.serves_ledger):
+            na += 1
+            print(f"N/A   {args.target} {name}: the suite serves no ledger source for this target")
             continue
         if name in RESTART_CLASSES and not profile.host_binary:
             na += 1

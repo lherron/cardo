@@ -7,6 +7,7 @@ pub mod core_adapter;
 pub mod ingest;
 mod keys;
 pub mod lane;
+pub mod ledger;
 pub mod operation;
 mod query;
 pub mod wire;

@@ -10,9 +10,13 @@
 //! child the crash leg SIGKILLs mid-commit. `cardo-proof serve --socket PATH`
 //! serves the same composition on the cardo wire (`serve.rs`, T-08877).
 //! `cardo-proof serve --agent-socket PATH` is the cardo-agent effect-wire
-//! reference host (`agent_serve.rs`, cardo-agent v1 §3.6).
+//! reference host (`agent_serve.rs`, cardo-agent v1 §3.6). `--ledger PATH`
+//! also serves an S2 ledger as a ledger source, which `cardo-proof ledger
+//! --ledger PATH append N | delete SEQ | prune SEQ` writes (`ledger.rs`,
+//! wire v2 §3.7).
 
 mod agent_serve;
+mod ledger;
 mod serve;
 mod terminal;
 
@@ -57,11 +61,15 @@ fn main() {
         ["--crash-child", path] => crash_child(Path::new(path)),
         [] => run(default_out()),
         ["--out", out] => run(PathBuf::from(out)),
-        ["serve", "--socket", socket] => serve::serve(Path::new(socket)),
+        ["serve", "--socket", socket] => serve::serve(Path::new(socket), None),
+        ["serve", "--socket", socket, "--ledger", path] => {
+            serve::serve(Path::new(socket), Some(Path::new(path)))
+        }
+        ["ledger", "--ledger", path, verb, value] => ledger::command(Path::new(path), verb, value),
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
         _ => {
             eprintln!(
-                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH | cardo-proof serve --agent-socket PATH"
+                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--ledger PATH] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH append|delete|prune N"
             );
             std::process::exit(2);
         }
@@ -122,6 +130,15 @@ impl LifecycleParticipant for Lifecycle {
 /// worker directory is given, and the `nvingest` worker too when `ingest`.
 /// The nonvisual provider is enabled.
 fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, KernelClient) {
+    start_runtime_with(worker_dir, ingest, Default::default())
+}
+
+/// [`start_runtime`], declaring `sources` in discovery (wire v2 §3.7).
+fn start_runtime_with(
+    worker_dir: Option<&Path>,
+    ingest: bool,
+    sources: cardo_runtime::ledger::LedgerSources,
+) -> (RuntimeOwner, KernelClient) {
     let mut adapter =
         CoreAdapter::<NonvisualDomain>::new(|| NonvisualDomain, decode_edits, CALL_TIMEOUT)
             .with_format(Format::new("nonvisual", 1));
@@ -158,6 +175,7 @@ fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, Kern
             );
         }
     }
+    adapter.ledger_sources(sources);
     let owner = RuntimeOwner::start(
         adapter,
         Arc::new(NoWork),

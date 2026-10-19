@@ -17,6 +17,8 @@ cardo-agent-contracts.workspace = true
 cardo-core = { path = "../cardo-core" }
 cardo-execution = { path = "../cardo-execution" }
 cardo-runtime = { path = "../cardo-runtime" }
+cardo-store = { path = "../cardo-store" }
 crossbeam-channel.workspace = true
 nonvisual-domain = { path = "../nonvisual-domain" }
+rusqlite.workspace = true
 serde_json.workspace = true

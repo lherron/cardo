@@ -13,6 +13,7 @@ name = "cardo_runtime"
 [dependencies]
 cardo-core = { path = "../cardo-core" }
 cardo-execution = { path = "../cardo-execution" }
+cardo-store = { path = "../cardo-store" }
 crossbeam-channel.workspace = true
 serde.workspace = true
 serde_json.workspace = true

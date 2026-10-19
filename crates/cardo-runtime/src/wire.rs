@@ -20,6 +20,7 @@
 //! diffs its row set on every receipt for its document and resets on open
 //! and close.
 
+use crate::ledger::{self, LedgerSources};
 use crate::query::{self, Filter};
 use crate::service::*;
 use cardo_core::Fence;
@@ -50,6 +51,7 @@ pub struct WireServer {
     listener: UnixListener,
     socket: PathBuf,
     current: Option<Current>,
+    ledger: LedgerSources,
     stop: Arc<Stopping>,
 }
 
@@ -96,6 +98,7 @@ pub fn bind(client: KernelClient, socket: &Path) -> io::Result<WireServer> {
         listener,
         socket: socket.to_path_buf(),
         current: None,
+        ledger: LedgerSources::default(),
         stop: Arc::new(Stopping {
             requested: AtomicBool::new(false),
             socket: socket.to_path_buf(),
@@ -120,6 +123,13 @@ impl WireServer {
         current: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         self.current = Some(Arc::new(current));
+        self
+    }
+
+    /// Serves `sources` on `events.subscribe {source}` (wire v2 §3.7). Hand
+    /// the same value to the adapter so discovery declares them.
+    pub fn with_ledger_sources(mut self, sources: LedgerSources) -> Self {
+        self.ledger = sources;
         self
     }
 
@@ -155,13 +165,14 @@ impl WireServer {
             };
             let (client, events) = (self.client.clone(), self.events.clone());
             let current = self.current.clone();
+            let ledger = self.ledger.clone();
             open.retain(|(_, thread)| !thread.is_finished());
             let Ok(handle) = stream.try_clone() else {
                 continue;
             };
             let thread = std::thread::spawn(move || {
                 let closer = stream.try_clone();
-                connection(stream, &client, &events, current.as_deref());
+                connection(stream, &client, &events, current.as_deref(), &ledger);
                 // `open` still holds a clone, so the client would see no EOF
                 // until the next accept pruned it.
                 if let Ok(closer) = closer {
@@ -227,6 +238,7 @@ fn connection(
     client: &KernelClient,
     events: &Events,
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
+    ledger: &LedgerSources,
 ) {
     let Ok(reader) = stream.try_clone() else {
         return;
@@ -247,6 +259,24 @@ fn connection(
             continue;
         }
         let subscribe = subscribe_op(&line);
+        // A ledger source streams from its ledger, not the ring (§3.7).
+        if first && subscribe == Some("events.subscribe") && ledger::named(&line).is_some() {
+            match ledger::admit(ledger, &line, client.host_incarnation()) {
+                Ok((reply, admitted)) => {
+                    if write_line(&mut writer, &reply).is_ok() {
+                        ledger::stream(&mut reader, writer, admitted);
+                    }
+                    return;
+                }
+                Err(answer) => {
+                    if write_line(&mut writer, &answer).is_err() {
+                        return;
+                    }
+                    first = reusable(&answer);
+                    continue;
+                }
+            }
+        }
         if first && subscribe.is_some() {
             let accepted = if subscribe == Some("query.subscribe") {
                 query_subscribe_request(client, &line)
@@ -271,9 +301,7 @@ fn connection(
                     if write_line(&mut writer, &answer).is_err() {
                         return;
                     }
-                    // An off-ring `after` leaves the connection unsubscribed
-                    // and free to subscribe again (wire v2 §3.2).
-                    first = answer["error"]["code"] == "lag";
+                    first = reusable(&answer);
                     continue;
                 }
             }
@@ -284,6 +312,16 @@ fn connection(
             break;
         }
     }
+}
+
+/// An off-ring `after` (wire v2 §3.2), or a ledger source that is unknown or
+/// can't answer (§3.7), leaves the connection unsubscribed and free to
+/// subscribe again.
+fn reusable(answer: &Value) -> bool {
+    matches!(
+        answer["error"]["code"].as_str(),
+        Some("lag" | "source_unknown" | "source_unavailable")
+    )
 }
 
 /// The next line's bytes, or `None` at EOF or on a failed read. The bytes
@@ -363,7 +401,7 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
     if args.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "documents" | "kinds" | "after" | "incarnation"
+            "documents" | "kinds" | "after" | "incarnation" | "source"
         )
     }) {
         return Err(error(
@@ -627,6 +665,17 @@ fn subscribed(
         }
         event_stopped.store(true, Ordering::Relaxed);
     });
+    refuse_while_subscribed(reader, &writer);
+    stopped.store(true, Ordering::Relaxed);
+    let _ = event_thread.join();
+}
+
+/// Answers every later line on a subscribed connection
+/// `connection_subscribed`, until EOF or a failed write.
+pub(crate) fn refuse_while_subscribed(
+    reader: &mut BufReader<UnixStream>,
+    writer: &Mutex<UnixStream>,
+) {
     while let Some(line) = read_line(reader) {
         let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
@@ -636,7 +685,7 @@ fn subscribed(
             .ok()
             .and_then(|value| value.get("id").cloned())
             .unwrap_or(Value::Null);
-        let mut socket = lock(&writer);
+        let mut socket = lock(writer);
         if write_line(
             &mut socket,
             &error(id, "connection_subscribed", "connection is subscribed"),
@@ -646,8 +695,6 @@ fn subscribed(
             break;
         }
     }
-    stopped.store(true, Ordering::Relaxed);
-    let _ = event_thread.join();
 }
 
 fn error(id: Value, code: &str, message: &str) -> Value {

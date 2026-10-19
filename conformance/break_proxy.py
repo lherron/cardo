@@ -28,6 +28,9 @@ Modes (the class each one breaks):
   replay       eats the ring: answers every events.subscribe that carries
                after with a lag refusal and never forwards it; subscribes
                without after are forwarded
+  durable      eats the ledger: answers every events.subscribe that names a
+               ledger source (a source other than kernel) and carries after
+               with a lag refusal and never forwards it (wire v2 §3.7)
   restart      forgets the incarnation: strips incarnation from every
                events.subscribe before forwarding it, so a resume naming a
                previous process's incarnation reaches the host as a bare
@@ -147,6 +150,21 @@ def lag_refusal(text):
         "details": {"after": after, "oldest": after + 1, "newest": after + 1}}}
 
 
+def ledger_resume(line):
+    """--mode durable: a resume on a ledger source."""
+    request = json.loads(line)
+    return resumes(line) and request["args"].get("source") not in (None, "kernel")
+
+
+def ledger_lag_refusal(text):
+    """--mode durable: a plausible lag for a ledger resume."""
+    request = json.loads(text)
+    args = request["args"]
+    return {"id": request.get("id"), "ok": False, "error": {
+        "code": "lag", "message": "cursor is below the ledger's floor",
+        "details": {"source": args["source"], "after": args["after"], "floor": args["after"] + 1}}}
+
+
 def forgetful(line):
     """--mode restart: an events.subscribe line without its incarnation."""
     try:
@@ -208,9 +226,12 @@ def serve_client(client, args):
         if args.mode == "replay" and resumes(line):
             client.sendall((json.dumps(lag_refusal(line)) + "\n").encode())
             continue
+        if args.mode == "durable" and ledger_resume(line):
+            client.sendall((json.dumps(ledger_lag_refusal(line)) + "\n").encode())
+            continue
         if args.mode == "restart":
             line = forgetful(line)
-        if (args.mode in ("ingest", "replay", "query", "restart") and '"events.subscribe"' in line
+        if (args.mode in ("ingest", "replay", "query", "restart", "durable") and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
             break
@@ -226,7 +247,7 @@ def main():
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
-        "ingest", "query", "replay", "restart", "node_verbs", "refusal_detail", "resources",
+        "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()

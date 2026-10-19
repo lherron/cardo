@@ -9,7 +9,11 @@ import sys
 ALLOWED = {
     "cardo-core": {"im", "regex", "rpds", "serde", "serde_json"},
     "cardo-execution": {"cardo-core", "serde_json"},
-    "cardo-runtime": {"cardo-core", "cardo-execution", "crossbeam-channel", "serde", "serde_json", "uuid"},
+    # cardo-store for the LedgerSource trait a ledger source implements (wire v2
+    # §3.7); the runtime opens no database and links no SQLite of its own.
+    "cardo-runtime": {
+        "cardo-core", "cardo-execution", "cardo-store", "crossbeam-channel", "serde", "serde_json", "uuid",
+    },
 }
 
 

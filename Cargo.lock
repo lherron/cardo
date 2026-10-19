@@ -98,8 +98,10 @@ dependencies = [
  "cardo-core",
  "cardo-execution",
  "cardo-runtime",
+ "cardo-store",
  "crossbeam-channel",
  "nonvisual-domain",
+ "rusqlite",
  "serde_json",
 ]
 
@@ -109,6 +111,7 @@ version = "0.1.0"
 dependencies = [
  "cardo-core",
  "cardo-execution",
+ "cardo-store",
  "crossbeam-channel",
  "serde",
  "serde_json",

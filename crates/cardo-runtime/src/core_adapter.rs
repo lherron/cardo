@@ -113,6 +113,8 @@ where
     ingest_holding: Vec<(String, ingest::RunResult)>,
     /// The event ring bound the runtime was composed with (wire v2 §3.1).
     ring: discovery::RingBound,
+    /// The ledger sources discovery declares (wire v2 §3.7).
+    ledger_sources: crate::ledger::LedgerSources,
     /// `resource.attach` answers, by attachable node type (phase 3 §1).
     attachers: BTreeMap<String, resources::Attacher>,
 }
@@ -240,6 +242,7 @@ where
                 bytes: 0,
             },
             attachers: BTreeMap::new(),
+            ledger_sources: Default::default(),
         }
     }
     pub fn with_format(mut self, format: Format) -> Self {
@@ -299,9 +302,16 @@ where
     pub fn source_worker(&mut self, provider: impl Into<String>, config: WorkerConfiguration) {
         self.source_workers.insert(provider.into(), config);
     }
-    /// `registry.discover`'s result (wire v2 §1.1).
+    /// Declares `sources` in discovery (wire v2 §3.7). Hand the same value
+    /// to the wire server, which serves them.
+    pub fn ledger_sources(&mut self, sources: crate::ledger::LedgerSources) {
+        self.ledger_sources = sources;
+    }
+    /// `registry.discover`'s result (wire v2 §1.1), with `sources` (§3.7).
     pub fn discovery(&self) -> Value {
-        discovery::project(&self.registry.snapshot(), self.ring)
+        let mut discovery = discovery::project(&self.registry.snapshot(), self.ring);
+        discovery["sources"] = self.ledger_sources.discovery(&discovery["ring"]);
+        discovery
     }
     /// The same declarations supply agent tool names and input schemas, in
     /// the `{name, provider, input, output}` shape the agent crates read.

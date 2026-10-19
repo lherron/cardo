@@ -86,6 +86,14 @@ const ERRORS: &[(&str, &str)] = &[
     ),
     ("save_mode", "the document is not explicit-save"),
     (
+        "source_unavailable",
+        "the ledger source cannot answer now; subscribe again",
+    ),
+    (
+        "source_unknown",
+        "events.subscribe names a source discovery does not list",
+    ),
+    (
         "save_path_required",
         "save names no path and the document has none",
     ),
@@ -555,13 +563,17 @@ fn built_ins() -> Vec<BuiltIn> {
             "events.subscribe",
             None,
             Read,
-            "turn this connection into an event stream, optionally filtered and resumed",
+            "turn this connection into an event stream of the kernel or of one ledger source \
+             (incarnation: the host's integer, or the ledger's string), optionally filtered and \
+             resumed",
             object(
                 &[
+                    ("source", text()),
                     ("documents", strings()),
                     ("kinds", strings()),
+                    ("filter", any()),
                     ("after", count()),
-                    ("incarnation", count()),
+                    ("incarnation", any()),
                 ],
                 &[],
             ),
@@ -570,6 +582,9 @@ fn built_ins() -> Vec<BuiltIn> {
                     ("cursor", count()),
                     ("host_incarnation", count()),
                     ("replayed", count()),
+                    ("source", text()),
+                    ("incarnation", text()),
+                    ("floor", count()),
                 ],
                 &["cursor", "host_incarnation"],
             ),
