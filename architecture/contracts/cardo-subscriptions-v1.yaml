@@ -1,0 +1,161 @@
+id: cardo.subscriptions-v1
+kind: contract
+status: active
+owner: cardo
+title: Cardo subscriptions v1
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-10-19
+task: T-11411
+task_slug: cardo-subscriptions-v1
+
+approved_source:
+  revision: 4e0fa760a7c4fb2b59bec7a2734d1f4be1aab98c
+  draft: r3.1
+  contract: docs/cardo-subscriptions-v1.md
+  normative_sections: "0-12"
+  submission: EN-32427
+
+scope: >-
+  Approves spec 1: S1-S4, S6, S9, C3, C4 and C7, with guards F0, F1,
+  F3 and F4 and the LedgerSource conformance kit. This fixes the producer
+  contract for the builds in section 11; it does not grade an implementation.
+  Spec 2, durable wire replay S7, C6, the deferred journal and provider
+  implementation remain outside this approval.
+
+boundaries:
+  - >-
+    Products own their durable ledgers, database files and connections.
+    cardo-store remains product-neutral and independent of the kernel;
+    its primitives operate on product-supplied connections or transactions.
+    The kernel's ring is a live mount change stream, not the durable ledger.
+  - >-
+    Live subscriptions retain their existing loss rule. Cursored
+    subscriptions read the product ledger through LedgerSource and resume
+    from the consumer's committed ledger incarnation and seq, independently
+    of kernel process incarnation and the ring. Startup pulls before
+    waiting, and catch-up never gates socket bind or the ready line.
+  - >-
+    Ledger seqs increase in commit order and may have holes. Each ReadBatch
+    describes one snapshot and includes every existing matching row in
+    (after, scanned_through]. A limit-truncated batch ends scanned_through
+    at its last returned row. No later backfill below that watermark is
+    allowed. Head never decreases within an incarnation; floor is exclusive
+    and monotonic within that incarnation. Payload may be compacted while
+    seq, kind and identity remain unchanged. Filters are source-owned JSON.
+  - >-
+    The post-commit hub supplies coalescing wake hints, never event payloads
+    or the delivery authority. Announcements follow commit and never
+    decrease; missing a wake costs latency because reads remain the source
+    of events.
+  - >-
+    A C3 row, including a dormant consumer's row, owns its must-see retention
+    fence. Each protected delete reads that fence and updates its floor in
+    the delete's own write transaction; every chunk repeats that operation.
+    Earliest registration reads the floor and writes its cursor in one
+    BEGIN IMMEDIATE transaction. Must-see admission requires the consumer
+    store's main file to be the source's fence_database; absent or different
+    fence databases refuse must_see_cross_database. Other cursored consumers
+    accept pruning and their declared reset policy.
+  - >-
+    DB-only effects and cursor advancement commit together in the product
+    transaction. External mode commits an intent and begin_attempt before
+    every perform, then settles the outcome and cursor. Replays consult
+    evidence: landing completes, positive NotWritten permits retry, and
+    Unknown remains owned uncertainty. Rearm never deletes the intent;
+    reconciliation covers uncertain rows and in_flight retries behind the
+    cursor and owns their terminal reporting. Stalling effects use DB-only
+    intents plus a separate C6-shaped worker, outside external mode.
+  - >-
+    The idempotency key alone identifies the effect; there is no request
+    hash or request-content mismatch comparison. Keys survive replay and
+    restart, and seq-derived keys include the ledger incarnation. Open
+    in_flight and uncertain rows are never pruned. Other keys use their
+    scope's declared replay horizon.
+  - >-
+    Ledger-key retirement reads the owning consumer's committed C3 cursor
+    in the pruning write transaction. Only terminal rows are eligible:
+    either their incarnation differs from the committed cursor's, or the
+    key, cursor and observed floor all share one incarnation and the key's
+    seq is at or below both cursor.seq and observed_floor.seq. The floor
+    observation is a Cursor with incarnation and seq; a floor from another
+    incarnation authorizes no retirement under the latter predicate.
+    Resets discard all buffered rows. Drivers claim and handle only rows
+    read after their last committed cursor change, as specified in section
+    5.2; the retirement proof depends on that buffer rule.
+  - >-
+    Registry status includes dormant C3 rows and the oldest fence holder,
+    its incarnation, position, running or dormant state and cache timestamp.
+    Product-database reads for watched cursor sources run off the owner
+    thread; the owner serves cached status. Poison-row skip_through remains
+    an explicit Rust call with uncertainty recorded, not a new wire op.
+  - >-
+    The provider shape remains ordered, at-least-once delivery with advance,
+    skip or uncertain outcomes, transactional cursor ownership, external
+    claim/perform/settle phases and reload resume. It requires no transaction
+    borrow across an await. next_step shares start, reset and scan rules
+    between the C3 driver and the future document ingest scheduler without
+    changing their respective effect/cursor transaction boundaries.
+
+required_tests:
+  source: docs/cardo-subscriptions-v1.md section 10 at 4e0fa76
+  ledger_conformance: >-
+    S1's kit preserves hole tolerance, consistent reads, scan coverage,
+    compaction, head deletion and incarnation replacement.
+  F0: >-
+    Ordered complete delivery across bursts, process restart, holes and
+    compaction; must-see retention under registration/delete races; limited
+    scan coverage. Preserve wake_only, overscan and stale_bound red proofs.
+  F1: >-
+    Preserve the process-kill, evidence, reconciler recovery, buffered replay
+    retirement and stale-floor-across-replacement legs. Grade perform
+    attempts as well as effects. Preserve no_claim, clear_on_rearm,
+    prune_by_floor_only and unqualified_floor red proofs.
+  F3: >-
+    Incarnation and below-floor resets obey declared policies and remain
+    visible; preserve the ignore_incarnation red proof.
+  F4: >-
+    The hub announces only committed rows in monotonic order; preserve the
+    announce_on_append red proof.
+
+review_disposition:
+  R1: Coverage explicitly bounds cursor advancement across limited reads.
+  R2: Retry intents remain durable through rearm, perform and recovery.
+  R3: Each delete chunk reads the fence in its own write transaction.
+  R4: Must-see admission enforces the source's fence database.
+  R5: >-
+    Retirement is bounded by the owning cursor, buffer-discard rules and an
+    incarnation-qualified floor observation. The buffered-replay and
+    replacement counterexamples are closed in r3.1.
+  R6: Dormant consumers and the oldest fence blocker appear in wire status.
+  F1_commentary: The fake target records perform attempts, exposing retries.
+
+verification:
+  method: Source and document reading, including the submitted revision diffs.
+  gates_run: []
+  implementation_grade: Not assessed by this ruling.
+  evidence:
+    - docs/cardo-subscriptions-v1.md at 4e0fa76
+    - docs/explorations/g1-durable-consumer-subscriptions.md r2
+    - docs/explorations/q3-delivery-semantics.md r2
+    - docs/explorations/restart-contract.md C1-C7
+    - docs/explorations/pre-hrc-cardo-gaps.md r6
+    - architecture/contracts/cardo-ecosystem-v1.yaml r5.1
+    - crates/cardo-store/src/lib.rs
+    - HRC docs/proposals/hrc-rust-migration.md r2.2
+    - HRC packages/hrc-store-sqlite/src/lifecycle-append-hub.ts
+    - EN-32353
+    - EN-32356
+    - EN-32387
+    - EN-32395
+    - EN-32408
+    - EN-32420
+    - EN-32427
+
+law_disposition: >-
+  Creates cardo.subscriptions-v1 as the approved producer contract and
+  preserves its specified future conformance obligations. Leaves
+  cardo.ecosystem-v1 r5.1 unchanged. No accepted risk is created or retired;
+  the escalated R5 flaw is resolved by the submitted revision rather than
+  accepted. This record neither adopts repository-wide record governance
+  nor claims an implementation gate has passed.
