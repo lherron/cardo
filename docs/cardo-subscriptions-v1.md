@@ -226,7 +226,20 @@ Dropping the handle stops the driver.
 
 The two constructors are the two effect modes (§5.3, §5.5). Both are `subscribe_cursored` in the plan's terms.
 
-Internally, the driver's loop is written against a cursor carrier: load, advance and reset, inside a transaction. This spec ships the C3 carrier. Spec 2 adds a document carrier for S5, so ingest on S3 is the same loop with a different carrier.
+**One cursor rule, two schedulers.** The cursor logic is a pure function, `cardo_store::subscribe::next_step`:
+
+```rust
+pub fn next_step(source: &dyn LedgerSource, cursor: Option<&StoredCursor>, spec: &StepSpec /* filter, start, on_reset, limit */)
+    -> Result<Step, SourceError>;
+pub enum Step {
+    Rows { rows: Vec<LedgerRow>, through: Cursor },   // through = scanned_through when every row is handled
+    Idle { through: Cursor },                         // nothing new; through may still advance (invariant 3)
+    Reset { reason: ResetReason, from: Cursor },
+    Fail { reason: ResetReason },                     // on_reset: Fail
+}
+```
+
+It covers the §5.2 start and reset checks and invariant 3's advance. S3's driver calls it with the C3 cursor. Spec 2's ledger-backed ingest calls it with the cursor kept in the document's ingest cursor node, under the existing ingest scheduler. So the never-skip and reset semantics have one implementation, and F0 and F3 grade `next_step` directly as well as through the driver.
 
 ### 5.2 Start and reset
 
