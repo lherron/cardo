@@ -102,7 +102,7 @@ Backpressure is pull-based, so a slow handler slows only itself. A per-row statu
 |---|---|---|
 | C1 | **Migrations runner**: a numbered ledger, `BEGIN IMMEDIATE` batches, table rebuilds one at a time with foreign keys off; only the owner migrates and readers behind the schema refuse; a product can hold migrations back while an older binary shares the file. | — |
 | C3 | **Consumer cursors**: `{consumer, source, incarnation, seq}` committed in the consumer's transaction, with the cold-start policy declared. This is S3's resume point. It also provides **`min_consumer_cursor(source)`** over the consumers registered as must-see (S6), which a product's delete paths use as a **retention fence**: rows above the slowest must-see cursor are not deleted. A consumer that isn't registered as must-see accepts that pruned rows are never seen, which is fine for a projector that re-reads state. | G1, Q8 |
-| C4 | **Idempotency keys**: a unique `(scope, key)` plus `request_hash`; a replay answers from the stored result; a mismatch refuses; retention is declared. These are S3's effect dedupe. | G7 |
+| C4 | **Idempotency keys**: a unique `(scope, key)`, and the key is the identity (T-07407): a replay answers from the stored result and never performs again, with no request-content comparison; retention is declared. These are S3's effect dedupe. | G7 |
 | C5 | **Durable timers and periodic tasks**: `fire_at` rows committed with state, overdue rows fire once on start; registered intervals with a status op. | G10 (durable half) |
 | C7 | **Retention helpers**: chunked deletes, `incremental_vacuum` drain, and `retained_from()` kept accurate for S1. | Q8 |
 

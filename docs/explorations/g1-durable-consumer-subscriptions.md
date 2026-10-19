@@ -63,7 +63,7 @@ These come from the live `hrc_events` (EN-32353), where 1.58 M rows span `hrc_se
 | wake | an observer on the lifecycle append hub |
 | filter | the columns the projector and followers select on (`category`, `event_kind`, `scope_ref`, `host_session_id`) |
 
-The shadow projector implements the same interface read-only over `state.sqlite` (B7's rules), with `/v1/events/follow` as its wake.
+The shadow projector implements the same interface read-only over `state.sqlite` (B7's rules), with HRC's `GET /v1/events/bounded-stream?follow=true&ledgerIncarnationId=…&afterSeq=…` as its wake (mable, EN-32380; the name `/v1/events/follow` in migration r2.1 was wrong).
 
 ## 4. The handler contract
 
