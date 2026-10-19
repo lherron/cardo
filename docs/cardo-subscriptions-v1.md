@@ -1,6 +1,6 @@
 # cardo subscriptions v1
 
-Status: **draft r1, for Daedalus** (clod@cardo:primary, 2026-10-19). Task T-11411, campaign `cardo/pre-hrc` (P-00863). This is spec 1 of `docs/explorations/pre-hrc-cardo-gaps.md` (r6, §9): items S1–S4, S6, S9, C3, C4, C7, with guards F0, F1, F3 and F4.
+Status: **draft r2, for Daedalus** (clod@cardo:primary, 2026-10-19). r2 answers Daedalus's REJECT (EN-32401, EN-32402), flaws R1–R6: scan coverage (§2.1 invariant 3), intent ownership through retries (`begin_attempt` and `rearm`, §4 and §5.5), the fence read inside each delete transaction (§3, §6), the fence database (invariant 9, §3), C4 prune eligibility (§4), and dormant blockers in status (§7). F1's class assertion is now on perform attempts. Task T-11411, campaign `cardo/pre-hrc` (P-00863). This is spec 1 of `docs/explorations/pre-hrc-cardo-gaps.md` (r6, §9): items S1–S4, S6, S9, C3, C4, C7, with guards F0, F1, F3 and F4.
 
 It builds on:
 - the S0 finding, `docs/explorations/g1-durable-consumer-subscriptions.md` r2 (the model);
@@ -68,6 +68,7 @@ pub trait LedgerSource: Send + Sync {
     fn floor(&self) -> Result<i64, SourceError>;
     fn read_after(&self, after: i64, filter: &Value, limit: usize) -> Result<ReadBatch, SourceError>;
     fn wake(&self) -> Wake; // a coalescing hint; §2.2
+    fn fence_database(&self) -> Option<PathBuf>; // invariant 9
 }
 ```
 
@@ -76,11 +77,12 @@ pub trait LedgerSource: Send + Sync {
 S0 §3.1, made exact:
 1. **Seq.** It strictly increases in commit order and is never reused. It is not dense, and a gap between two rows is never a loss signal.
 2. **One snapshot.** `read_after` answers from one consistent snapshot. `incarnation`, `floor`, `rows` and `scanned_through` all describe that snapshot.
-3. **No backfill.** No row with a seq at or below `scanned_through` can become visible after the read. `scanned_through` is at least the last row's seq and at most the head of the snapshot. The subscription may move its cursor to `scanned_through` even when the rows between were holes or were filtered out, which is how a sparse filter makes progress without re-reading. A SQLite `AUTOINCREMENT` table satisfies this whenever it is read in one read transaction, because SQLite allocates and commits seqs under one writer. A source that can't guarantee it sets `scanned_through` to the last returned row's seq.
-4. **Floor.** It is exclusive: rows at or below `floor` may be gone. A cursor with `floor <= seq <= head` and a matching incarnation is resumable. This is HRC's `retentionFloorSeq` (`external-registration-attach.ts:256`). The floor never moves backwards within an incarnation.
+3. **Coverage and no backfill.** Every existing row that matches the filter and has `after < seq <= scanned_through` is in `rows`: the batch covers its whole scanned range, so when `limit` truncates the batch, `scanned_through` is the last returned row's seq. No row with a seq at or below `scanned_through` can become visible after the read. `scanned_through` is at least the last row's seq and at most the head of the snapshot. The subscription may move its cursor to `scanned_through` even when the rows between were holes or were filtered out, which is how a sparse filter makes progress without re-reading. A SQLite `AUTOINCREMENT` table satisfies this whenever it is read in one read transaction, because SQLite allocates and commits seqs under one writer. A source that can't guarantee it sets `scanned_through` to the last returned row's seq.
+4. **Floor.** It is exclusive: rows at or below `floor` may be gone. A cursor with `floor <= seq <= head` and a matching incarnation is resumable. This is HRC's `retentionFloorSeq` (`external-registration-attach.ts:256`). The floor never moves backwards within an incarnation. A source that has must-see consumers moves its floor in the same write transaction as the delete that justifies it (§6).
 5. **Head.** It is the highest seq ever allocated, and it never moves backwards, even when the newest rows are deleted. HRC reads it from `sqlite_sequence`. It corresponds to `currentSeq`.
 6. **Payload.** It may be compacted in place. `seq`, `kind` and `identity` never change.
 7. **Incarnation.** It changes only when the ledger is replaced.
+9. **Fence database.** `fence_database() -> Option<PathBuf>` names the database file whose C3 rows the source's delete paths honour (§3, §6). `None` means the source has no delete authority that honours a fence, as with a read-only reader of another product's store, so it admits no must-see consumers.
 8. **Filter.** It is source-defined JSON, opaque to cardo. cardo stores it with the cursor (§3) and compares it only for equality, as ingest does (`cardo-ingest-v1.md:98`). Filtering happens at the source, so HRC can use its indexed columns.
 
 ### 2.2 Wake
@@ -113,11 +115,11 @@ One `AUTOINCREMENT` sequence is shared by every ledger in the database. A ledger
 
 `Ledger::new(name)` is a handle with no connection. Its calls:
 - `append(tx, kind, identity, payload) -> seq`: inside the caller's transaction, so a product appends in the same transaction as its own state change.
-- `delete(tx, seq)`: an interior delete. It refuses `fenced` when the seq is above `min_consumer_cursor`.
+- `delete(tx, seq)`: an interior delete. In the same write transaction, it reads `min_consumer_cursor` and refuses `fenced` when the seq is above it.
 - `compact(tx, seq, payload)`.
-- `prune_through(conn, seq, chunk, max_hold)`: deletes through `fenced_bound` in chunks, and moves `floor` with each chunk.
+- `prune_through(conn, seq, chunk, max_hold)`: deletes in chunks. Each chunk is one `BEGIN IMMEDIATE` transaction that computes `fenced_bound` inside itself, deletes at most `chunk` rows at or below it, and moves `floor` to the highest seq it deleted (§6).
 - `replace(tx)`: mints a new incarnation and deletes every row. It exists for tests and restores.
-- `source(conn_factory) -> impl LedgerSource`: reads on its own read connection, one read transaction per `read_after`. The filter is `{"kinds": [..]}` or `{}`.
+- `source(conn_factory) -> impl LedgerSource`: reads on its own read connection, one read transaction per `read_after`. The filter is `{"kinds": [..]}` or `{}`. Its `fence_database` is the ledger's own file.
 
 **Hub.** `LedgerHub` announces committed rows. The product commits through `hub.transact(&mut conn, |tx| …)`. `append` records the seqs it allocated with the hub, and after `COMMIT` returns, the hub confirms those seqs exist (a rolled-back append left none) and sends the highest one to each wake. HRC's hub does the same (`lifecycle-append-hub.ts:1-17`). An append made outside `hub.transact` is never announced, and the poll interval covers it. The hub never announces before commit, and its announcements never decrease (F4).
 
@@ -149,7 +151,9 @@ API in `cardo_store::cursors`, every call on the product's connection or transac
 - `list(conn, source) -> Vec<StoredCursor>`.
 - `min_consumer_cursor(conn, source, incarnation) -> Option<i64>`: the lowest `seq` among rows with `must_see = 1` for that source at that incarnation. `None` means no fence.
 
-**The fence is durable.** A must-see consumer that isn't running still holds the fence, because the fence is its C3 row and not its live registration. A consumer registered with `start: earliest` gets its row at `floor` in the same transaction that registers it, so a prune can't slip in between. Rows at another incarnation never hold the fence, because the ledger they referred to is gone.
+**The fence is durable.** A must-see consumer that isn't running still holds the fence, because the fence is its C3 row and not its live registration. `register` runs in a `BEGIN IMMEDIATE` transaction. A consumer registered with `start: earliest` reads `floor` and writes its row at that floor in that one transaction. Every fence-protected delete also reads the fence inside its own write transaction (§6). SQLite runs one writer at a time, so a registration and a delete are ordered: either the delete sees the new row and stops below it, or the registration sees the floor the delete moved and starts there. Neither can work from a stale value. Rows at another incarnation never hold the fence, because the ledger they referred to is gone.
+
+**The fence lives where the deletes are.** A must-see consumer's C3 row must be in the source's `fence_database` (invariant 9), so that the delete transaction can read it. `subscribe_*` with `must_see: true` refuses `must_see_cross_database` when the store connection's main file is not the source's `fence_database`, or when that is `None`. A consumer whose effects live in another file can still be cursored. It just isn't must-see, and it accepts `below_floor` resets. HRC's stage-1 shadow projector is that case. HRC's Rust ledger in stage 2 keeps its must-see consumers' C3 rows in `state.sqlite`.
 
 ## 4. C4: idempotency keys and intents
 
@@ -164,13 +168,17 @@ CREATE TABLE cardo_idempotency (
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL,
   settle_by    TEXT,                   -- the bounded terminal for uncertain rows
+  attempts     INTEGER NOT NULL,       -- performs started under this key
+  source       TEXT,                   -- for keys derived from a ledger event
+  incarnation  TEXT,
+  seq          INTEGER,
   PRIMARY KEY (scope, key)
 );
 ```
 
 API in `cardo_store::idempotency`:
 - `claim(tx, scope, key, correlation) -> Claim`. `Claim` is one of:
-  - `Fresh`: a row was written `in_flight`;
+  - `Fresh`: a row was written `in_flight` with `attempts = 0`;
   - `InFlight(row)`;
   - `Done(result)`;
   - `Uncertain(row)`;
@@ -178,12 +186,17 @@ API in `cardo_store::idempotency`:
 - `correlate(tx, scope, key, patch)`: merges correlation ids as soon as they are known.
 - `complete(tx, scope, key, result)`.
 - `uncertain(tx, scope, key, reason, settle_by)`.
-- `clear(tx, scope, key)`: removes an `in_flight` or `uncertain` row on positive not-written evidence, which allows a redo.
+- `begin_attempt(tx, scope, key)`: increments `attempts`. It is committed before every `perform`, so a perform never starts without a durable record that it may have happened.
+- `rearm(tx, scope, key)`: on positive not-written evidence, sets an `uncertain` row back to `in_flight` (an `in_flight` row stays as it is). The row is never removed, so it keeps owning the event: whoever finds it `in_flight` checks evidence before any further perform.
 - `expire(tx, scope, key, reason)`: the terminal for an uncertain row whose `settle_by` has passed.
 - `open(conn, scope, state) -> Vec<Row>`.
-- `prune(conn, older_than, chunk) -> usize`: through C7.
+- `prune(conn, scope, horizon, chunk) -> usize`, which runs through C7. It removes only terminal rows (`done`, `expired`), and only those that can never be claimed again:
+  - for a key derived from a ledger event (`source`, `incarnation` and `seq` set), the row's event must be at or below that source's floor, or belong to a past incarnation, so no reset or replay can deliver it again;
+  - for any other key (D1's wire ops), the row must be older than the scope's declared `horizon`, which is the replay lifetime the scope promises.
 
-**The key is the identity** (Lance's ruling in T-07407, which made the idempotency key the only dispatch identity in HRC). A reused key replays the stored result and never performs again. Nothing compares request contents: there is no request hash and no mismatch refusal. The key is derived from the source event (`hrcSeq`, envelope id), so it is stable across replays and restarts (P2 §4.5).
+  Open rows (`in_flight`, `uncertain`) are never pruned. They leave only through `complete` or `expire`.
+
+**The key is the identity** (Lance's ruling in T-07407, which made the idempotency key the only dispatch identity in HRC). A reused key replays the stored result and never performs again. Nothing compares request contents: there is no request hash and no mismatch refusal. The key is derived from the source event (`hrcSeq`, envelope id), so it is stable across replays and restarts (P2 §4.5). A key derived from a seq includes the ledger's incarnation, because a replaced ledger may reuse seqs.
 
 ## 5. S3: cursored subscriptions
 
@@ -214,7 +227,7 @@ pub fn subscribe_external<S: LedgerSource + 'static, H: ExternalHandler + 'stati
 ) -> Result<CursoredHandle, SubscribeError>;
 ```
 
-`store` is a write connection on the product's database, the one that holds `cardo_consumer_cursors` and the handler's effect tables. The driver owns it on its own thread. A source in another file (the shadow projector reading `state.sqlite`) is fine, because only the cursor and the effect must share a database.
+`store` is a write connection on the product's database, the one that holds `cardo_consumer_cursors` and the handler's effect tables. The driver owns it on its own thread. A source in another file (the shadow projector reading `state.sqlite`) is fine for a consumer that isn't must-see, because only the cursor and the effect must share a database. A must-see consumer's store must be the source's `fence_database` (§3).
 
 `CursoredHandle` has two methods:
 - `status() -> SubscriptionStatus`, the §7 fields;
@@ -325,20 +338,22 @@ The C4 scope is the consumer name, and each intent is stored in its row's `corre
 
 `Skip` from `intend` becomes skip. Phase 1 commits the claims and **not** the cursor.
 
+Every `perform`, in phase 2 or in the reconciler, is preceded by a committed `begin_attempt` on its key. The order is always: the intent exists, then the attempt is recorded, then the effect, then the settlement.
+
 **Phase 2** (per row, in order): the driver calls `perform` or `evidence` under `effect_timeout`, then commits that row's settlement and the cursor at that row in one transaction:
 
 | Evidence | Settlement | Outcome |
 |---|---|---|
 | `Landed` | `complete` | advance |
-| `NotWritten` after `perform` | `clear` | a handler error; the row is retried with backoff, which is allowed because the target says nothing was written |
-| `NotWritten` after `evidence` | `clear` | `perform` runs once more in this pass |
+| `NotWritten` after `perform` | none (the row stays `in_flight`) | a handler error; the row is retried with backoff, and the retry starts with `evidence` |
+| `NotWritten` after `evidence` | none (the row stays `in_flight`) | `begin_attempt`, then `perform`, in this pass |
 | `Unknown` | `uncertain(reason, settle_by = now + uncertain_ttl)` | uncertain (advance) |
 
-The effect never comes before its intent, and the cursor never comes before the effect's settlement (P2 §4.1). A crash anywhere leaves either a claim with no settlement, which is checked on replay, or a settlement, which advances.
+The effect never comes before its intent, and the cursor never comes before the effect's settlement (P2 §4.1). The cursor stays at or below an `in_flight` row's event until that row settles, so a crash anywhere leaves either an `in_flight` row that replay finds and checks for evidence, or a settlement that advances.
 
-**Reconciler.** With external mode, the driver also runs a reconcile pass every `reconcile_every`, between batches, over `open(scope, uncertain)`:
+**Reconciler.** With external mode, the driver also runs a reconcile pass every `reconcile_every`, between batches. It covers the rows behind the cursor: `uncertain` rows, and `in_flight` rows a crashed reconcile pass left behind. Each row goes through `evidence` first:
 - `Landed`: `complete`.
-- `NotWritten`: `clear`, then `perform` once more, out of order, counted as `redone` in status.
+- `NotWritten`: `rearm` (an `uncertain` row becomes `in_flight`) and `begin_attempt` in one transaction, then `perform`, then settle as in phase 2, with `Unknown` settling `uncertain` again. It is out of order and counted as `redone` in status. A crash at any point leaves the row `in_flight` and behind the cursor, which is exactly what the next pass picks up.
 - `Unknown` before `settle_by`: unchanged.
 - `Unknown` after `settle_by`: `expire`, and the handler's `expired` hook in the same transaction.
 
@@ -347,8 +362,8 @@ The reconciler never redoes an effect on a timer alone (P2 §4.2, T-08401). Ever
 ## 6. C7: retention
 
 In `cardo_store::retention`:
-- `fenced_bound(conn, source, incarnation, wanted) -> i64`: `min(wanted, min_consumer_cursor)`. It is the one call a product's delete path makes before it deletes ledger rows. HRC's delete paths call it (hrc-rust-migration.md §5.3).
-- `delete_chunked(conn, sql, params, chunk, max_hold) -> usize`: repeated `DELETE … LIMIT chunk` transactions. Each holds the write lock for at most about `max_hold`, and the chunk shrinks when a transaction runs over it. `sql` comes from the product. cardo supplies only the loop.
+- `fenced_bound(tx, source, incarnation, wanted) -> i64`: `min(wanted, min_consumer_cursor)`. It takes the delete's own write transaction, so the bound is read in the same transaction that deletes below it. A bound computed in one transaction and used in another is a fence violation. HRC's delete paths call it the same way (hrc-rust-migration.md §5.3).
+- `delete_chunked(conn, chunk, max_hold, |tx, chunk| -> usize) -> usize`: repeated `BEGIN IMMEDIATE` transactions, each running the product's closure. For a ledger, the closure calls `fenced_bound`, deletes at most `chunk` rows at or below it, and moves the floor, all inside its transaction. Each holds the write lock for at most about `max_hold`, and the chunk shrinks when a transaction runs over it. `sql` comes from the product. cardo supplies only the loop.
 - `vacuum_drain(conn, pages_per_step, max_steps)`: repeated `PRAGMA incremental_vacuum(n)`. It does nothing unless `auto_vacuum = INCREMENTAL`.
 
 S2's prune (§2.4) uses all three and moves its floor in the same transaction as each chunk, so `floor()` is accurate after every chunk, not only at the end.
@@ -372,7 +387,11 @@ This answers "who listens to X, and how far behind is it?" over the wire, withou
 
 Discovery and the new built-in are an additive wire v2 amendment: one optional discovery key and one read op, with no change to existing shapes. They are recorded here, and P4 (T-11406) notes them in the ecosystem contract.
 
-Dormant must-see consumers (C3 rows whose driver isn't running) are not in the registry. `cursors::list` reports them, and `holds_fence` on a running entry is false whenever a dormant row is lower.
+**Dormant consumers and the fence.** A must-see consumer that isn't running still holds the fence (§3), so status must show it. The product hands the registry a read connection on each fence database: `registry.watch_cursors(source, conn_factory)`. Off the owner thread, the registry reads `cursors::list` and `min_consumer_cursor` for that source every `poll`, and caches the result. `subscriptions.status` then reports:
+- every C3 row of a watched source that has no running driver, as an entry with `state: dormant`, its cursor, `must_see` and `updated_at`;
+- per watched source, `fence {incarnation, seq, holder, holder_state, as_of}`: the oldest must-see cursor, the consumer that holds it, whether that consumer is running or dormant, and when the cache was read.
+
+So the oldest blocker is visible over the wire whether or not it is running. The owner thread never reads a product database.
 
 ## 8. S9: the shape providers will get
 
@@ -393,6 +412,7 @@ Nothing in §5 needs a Rust borrow held across an await or a callback that re-en
 | `schema_behind` | C3, C4 or S2 call before `schema()` is applied |
 | `cursor_backwards` | `cursors::advance` |
 | `fenced` | S2 `delete` above the fence |
+| `must_see_cross_database` | a must-see subscription whose store isn't the source's fence database (§3) |
 | `reset_required` | the driver's `failed` state under `on_reset: Fail`, with its reason |
 | `source_unavailable` | a `LedgerSource` error; retried with backoff like a handler error |
 
@@ -404,8 +424,8 @@ Each guard is red-proven on its own class assertion, not on setup. Break modes s
 |---|---|---|---|
 | **F4** | The hub never announces an uncommitted row, and never announces out of order. | A property test with random batches of appends: committed, rolled back, and inside `hub.transact` with a panic between commit and announce. Every announced seq exists and is committed when announced, and announcements are monotonic. | `announce_on_append`: announce from `append`, before commit |
 | **S1 kit** | Invariants 1–7. | `conformance::run` over S2 | `dense_scan`: S2's `scanned_through` reports `after + rows.len()` |
-| **F0** | A cursored consumer never skips. | Over S2 with a second ledger interleaved (holes), interior deletes and compaction, a DB-only consumer records every seq it handles. Across a burst of ten batches against a slow handler, a driver stop and restart, and a child process killed by SIGKILL mid-batch and restarted, the recorded seqs equal every existing row after the start cursor, in order, each exactly once. A prune that runs while a must-see consumer is behind leaves its unconsumed rows in place. | `wake_only`: the driver takes rows from wake values and skips the pull after a burst |
-| **F1** | A crash between effect and cursor redelivers, and the key stops a repeat. | External mode against a fake target that dedupes on key and records effects. A child process is SIGKILLed after `perform` returns and before phase 2 commits. After restart, `evidence` finds the key (`Landed`), and the target holds exactly one effect. A second run kills after phase 1 and before `perform`: `evidence` answers `NotWritten`, the effect is performed, and it happens exactly once. A third run has the fake target answer `Unknown`: the row settles uncertain, the reconciler later finds it `Landed`, and the effect is never repeated. | `no_claim`: phase 1 writes no claim, so replay performs again |
+| **F0** | A cursored consumer never skips. | Over S2 with a second ledger interleaved (holes), interior deletes and compaction, a DB-only consumer records every seq it handles. Across a burst of ten batches against a slow handler, a driver stop and restart, and a child process killed by SIGKILL mid-batch and restarted, the recorded seqs equal every existing row after the start cursor, in order, each exactly once. A prune that runs while a must-see consumer is behind leaves its unconsumed rows in place. A race leg on two connections interleaves `register` (earliest, must-see) with `prune_through` chunks at every ordering, and no row above the registered cursor is ever deleted. A coverage leg reads with `limit` smaller than the matching rows and checks that none is skipped. | `wake_only`: the driver takes rows from wake values and skips the pull after a burst. `overscan`: a truncated batch reports `scanned_through = head`. `stale_bound`: `prune_through` computes the bound once, before its chunks |
+| **F1** | A crash between effect and cursor redelivers, and the key stops a repeat. | External mode against a fake target that dedupes on key. The target counts **perform attempts** per key as well as effects, and the class assertion is on attempts, since a deduping target would hide a second perform behind one effect. A child process is SIGKILLed after `perform` returns and before phase 2 commits. After restart, `evidence` finds the key (`Landed`), and the target saw exactly one perform attempt for it. A second run kills after phase 1 and before `perform`: `evidence` answers `NotWritten`, the effect is performed, and it happens exactly once. A third run has the fake target answer `Unknown`: the row settles uncertain, the reconciler later finds it `Landed`, and no second attempt is made. A fourth run kills the reconciler between `rearm` and `perform`: the next pass finds the row `in_flight` behind the cursor, checks evidence, and performs at most once more. | `no_claim`: phase 1 writes no claim, so replay performs again. `clear_on_rearm`: `rearm` deletes the row, so the fourth run's effect is lost |
 | **F3** | An incarnation change, or a cursor below the floor, resets under the declared policy and never skips silently. | `replace` under `FromFloor` calls `reset` with `incarnation_changed`. A prune past a non-must-see consumer calls `reset` with `below_floor`. `Fail` stops the driver with `reset_required`. Every case shows in `status.resets`, and none delivers a row from the old position. | `ignore_incarnation`: the driver skips the incarnation check |
 
 ## 11. Build split
