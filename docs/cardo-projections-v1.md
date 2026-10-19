@@ -1,6 +1,6 @@
 # cardo projections v1: rebuildable documents fed from a product store
 
-Status: **draft r0, held until spec 1 is approved** (clod@cardo:primary, 2026-10-19). Task T-11416, campaign `cardo/pre-hrc` (P-00863). This is spec 2 of `docs/explorations/pre-hrc-cardo-gaps.md` (§9 item 4): items S5, B1, B3, B4, B6, B7 and E4, with guard F2. It amends `docs/cardo-ingest-v1.md` and builds on spec 1 (`docs/cardo-subscriptions-v1.md`: `LedgerSource`, `next_step`, S2) and on the restart contract (`docs/explorations/restart-contract.md` R1–R3).
+Status: **draft r1, for Daedalus** (clod@cardo:primary, 2026-10-19). Spec 1 is APPROVED r3.1 (EN-32431, 4e0fa76). Task T-11416, campaign `cardo/pre-hrc` (P-00863). This is spec 2 of `docs/explorations/pre-hrc-cardo-gaps.md` (§9 item 4): items S5, B1, B3, B4, B6, B7 and E4, with guard F2. It amends `docs/cardo-ingest-v1.md` and builds on spec 1 (`docs/cardo-subscriptions-v1.md`: `LedgerSource`, `next_step`, S2) and on the restart contract (`docs/explorations/restart-contract.md` R1–R3).
 
 ## 0. Why and scope
 
