@@ -43,7 +43,7 @@ strong { font-weight: 600; }
 <h1
 id="cardo-ecosystem-contract-v1-kernels-hosts-and-the-three-kinds-of-verb">cardo
 ecosystem contract v1: kernels, hosts and the three kinds of verb</h1>
-<p>Status: r5, 2026-10-19, amendment for review. Author mable; r5
+<p>Status: r5.1, 2026-10-19, amendment for review. Author mable; r5
 amendment by clod (T-11406). r4.2 APPROVED by daedalus at e2950c8
 (EN-30364; record architecture/contracts/cardo-ecosystem-v1.yaml,
 fff24ce). r5 changes §7 step 4 and §10 to the library shape HRC is being
@@ -953,13 +953,17 @@ arris profile stays its own (wire v1 §10)</td>
 <td>4</td>
 <td>HRC</td>
 <td>HRC becomes a Rust binary that embeds <code>cardo-runtime</code> as
-a library, as foundry does (Q1, T-11381). Its projection documents
-<code>hrc.seat</code> (keyed by sessionRef), <code>hrc.runtime</code>
-(keyed by runtimeId) and <code>hrc.project</code> (keyed by projectId)
-are rebuildable documents fed from HRC's own store
-(<code>state.sqlite</code>, whose <code>hrc_events</code> ledger stays
-the event record) through cursored subscriptions; loggia mounts them
-like any kernel's. The port and its stages are HRC's
+a library, as foundry does (Q1, T-11381). It serves one rebuildable
+projection document, <code>hrc</code> (durability <code>none</code>),
+fed from HRC's own store (<code>state.sqlite</code>, whose
+<code>hrc_events</code> ledger stays the event record) through a
+cursored subscription. The document holds three node types,
+<code>hrc.seat</code> (natural key sessionRef), <code>hrc.runtime</code>
+(runtimeId) and <code>hrc.project</code> (projectId); a client addresses
+<code>&lt;mount&gt;:hrc</code> and selects a type with
+<code>document.query {type}</code>, as for any kernel (§1, §3.1). The
+document and its types are HRC's (<code>hrc-rust-migration.md</code>
+§3). The port and its stages are HRC's
 (<code>hrc-runtime/docs/proposals/hrc-rust-migration.md</code>); what
 cardo builds first is <code>explorations/pre-hrc-cardo-gaps.md</code>
 (campaign <code>cardo/pre-hrc</code>). The port itself is not in this
@@ -1231,9 +1235,10 @@ its statements no longer match the shape HRC is being ported to.</p>
 <ul>
 <li><strong>§7 step 4.</strong> r4.2 described HRC as "a rebuildable
 document fed from ACP", written before Q1 was ruled. Q1 (T-11381) ruled
-library: HRC is a Rust binary that embeds cardo, with
+library: HRC is a Rust binary that embeds cardo and serves one
+projection document, <code>hrc</code>, with node types
 <code>hrc.seat</code>, <code>hrc.runtime</code> and
-<code>hrc.project</code> fed from its own store. The consumer order
+<code>hrc.project</code>, fed from its own store. The consumer order
 (RULED) does not change; step 4 is still fourth and the port is still
 out of scope. §12's HRC row and §11's recorded decisions follow.</li>
 <li><strong>§10, replay past the ring.</strong> r4.2 made it unsupported
@@ -1254,6 +1259,22 @@ new refusal is K3's <code>lag</code> on an incarnation mismatch, and a
 client meets it only by presenting an incarnation, which no existing
 client does; it restores wire v2 §3.1 as ruled rather than changing
 it.</li>
+</ul>
+<p><strong>r5 → r5.1 (EN-32405, REJECT on F1).</strong></p>
+<ul>
+<li><strong>F1, document identity conflated with node type.</strong>
+Accepted as a factual error: r5 called <code>hrc.seat</code>,
+<code>hrc.runtime</code> and <code>hrc.project</code> documents, but
+HRC's migration (<code>hrc-rust-migration.md</code> r2.2 §3) specifies
+one rebuildable document, <code>hrc</code>, holding those three node
+types under their natural keys. A client following r5 would have
+addressed <code>&lt;mount&gt;:hrc.seat</code>. Fixed: §7 step 4 names
+the one document and its three types, and says a client addresses
+<code>&lt;mount&gt;:hrc</code> and selects a type with
+<code>document.query {type}</code>, which is the §1–§3 addressing
+unchanged. The same wording in
+<code>explorations/pre-hrc-cardo-gaps.md</code> §0, which r5 copied, is
+corrected with it.</li>
 </ul>
 
 </main>

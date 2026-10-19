@@ -11,7 +11,7 @@ Assumptions about HRC, confirmed with mable: HRC keeps its own SQLite store (`st
 
 What HRC needs from cardo:
 - **event subscriptions** over a durable ledger (§1);
-- **projection documents** (`hrc.seat` keyed by sessionRef, `hrc.runtime` keyed by runtimeId) that loggia mounts;
+- **a projection document**, `hrc`, with node types `hrc.seat` (keyed by sessionRef), `hrc.runtime` (keyed by runtimeId) and `hrc.project` (keyed by projectId), that loggia mounts (HRC migration §3);
 - a cardo wire socket for mounts and generated agent tools;
 - shared SQLite primitives.
 
