@@ -80,5 +80,8 @@ redproof-store red_logs="var/cardo-store-red":
     announce_on_append|ledger|f4_hub_announces_only_committed_rows_in_order|F4: the hub announced
     dense_scan|ledger|s1_conformance_kit_over_s2_with_holes|S1 invariant 3 (coverage)
     overscan|ledger|s1_conformance_kit_over_s2_with_holes|S1 invariant 3 (coverage)
+    wake_only|subscribe|f0_never_skips_across_a_burst_a_stop_and_a_restart|F0 burst:
+    no_claim|subscribe|f1_kill_after_perform_redelivers_without_a_second_attempt|F1 first run:
+    ignore_incarnation|subscribe|f3_replace_resets_from_floor_with_incarnation_changed|F3 replace:
     ROWS
     exit $status

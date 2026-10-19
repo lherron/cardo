@@ -22,8 +22,11 @@
 //! the rest queue. Each [`SubscriptionStream`] costs one OS thread (256 KiB
 //! stack) for as long as it lives, so hundreds of streams are hundreds of
 //! threads; if that matters at the live-set size (A5), a shared pump is the
-//! follow-up. Cursored subscriptions (S3) join this crate once they exist in
-//! the core.
+//! follow-up.
+//!
+//! The kernel's subscriptions are the **live** class. A cursored subscription
+//! (S3, `cardo_store::subscribe`) already runs on its own driver thread;
+//! [`AsyncCursoredHandle`] only makes its stop and status awaitable.
 
 use cardo_runtime::service::{
     AdmissionRefusal, CommandId, CorrelatedReply, DispatchFailure, KernelClient, Observation,
@@ -31,6 +34,7 @@ use cardo_runtime::service::{
     ShutdownReport, Subscription,
 };
 use cardo_runtime::wire::{WireServer, WireStop};
+use cardo_store::subscribe::{CursoredHandle, SubscriptionStatus};
 use futures_core::Stream;
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -364,6 +368,57 @@ impl Future for WireTask {
         Pin::new(&mut self.done)
             .poll(cx)
             .map(|ran| ran.unwrap_or_else(|_| Err(io::Error::other("wire server thread panicked"))))
+    }
+}
+
+/// A cursored subscription's handle for async code. Stopping joins the
+/// driver thread on the blocking pool, and so does dropping it inside a tokio
+/// runtime.
+pub struct AsyncCursoredHandle {
+    handle: Option<CursoredHandle>,
+}
+
+impl AsyncCursoredHandle {
+    pub fn new(handle: CursoredHandle) -> Self {
+        Self {
+            handle: Some(handle),
+        }
+    }
+
+    /// The synchronous handle, for `skip_through`.
+    pub fn blocking(&self) -> &CursoredHandle {
+        self.handle.as_ref().expect("a live handle")
+    }
+
+    /// The driver's status (docs/cardo-subscriptions-v1.md §7). A copy taken
+    /// under a lock the driver holds only to update it.
+    pub async fn status(&self) -> SubscriptionStatus {
+        self.blocking().status()
+    }
+
+    /// Finishes or rolls back the current batch, joins the driver, and
+    /// returns its last status.
+    pub async fn stop(mut self) -> SubscriptionStatus {
+        let handle = self.handle.take().expect("a live handle");
+        blocking(move || handle.stop()).await
+    }
+}
+
+impl From<CursoredHandle> for AsyncCursoredHandle {
+    fn from(handle: CursoredHandle) -> Self {
+        Self::new(handle)
+    }
+}
+
+impl Drop for AsyncCursoredHandle {
+    fn drop(&mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(move || drop(handle))),
+            Err(_) => drop(handle),
+        }
     }
 }
 

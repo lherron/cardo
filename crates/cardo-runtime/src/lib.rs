@@ -527,10 +527,14 @@ pub mod service {
     /// Set by the owner when a subscriber's queue overflows: the last seq
     /// it was sent and the seq that did not fit.
     type LagSlot = Arc<OnceLock<(ServiceSeq, ServiceSeq)>>;
-    /// A bounded change stream. On overflow the owner drops the subscriber:
-    /// the queued changes still arrive, then exactly one `Lagged`, then the
+    /// A bounded change stream of the **live** class
+    /// (`cardo_store::SubscriptionClass::Live`, docs/cardo-subscriptions-v1.md
+    /// §7). Its loss rule: on overflow the owner drops the subscriber; the
+    /// queued changes still arrive, then exactly one `Lagged`, then the
     /// subscription ends. Recover by subscribing again, which returns a
-    /// snapshot and cursor atomically.
+    /// snapshot and cursor atomically. Nothing durable backs it: a consumer
+    /// that must see every event uses a cursored subscription
+    /// (`cardo_store::subscribe`) instead.
     pub struct Subscription {
         initial: ServiceSnapshot,
         cursor: ServiceSeq,
@@ -675,6 +679,9 @@ pub mod service {
         ) -> Result<SubmissionReceipt, AdmissionRefusal> {
             self.request(Request::Cancel(CancelRequest::new(target_command_id)))
         }
+        /// A live-class subscription: the snapshot, its cursor and a bounded
+        /// change queue, taken atomically. It may lag and end; see
+        /// [`Subscription`] for the loss rule.
         pub fn subscribe(&self) -> Result<Subscription, AdmissionRefusal> {
             let (response, received) = crossbeam_channel::bounded(1);
             self.sender
@@ -685,6 +692,10 @@ pub mod service {
                 .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))??;
             Ok(self.subscription(parts))
         }
+        /// Live class, like [`subscribe`](Self::subscribe): the ring is
+        /// bounded, so a resume can answer `Lagged`, and the subscription it
+        /// returns has [`Subscription`]'s loss rule.
+        ///
         /// Resumes after `after` (wire v2 §3.2): the ring's lines with a
         /// greater cursor plus a live subscription, or `Lagged` when the ring
         /// no longer holds every line after `after` (or `after` is ahead of

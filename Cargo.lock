@@ -124,8 +124,10 @@ version = "0.1.0"
 dependencies = [
  "cardo-core",
  "cardo-runtime",
+ "cardo-store",
  "crossbeam-channel",
  "futures-core",
+ "rusqlite",
  "serde_json",
  "tokio",
  "tokio-stream",
@@ -137,6 +139,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "rusqlite",
+ "serde",
  "serde_json",
  "uuid",
 ]

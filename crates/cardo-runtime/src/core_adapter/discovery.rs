@@ -726,7 +726,8 @@ pub fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
             .map(|(name, version)| json!({"name": name, "version": version}))
             .collect::<Vec<_>>(),
         // Each lane is bounded on its own: one per open document (§3.6).
-        "ring": {"events": ring.events, "bytes": ring.bytes, "per": "document"},
+        // The ring backs the live class (docs/cardo-subscriptions-v1.md §7).
+        "ring": {"events": ring.events, "bytes": ring.bytes, "per": "document", "class": "live"},
         "operations": operations,
         "node_types": node_types,
         "node_families": node_families,

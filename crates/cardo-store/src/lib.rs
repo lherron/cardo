@@ -14,6 +14,8 @@
 //!   own.
 //! - [`ledger`] (S1, S2): the `LedgerSource` interface and its conformance
 //!   kit, and the reference ledger with its post-commit hub.
+//! - [`subscribe`] (S3): cursored subscriptions in their two effect modes,
+//!   and [`next_step`](subscribe::next_step), the one cursor rule.
 
 pub mod cursors;
 pub mod error;
@@ -24,6 +26,7 @@ pub mod migrate;
 mod redproof;
 pub mod retention;
 pub mod schema;
+pub mod subscribe;
 pub mod timers;
 
 pub use cursors::Cursor;
@@ -32,3 +35,4 @@ pub use migrate::{
     LEDGER_TABLE, MigrateError, Migration, Migrations, Mode, Report, SchemaStatus, Step,
 };
 pub use schema::schema;
+pub use subscribe::SubscriptionClass;

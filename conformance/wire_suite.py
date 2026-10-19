@@ -182,7 +182,7 @@ class CardoProfile(Profile):
     stale_codes = ["stale_revision", "stale_session", "stale_read"]
     # The event ring bound cardo-proof is composed with (wire v2 §3.1), per
     # document lane (§3.6).
-    RING = {"events": 4096, "bytes": 33554432, "per": "document"}
+    RING = {"events": 4096, "bytes": 33554432, "per": "document", "class": "live"}
     # The wire revision of a created document; the persisted file carries
     # wire - CREATED_REVISION (cardo: equal).
     created_revision = 0
@@ -1136,10 +1136,12 @@ def _discovery_v2(run):
               f"error {code} is declared with a description", sorted(errors))
     # 7. the ring bound (the replay class cross-checks it against behaviour)
     ring = result["ring"]
-    check(isinstance(ring, dict) and {"events", "bytes"} <= set(ring) <= {"events", "bytes", "per"}
+    check(isinstance(ring, dict) and {"events", "bytes"} <= set(ring) <= {"events", "bytes", "per", "class"}
           and all(isinstance(ring[k], int) and ring[k] >= 1 for k in ("events", "bytes"))
-          and ring.get("per", "kernel") in ("kernel", "document"),
-          "ring is {events, bytes, per?}, both positive, per kernel or document (§3.6)", ring)
+          and ring.get("per", "kernel") in ("kernel", "document")
+          and ring.get("class", "live") == "live",
+          "ring is {events, bytes, per?, class?}, both positive, per kernel or document (§3.6), "
+          "of the live class (subscriptions §7)", ring)
     kinds = result["fence_kinds"]
     check(isinstance(kinds, list) and kinds and set(kinds) <= {"whole_document", "node_scoped"},
           "discovery declares supported fence kinds", kinds)

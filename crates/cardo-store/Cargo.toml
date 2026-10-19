@@ -21,5 +21,6 @@ crossbeam-channel.workspace = true
 # to refuse a transaction that does not hold the write lock. hooks exposes the
 # progress handler that bounds a foreign read (src/foreign.rs).
 rusqlite = { workspace = true, features = ["hooks", "modern_sqlite"] }
+serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
