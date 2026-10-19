@@ -1,6 +1,6 @@
 # cardo projections v1: rebuildable documents fed from a product store
 
-Status: **draft r1, for Daedalus** (clod@cardo:primary, 2026-10-19). Spec 1 is APPROVED r3.1 (EN-32431, 4e0fa76). Task T-11416, campaign `cardo/pre-hrc` (P-00863). This is spec 2 of `docs/explorations/pre-hrc-cardo-gaps.md` (§9 item 4): items S5, B1, B3, B4, B6, B7 and E4, with guard F2. It amends `docs/cardo-ingest-v1.md` and builds on spec 1 (`docs/cardo-subscriptions-v1.md`: `LedgerSource`, `next_step`, S2) and on the restart contract (`docs/explorations/restart-contract.md` R1–R3).
+Status: **draft r2, for Daedalus** (clod@cardo:primary, 2026-10-19). Spec 1 is APPROVED r3.1 (EN-32431, 4e0fa76). r2 answers Daedalus's REJECT (EN-32440), flaws F1–F6: resync passes for keys whose events were deleted unread (§2.1), expired upserts become removes (§4), catch-up is an explicit target rather than `more` (§5), both bootstrapping transitions are events (§5), `max_read` is promised only for what SQLite can bound (§6), and B7's red proof uses an open that really creates (§8). Task T-11416, campaign `cardo/pre-hrc` (P-00863). This is spec 2 of `docs/explorations/pre-hrc-cardo-gaps.md` (§9 item 4): items S5, B1, B3, B4, B6, B7 and E4, with guard F2. It amends `docs/cardo-ingest-v1.md` and builds on spec 1 (`docs/cardo-subscriptions-v1.md`: `LedgerSource`, `next_step`, S2) and on the restart contract (`docs/explorations/restart-contract.md` R1–R3).
 
 ## 0. Why and scope
 
@@ -68,6 +68,18 @@ A `call` maps onto ingest v1's result `{edits, cursor, more}`, or `{"reset": tru
 
 This is why a projector is never must-see (spec 1 §3) and why its source can be in another file.
 
+### 2.1 Resync passes: keys whose only event was deleted unread
+
+Re-reading named keys covers replay, overlap and compaction. It does not cover a row the projector never read. Spec 1 lets an owner delete rows above the floor, and a projector's source can't fence those deletes (its `fence_database` is `None`). So a key whose only event was deleted before ingest read it is never named, and the live document never learns of it. HRC's interior prunes make this real for a projector that was down long enough.
+
+The remedy is the projection's own state read, repeated:
+- `LedgerIngest` runs a **resync pass** every `resync_every`, declared per binding. HRC's projector uses 10 min; the default is off, for sources that never delete above the floor.
+- A pass runs the same paged `bootstrap` as a fresh start, but against the live document: no reset, no cursor change. Its upserts are idempotent.
+- The runtime records the keys each page upserts. Keys that `apply` upserts during the pass count too.
+- The pass's last page commits, in its own batch, a `remove_by_key` for every node stamped with this binding's `source` that the pass didn't record.
+
+After any pass that started after the last delete, the live document equals a rebuild. Between passes, a key whose only event was deleted unread is missing for at most `resync_every` plus one pass. A pass costs one bootstrap: for HRC that is about a hundred seats and their runtimes in one short read. `ingest.status` reports `last_resync_at` and the counts the pass added and removed. F2 is graded after a pass (§8).
+
 **The source is read-only.** HRC's projector implements `LedgerSource` over `hrc_events` through B7's open (§6). `fence_database()` is `None`, and its wake is the follow stream `GET /v1/events/bounded-stream?follow=true&ledgerIncarnationId=…&afterSeq=…` (hrc-rust-migration.md r2.2 §3).
 
 **Wake.** `LedgerIngest` forwards the source's `Wake` to `ingest.wake` for its binding (the existing `IngestWaker`, `ingest.rs:29-41`). The scheduler interval is the safety net, as for every binding.
@@ -91,9 +103,9 @@ HRC's live set is "a live runtime, or activity in the last 24 h, taking the late
 - **Declaration.** An observation node type may declare `live_until: "<domain attribute>"`. The attribute holds an RFC 3339 time, or `null` for "live until removed". HRC sets it to the end of the 24 h activity window, or `null` while the seat's runtime is live.
 - **In every ingest commit of a binding**, the runtime does two things in the same batch as the upserts:
   - it adds `remove_by_key` for every node of a `live_until` type, stamped with this binding's `source`, whose `live_until` is at or before now;
-  - it drops any upsert in the batch whose `live_until` has already passed.
+  - it **turns** any upsert in the batch whose `live_until` has already passed into a `remove_by_key` for that key. Dropping it would leave an older live version of the node in place (for example `live_until: null`), so the conversion is what makes the batch's last word for that key "gone".
 
-  An expired seat therefore leaves in the same receipt as everything else, and an old row replayed during catch-up never re-adds a dead seat.
+  An expired seat therefore leaves in the same receipt as everything else, whether its expiry came from time or from the change being applied, and an old row replayed during catch-up never re-adds a dead seat.
 - **Sweeps without events.** For each binding with `live_until` types, the runtime keeps the earliest pending `live_until`. When the poll tick passes it, the tick wakes the binding. A run whose provider returns no edits still commits when the sweep has removes. That is a change to `commit_run`'s "no edits and the cursor didn't change" early return (`core_adapter/ingest.rs:655-658`).
 - **The clock** is injectable (`CoreAdapter::with_clock`), so F2 can compare at a fixed time.
 - **Latest generation per seat** needs nothing new: the natural key is `sessionRef`, so an upsert replaces the older generation.
@@ -105,11 +117,18 @@ HRC's live set is "a live runtime, or activity in the last 24 h, taking the late
 **A mirrored fact changes through the owner's op.** An HRC op is a thin call to HRC's API, `fences_on: none` (hrc-rust-migration.md §3, stage 1b), which writes the store. The change comes back through ingest. No transaction spans a store and a document (ingest v1 §1.1).
 
 **`bootstrapping`** (restart contract R1–R3):
-- **R2.** A rebuildable document is `bootstrapping: true` from open, and again after a reset, until every binding attached to it has reached its catch-up point. A binding reaches it at the first run that settles with `more: false` after its bootstrap pages are done, so its cursor is a ledger cursor and it has caught up to the head of that read. A binding attached later makes the document `bootstrapping` again until it catches up, which is honest. The flag appears in `resync`'s document entries and in every `document.query` result for that document.
-- **R3.** The change from true to false is a change event of kind `document.bootstrapped {document_id}` on the stream, so a mount or watcher learns it without polling. A change back to true happens through a reset receipt, which mounts already see.
+- **Catch-up is an explicit report, not batch size.** An ingest operation may declare `reports_catch_up: true`. Its result then carries `caught_up: bool`, and the runtime trusts nothing else; `more` keeps its scheduling meaning only. `LedgerIngest` declares it and answers as follows:
+  - **After a fresh start or reset**, it answers `caught_up: true` on the call that commits the last bootstrap page. That page's state snapshot is current as of its cursor `at`, so nothing before `at` is unread.
+  - **After resuming from a stored ledger cursor**, it samples `head()` once when the binding attaches (`catch_up_target`, reported in `ingest.status`). It answers `caught_up: true` on the first call whose committed cursor is at or past that target, so a continuously busy source still finishes. A prefix-only `apply` leaves the cursor before the target and keeps `caught_up: false`.
+- **R2.** A rebuildable document whose every binding declares `reports_catch_up` has a `bootstrapping` flag:
+  - it is true from open, and true again after a reset or after a new binding attaches;
+  - it becomes false when every binding has answered `caught_up: true` since its last attach or reset.
+
+  The flag appears in `resync`'s document entries and in every `document.query` result for that document. A document with a binding that doesn't declare `reports_catch_up` (foundry's Python ingest) carries no flag, and its readiness stays product-defined, as today.
+- **R3.** Every change of the flag, in either direction, is a change event `document.bootstrapping {document_id, bootstrapping}` on the stream. An attach that turns a ready document back to bootstrapping emits it at the attach, so a mount never holds a stale `false`.
 - **R1.** A host's ready line means accepting. It is printed after the bind and never waits for bootstrap. A host supervisor's 30 s timeout (loggia `UIKernelSupervisor.swift:23`) can't then kill a kernel that is still rebuilding. This is a host obligation, written into the embedding guide; cardo-ui and cardo-proof follow it already (restart contract §3 row 4).
 
-`bootstrapping`, `document.bootstrapped`, `ingest_only` and `live_until` are additive wire v2 amendments (a field, an event kind, an open option and a declaration key). They are recorded here, and P4 (T-11406) notes them in the ecosystem contract.
+`bootstrapping`, `document.bootstrapping`, `reports_catch_up`/`caught_up`, `ingest_only` and `live_until` are additive wire v2 amendments (a field, an event kind, an open option and a declaration key). They are recorded here, and P4 (T-11406) notes them in the ecosystem contract.
 
 ## 6. B7: safe read-only open of a foreign SQLite
 
@@ -117,12 +136,16 @@ HRC's live set is "a live runtime, or activity in the last 24 h, taking the late
 1. **Locate through the state root.** `relative` is a path under the product's declared `state_root`. An absolute path or a `..` component is refused (`foreign_path_invalid`). cardo never searches for or guesses a filename. HRC's state root holds a 0-byte `hrc.sqlite` decoy next to the real `state.sqlite`, and the product names the right one.
 2. **Never create.** A missing file is refused (`store_missing`), and so is a zero-length file (`store_empty`). The check happens before the open, and the open flags can't create a file either.
 3. **Open read-only, as a URI.** The flags are `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NO_MUTEX`, and the name is `file:<percent-encoded absolute path>?mode=ro`. A bare path with `?mode=ro` and no URI flag makes SQLite create a file literally named that.
-4. **Short reads.** `ReadOnlyStore::read(|tx| …)` runs one deferred read transaction, bounded by `opts.max_read` (default 250 ms) through a progress handler. An overrun interrupts the read and answers `read_overrun`. A long reader therefore can't pin the WAL and hold back the owner's checkpoints. `busy_timeout` is short (default 50 ms), because a read-only reader in WAL mode doesn't wait on writers.
+4. **Short reads.** `ReadOnlyStore::read(|tx| -> T)` runs one deferred read transaction and ends it when the closure returns. `T` is owned, so rows are copied out, and work on them happens after the transaction. `opts.max_read` (default 250 ms) is enforced in the two ways SQLite allows:
+   - a progress handler interrupts statement execution once the deadline has passed (SQLite calls it only while a statement is being prepared or stepped);
+   - the elapsed time is checked when the closure returns, and an overrun answers `read_overrun`, even if the closure returned a value, and is counted in status.
+
+   cardo can't preempt Rust code that holds the transaction between statements. So the promise is that **SQLite execution is bounded and every overrun is reported**, not that the snapshot is never held longer. The rule for callers (E4) is to copy out inside the closure and process afterwards. `busy_timeout` is short (default 50 ms), because a read-only reader in WAL mode doesn't wait on writers.
 5. **Test isolation.** `opts.isolation` is either `Production` or `Test`. Under `Test`, `open_readonly` refuses (`live_root_refused`) any `state_root` that isn't under the process's temp directory or an explicitly allowed fixture directory. Every fixture uses `Test`. A test that mistakenly points at `~/praesidium/var/state` fails before it opens anything.
 
 ## 7. E4: readers outside the daemon
 
-This is a written rule, in the embedding guide and here. A product's store may be opened read-only by other processes, such as HRC's CLI, its prune job, its capture verifier and the shadow projector. Each of them uses B7's open, or follows the same rules. cardo never takes a write lock on a store it doesn't own, and a cardo reader's transaction is bounded by B7's `max_read`. A product that runs `PRAGMA wal_checkpoint(TRUNCATE)` must expect readers. Bounded reads keep the checkpoint from waiting long, and cardo makes no other promise.
+This is a written rule, in the embedding guide and here. A product's store may be opened read-only by other processes, such as HRC's CLI, its prune job, its capture verifier and the shadow projector. Each of them uses B7's open, or follows the same rules. cardo never takes a write lock on a store it doesn't own. A cardo reader's SQLite execution is bounded by B7's `max_read`, every overrun is reported, and readers copy rows out and process them after the transaction ends. A product that runs `PRAGMA wal_checkpoint(TRUNCATE)` must expect readers. Bounded reads keep the checkpoint from waiting long, and cardo makes no other promise.
 
 ## 8. Guards
 
@@ -130,17 +153,17 @@ Each guard is red-proven on its own class assertion.
 
 | Guard | Claim | Grade | Break mode |
 |---|---|---|---|
-| **F2** | A rebuilt projection equals the live one. | A generic guard over any rebuildable document, run on cardo-proof with a `LedgerIngest` binding over an S2 ledger and a small seat model. It drives appends, interior deletes, compaction and `live_until` expiry at a fixed clock. It snapshots the document's observation nodes by `(type, natural key)` with their payload and domain attributes, restarts the process (`durability: none`, so it opens empty) and lets it bootstrap and catch up to the same head. The diff must be empty. | `skip_sweep`: B4's removes aren't added, so the live document keeps an expired seat that the rebuild doesn't have |
+| **F2** | A rebuilt projection equals the live one. | A generic guard over any rebuildable document, run on cardo-proof with a `LedgerIngest` binding over an S2 ledger and a small seat model. It drives appends, interior deletes, compaction and `live_until` expiry at a fixed clock. It snapshots the document's observation nodes by `(type, natural key)` with their payload and domain attributes, restarts the process (`durability: none`, so it opens empty) and lets it bootstrap and catch up to the same head. The diff must be empty. A deleted-unread leg deletes a key's only event before ingest reads it. The diff is empty after the next resync pass, and a break mode `no_resync` leaves it non-empty. | `skip_sweep`: B4's removes aren't added, so the live document keeps an expired seat that the rebuild doesn't have |
 | **Ingest class, extended** | A Rust binding that resumes after a restart loses no fact. | The ingest conformance class runs a `LedgerIngest` binding. It is killed mid-catch-up, restarted, and every row's key is present after catch-up. | `drop_cursor_write`: the commit omits the cursor node, so the restart re-bootstraps and the class assertion on "resumed, not reset" fails |
-| **B6** | `bootstrapping` is true until catch-up, then false, with one event. | A wire test against cardo-proof: `document.query` reads `bootstrapping: true` during a slow bootstrap. Exactly one `document.bootstrapped` arrives, and later queries read false. An `ingest_only` document refuses a `node.put`. | `flag_on_attach`: the flag clears when the binding attaches instead of at catch-up |
-| **B7** | Missing and decoy files are refused and never created, a long read is bounded, and a live root is refused under test isolation. | `cardo-store` tests over temp roots. | `bare_mode_ro`: open without `SQLITE_OPEN_URI`, so a file is created |
+| **B6** | `bootstrapping` is true until every binding reports catch-up, then false, and each transition is an event. | A wire test against cardo-proof. `document.query` reads `bootstrapping: true` during a slow bootstrap. A prefix-only `apply` before the target keeps it true. One `document.bootstrapping {false}` event arrives, and later queries read false. A second binding's attach emits `document.bootstrapping {true}` at once. An `ingest_only` document refuses a `node.put`. | `more_means_caught_up`: the flag clears on `more: false` |
+| **B7** | Missing and decoy files are refused and never created, a long read is bounded, and a live root is refused under test isolation. | `cardo-store` tests over temp roots. | `creating_open`: skip the existence pre-check and open with rusqlite's default flags (`READ_WRITE | CREATE`) and the bare name `<path>?mode=ro`, which SQLite treats as a literal filename. That is the open that really creates the file (https://www.sqlite.org/c3ref/open.html). The class assertion is "after the refused open, no file exists at either name", and it fails |
 
 ## 9. Build split
 
 | Build | Items | Depends on |
 |---|---|---|
 | **2a** T-11417 | B1 in-process worker; S5 `LedgerIngest` and `Projector`; B3; the ingest class extension; a cardo-proof binding over S2 | spec 1's 1b (S2) and 1c (`next_step`) |
-| **2b** T-11418 | B4 sweeps and `live_until`; B6 (`ingest_only`, `bootstrapping`, `document.bootstrapped`); F2 | 2a |
+| **2b** T-11418 | B4 sweeps and `live_until`; resync passes (§2.1); B6 (`ingest_only`, `reports_catch_up` and `caught_up`, `bootstrapping`, `document.bootstrapping`); F2 | 2a |
 | **2c** T-11419 | B7 `foreign::open_readonly`; E4 in the embedding guide | nothing; it can start as soon as this spec is approved |
 
 ## 10. Deferred
