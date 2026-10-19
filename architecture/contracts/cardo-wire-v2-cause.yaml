@@ -1,0 +1,121 @@
+id: cardo.wire-v2-cause
+kind: contract
+status: active
+owner: cardo
+title: Wire v2 cause on receipts and ingest settlements
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-10-19
+task: T-11425
+task_slug: d2-cause-on-receipts
+
+approved_source:
+  revision: 07e894884a201d090aac6330219b2133b06341cb
+  contract: docs/cardo-wire-v2.md
+  normative_sections: "12"
+  submission: EN-32524
+
+scope: >-
+  Approves D2's optional product cause, its receipt and ingest propagation,
+  the S3 perform scope and DB-only handler incarnation input, and the
+  cause wire conformance class. This is a design ruling, not an
+  implementation grade.
+
+boundaries:
+  - >-
+    A cause is an opaque product-supplied JSON object, carried verbatim.
+    The kernel does not interpret or validate ledger-form keys. The ledger
+    convention is source, incarnation and seq; product forms may instead
+    identify an envelope or action. Cause supplies correlation, not
+    authority, proof of an effect, or idempotency identity.
+  - >-
+    Ordinary wire requests accept cause as an optional envelope field,
+    separate from operation args and their schema. A non-object refuses
+    malformed_request. First-request events.subscribe and query.subscribe
+    retain their existing three-field envelope. In-process commands gain
+    optional cause. Discovery gains no capability key; an older kernel
+    explicitly refuses the unknown envelope field.
+  - >-
+    Every receipt produced by a command carries that command's cause when
+    supplied, including delayed worker commits, node verbs, undo and redo.
+    Undo and redo use their own command's cause. Receipt events carry it
+    under detail, wire replies under receipt, and receipt-valued operation
+    results in that result. The event line's top-level cause remains the
+    kernel command id. Non-committing calls add no cause-bearing receipt;
+    a D1 replay emits no new receipt or document event.
+  - >-
+    Ingest results may supply an optional cause object. A committed run
+    carries the same cause on its receipt and ingest.settled; other
+    settlements carry none, and reset commits have none. LedgerIngest
+    uses the newest applied row's source, batch incarnation and seq, even
+    when apply handles only a prefix. Bootstrap pages and idle advances
+    apply no ledger row and supply no cause. Python providers may supply
+    their own cause.
+  - >-
+    The S3 external-mode driver scopes each perform on its calling thread
+    to the row's ledger form, including reconciler redo using the stored
+    C4 Origin. KernelClient::request fills only an absent command cause
+    from that thread scope; explicit cause wins. Calls on another thread
+    require explicit propagation. The cardo-store cause helper constructs
+    the ledger form without a kernel dependency.
+  - >-
+    DB-only effects remain writes in the product transaction, atomic with
+    the consumer cursor. DbHandler::handle receives the batch incarnation
+    so those rows can record a qualified cause; a multirow DB-only batch
+    has no single-row cause scope. External kernel commits remain outside
+    that transaction and retain the existing intent and dedupe boundaries.
+  - >-
+    Cause has the receipt's existing nondurable lifetime: reply, event
+    stream and bounded ring. Durable causality records remain the
+    product's ledger or rows. This amendment adds neither a kernel journal
+    nor cause on query.subscribe diffs.
+
+required_tests:
+  source: docs/cardo-wire-v2.md section 12 at 07e8948
+  cause: >-
+    Preserve the self-hosted cause class: product-supplied ledger cause
+    on the reply receipt and receipt event, read back to its source row;
+    opaque product forms, undo cause, absent-key behavior and malformed
+    non-object refusal; automatic S3 perform cause read back to the row
+    that names the target document; and matching LedgerIngest receipt
+    and committed ingest.settled cause with the cursor's incarnation.
+  red_proof: >-
+    Preserve the cause proxy mode stripping request-envelope cause and
+    cause from returned receipts, receipt results and ingest settlements.
+    The first product-supplied receipt-cause assertion must go red.
+
+verification:
+  method: Source and document reading; record re-read.
+  gates_run: []
+  implementation_grade: Not assessed by this ruling.
+  evidence:
+    - docs/cardo-wire-v2.md section 12 at 07e8948
+    - docs/explorations/pre-hrc-cardo-gaps.md section 6 D2 and Q6
+    - docs/cardo-subscriptions-v1.md sections 4 and 5
+    - docs/cardo-ingest-v1.md
+    - docs/cardo-core-semantics-v1.md section 4.5
+    - docs/cardo-wire-v1.md section 9
+    - architecture/contracts/cardo-subscriptions-v1.yaml
+    - architecture/contracts/cardo-projections-v1.yaml
+    - architecture/contracts/cardo-wire-v2-idempotency.yaml
+    - architecture/contracts/cardo-wire-v2-ledger-replay.yaml
+    - architecture/contracts/cardo-ecosystem-v1.yaml
+    - crates/cardo-core/src/document.rs
+    - crates/cardo-runtime/src/lib.rs
+    - crates/cardo-runtime/src/wire.rs
+    - crates/cardo-runtime/src/core_adapter/ingest.rs
+    - crates/cardo-runtime/src/ingest/ledger.rs
+    - crates/cardo-store/src/subscribe/mod.rs
+    - crates/cardo-store/src/subscribe/external.rs
+    - crates/cardo-store/src/idempotency.rs
+    - EN-32524
+
+law_disposition: >-
+  Creates cardo.wire-v2-cause as the approved D2 producer contract. Amends
+  cardo.subscriptions-v1's handler surface with the perform cause scope
+  and DB-only incarnation input, and cardo.projections-v1's ingest result
+  and settlement surface with optional cause. Their atomicity, ownership,
+  replay and durability boundaries remain unchanged, as do D1's key-only
+  identity and S7's source-qualified cursors. No accepted risk is created
+  or retired. This record neither adopts repository-wide architecture
+  governance nor claims an implementation gate passed.

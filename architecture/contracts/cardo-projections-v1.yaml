@@ -35,6 +35,9 @@ boundaries:
     C3. It re-reads current state for named keys rather than folding event
     deltas. Every reset rebuilds the binding's source-stamped nodes and
     cursor through the existing atomic reset and reset-loop protection.
+    cardo.wire-v2-cause adds optional cause to ingest results, committed
+    receipts and settlements; LedgerIngest names the newest applied row,
+    while bootstrap, idle advances and reset commits supply none.
   - >-
     Bootstrap and resync pages read the next key range at call time in
     their own short read transaction. The first bootstrap page captures

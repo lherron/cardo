@@ -28,6 +28,9 @@ boundaries:
     Products own their durable ledgers, database files and connections.
     cardo-store remains product-neutral and independent of the kernel;
     its primitives operate on product-supplied connections or transactions.
+    cardo.wire-v2-cause adds a thread-local product cause scope around
+    external perform calls and the batch incarnation to DbHandler::handle;
+    it grants no kernel authority to cardo-store.
     The kernel's ring is a live mount change stream, not the durable ledger.
     cardo.projections-v1 adds the explicit B7 foreign-read-only helper
     exception to the connection-supplied placement rule; its database path
