@@ -1,0 +1,131 @@
+# Embedding cardo in a product
+
+Status: r1, 2026-10-19, clod@cardo (T-11409, item A3 of `docs/explorations/pre-hrc-cardo-gaps.md` §3). How a product links cardo as a library and runs a kernel inside its own process. Foundry's kernel (`~/praesidium/foundry`, `crates/foundry-kernel` and `crates/foundry-domain`) is the worked example; HRC is the next product to follow it. There is one embedding style, and this is it.
+
+Two sections are stubs until their work lands: the async adapter (§7, A1) and `LedgerSource` (§9, spec 1).
+
+References are `file:line`. Foundry paths are relative to `~/praesidium/foundry`, cardo paths to this repo.
+
+## 1. Pin cardo by git rev
+
+A product depends on cardo through git, at one revision, never through a path (foundry-on-cardo-v1 §3.1, `architecture/contracts/foundry-on-cardo-v1.md:82`). Foundry's workspace manifest (`Cargo.toml:12-22`):
+
+```toml
+[workspace.dependencies]
+# For local work against a cardo checkout, patch it on the command line:
+#   cargo build --config 'patch."https://github.com/lherron/cardo".cardo-runtime.path="../cardo/crates/cardo-runtime"' ...
+cardo-agent = { git = "https://github.com/lherron/cardo", rev = "fb54685" }
+cardo-agent-contracts = { git = "https://github.com/lherron/cardo", rev = "fb54685" }
+cardo-core = { git = "https://github.com/lherron/cardo", rev = "fb54685" }
+cardo-execution = { git = "https://github.com/lherron/cardo", rev = "fb54685" }
+cardo-runtime = { git = "https://github.com/lherron/cardo", rev = "fb54685" }
+```
+
+Rules:
+- **Every cardo crate names the same `rev`.** The crates share types (`cardo-runtime` re-uses `cardo-core`'s `Document`, `Refusal` and declarations). Two revs give two copies of `cardo-core`, and the types don't unify.
+- **The rev is reachable from a branch pushed to `github.com/lherron/cardo`.** `Cargo.lock` records the full sha (foundry `Cargo.lock:87-89`), so a build is reproducible from the lock.
+- **Bump deliberately.** Change every `rev` in one commit, rebuild, and run the product's own acceptance. For foundry that includes `just wire-conformance`, which runs cardo's wire suite against the installed kernel (`justfile:96-101`).
+- **Local work patches on the command line**, as the comment above shows. A committed `path =` dependency is never the pin.
+- **Declare the dependencies in the workspace, and inherit them in the crates** (`dep.workspace = true`; foundry `crates/foundry-kernel/Cargo.toml`).
+
+## 2. Which crates to compose
+
+| Crate | What a product takes from it | Foundry |
+|---|---|---|
+| `cardo-core` | The `Domain` trait (`crates/cardo-core/src/document.rs:23`), `Document`, `CoreEdit` and `decode_core_edit` (`document.rs:64`, `:170`), `Refusal` (`lib.rs:123`), `Context`, `Format`. The declarations: `ProviderDeclarations` (`registry.rs:21`), `OperationDeclaration` (`registry.rs:243`), `OperationFences` (`registry.rs:288`), node type and family declarations, `Schema`. | Both crates |
+| `cardo-runtime` | `CoreAdapter`, `OperationBinding` and `OperationResult` (`core_adapter`, `operation`); `RuntimeOwner`, `KernelClient`, `RuntimeConfig` and the request types (`service`, `lib.rs:13`); the wire server (`wire`). | Both crates |
+| `cardo-execution` | `WorkerConfiguration`, but only if the product runs process workers (Python providers, ingest sources). | `foundry-kernel` |
+| `cardo-agent`, `cardo-agent-contracts` | The durable effect wire for agent tools: `HostExecutor` (`crates/cardo-agent/src/lib.rs:205`), `start_host_service` (`lib.rs:1539`), `cardo_agent::wire::bind` (`wire.rs:44`). Only if the product serves agent tools with durable outcomes. | `foundry-kernel` (`src/agent.rs:23-24`) |
+
+The rest of the workspace is not for linking. `cardo-proof` is the reference host and the conformance target, `cardo-ui` is loggia's UI kernel, and `nonvisual-domain` and `ui-domain` are reference domains. Copy `nonvisual-domain`'s shape for a new domain crate, and `cardo-proof`'s `start_runtime` (`crates/cardo-proof/src/main.rs:123`) and `serve` (`crates/cardo-proof/src/serve.rs:17`) for the kernel. Foundry did both (foundry-on-cardo-v1 §3.1).
+
+Foundry splits its code into a domain crate (domain, declarations, bindings and store) and a binary crate (composition, process shape and threads). The split keeps the domain testable without a socket. HRC can use the same split.
+
+## 3. Composing the kernel
+
+The order matters. Foundry's `main` (`crates/foundry-kernel/src/main.rs:329-414`), step by step:
+
+1. **Open the product store first** (`main.rs:336-338`), and share it as `Arc<Mutex<Store>>`. The bindings and the product's own threads both hold it (§4).
+2. **Build the adapter** (`main.rs:252-254`): `CoreAdapter::<D>::new(domain_factory, decode_edits, call_timeout)` (`crates/cardo-runtime/src/core_adapter.rs:204`), then `.with_format(Format::new(name, version))` (`core_adapter.rs:241`).
+3. **Bind the Rust operations** (`main.rs:258-267`) with `CoreAdapter::bind` (`core_adapter.rs:246`). A duplicate name is refused `duplicate_operation`. Treat that as a build defect and exit.
+4. **Optional hooks**: `attacher` for `resource.attach` (`core_adapter.rs:256`; `main.rs:269-271`); `worker` and `source_worker` for process providers (`core_adapter.rs:269`, `:295`; `main.rs:272-274`).
+5. **Start the owner** (`main.rs:275-287`): `RuntimeOwner::start(adapter, executor, lifecycle, config)` (`crates/cardo-runtime/src/lib.rs:739`). A product that runs no async work passes a `WorkExecutor` that refuses (`main.rs:162-173`) and a trivial `LifecycleParticipant` (`main.rs:175-203`). `RuntimeConfig` (`lib.rs:57`) sets the queue capacities and the wire ring (`DEFAULT_RING_EVENTS`, `DEFAULT_RING_BYTES`, `lib.rs:53-54`). Keep the `RuntimeOwner` alive for the life of the process (`main.rs:348`).
+6. **Take a client and set up** (`main.rs:288-309`): `owner.client(ClientRole::…)` (`lib.rs:774`), then `registry.enable` for each `ProviderDeclarations`, `document.open`, and `ingest.attach`. Each is a `KernelCommand` sent through `KernelClient::request` (`lib.rs:601`). Foundry wraps that in `send` (`main.rs:205-225`).
+7. **Subscribe before serving** (`main.rs:355-364`), so no commit after start is missed (§6).
+8. **Bind and serve the wire** (`main.rs:369-387`): `wire::bind(client, socket)` (`crates/cardo-runtime/src/wire.rs:87`), then `.with_current(...)` (§5), then `run()` (`wire.rs:138`) on its own thread. `stop_handle()` returns a `WireStop` (`wire.rs:127`, `:74`) that ends `run`.
+
+The rest of the process is product code, not cardo: the single-instance lock (`main.rs:130-158`), the ready line (`main.rs:393-401`), and the exit on stdin EOF (`main.rs:406-413`).
+
+## 4. The product's SQLite beside the kernel
+
+The product's database belongs to the product. cardo never opens it, migrates it or takes a lock on it. The kernel's documents sit beside it.
+
+- **The product owns the connection, the schema and the pragmas.** Foundry's `Store::open` (`crates/foundry-domain/src/store.rs:39-51`) opens `foundry.db`, sets WAL and creates its tables. Shared migration and store primitives (`cardo-store`, gaps §5: C1 is T-11422, C3, C4 and C7 are T-11412) are helpers over the product's own connection. They don't change who owns it.
+- **The document is a projection, and the store is the record.** Foundry opens its one document with `{"durability": {"mode": "none"}, "rebuildable": true}` (`main.rs:295-298`). It starts empty and is rebuilt by ingest on every start. Facts that must survive a restart live in the product's SQLite.
+- **No transaction spans the store and a document.** A binding that writes the store commits its own transaction and returns `OperationResult::read` (foundry `watch.set`, `crates/foundry-domain/src/bindings.rs:122-137`). The document commit, if there is one, is separate. Gaps §4 B6 makes this a written rule for projections: only ingest writes a projection.
+- **Idempotency lives in the store's transaction.** Foundry records an `operation_key` receipt in the same transaction as the write, and a replay answers the stored result (`store.rs:53-74`; the key is read at `bindings.rs:43-45`). C4 (T-11412) generalises this.
+- **Sharing.** The bindings run on the owner thread; the product's other threads (foundry's watch matcher, `main.rs:404`, and agent host, `main.rs:390`) use the same `Arc<Mutex<Store>>`. Foundry recovers a poisoned lock, because a panicked handler leaves the store as consistent as it was before the call (`bindings.rs:47-51`).
+- **A binding blocks the owner.** Every command, on every document, waits behind a running binding. Keep store transactions short in bindings, and move long work to a worker or a product thread.
+- **Readers outside the daemon** open the product's database read-only (gaps §4 E4). Foundry opens a database it doesn't own with `SQLITE_OPEN_READ_ONLY` (`crates/foundry-domain/src/fitkit_skill_lifecycle.rs:20`). The safe-open rules for a foreign store (B7) are spec 2's (T-11419).
+
+## 5. Rust operation bindings, unfenced ops and `with_current`
+
+### 5.1 Bindings
+
+An `OperationBinding` (`crates/cardo-runtime/src/operation.rs:7-15`) carries a `name`, a `provider`, a `declaration` (`()` for `CoreAdapter`) and a boxed `handler`. With `CoreAdapter<D>`, the handler is:
+
+```rust
+Fn(&mut Document<D>, &Context, serde_json::Value) -> Result<OperationResult<D::Edit>, Refusal> + Send
+```
+
+Foundry's helper and type aliases are at `crates/foundry-domain/src/bindings.rs:18-36`.
+
+- **Declare every bound op.** It must appear in a `ProviderDeclarations` the product enables, under the same provider as the binding. A declared op with no Rust binding routes to that provider's process worker (`docs/cardo-runtime-v1.md`, first section). Foundry's declarations are `crates/foundry-domain/src/declarations.rs:268`.
+- **The result.** `OperationResult::read(value)` commits nothing. `OperationResult::write(value, edits)` stages `edits` on the receiver document and commits them as one receipt (`crates/cardo-runtime/src/core_adapter.rs:67-81`). Foundry's `read_or_write` chooses between them by whether there are edits (`bindings.rs:53-60`).
+- **Arguments** arrive checked against the declared input schema, with the routing fields (`document_id`, `target`) removed.
+- **Refuse with `Refusal::invalid(code, message)`** (`crates/cardo-core/src/lib.rs:123`; foundry `bindings.rs:62-64`).
+- **A binding can't call its own kernel.** It runs on the owner, so a `KernelClient` request from inside one would wait on itself. Foundry's `providers.reload` sends on a channel instead (`bindings.rs:66-73`), and a product thread issues `registry.reload` (`main.rs:251-257`, `:310-325`).
+
+### 5.2 Unfenced product ops (`fences_on: none`)
+
+Most product ops don't edit a document: they read a projection, or write the product's store. Such an op is declared unfenced and addressed to the mount, not to a document (wire v2 §1, `docs/cardo-wire-v2.md:63`). Two settings make that work, and they must agree:
+
+1. **The declaration**: `operation.fences = OperationFences::None` (`crates/cardo-core/src/registry.rs:264`, `:288`; foundry `declarations.rs:261-263`). Discovery then reports `fences_on: "none"`, and tool generation and routers know to send no fence and no `document_id`.
+2. **The wire map**: `WireServer::with_current(f)` (`crates/cardo-runtime/src/wire.rs:107-124`; foundry `main.rs:378-382`). A Rust binding still needs a receiver document. When a request carries no `args.target` and `f(op)` returns `Some(document_id)`, the server fills in `document_id` and `target: "current"` and submits the request in-process (`wire.rs:672-678`). A client-sent `"current"` is still refused `fence_required` (`wire.rs:726`), and a client-sent fence passes through untouched.
+
+**Derive both from one list.** cardo checks neither setting against the other: the declaration is discovery metadata, and the map decides what the wire does (`docs/cardo-runtime-v1.md:39`). Foundry keeps one constant, `UNFENCED_OPERATIONS` (`crates/foundry-domain/src/lib.rs:93-117`), and reads it in both places.
+
+Choosing what to map:
+- **Map an op only if it is safe without a client fence**: a read, or a write outside the document. Mapping is the product's declaration of that; cardo doesn't police it.
+- **A document write at `"current"` is last-writer-wins.** Foundry does this only for rows that have one writer. One is the host's `seat.publish` upsert of a seat's own `work.seat` row (`bindings.rs:213-238`). Under B6 a projection is written only by ingest, so an HRC product op mapped here should read the projection or write the store, and never edit the projection.
+- **Map to a document that is always open.** The runtime refuses an unknown document. Foundry has one document, `observations`, open from setup to exit.
+- **`effect: read | write` is a separate declaration** (`OperationEffect`; foundry `declarations.rs:239-260`). A store write is `fences_on: none, effect: write`.
+
+## 6. Subscriptions today: the live class
+
+`KernelClient::subscribe` (`crates/cardo-runtime/src/lib.rs:650`) is lossy. A subscriber that falls behind gets its queued changes, then exactly one `Observation::Lagged` (`lib.rs:495`), and must resubscribe; the changes in between are skipped. Foundry's watch matcher and recovery supervisor both do this (`crates/foundry-kernel/src/watches.rs:402-435`, `recovery.rs:214-220`). Use it for steers and panes, where a skip is acceptable. Gaps §1 S4 names this the `live` class.
+
+Anything that must see every event uses a cursored subscription over a durable ledger (§9). That is not built yet.
+
+## 7. Async products (A1, T-11407) — stub
+
+*Not landed. This section is filled in when `cardo-runtime-tokio` merges.*
+
+Until then, the core is synchronous. `KernelClient::request` returns a receipt whose `reply` is a blocking channel (foundry `main.rs:215-220`). `WireServer::run` blocks its thread. A subscription's receive blocks too. An async product calls them from dedicated threads or the runtime's blocking pool, never from an async task.
+
+## 8. One SQLite build (A4, T-11410)
+
+The full rule is `docs/cardo-sqlite.md`. In short:
+
+- **cardo links one SQLite**: `rusqlite = { version = "0.39", features = ["bundled"] }` in the workspace `Cargo.toml`, which builds SQLite 3.51.3 with FTS5 and JSON1 compiled in. `cardo-agent` links it for its action journal (`SqliteActionStore`, `crates/cardo-agent/src/journal.rs:25`). `crates/cardo-agent/tests/sqlite_features.rs` fails `just check` if a bump loses FTS5 or JSON1.
+- **The product declares the same line** and nothing that links another SQLite. Foundry does (`Cargo.toml:21-22`). `libsqlite3-sys` declares `links = "sqlite3"`, so a drifted version fails to resolve at build time.
+- **SQLite compile-time options change only in cardo.** A product may add `rusqlite` features that only add Rust API. Foundry adds `hooks` (`crates/foundry-domain/Cargo.toml`).
+- **Bump in one window**: cardo first, then each product moves its cardo `rev` (§1) and its `rusqlite` line in the same change.
+- **Check** with `cargo tree -i libsqlite3-sys` in the product: exactly one `libsqlite3-sys v0.37.x`.
+- **Readers outside the daemon** bring their own SQLite (§4). Check that they support a feature before the store depends on it.
+
+## 9. Implementing `LedgerSource` over a product table — stub
+
+*Not landed. `LedgerSource` does not exist at HEAD. This section is written after spec 1 (cardo subscriptions v1, T-11411) is built (1b, T-11413).*
+
+It will cover implementing the source over a product's own event table, with HRC's `hrc_events` as the example. The model is the S0 finding (`docs/explorations/g1-durable-consumer-subscriptions.md`, T-11390). The semantics to implement are in gaps §1 S1: seq is monotonic but not dense, holes are not losses, `retained_from` is a floor, and `head` never moves backwards. It will also cover calling `wake` from the product's post-commit path, and the C3 retention fence on the product's delete paths.
