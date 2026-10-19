@@ -16,6 +16,7 @@ approved_source:
   contract: docs/cardo-wire-v2.md
   normative_sections: "10 and the idempotency row in section 0"
   submission: EN-32487
+  factual_clarification: EN-32493
 
 scope: >-
   Approves D1's kernel-side idempotency declaration, discovery, owner claim
@@ -35,7 +36,9 @@ boundaries:
     dispatch, fence, session and schema checks. The key alone identifies
     the call; no request-content comparison applies. A done key replays
     its stored outcome without dispatch, another receipt or a document
-    event. Each command still captures its result.settled line. Live and
+    event. On the wire, a replay echoes the request id and returns ok true
+    with the stored result and no receipt key. Each command still captures
+    its result.settled line. Live and
     uncertain keys refuse with their declared codes and operation/key
     details. Calls without a string key retain existing behavior.
   - >-
@@ -53,15 +56,20 @@ boundaries:
     not an uncertainty timeout.
   - >-
     Kernel document commits and product SQLite transactions remain separate
-    atomicity boundaries. The runtime gains neither SQLite nor cardo-store
-    as a dependency for this map. Durable product effects receive the key
+    atomicity boundaries. D1 adds neither SQLite nor cardo-store as a
+    dependency for this map; S7's separate LedgerSource dependency is
+    outside that statement. Durable product effects receive the key
     in their arguments and use cardo_store::idempotency in the effect's
     own product transaction. This preserves cardo.subscriptions-v1's
     product-owned durable C4 boundary.
   - >-
-    Restart loses the kernel map. Old fenced writes remain subject to
-    stale_session under K6; target current resends can land again after a
-    restart. host_incarnation signals that boundary through resync. This
+    Restart loses the kernel map. Resends with pre-restart fences refuse
+    stale_session under K6. A client-supplied target current is refused
+    fence_required by the wire; current is an in-process target, including
+    the existing product-owned with_current hook for omitted targets.
+    These facts do not promise dedupe when a client re-reads after restart
+    and supplies a new valid fence. host_incarnation signals the restart
+    boundary through resync. This
     amendment adds no durable kernel keys, ingest dedupe, replay across
     restart or waiting for an in-flight call.
 
@@ -70,12 +78,15 @@ required_tests:
   F6: >-
     Preserve the idempotency wire class: discovery shape; reload cutting
     off a held worker call with registry_generation_moved and no document
-    change; successful resend landing once; equal-outcome replay without
-    revision or stamp changes; a concurrent duplicate refusing in-flight;
+    change; successful fenced resend landing once; replay at both a
+    refreshed fence and the original stale fence returning the stored
+    result without a receipt, revision or stamp changes; a concurrent
+    duplicate refusing in-flight;
     and a done key becoming eligible after the declared horizon.
   red_proof: >-
     The idempotency proxy break learns declared key fields from discovery
-    and strips them from requests. Step 4 must then detect a second stamp.
+    and strips them from requests. Step 4 refreshes the fence before its
+    resend so the missing key must then produce a detectable second stamp.
     The proof worker timeout is 3 seconds and its held call 2 seconds, so
     reload, rather than the former 500 ms timeout, cuts off the call.
 
@@ -83,9 +94,17 @@ review_disposition:
   F1: >-
     Resolved in r2. I5 no longer deletes uncertain rows after horizon_s;
     it preserves C4's open-row retention for the map's entire lifetime.
+  factual_clarifications: >-
+    EN-32493 corrects the transport facts without changing I1-I5. The
+    explicit current target is not accepted from wire clients; replay's
+    stored outcome does not include a new wire receipt; F6 uses fenced
+    requests and refreshes the fence for its red proof. The dependency
+    boundary applies to D1, independently of S7. Approval remains APPROVE.
 
 verification:
-  method: Source and document reading across r1 and the r2 revision.
+  method: >-
+    Source and document reading across r1, r2 and EN-32493's factual
+    clarifications, including wire fence/response code and the F6 class.
   gates_run: []
   implementation_grade: Not assessed by this ruling.
   evidence:
@@ -98,11 +117,14 @@ verification:
     - docs/cardo-runtime-v1.md
     - crates/cardo-runtime/src/lib.rs
     - crates/cardo-runtime/src/core_adapter.rs
+    - crates/cardo-runtime/src/wire.rs
+    - conformance/wire_suite.py
     - crates/cardo-runtime/Cargo.toml
     - crates/cardo-store/src/idempotency.rs
     - EN-32485
     - EN-32486
     - EN-32487
+    - EN-32493
 
 law_disposition: >-
   Creates cardo.wire-v2-idempotency as the approved producer contract for
