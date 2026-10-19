@@ -196,4 +196,13 @@ Build campaign `cardo/pre-hrc`:
 | A5 | T-11426 |
 | F7 | T-11427 |
 
+**Status, 2026-10-19 (branch `pre-hrc`):**
+- **Done:** items 1–5 of §9.
+  - The findings P1–P4 and S0.
+  - Spec 1 (APPROVED r3.1) and spec 2 (APPROVED r2.1).
+  - The builds A1–A4, C1, C5, 1a–1d and 2a–2c.
+  - The wire amendments S7, S8, D1 and D2.
+  - New, from P1: the host_incarnation fix (T-11428, K1–K4) and its loggia side (T-11429, K5).
+- **Open:** item 6 only, A5 (T-11426) and F7 (T-11427). Both wait for HRC's stage-1 shadow projector.
+
 Deferred in P-00862 (label `deferred-consolidation`): T-11385 Q5, T-11392 G3, T-11393 G4, T-11394 G5, T-11395 G6, T-11399 G10.
