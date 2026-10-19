@@ -5,23 +5,48 @@ owner: cardo
 title: Cardo ecosystem contract v1
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-10-15
+decided_at: 2026-10-19
 task: T-10984
 task_slug: ecosystem-contract-v1
 
 approved_source:
-  revision: e2950c8273f1ec93a99d5e862a99dfb5fa699665
-  draft: r4.2
+  revision: 21542cb1948dc26744b8af6ae7414160cfaa8b11
+  draft: r5.1
   contract: docs/cardo-ecosystem-contract-v1.md
   walkthrough: docs/loggia-first-mount-walkthrough.md
   normative_sections: "0-12"
   review_history_section: "13"
+
+decision_history:
+  - draft: r4.2
+    revision: e2950c8273f1ec93a99d5e862a99dfb5fa699665
+    decision: APPROVE
+    date: 2026-10-15
+    ruling: EN-30364
+  - draft: r5
+    revision: 16d629d38dbad48038f3945b6f47cc3c5119fb23
+    decision: REJECT
+    date: 2026-10-19
+    ruling: EN-32405
+    flaw: HRC node types were incorrectly named as separate documents.
+  - draft: r5.1
+    revision: 21542cb1948dc26744b8af6ae7414160cfaa8b11
+    decision: APPROVE
+    date: 2026-10-19
+    submission: EN-32407
+    task: T-11406
+    task_slug: p4-ecosystem-contract
 
 scope: >-
   The approved source fixes the shared boundary cited by the cardo wire v2
   phase 1 build spec and the loggia extraction build spec. Its acceptance
   preserves Lance's recorded decisions and the exclusions in section 10.
   The subsequent build specs remain subject to their specified reviews.
+  The r5.1 amendment updates HRC's library and ledger ownership boundary,
+  permits replay past the ring for declared ledger sources, and notes the
+  additive subscription and restart wire surfaces. Spec 1 (T-11411) and the
+  S7 mechanism (T-11420) retain their separate reviews; this approval does
+  not approve either mechanism or the HRC port.
 
 boundaries:
   - >-
@@ -53,17 +78,44 @@ boundaries:
     Kernels declare schema and optional advisory hints. Host renderers,
     plugins, islands and native-hot surfaces own presentation. The UI document
     is served by cardo-ui; persisted mount nodes belong to that UI domain.
+  - >-
+    HRC embeds cardo-runtime as a library and owns state.sqlite and its
+    hrc_events ledger. Its rebuildable projection document hrc, with
+    durability none, contains node types hrc.seat, hrc.runtime and
+    hrc.project. Clients address <mount>:hrc and select node types through
+    query filters. The HRC migration owns that document, its types and the
+    port stages. HRC remains consumer 4 in the ruled consumer order;
+    process consolidation remains deferred under the port-first ruling.
+  - >-
+    The bounded in-memory ring is a mount change stream, not a durable
+    ledger. Ring-only sources refuse off-ring cursors with lag and clients
+    resync. Sources declaring durability ledger and retention replay
+    beyond the ring from the product-owned ledger through LedgerSource.
+    Cardo's own durable journal remains deferred; no global event record
+    is introduced.
 
 acceptance:
   wire_phases: >-
     Phase 1 widens discovery and adds query and bounded replay. Phase 2 adds
     generic node verbs with generic/domain-only declarations and structured
     refusal details. Resources remain phase 3 under the approved sequencing.
+  additive_wire_surfaces: >-
+    Section 5 notes the optional subscriptions discovery key, live-class
+    ring annotation and read-only subscriptions.status surface specified
+    in cardo-subscriptions-v1 section 7. A process mints host_incarnation;
+    resync and subscribe replies carry it. The optional incarnation on
+    events.subscribe refuses lag on mismatch; clients omitting it keep
+    their existing resume behavior. The restart mechanism is specified in
+    cardo-wire-v2 section 3 and restart-contract K1-K4, with mount adoption
+    owned by loggia (K5). Durable replay's source declaration, mechanism
+    and replay-class F5 extension remain T-11420's wire review.
   product_claims: >-
     Preserve section 8's five claims and their falsification runs: generic
     inspector rendering/editing, adding a second kernel without host Swift
-    changes, observable in-ring replay and out-of-ring recovery, unchanged
-    state on a stale UI fence, and retained plugins on the loggia bridge.
+    changes, observable in-ring replay and out-of-ring recovery for ring-only
+    sources, unchanged state on a stale UI fence, and retained plugins on the
+    loggia bridge. Section 8 gate 3 also names the durable-source replay
+    extension graded by T-11420's F5 assertion in the same replay class.
   exit_proof: >-
     Preserve the discovered-foundry file-loc dashboard exercise, hot reload
     receipts, registry evidence, user-directed iteration, screenshots and
@@ -76,6 +128,10 @@ review_disposition:
   F4: Resolved by mount-qualified selectors and bindings.
   F5: Resolved by retaining the read's session and row revision in the fence.
   fixture: Create and restore are explicitly distinguished in the walkthrough.
+  r5_F1: >-
+    Resolved in r5.1 by naming one HRC projection document, hrc, and its
+    three node types, matching HRC migration r2.2 section 3. The same
+    error in pre-hrc-cardo-gaps section 0 is corrected with it.
 
 verification:
   method: Source and document reading.
@@ -92,9 +148,25 @@ verification:
     - crates/cardo-proof/src/main.rs
     - docs/cardo-core-semantics-v1.md
     - docs/cardo-wire-v1.md
+  amendment_evidence:
+    - docs/cardo-ecosystem-contract-v1.md at 21542cb
+    - docs/explorations/pre-hrc-cardo-gaps.md at 21542cb
+    - docs/explorations/g1-durable-consumer-subscriptions.md sections 7-9
+    - docs/explorations/restart-contract.md K1-K6
+    - docs/cardo-subscriptions-v1.md section 7
+    - docs/cardo-wire-v2.md section 3
+    - crates/cardo-runtime/src/query.rs
+    - HRC docs/proposals/hrc-rust-migration.md r2.2 section 3 at 0894ed1e
+    - T-11381 comments C-30608 and C-30609
+    - EN-32403
+    - EN-32405
+    - EN-32407
 
 law_disposition: >-
-  Accepts the reviewed ecosystem contract as a durable shared boundary.
-  No existing invariant or accepted risk is superseded. This record does not
-  introduce repository-wide architecture-record governance or claim that any
-  implementation gate has passed.
+  Amends cardo.ecosystem-v1 from r4.2 to r5.1 for the HRC library and
+  product-ledger boundary, the declared-ledger exception to the past-ring
+  replay exclusion, and the noted additive wire surfaces. Other boundaries,
+  consumer sequencing and exclusions remain in force. No accepted risk is
+  created or retired. This record does not introduce repository-wide
+  architecture-record governance or claim that any implementation gate has
+  passed.
