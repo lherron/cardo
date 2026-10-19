@@ -32,6 +32,7 @@ when every class holds and 1 when any class is red.
 
 import argparse
 import contextlib
+import copy
 import json
 import os
 import shutil
@@ -42,6 +43,7 @@ import tempfile
 import threading
 import time
 import traceback
+import uuid
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
@@ -286,8 +288,11 @@ class CardoProfile(Profile):
         }],
         "operations": [{
             "name": "nvext.stamp",
+            "idempotency": {"field": "request_id"},
             "input": {"kind": "object", "required": ["id"], "fields": {
-                "id": {"kind": "string", "nonblank": True}, "pause": {"kind": "boolean"}}},
+                "id": {"kind": "string", "nonblank": True}, "pause": {"kind": "boolean"},
+                "request_id": {"kind": "string"}, "marker": {"kind": "string"},
+                "hold_ms": {"kind": "integer", "minimum": 0.0}, "tally": {"kind": "boolean"}}},
             "output": {"kind": "object", "fields": {"count": {"kind": "integer", "minimum": 0.0}},
                        "required": ["count"]},
         }],
@@ -295,6 +300,24 @@ class CardoProfile(Profile):
 
     def provider_declared(self, wire):
         return any(name == "nvext.stamp" for name, _ in self.discovered(wire))
+
+    # idempotency (wire v2 §10): the keyed worker op, its served declaration,
+    # and whether discovery carries the `idempotency` key on every operation.
+    idempotent_op = "nvext.stamp"
+    IDEMPOTENCY = {"field": "request_id", "horizon_s": 3600}
+    IDEMPOTENCY_KEY = True
+
+    def idempotent_call(self, doc, node_id, **extra):
+        """A keyed call, fenced at `doc`, that stamps a new node `<node_id>-<n>`
+        on each landing."""
+        return self.fenced(doc, dict(id=node_id, tally=True, **extra))
+
+    def idempotent_reload(self, wire, horizon_s=None):
+        """Reloads the keyed op's provider, optionally with another horizon."""
+        declarations = copy.deepcopy(self.NVEXT)
+        if horizon_s is not None:
+            declarations["operations"][0]["idempotency"]["horizon_s"] = horizon_s
+        return wire.ok("registry.reload", declarations)
 
     def provider_off(self, wire):
         return wire.ok("registry.disable", {"provider": "nvext"})["result"]["generation"]
@@ -373,6 +396,9 @@ class FoundryProfile(CardoProfile):
     # foundry pins cardo at fb54685, before wire v2 §3.6's lanes; drop this
     # override when the pin moves past them.
     RING = {"events": 4096, "bytes": 33554432}
+    # The same pin predates wire v2 §10's per-operation `idempotency` key.
+    IDEMPOTENCY_KEY = False
+    idempotent_op = None
     host_binary = None
     read_op = "situation.read"
     write_op = "foundry_wrkp.ingest"
@@ -548,6 +574,7 @@ class UiProfile(CardoProfile):
     name = "cardo-ui"
     format = "ui"
     write_op = "ui.apply_batch"
+    idempotent_op = None
     fixture_document = "ui"
     read_op = "document.inspect"
     edit_kinds = ["ui.create", "ui.patch", "ui.move", "ui.remove", "upsert", "remove_by_key"]
@@ -1058,6 +1085,11 @@ def _discovery_v2(run):
               and isinstance(op.get("input"), dict) and op["input"].get("kind") == "object"
               and isinstance(op.get("output"), dict) and isinstance(op["output"].get("kind"), str),
               f"operation {name} carries fences_on, effect, kind, provider, description and schemas", op)
+        if p.IDEMPOTENCY_KEY:
+            key = op.get("idempotency", "absent")
+            check(key is None or isinstance(key, dict) and set(key) == {"field", "horizon_s"}
+                  and isinstance(key["field"], str) and isinstance(key["horizon_s"], int) and key["horizon_s"] >= 1,
+                  f"operation {name} carries idempotency: null or {{field, horizon_s}} (§10, I2)", op)
     for canonical, (name, provider, fences_on, effect) in p.builtin_operations().items():
         op = operations.get(name)
         check(op is not None and op.get("provider") == provider, f"built-in {name} is discovered under cardo",
@@ -1266,7 +1298,8 @@ CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generat
 CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence", "refusal_detail"]
 # The wire v2 classes the red leg proves red behind break_proxy.py --mode
 # <class> (wire v2 §0).
-RED_CLASSES = ["discovery", "query", "replay", "restart", "node_verbs", "refusal_detail", "resources"]
+RED_CLASSES = ["discovery", "query", "replay", "restart", "node_verbs", "refusal_detail", "resources",
+               "idempotency"]
 
 
 # --- wire v2 classes (docs/cardo-wire-v2.md), graded only where WIRE == 2 ----------
@@ -2120,7 +2153,121 @@ def resources(run):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-V2_CLASSES = [query, replay, restart, node_verbs, refusal_detail, resources]
+
+
+# --- idempotency, wire v2 §10 (F6) ---------------------------------------------------
+
+IDEMPOTENCY_CLASSES = ["idempotency"]
+
+
+def idempotent_ops(run):
+    """Non-built-in operations whose discovery entry declares idempotency."""
+    return {op["name"]: op["idempotency"] for op in _discover(run)["operations"]
+            if op.get("provider") != "cardo" and op.get("idempotency")}
+
+
+def _held(run, op, args):
+    """Sends `op` on its own connection without waiting; join() answers the reply."""
+    answer = {}
+
+    def send():
+        wire = Wire(run.socket_path)
+        try:
+            answer["response"] = wire.call(op, args)
+        finally:
+            wire.sock.close()
+    thread = threading.Thread(target=send)
+    thread.start()
+
+    def join():
+        thread.join(timeout=30)
+        check("response" in answer, f"the held {op} call answered", args)
+        return answer["response"]
+    return join
+
+
+def idempotency(run):
+    p = run.p
+    declared = idempotent_ops(run)
+    op = p.idempotent_op
+    check(op in declared, "the profile's keyed operation is declared idempotent in discovery",
+          {"op": op, "declared": declared})
+    # 1. discovery reports the declaration with its horizon; built-ins carry null
+    check(declared[op] == p.IDEMPOTENCY, f"{op} declares idempotency {p.IDEMPOTENCY}", declared[op])
+    operations = _named(_discover(run)["operations"])
+    for canonical, (name, *_rest) in p.builtin_operations().items():
+        check(operations[name].get("idempotency", "absent") is None, f"built-in {name} carries idempotency: null",
+              operations[name])
+    doc = run.doc("idempotency")
+    stem = f"stamp-{os.getpid()}-{run.count}"
+
+    def stamps(prefix):
+        return sorted(node for node in run.state(doc)[2] if node.startswith(prefix + "-"))
+
+    def call(node_id, key=None, **extra):
+        """The keyed call, fenced at the document's current revision."""
+        doc["revision"] = run.state(doc)[1]
+        return p.idempotent_call(doc, node_id, request_id=key or f"key-{uuid.uuid4()}", **extra)
+
+    # 2. a reload cuts the held call off; nothing lands
+    marker = run.path(f"{stem}.marker")
+    args = call(stem, marker=marker, hold_ms=2000)
+    before = run.state(doc)
+    cut = _held(run, op, args)
+    wait_for(lambda: os.path.exists(marker), 10, "the worker starts the held call")
+    p.idempotent_reload(run.wire)
+    response = cut()
+    check(response.get("ok") is False and response["error"].get("code") == "registry_generation_moved",
+          "a call cut off by a provider reload refuses registry_generation_moved", response)
+    run.unchanged(doc, before, "a call cut off by a reload")
+    # 3. the same request lands
+    first = run.wire.call(op, args)
+    check(first.get("ok") is True, "the resend under the same key lands", first)
+    landed = run.state(doc)
+    check(landed[1] == before[1] + 1 and stamps(stem) == [f"{stem}-1"],
+          "the resend moved the revision by one and stamped one node",
+          {"before": before[1], "after": landed[1], "stamps": stamps(stem)})
+    # 4. a client that lost the reply refreshes its fence and resends under the
+    # same key: the call landed once, and the resend answers the stored result
+    refreshed = call(stem, args["request_id"], marker=marker, hold_ms=2000)
+    again = run.wire.call(op, refreshed)
+    after = run.state(doc)
+    check(after[1] == landed[1] and stamps(stem) == [f"{stem}-1"],
+          "the call landed once: a resend under the same key at the current fence moves nothing",
+          {"revision": [landed[1], after[1]], "stamps": stamps(stem), "resend": again})
+
+    def replays(response):
+        """The stored result, and no receipt: a replay commits nothing (§10, I3)."""
+        return response.get("ok") is True and response.get("result") == first["result"] and "receipt" not in response
+    check(replays(again), "the resend answers the stored result, with no receipt", {"first": first, "resend": again})
+    # ... and so does the original request, whose fence the landing made stale
+    replay = run.wire.call(op, args)
+    check(replays(replay), "a replay at the stale fence answers the stored result", {"first": first, "replay": replay})
+    run.unchanged(doc, after, "a replay under a done key")
+    # 5. a key a live call holds refuses idempotency_in_flight
+    marker = run.path(f"{stem}-live.marker")
+    args = call(f"{stem}-live", marker=marker, hold_ms=1000)
+    live = _held(run, op, args)
+    wait_for(lambda: os.path.exists(marker), 10, "the worker starts the held call")
+    error = run.wire.refused(op, args, "idempotency_in_flight", "a resend while its key is live")
+    check(error.get("details") == {"operation": op, "key": args["request_id"]},
+          "the in-flight refusal names the operation and key", error)
+    response = live()
+    check(response.get("ok") is True and stamps(f"{stem}-live") == [f"{stem}-live-1"],
+          "the live call then lands once", {"response": response, "stamps": stamps(f"{stem}-live")})
+    # 6. a done key is dropped past its declared horizon
+    p.idempotent_reload(run.wire, horizon_s=1)
+    try:
+        args = call(f"{stem}-horizon")
+        run.wire.ok(op, args)
+        time.sleep(1.3)
+        run.wire.ok(op, call(f"{stem}-horizon", args["request_id"]))
+        check(stamps(f"{stem}-horizon") == [f"{stem}-horizon-1", f"{stem}-horizon-2"],
+              "a key past its horizon performs again", stamps(f"{stem}-horizon"))
+    finally:
+        p.idempotent_reload(run.wire)
+
+V2_CLASSES = [query, replay, restart, node_verbs, refusal_detail, resources, idempotency]
 
 
 # --- ingest class (cardo-proof, ingest v1 §12) -----------------------------------------
@@ -2912,6 +3059,8 @@ def prove_red(args, profile, workdir):
             selected = [name for name in selected if name not in ATTACH_CLASSES]
         if not profile.host_binary:
             selected = [name for name in selected if name not in RESTART_CLASSES]
+        if profile.WIRE == 2 and not idempotent_ops(Run(wire, profile, workdir)):
+            selected = [name for name in selected if name not in IDEMPOTENCY_CLASSES]
     finally:
         wire.sock.close()
     failures = 0
@@ -2988,6 +3137,7 @@ def main():
         generic = generic_types(Run(wire, profile, workdir)) if profile.WIRE == 2 else []
         attachable = attachable_types(Run(wire, profile, workdir)) if profile.WIRE == 2 else []
         refusal_details = refusal_details_supported(Run(wire, profile, workdir)) if profile.WIRE == 2 else False
+        idempotent = idempotent_ops(Run(wire, profile, workdir)) if profile.WIRE == 2 else {}
     finally:
         wire.sock.close()
     red = na = 0
@@ -3009,6 +3159,10 @@ def main():
         if name in ATTACH_CLASSES and not attachable:
             na += 1
             print(f"N/A   {args.target} {name}: no attachable node type declared")
+            continue
+        if name in IDEMPOTENCY_CLASSES and not idempotent:
+            na += 1
+            print(f"N/A   {args.target} {name}: no operation declares idempotency")
             continue
         if name in RESTART_CLASSES and not profile.host_binary:
             na += 1

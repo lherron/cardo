@@ -1171,6 +1171,20 @@ where
             bytes: config.ring_bytes,
         };
     }
+    fn idempotency(&self, command: &KernelCommand) -> Option<IdempotencyKey> {
+        let snapshot = self.registry.snapshot();
+        let declared = snapshot
+            .operations()
+            .get(&command.operation)?
+            .declaration
+            .idempotency
+            .as_ref()?;
+        Some(IdempotencyKey {
+            scope: command.operation.clone(),
+            key: command.arguments.get(&declared.field)?.as_str()?.to_owned(),
+            horizon: Duration::from_secs(declared.horizon_s),
+        })
+    }
     fn cancelled_command_outcome(&self) -> CommandOutcome {
         CommandOutcome::Refused {
             failure: failure("cancelled", "worker call cancelled"),

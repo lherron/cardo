@@ -20,8 +20,8 @@ use cardo_core::schema::{
     BooleanSchema, JsonSchema, NumberSchema, ObjectSchema, Schema, StringSchema,
 };
 use cardo_core::{
-    Format, NodeFamilyDeclaration, NodeTypeDeclaration, OperationDeclaration, OperationKind,
-    ProviderDeclarations,
+    Format, IdempotencyDeclaration, NodeFamilyDeclaration, NodeTypeDeclaration,
+    OperationDeclaration, OperationKind, ProviderDeclarations,
 };
 use cardo_execution::worker::WorkerConfiguration;
 use cardo_runtime::core_adapter::CoreAdapter;
@@ -40,8 +40,9 @@ use std::time::{Duration, Instant};
 const WORKER: &str = include_str!("nvext_worker.py");
 const INGEST_WORKER: &str = include_str!("nvingest_worker.py");
 const INGEST_SOURCE: &str = include_str!("nvingest_source.py");
-/// The blocking extension call's bound. The paused worker sleeps 5 s.
-const CALL_TIMEOUT: Duration = Duration::from_millis(500);
+/// The blocking extension call's bound. The paused worker sleeps 5 s; the
+/// idempotency class holds a call for 2 s and cuts it off with a reload.
+const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Commits the crash child must acknowledge before it is killed.
 const CRASH_ACKS: u64 = 25;
 
@@ -216,6 +217,8 @@ fn nvext_declarations() -> ProviderDeclarations {
         observation: false,
     });
     provider.operations.push(OperationDeclaration {
+        // The idempotency class (wire v2 §10) keys calls by `request_id`.
+        idempotency: Some(IdempotencyDeclaration::new("request_id")),
         effect: Default::default(),
         fences: Default::default(),
         description: "increment a stamp node through the nvext worker".into(),
@@ -233,6 +236,10 @@ fn nvext_declarations() -> ProviderDeclarations {
                     }),
                 ),
                 ("pause", Schema::Boolean(BooleanSchema::default())),
+                ("request_id", Schema::String(StringSchema::default())),
+                ("marker", Schema::String(StringSchema::default())),
+                ("hold_ms", count()),
+                ("tally", Schema::Boolean(BooleanSchema::default())),
             ],
             &["id"],
         ),
@@ -288,6 +295,7 @@ fn nvingest_declarations() -> ProviderDeclarations {
         observation: true,
     });
     provider.operations.push(OperationDeclaration {
+        idempotency: None,
         effect: Default::default(),
         fences: Default::default(),
         description: "tail a JSON Lines file into nvingest.fact observations".into(),

@@ -1,10 +1,14 @@
 """The proof's extension provider `nvext`: a real worker process.
 
 `nvext.stamp` reads its snapshot and proposes one node recording how many
-records it saw. With `pause` it outlives the runtime's call timeout.
+records it saw. With `pause` it outlives the runtime's call timeout. The
+idempotency class (wire v2 §10) uses three more inputs: `marker`, a path the
+worker writes as the call starts; `hold_ms`, how long it then holds the call;
+and `tally`, which stamps a new node `<id>-<n>` on each landing.
 """
 
 import json
+import os
 import sys
 import time
 
@@ -19,16 +23,25 @@ for line in sys.stdin:
     elif op == "nvext.stamp":
         arguments = args["arguments"]
         snapshot = args["snapshot"]
+        if arguments.get("marker"):
+            with open(arguments["marker"] + ".tmp", "w") as marker:
+                marker.write("running")
+            os.replace(arguments["marker"] + ".tmp", arguments["marker"])
         if arguments.get("pause"):
             time.sleep(5)
+        time.sleep(arguments.get("hold_ms", 0) / 1000)
         count = sum(1 for node in snapshot["nodes"] if node["type"] in RECORD_FAMILIES)
+        node_id = arguments["id"]
+        if arguments.get("tally"):
+            landed = sum(1 for node in snapshot["nodes"] if node["id"].startswith(node_id + "-"))
+            node_id = f"{node_id}-{landed + 1}"
         result = {
             "fence": {"kind": "whole_document", **snapshot["fence"]},
             "generation": snapshot["generation"],
             "edits": [
                 {
                     "kind": "nonvisual.create",
-                    "id": arguments["id"],
+                    "id": node_id,
                     "type": "nvext.stamp",
                     "payload": {"count": count},
                 }

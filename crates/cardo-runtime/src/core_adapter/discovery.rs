@@ -95,6 +95,14 @@ const ERRORS: &[(&str, &str)] = &[
     ),
     ("cancelled", "the command was cancelled before it ran"),
     (
+        "idempotency_in_flight",
+        "a live command holds this idempotency key; resend after it settles",
+    ),
+    (
+        "idempotency_uncertain",
+        "this idempotency key's call has an unknown outcome and never performs again",
+    ),
+    (
         "owner_unavailable",
         "the kernel's owner is not accepting work",
     ),
@@ -633,7 +641,7 @@ pub fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
                 "name": built_in.name, "provider": "cardo", "kind": "command",
                 "fences_on": tag(built_in.fences_on), "effect": tag(built_in.effect),
                 "description": built_in.description,
-                "input": built_in.input, "output": built_in.output,
+                "input": built_in.input, "output": built_in.output, "idempotency": null,
             })
         })
         .collect();
@@ -642,7 +650,7 @@ pub fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
         json!({
             "name": name, "provider": item.provider, "kind": tag(d.kind),
             "fences_on": tag(d.fences), "effect": tag(d.effect), "description": d.description,
-            "input": d.input, "output": d.output,
+            "input": d.input, "output": d.output, "idempotency": d.idempotency,
         })
     }));
     operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

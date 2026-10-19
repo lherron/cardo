@@ -18,10 +18,11 @@ pub use document::{
 pub use persist::{FileStore, Format};
 pub use registry::{
     AttachTransport, Attachable, Context, EditKindDeclaration, Entry, ErrorDeclaration,
-    HierarchyDeclaration, HierarchyOnDelete, HintSort, INGEST_CURSOR_TYPE, Layer, NamedSchema,
-    NodeEdits, NodeFamilyDeclaration, NodeTypeDeclaration, NodeTypeHints, OperationDeclaration,
-    OperationEffect, OperationFences, OperationKind, PortDeclaration, ProviderDeclarations,
-    RESERVED_TYPE_PREFIX, Registry, RegistrySnapshot, SortDirection, SortKey, SourceDeclaration,
+    HierarchyDeclaration, HierarchyOnDelete, HintSort, INGEST_CURSOR_TYPE, IdempotencyDeclaration,
+    Layer, NamedSchema, NodeEdits, NodeFamilyDeclaration, NodeTypeDeclaration, NodeTypeHints,
+    OperationDeclaration, OperationEffect, OperationFences, OperationKind, PortDeclaration,
+    ProviderDeclarations, RESERVED_TYPE_PREFIX, Registry, RegistrySnapshot, SortDirection, SortKey,
+    SourceDeclaration,
 };
 pub use schema::{Schema, Violation};
 

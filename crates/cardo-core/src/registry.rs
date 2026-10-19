@@ -264,6 +264,34 @@ pub struct OperationDeclaration {
     pub fences: OperationFences,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The argument whose value keys a call for dedupe (wire v2 §10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency: Option<IdempotencyDeclaration>,
+}
+
+/// `field` names a top-level string input field; a settled key is kept for
+/// `horizon_s` seconds (wire v2 §10, I1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdempotencyDeclaration {
+    pub field: String,
+    #[serde(default = "IdempotencyDeclaration::default_horizon")]
+    pub horizon_s: u64,
+}
+
+impl IdempotencyDeclaration {
+    pub const DEFAULT_HORIZON_S: u64 = 3600;
+
+    pub fn new(field: impl Into<String>) -> Self {
+        Self {
+            field: field.into(),
+            horizon_s: Self::DEFAULT_HORIZON_S,
+        }
+    }
+
+    fn default_horizon() -> u64 {
+        Self::DEFAULT_HORIZON_S
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -907,6 +935,7 @@ impl RegistrySnapshot {
         }
         for (name, entry) in &snapshot.operations {
             snapshot.check_ingest_writes(name, &entry.declaration, &mut out);
+            check_idempotency(name, &entry.declaration, &mut out);
         }
         if out.is_empty() {
             Ok(snapshot)
@@ -996,6 +1025,44 @@ fn object_field<'a>(schema: &'a Schema, field: &str) -> Option<&'a Schema> {
     match schema {
         Schema::Object(object) => object.fields.get(field),
         _ => None,
+    }
+}
+
+/// An idempotent operation keys calls by a top-level string input field;
+/// ingest runs are not client calls (wire v2 §10, I1).
+fn check_idempotency(name: &str, operation: &OperationDeclaration, out: &mut Vec<Violation>) {
+    let Some(idempotency) = &operation.idempotency else {
+        return;
+    };
+    let path = format!("operation:{name}.idempotency");
+    if !operation.kind.is_command() {
+        out.push(violation(
+            &path,
+            "idempotency_kind",
+            "only a command operation declares idempotency",
+        ));
+    }
+    if idempotency.field.contains('.')
+        || !matches!(
+            object_field(&operation.input, &idempotency.field),
+            Some(Schema::String(_))
+        )
+    {
+        out.push(violation(
+            &format!("{path}.field"),
+            "idempotency_field",
+            format!(
+                "key field {:?} is not a top-level string input field",
+                idempotency.field
+            ),
+        ));
+    }
+    if idempotency.horizon_s == 0 {
+        out.push(violation(
+            &format!("{path}.horizon_s"),
+            "idempotency_field",
+            "horizon_s is at least 1",
+        ));
     }
 }
 

@@ -675,6 +675,7 @@ fn operations() -> Vec<OperationDeclaration> {
         &["parent"],
     );
     vec![OperationDeclaration {
+        idempotency: None,
         name: "ui.apply_batch".into(),
         kind: OperationKind::Command,
         writes: Vec::new(),

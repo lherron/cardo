@@ -5,6 +5,7 @@
 
 pub mod core_adapter;
 pub mod ingest;
+mod keys;
 pub mod lane;
 pub mod operation;
 mod query;
@@ -18,8 +19,11 @@ pub mod service {
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex, OnceLock};
     use std::thread::{self, JoinHandle};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use uuid::Uuid;
+
+    pub use crate::keys::IdempotencyKey;
+    use crate::keys::{Claim, Keys};
 
     pub type ClientId = Uuid;
     pub type CommandId = Uuid;
@@ -407,6 +411,11 @@ pub mod service {
     pub trait DispatchAdapter: Send + 'static {
         /// Called once with the owner's configuration, before any dispatch.
         fn configure(&mut self, _config: &RuntimeConfig) {}
+        /// The key `command` carries when its operation declares idempotency
+        /// (wire v2 §10, I3); the owner claims it before dispatch.
+        fn idempotency(&self, _command: &KernelCommand) -> Option<IdempotencyKey> {
+            None
+        }
         fn cancelled_command_outcome(&self) -> CommandOutcome {
             CommandOutcome::Unavailable {
                 failure: dispatch_failure("cancelled", "work was suppressed by cancellation"),
@@ -1050,6 +1059,8 @@ pub mod service {
         /// The document the command addressed, which its settlement carries
         /// (wire v2 §3.6 L1).
         document: Option<String>,
+        /// The idempotency key the command holds (wire v2 §10).
+        key: Option<IdempotencyKey>,
     }
     #[derive(Clone, Copy)]
     enum LiveKind {
@@ -1098,6 +1109,8 @@ pub mod service {
         lanes: HashMap<String, Lane>,
         /// The cursor of the newest retired lane's last line (0: none yet).
         retired_through: ServiceSeq,
+        /// Idempotency keys for this incarnation (wire v2 §10, I4).
+        keys: Keys,
         incarnation: u64,
         availability: Availability,
         pending_lifecycle: Option<PendingLifecycle>,
@@ -1134,6 +1147,7 @@ pub mod service {
                 kernel_lane: Lane::default(),
                 lanes: HashMap::new(),
                 retired_through: 0,
+                keys: Keys::default(),
                 incarnation,
                 availability: Availability::Running,
                 pending_lifecycle: None,
@@ -1296,6 +1310,7 @@ pub mod service {
                     pending: None,
                     kind,
                     document,
+                    key: None,
                 },
             );
             self.active_clients
@@ -1348,6 +1363,9 @@ pub mod service {
             }
         }
         fn dispatch(&mut self, id: CommandId, request: CommandRequest) {
+            if !self.claim(id, &request) {
+                return;
+            }
             let result = match request {
                 CommandRequest::Unguarded(command) => self.adapter.dispatch(id, command),
                 CommandRequest::Guarded { fence, command } => {
@@ -1392,6 +1410,44 @@ pub mod service {
                     RequestOutcome::Command(CommandOutcome::Refused { failure }),
                 ),
             }
+        }
+        /// Claims the command's idempotency key ahead of every other check
+        /// (wire v2 §10, I3). False when the claim answered the command.
+        fn claim(&mut self, id: CommandId, request: &CommandRequest) -> bool {
+            let command = match request {
+                CommandRequest::Unguarded(command) | CommandRequest::Guarded { command, .. } => {
+                    command
+                }
+            };
+            let Some(key) = self.adapter.idempotency(command) else {
+                return true;
+            };
+            let refused = |code: &str, message: &str| CommandOutcome::Refused {
+                failure: DispatchFailure {
+                    code: code.into(),
+                    message: message.into(),
+                    details: json!({"operation": key.scope, "key": key.key}),
+                },
+            };
+            let answer = match self.keys.claim(&key, id, Instant::now()) {
+                Claim::Perform => {
+                    if let Some(live) = self.live.get_mut(&id) {
+                        live.key = Some(key);
+                    }
+                    return true;
+                }
+                Claim::Done(outcome) => outcome,
+                Claim::InFlight => refused(
+                    "idempotency_in_flight",
+                    "a live command holds this idempotency key",
+                ),
+                Claim::Uncertain => refused(
+                    "idempotency_uncertain",
+                    "this idempotency key's call has an unknown outcome",
+                ),
+            };
+            self.terminalize(id, RequestOutcome::Command(answer));
+            false
         }
         fn cancel(
             &mut self,
@@ -2013,6 +2069,9 @@ pub mod service {
         }
         fn terminalize(&mut self, id: CommandId, outcome: RequestOutcome) {
             if let Some(live) = self.live.remove(&id) {
+                if let (Some(key), RequestOutcome::Command(command)) = (&live.key, &outcome) {
+                    self.keys.settle(key, id, command, Instant::now());
+                }
                 self.active_clients
                     .lock()
                     .expect("active clients lock")

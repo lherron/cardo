@@ -212,6 +212,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     });
     provider.operations = vec![
         OperationDeclaration {
+            idempotency: None,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -223,6 +224,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             output: object(&[("before", Schema::Integer(Default::default()))]),
         },
         OperationDeclaration {
+            idempotency: None,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -237,6 +239,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             output: object(&[]),
         },
         OperationDeclaration {
+            idempotency: None,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -248,6 +251,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
             output: object(&[]),
         },
         OperationDeclaration {
+            idempotency: None,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -262,6 +266,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     value(call(&client, "registry.enable", provider.to_json()));
     let mut crash = ProviderDeclarations::new("crash", "1");
     crash.operations.push(OperationDeclaration {
+        idempotency: None,
         effect: Default::default(),
         fences: Default::default(),
         description: String::new(),
@@ -275,6 +280,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     value(call(&client, "registry.enable", crash.to_json()));
     let mut cancel_provider = ProviderDeclarations::new("cancel", "1");
     cancel_provider.operations.push(OperationDeclaration {
+        idempotency: None,
         effect: Default::default(),
         fences: Default::default(),
         description: String::new(),
@@ -643,6 +649,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
     });
     provider.operations = vec![
         OperationDeclaration {
+            idempotency: None,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -654,6 +661,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             output: object(&[("before", Schema::Integer(Default::default()))]),
         },
         OperationDeclaration {
+            idempotency: None,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -668,6 +676,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             output: object(&[]),
         },
         OperationDeclaration {
+            idempotency: None,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),

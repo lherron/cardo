@@ -37,6 +37,10 @@ Modes (the class each one breaks):
   resources    drops the window suffix from every resource.attach
                descriptor.target (the HRCMac failure that lands a surface on
                the blank broker window)
+  idempotency  forgets the key: learns each operation's idempotency field
+               from the registry.discover replies it forwards, and strips that
+               field from every later request for the operation, so a resend
+               reaches the host as a fresh call (wire v2 §10)
 """
 
 import argparse
@@ -46,6 +50,9 @@ import socket
 import threading
 
 STALE = {"stale_revision", "stale_session", "revision_conflict", "session_mismatch"}
+# --mode idempotency: operation -> its declared key field, shared by every
+# connection, learned from discovery replies.
+KEY_FIELDS = {}
 
 
 class Upstream:
@@ -71,11 +78,18 @@ def broken(mode, write_op, upstream, text):
             response["id"] = "0"
         return response
     op, args = request.get("op"), request.get("args") or {}
+    if mode == "idempotency" and isinstance(args, dict) and KEY_FIELDS.get(op) in args:
+        del args[KEY_FIELDS[op]]
+        text = json.dumps(dict(request, args=args))
     if mode == "ingest" and op == "ingest.wake":
         return {"id": request.get("id"), "ok": True,
                 "result": {"document_id": args.get("document_id"), "binding": args.get("binding"), "state": "running"}}
     response = json.loads(upstream.send(text))
     ok, result, error = response.get("ok"), response.get("result"), response.get("error") or {}
+    if mode == "idempotency" and ok and op == "registry.discover" and isinstance(result, dict):
+        for entry in result.get("operations") or []:
+            if isinstance(entry, dict) and isinstance(entry.get("idempotency"), dict):
+                KEY_FIELDS[entry["name"]] = entry["idempotency"]["field"]
     if mode == "discovery":
         entries = result.get("operations") if isinstance(result, dict) else result
         if isinstance(entries, list):
@@ -212,7 +226,8 @@ def main():
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
-        "ingest", "query", "replay", "restart", "node_verbs", "refusal_detail", "resources"])
+        "ingest", "query", "replay", "restart", "node_verbs", "refusal_detail", "resources",
+        "idempotency"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

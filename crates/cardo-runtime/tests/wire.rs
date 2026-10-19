@@ -71,6 +71,7 @@ fn demo_provider() -> ProviderDeclarations {
     );
     for name in DEMO_OPS {
         provider.operations.push(OperationDeclaration {
+            idempotency: None,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
