@@ -7,6 +7,7 @@ members = [
   "crates/cardo-execution",
   "crates/cardo-proof",
   "crates/cardo-runtime",
+  "crates/cardo-store",
   "crates/cardo-runtime-tokio",
   "crates/nonvisual-domain",
   "crates/cardo-ui",

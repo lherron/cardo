@@ -1,0 +1,14 @@
+[package]
+name = "cardo-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Product-neutral SQLite primitives over the product's own connection"
+
+[lib]
+name = "cardo_store"
+
+[dependencies]
+rusqlite.workspace = true

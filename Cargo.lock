@@ -116,6 +116,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cardo-store"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+]
+
+[[package]]
 name = "cardo-ui"
 version = "0.1.0"
 dependencies = [
