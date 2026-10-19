@@ -1,6 +1,6 @@
 # Pre-HRC cardo gaps: what cardo must do before the HRC port
 
-Status: r5, 2026-10-19, clod@cardo:primary. Campaign P-00862. Scope: **cardo work only.** The HRC migration (stages, the strangler, the Rust front, install and fleet, the TS end-to-end gate) is a separate document owned by mable@hrc-runtime: `hrc-runtime/docs/proposals/hrc-rust-migration.md`. HRC-facing facts were checked with mable@hrc-runtime:primary (EN-32339, EN-32342). r5 makes event subscriptions (G1) the first track; r4 had reduced them to a cursor table.
+Status: r6, 2026-10-19, clod@cardo:primary. Campaign P-00862. Scope: **cardo work only.** The HRC migration (stages, the strangler, the Rust front, install and fleet, the TS end-to-end gate) is a separate document owned by mable@hrc-runtime: `hrc-runtime/docs/proposals/hrc-rust-migration.md`. HRC-facing facts were checked with mable@hrc-runtime:primary (EN-32339, EN-32342). r5 made event subscriptions (G1) the first track (r4 had reduced them to a cursor table). r6 takes mable's LedgerSource and S3 findings over the live hrc_events (EN-32353): hole-tolerant semantics, batch handlers, an external-effect mode, and a retention fence.
 
 ## 0. Rulings this rests on
 
@@ -37,9 +37,27 @@ There is no durable resume point except the ingest cursor (G1, T-11390).
 | # | Work | Why HRC needs it | Gap |
 |---|---|---|---|
 | S0 | **Finding (T-11390): the subscription model.** It fixes: the two classes (`live`: from now, lossy, lag means resubscribe and skip; `cursored`: from a committed cursor, never skips, at-least-once to the handler); what a cursor points into (`{source, incarnation, seq}` in a product ledger); why the deferred journal is not forced; and the answers to Q2 (each product's ledger is its own record, and the ring is a mount change stream) and Q8 (a cursor past retention or across an incarnation change answers `reset` under the consumer's declared policy). | Everything else in this track rests on it. | G1, Q2, Q8 |
-| S1 | **`LedgerSource` interface**: `incarnation()`, `head()`, `read_after(cursor, filter, limit)` in seq order, `retained_from()`, and a post-commit `wake`. A product implements it over its own table. | HRC implements it over `hrc_events` (`hrcSeq` and `ledger_incarnation_id`) and calls `wake` from its post-commit hub (`lifecycle-append-hub.ts`). The shadow projector implements it read-only, with `/v1/events/follow` as the wake. | G1 |
-| S2 | **Reference ledger** (in `cardo-store`): a product-neutral append table with dense seq, a per-database incarnation, append inside the caller's transaction, and a post-commit hub that announces in seq order only after commit. It implements S1. HRC doesn't adopt it during the port. Once HRC's Rust ledger exists it is checked against it, and ACP adopts it. | It lets cardo grade S3 without HRC, and gives cardo-proof a durable source. | G1, G9 |
-| S3 | **Cursored subscription (in-process Rust)**: `subscribe_cursored(source, consumer, filter, handler)`. On start it reads the consumer's committed cursor (C3), replays `read_after`, then joins live. **On lag it never drops**: it falls back to pulling from the source, then rejoins. The handler gets each event at least once, in order, and commits its effect and its new cursor in one product transaction (C3). Effects that must not repeat use C4 keys. Backpressure is pull-based: a slow handler slows only itself. | This is what HRC's projector, presentation, and ledger followers become. It is the diagram's "effect + cursor" line. | G1 |
+| S1 | **`LedgerSource` interface**: `incarnation()`, `head()`, `read_after(cursor, filter, limit)`, `retained_from()`, and a post-commit `wake`. A product implements it over its own table. **The semantics are hole-tolerant** (mable, EN-32353, from the live `hrc_events`, where 1.58 M rows span seq 1,501–3,040,223):
+- seq is monotonic and never reused, but **not dense**;
+- `read_after` returns the next *existing* rows with a seq above the cursor;
+- a hole is never a loss signal;
+- `retained_from` is a floor, not a promise that every row above it still exists;
+- an owner may delete rows above the floor;
+- payloads may be compacted in place, but seq, kind and identity never change;
+- `head` must never move backwards (HRC takes it from `sqlite_sequence`, not from `max(seq)`).
+
+Check the names against HRC's production `invocation.eventsSince` (`currentSeq`, `retentionFloorSeq`; `external-registration-attach.ts:86-94`). | HRC implements it over `hrc_events` (`hrcSeq` and `ledger_incarnation_id`) and calls `wake` from its post-commit hub (`lifecycle-append-hub.ts`). The shadow projector implements it read-only, with `/v1/events/follow` as the wake. | G1 |
+| S2 | **Reference ledger** (in `cardo-store`): a product-neutral append table with dense seq, a per-database incarnation, append inside the caller's transaction, and a post-commit hub that announces in seq order only after commit. It implements S1, and it **supports deleting interior rows and compacting payloads**, so tests over it exercise holes and a dense seq never leaks into F0 or F3 as an assumption. HRC doesn't adopt it during the port. Once HRC's Rust ledger exists it is checked against it, and ACP adopts it. | It lets cardo grade S3 without HRC, and gives cardo-proof a durable source. | G1, G9 |
+| S3 | **Cursored subscription (in-process Rust)**: `subscribe_cursored(source, consumer, filter, handler)`. On start it reads the consumer's committed cursor (C3), replays `read_after`, then joins live. **On lag it never drops**: it falls back to pulling from the source, then rejoins. The handler receives **a batch** of events (bounded by count, for example HRC's 200-per-commit tail) and **the product transaction**. Each event arrives at least once and in order. A handler result is one of three:
+- **advance**: the handler did its effect;
+- **skip**: nothing to do;
+- **uncertain**: an effect that may already have happened is recorded as uncertain and not redone.
+
+All three commit the cursor in the same transaction. Two effect modes:
+- **DB-only**: the effect and the cursor are in one transaction. Examples are the projector and HRC's transcript indexer.
+- **External**: the transaction commits a C4 key or an intent row, never the effect itself. The effect then runs, and the cursor commits after it. A replay that finds an existing intent answers uncertain, or relies on a key at the target. Examples are a post to wrkq keyed by `hrcSeq`, and envelope presentation into a pane, which is at-most-once under P2. This is the shape D-journal will take; until it lands, HRC keeps its own intent rows.
+
+Backpressure is pull-based, so a slow handler slows only itself. A per-row status work queue (HRC's broker-event projection) is not a cursored subscription and stays out of S3; it is C6-shaped. | This is what HRC's projector, presentation, and ledger followers become. It is the diagram's "effect + cursor" line. | G1 |
 | S4 | **The live class, named and documented**: today's `KernelClient::subscribe` behaviour as the `live` class, with exactly one `Lagged`, a resubscribe, and an explicit skip. Foundry watches and loggia panes stay on it. | Every subscription has to state which class it is, so a lossy one is never mistaken for a durable one. | G1 |
 | S5 | **Ingest as a cursored subscription**: Rust ingest bindings (B1) are built on S3, as a cursored subscription whose sink is a document and whose cursor commits in the document. One mechanism, not two. | The HRC projector is exactly this. | G1, G9 |
 | S6 | **Subscription registry and status**: each subscription registers with the kernel (consumer, class, source, filter), and `subscriptions.status` reports cursor, head, lag, last handler error and retries. It is listed in discovery, so "who listens to X?" becomes a query. | Agents debugging delivery (the injector incidents) need "is the consumer behind, and why?" without reading code. | Q9 (the registry half), Q6 |
@@ -83,7 +101,7 @@ There is no durable resume point except the ingest cursor (G1, T-11390).
 | # | Primitive | Gap |
 |---|---|---|
 | C1 | **Migrations runner**: a numbered ledger, `BEGIN IMMEDIATE` batches, table rebuilds one at a time with foreign keys off; only the owner migrates and readers behind the schema refuse; a product can hold migrations back while an older binary shares the file. | — |
-| C3 | **Consumer cursors**: `{consumer, source, incarnation, seq}` committed in the consumer's transaction, with the cold-start policy declared. This is S3's resume point. | G1, Q8 |
+| C3 | **Consumer cursors**: `{consumer, source, incarnation, seq}` committed in the consumer's transaction, with the cold-start policy declared. This is S3's resume point. It also provides **`min_consumer_cursor(source)`** over the consumers registered as must-see (S6), which a product's delete paths use as a **retention fence**: rows above the slowest must-see cursor are not deleted. A consumer that isn't registered as must-see accepts that pruned rows are never seen, which is fine for a projector that re-reads state. | G1, Q8 |
 | C4 | **Idempotency keys**: a unique `(scope, key)` plus `request_hash`; a replay answers from the stored result; a mismatch refuses; retention is declared. These are S3's effect dedupe. | G7 |
 | C5 | **Durable timers and periodic tasks**: `fire_at` rows committed with state, overdue rows fire once on start; registered intervals with a status op. | G10 (durable half) |
 | C7 | **Retention helpers**: chunked deletes, `incremental_vacuum` drain, and `retained_from()` kept accurate for S1. | Q8 |
@@ -99,7 +117,7 @@ There is no durable resume point except the ingest cursor (G1, T-11390).
 
 | # | Claim | Grade |
 |---|---|---|
-| F0 | **A cursored subscription never skips**: across a lag, a provider reload and a kernel restart, the handler sees every ledger event after its committed cursor, in order. | cardo-store and runtime test over S2; break mode drops the pull fallback |
+| F0 | **A cursored subscription never skips**: across a lag, a provider reload and a kernel restart, the handler sees every *existing* ledger event after its committed cursor, in order, with interior holes and compacted payloads present in the source. A must-see consumer's unconsumed rows survive pruning (the C3 fence). | cardo-store and runtime test over S2 with holes; break mode drops the pull fallback |
 | F1 | A cursored handler that crashes between effect and cursor sees the event again, and its C4 key stops the effect from repeating. | test with a kill between handler and commit |
 | F2 | A rebuilt projection equals the live projection. | generic guard for rebuildable documents |
 | F3 | A cursor that meets an incarnation change, or falls behind `retained_from`, resets under its declared policy and never silently skips. | cardo-store test plus ingest class |
