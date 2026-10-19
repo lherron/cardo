@@ -11,6 +11,7 @@ Everything here is additive to v1. A v1 client keeps working against a v2 kernel
 | `discovery` | `registry.discover` returns one object: operations with `fences_on` and `effect`, node types with payload schemas and hints, hierarchies, edit kinds, errors, `ring` | `discovery`: removes the write op **and** empties `node_types` | T-10987 |
 | `query` | `document.query` (rows + whole-document fence + cursor), `query.subscribe` (snapshot, then diffs tagged with the causing receipt) | `query`: drops every `diff` line on a `query.subscribe` connection | T-10988 |
 | `replay` | `events.subscribe {after}` replays from a bounded ring; off the ring refuses `lag` | `replay`: answers every `events.subscribe` that carries `after` with `lag` (eats the ring) | T-10989 |
+| `durable` (§3.7, amendment) | `events.subscribe {source, after, incarnation}` on a `durability: ledger` source replays from the product's ledger, past the ring and across a restart; a `ring` source still refuses `lag` | `durable`: answers every `events.subscribe` that names a ledger source and carries `after` with `lag` | T-11420 |
 | `restart` (§3.5, amendment) | a restart mints a new `host_incarnation`; `resync` and the `events.subscribe` reply carry it; `events.subscribe {after, incarnation}` refuses `lag` on a mismatch | `restart`: strips `incarnation` from every `events.subscribe` | T-11428 |
 | all of the above | `cardo-ui serve` passes the full suite with the `ui` domain | — | T-10990 |
 
@@ -246,6 +247,66 @@ Dispositions.
 - **What the kernel lane still shares.** A client that sends a stream of commands addressed to ids that are not open fills the kernel lane, which every resume consults, so it can make every resume lag. That is §3.1's behaviour for every line, now confined to traffic no open document produces. A misbehaving client could already do worse by flooding a real document. It is not a document's traffic, so S8 does not cover it.
 - **The seq space is unchanged:** one counter per kernel incarnation, not dense, shared by all lanes. A cursor stays a kernel-wide position; the lanes only decide which floors a resume consults.
 
+### 3.7 Amendment: ledger sources replay past the ring (S7, F5) — T-11420
+
+Status: amendment r1, 2026-10-19, clod (T-11420), for review by Daedalus. It closes S7 and F5 (`docs/explorations/pre-hrc-cardo-gaps.md` §1, §7) and is the mechanism the ecosystem contract r5.1 names in §5 ("durable replay past the ring") and §10. Today §3.2's ring is the only replay. It holds what one process emitted (§3.5), so a cursor off it, or from before a restart, refuses `lag` and the client resyncs. A product kernel such as HRC already keeps its events in a durable ledger of its own (S1, `LedgerSource`). A mounted agent or a loggia pane that follows those events over the cardo wire should resume from that ledger and not resync.
+
+- **R1. Sources.** An `events.subscribe` connection follows one source. `kernel` is the kernel's own stream (§3.1–§3.6), durability `ring`, and is unchanged. A product registers **ledger sources** when it composes the kernel. Each is an S1 `LedgerSource` under a name, with a filter schema and a retention description. The product builds one `LedgerSources` value and hands it to the adapter, which declares it in discovery, and to the wire server, which serves it. Names are nonblank and unique, and `kernel` is reserved. The set is fixed for the process: it is not a provider declaration, so `registry.*` never changes it and `generation` doesn't move for it.
+  **A document is never a ledger source.** A document's lines (receipts, opens, closes, settlements) are kernel lines cut on the owner, and making them durable would be cardo's own journal, which stays deferred (contract §10). A projection document's durable history is the ledger it projects. HRC registers `hrc_events` as a source, and a client follows that source for the history and `query.subscribe` (§2.2) for the projection. This is how a kernel learns that events are ledger-backed: the product says so, per source, at composition.
+- **R2. Discovery.** One new key, `sources`, sorted by `name`, one entry per source including `kernel`:
+  ```json
+  "sources": [
+    {"name": "hrc.events", "durability": "ledger",
+     "filter": {"kind": "object", "fields": {"kinds": {"kind": "array", "items": {"kind": "string"}}}},
+     "retention": {"description": "pruned by hrc's prune job, never above the must-see fence"}},
+    {"name": "kernel", "durability": "ring",
+     "retention": {"events": 4096, "bytes": 33554432, "per": "document"}}
+  ]
+  ```
+  `durability` is `ring` or `ledger`. A `ring` source's `retention` is its ring bound and equals `ring`. A `ledger` source's `retention` is the product's policy in words. Its live `floor` and `head` come in the subscribe reply and in every `lag` refusal, and not in discovery: discovery is answered on the owner thread, which never reads a product database (`cardo-subscriptions-v1.md` §7), and clients cache it per `generation`. `filter` is the schema of the source-defined filter (S1 invariant 8), `{"kind": "json"}` when the product declares none. `kernel` has no `filter`. `errors` gains the base codes `source_unknown` and `source_unavailable`.
+- **R3. The cursor.** A ledger source's cursor is the ledger's own `{incarnation, seq}`: C3's `Cursor` under S1 invariants 1, 4 and 7, with `incarnation` a string and `seq` an integer. It is neither the kernel's seq nor tied to `host_incarnation`. Any kernel process that serves the same ledger accepts it, so it survives a restart that makes every kernel cursor lag (§3.5). A connection carries one source, so a kernel cursor and a ledger cursor never meet in one stream.
+- **R4. `events.subscribe {source}`.** New optional arguments: `source` (string, default `kernel`) and, for a ledger source, `filter` (json, default `{}`). `after` and `incarnation` keep their names, and for a ledger source `incarnation` is the ledger's string. For a ledger source:
+  - `after` and `incarnation` come together. Either one alone refuses `invalid_argument`. A bare seq is never admissible, because a replaced ledger reuses seq values: HRC's rule, as in §3.5's dispositions.
+  - `documents` and `kinds` refuse `invalid_argument`, because they filter kernel lines. `filter` on `kernel` refuses `invalid_argument` too.
+  - An unknown name refuses `source_unknown`. A filter the source rejects refuses `invalid_argument` with `details: {rule: "filter"}`. A source that can't answer refuses `source_unavailable`. Each of these leaves the connection open and unsubscribed, as `lag` does.
+
+  Admission reads `head()`, then one `read_after(after, filter, limit)`, and that batch's snapshot decides (S1 invariant 2):
+  - If the batch's incarnation is not `incarnation`, it refuses `lag` with `details: {source, after, incarnation, current_incarnation}`.
+  - If `after < floor` (retention has passed it) or `after > head`, it refuses `lag` with `details: {source, after, floor, head}`.
+  - Otherwise it replies `{"source", "incarnation", "cursor": after, "floor", "head", "host_incarnation"}` and streams. Without `after`, `cursor` is `head` and the stream starts after it.
+
+  Lines are in seq order:
+  ```json
+  {"event": {"kind": "ledger.row", "source": "hrc.events", "incarnation": "…", "cursor": 1502,
+             "row": {"kind": "…", "identity": {"…": "…"}, "payload": "…"}}}
+  {"event": {"kind": "caught_up", "source": "hrc.events", "incarnation": "…", "cursor": 3040223}}
+  ```
+  `caught_up` is sent once, after the first read the source didn't truncate. Every row before it is replay and every row after it is live. Its `cursor` is that read's `scanned_through`, a valid resume point past holes and filtered-out rows. A client resumes from the newest `cursor` it has seen on either kind of line.
+- **R5. Replay joins live because both are one loop.** The connection pumps `read_after` from its cursor. It writes the batch's rows and moves the cursor to `scanned_through`. If the batch was truncated, it reads again at once. Otherwise it waits for the source's `wake` or a 250 ms poll, and then reads again. Replay and live are the same call in the same loop, so there is no seam between them to lose or repeat a row. S1 invariant 3 rules out a gap: every matching row in `(cursor, scanned_through]` was in the batch, and none can appear there later. The cursor only rises, which rules out a repeat. The ring is never consulted for a ledger source, so "off the ring" has no meaning there: every cursor inside the ledger's retention resumes. The pump runs on the connection's thread and never on the owner's. A slow client slows only its own pump, because the socket pushes back, so a ledger stream never overflows into `lag`.
+  A stream ends with one line and a close when its next read shows the cursor is no longer valid. After a replacement it sends `{"event": {"kind": "lag", "source", "after": <cursor>, "incarnation", "current_incarnation"}}`. When retention has passed the cursor (a prune ahead of a stalled reader) it sends `{"event": {"kind": "lag", "source", "after", "floor", "head"}}`. A `source_unavailable` read is retried with backoff, from 250 ms doubling to 5 s, and never skips. To recover from `lag`, the client subscribes without `after` and re-reads state from the product's projection. A cursor that retention has passed is gone, which is F3's rule for a cursored consumer.
+- **R6. Ring sources keep the refusal.** `kernel` behaves exactly as §3.2, §3.5 and §3.6 say: an off-ring cursor refuses `lag`. So does every source of a kernel whose discovery has no `sources` key, such as arris.
+
+cardo-runtime gains a dependency on cardo-store for the trait (spec 1 §1 places S6's wire surface there too). It still opens no database: the product hands it a source. The built-in `events.subscribe` declares the new arguments and reply fields in discovery's `input` and `output`.
+
+Class assertions (`durable`, F5, in the replay section of `wire_suite.py` beside `restart`). Like `restart`, the class serves its own host: `cardo-proof serve --socket S --ledger L` registers L's S2 ledger `proof` as a ledger source. `cardo-proof ledger --ledger L append | delete | prune` is the product writing from another process, so the class exercises the poll path. The hub's wake is a cardo-runtime test. The class is N/A where the profile serves no ledger (cardo-ui, foundry, arris).
+1. Discovery's `sources` has `kernel` (`ring`, with `retention` equal to `ring`) and `proof` (`ledger`, a string `retention.description`, an object `filter` schema).
+2. **Off the ring replays.** The class takes c0 = `{incarnation, cursor}` from a subscribe without `after`, then appends `ring.events + 64` rows, more lines than a kernel lane holds, and deletes one interior row. `{source, after: c0, incarnation}` streams every row that still exists, once each, in seq order and without the hole, then `caught_up`. A row appended next arrives live on the same connection.
+3. A resume after the i-th row replays exactly the rows after it.
+4. **Across a restart.** After the host restarts with a new `host_incarnation`, the c0 resume replays the same rows.
+5. **Refusals.** A different `incarnation` refuses `lag` with exactly `{source, after, incarnation, current_incarnation}`. `after > head` refuses `lag` with exactly `{source, after, floor, head}`. After `prune --through s`, an `after` below the floor refuses the same way. Each refused connection then subscribes again. `after` without `incarnation`, and `documents` on a ledger source, refuse `invalid_argument`. An unknown source refuses `source_unknown`.
+6. **Ring-only still refuses.** `{source: "kernel", after: newest + 1_000_000}` refuses `lag` with §3.2's details.
+
+cardo-runtime's own tests cover what the wire class can't drive from outside, over S2 with its hub. A hub-announced append reaches a caught-up stream. A replacement mid-stream ends it with the incarnation `lag` line and a close. A prune ahead of a stalled reader ends it with the floor `lag` line.
+
+Break: `--mode durable` answers every `events.subscribe` that names a ledger source and carries `after` with a `lag` refusal (plausible details) and never forwards it. Everything else is forwarded. Check 2 goes red. `--mode replay` (§3.3) is unchanged.
+
+Dispositions.
+- **Why a ledger source has no ring.** A ring in front of a ledger is a cache of it. Joining the two would put two cursor spaces and a race at the seam, which R5 avoids by having none. The ring would save reads, and each read is an indexed range read on the source's connection. At HRC's rates (10/s sustained, 50/s burst, gaps §3 A5) and a handful of subscribers, that cost is small. If A5 measures otherwise, one pump shared per `(source, filter)` changes the implementation, not the wire.
+- **Why one source per connection.** Interleaving ledger rows into the kernel stream would need a composite cursor and a merge order between a kernel seq and a ledger seq, and nothing defines one. A client that wants both opens two connections, as it already does for `query.subscribe`.
+- **Why `lag` and not a new code.** The client's recovery has the same shape as §3.2's, and clients already handle `lag`. `details.source` tells a ledger lag from a kernel lag.
+- **Additive.** It adds optional arguments, one discovery key, two error codes, and new event kinds that appear only on a connection that names a ledger source. A client that sends no `source` sees nothing new except the `sources` key.
+- **The contract text already matches.** P4 revised the ecosystem contract (r5.1 §1 `ring`, §5, gate 3, §10) to describe this amendment, and gate 3 names this class.
+
 ## 4. The `ui` domain and `cardo-ui` — T-10990
 
 ### 4.1 What it is
@@ -299,7 +360,7 @@ T-10987, T-10988 and T-10989 touch `cardo-runtime` (`wire.rs`, `lib.rs`, `core_a
 ## 6. Explicitly unsupported in phase 1
 
 - `where` operators other than equality; joins; aggregation. A dashboard that needs a sum reads rows and sums.
-- Replay past the ring; a durable journal (contract §10).
+- Replay past the ring from a ring source; a durable journal (contract §10). A ledger source replays past the ring (§3.7).
 - Resuming a `query.subscribe` by cursor; it re-snapshots instead (§2.2).
 - A ring shared across kernel restarts; incarnation change means resync (§3.1).
 - Discovery of per-document state (which documents are open is `resync`'s job).
