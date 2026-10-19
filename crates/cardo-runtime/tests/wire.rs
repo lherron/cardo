@@ -149,6 +149,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
                 operation: operation.into(),
                 arguments,
                 persistence: None,
+                cause: None,
             })))
             .expect("admitted")
             .reply
@@ -381,6 +382,7 @@ fn restore(client: &KernelClient) {
                 operation: operation.into(),
                 arguments,
                 persistence: None,
+                cause: None,
             })))
             .map(|receipt| receipt.reply.recv());
     }
@@ -578,6 +580,7 @@ fn call(client: &KernelClient, operation: &str, arguments: Value) -> Value {
             operation: operation.into(),
             arguments,
             persistence: None,
+            cause: None,
         })))
         .expect("admitted")
         .reply

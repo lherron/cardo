@@ -12,7 +12,7 @@ use crate::core_adapter::WorkerCall;
 use crate::service::DispatchFailure;
 use cardo_store::cursors::{OnReset, Start};
 use cardo_store::ledger::{Cursor, LedgerRow, LedgerSource, SourceError};
-use cardo_store::subscribe::{Position, Step, StepSpec, next_step};
+use cardo_store::subscribe::{Position, Step, StepSpec, cause, next_step};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt;
@@ -195,13 +195,20 @@ impl<S: LedgerSource, P: Projector> LedgerIngest<S, P> {
                         ),
                     ));
                 }
+                // The newest row the commit applies (wire v2 §12).
+                let newest =
+                    Cursor::new(through.incarnation.clone(), rows[applied.handled - 1].seq);
+                let cause = cause(self.source.source(), &newest);
                 let cursor = if applied.handled == rows.len() {
                     through
                 } else {
-                    Cursor::new(through.incarnation, rows[applied.handled - 1].seq)
+                    newest
                 };
                 let more = rows.len() >= self.batch || applied.handled < rows.len();
-                Ok(json!({"edits": applied.edits, "cursor": cursor_json(&cursor), "more": more}))
+                Ok(
+                    json!({"edits": applied.edits, "cursor": cursor_json(&cursor), "more": more,
+                          "cause": cause}),
+                )
             }
             Step::Idle { through } => {
                 let key = config.to_string();

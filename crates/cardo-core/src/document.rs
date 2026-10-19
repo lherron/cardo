@@ -266,6 +266,10 @@ pub enum HistoryPolicy {
 pub struct Origin {
     pub operation: String,
     pub client_role: String,
+    /// Why, in the product's words (wire v2 §12): an opaque JSON object the
+    /// receipt carries verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Value>,
 }
 
 impl Origin {
@@ -273,7 +277,13 @@ impl Origin {
         Self {
             operation: operation.into(),
             client_role: client_role.into(),
+            cause: None,
         }
+    }
+
+    pub fn with_cause(mut self, cause: Option<Value>) -> Self {
+        self.cause = cause;
+        self
     }
 }
 
@@ -323,6 +333,9 @@ pub struct Receipt {
     /// and commit re-applied the batch to live state (spec §4.2).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rebased: bool,
+    /// The command's cause (wire v2 §12), when it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Value>,
 }
 
 /// A validated candidate (steps 1–6) that has not been committed.
@@ -795,6 +808,7 @@ impl<D: Domain> Document<D> {
             redo_depth: 0,
             restores_receipt_id: None,
             rebased,
+            cause: stage.origin.cause,
         };
         self.push_history(HistoryEntry {
             receipt: receipt.clone(),
@@ -912,6 +926,7 @@ impl<D: Domain> Document<D> {
             redo_depth: 0,
             restores_receipt_id: Some(entry.receipt.receipt_id.clone()),
             rebased: false,
+            cause: None,
         }
     }
     fn with_depths(&self, mut receipt: Receipt) -> Receipt {

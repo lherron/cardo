@@ -116,6 +116,10 @@ pub mod service {
         pub operation: String,
         pub arguments: Value,
         pub persistence: Option<PersistenceIntent>,
+        /// Why, in the product's words (wire v2 §12): an opaque JSON object
+        /// every receipt the command produces carries.
+        #[serde(default)]
+        pub cause: Option<Value>,
     }
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct TargetFence {
@@ -653,6 +657,15 @@ pub mod service {
                         .interrupt
                         .as_ref()
                         .is_some_and(|interrupt| interrupt(cancel.target_command_id));
+            }
+            // An S3 perform's row is the cause of a command sent without one
+            // (wire v2 §12 D2.5).
+            if let Request::Command(
+                CommandRequest::Unguarded(command) | CommandRequest::Guarded { command, .. },
+            ) = &mut request
+                && command.cause.is_none()
+            {
+                command.cause = cardo_store::subscribe::current_cause();
             }
             let (response, received) = crossbeam_channel::bounded(1);
             match self.sender.try_send(OwnerMessage::Request {
@@ -2364,6 +2377,7 @@ pub mod service {
                 operation: "test".into(),
                 arguments: json!({"ok":true}),
                 persistence: None,
+                cause: None,
             }))
         }
         fn operation(name: &str) -> Request {
@@ -2371,6 +2385,7 @@ pub mod service {
                 operation: name.into(),
                 arguments: json!({"operation":name}),
                 persistence: None,
+                cause: None,
             }))
         }
         fn change() -> AdapterChange {
@@ -2710,6 +2725,7 @@ pub mod service {
                     operation: operation.into(),
                     arguments: json!({ "document_id": document }),
                     persistence: None,
+                    cause: None,
                 })))
                 .unwrap()
                 .reply
@@ -2896,6 +2912,7 @@ pub mod service {
                         operation: "test".into(),
                         arguments: json!({}),
                         persistence: None,
+                        cause: None,
                     },
                 }))
                 .unwrap()

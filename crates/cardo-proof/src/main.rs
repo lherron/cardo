@@ -81,7 +81,7 @@ fn main() {
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
         _ => {
             eprintln!(
-                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--ledger PATH [--subscriptions]] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH (append|poison|delete|prune N | register NAME)"
+                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--ledger PATH [--subscriptions]] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH (append|poison|delete|prune N | register NAME | cause DOC)"
             );
             std::process::exit(2);
         }
@@ -385,6 +385,7 @@ fn send(
         operation: operation.into(),
         arguments,
         persistence: None,
+        cause: None,
     };
     let request = match fence {
         Some(fence) => Request::Command(CommandRequest::Guarded { fence, command }),
@@ -493,6 +494,7 @@ impl Receipts {
                 operation: "registry.discover".into(),
                 arguments: json!({}),
                 persistence: None,
+                cause: None,
             })))
             .expect("barrier admitted");
         let id = barrier.command_id;

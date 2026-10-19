@@ -98,6 +98,7 @@ fn send(client: &KernelClient, operation: &str, arguments: Value) -> Value {
         operation: operation.into(),
         arguments,
         persistence: None,
+        cause: None,
     };
     let reply = client
         .request(Request::Command(CommandRequest::Unguarded(command)))

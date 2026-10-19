@@ -276,6 +276,7 @@ impl DbHandler for Recorder {
         &mut self,
         tx: &Transaction<'_>,
         rows: &[LedgerRow],
+        _: &str,
     ) -> Result<Vec<Outcome>, HandlerError> {
         self.batches += 1;
         std::thread::sleep(self.delay);

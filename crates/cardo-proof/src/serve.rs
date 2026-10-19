@@ -7,7 +7,8 @@
 //! `wiresuite.terminal` probe type (`terminal.rs`, wire v2 phase 3 §1). With
 //! `--ledger PATH` it also serves that S2 ledger as a ledger source (§3.7),
 //! and with `--subscriptions` too runs cursored consumers of it, listed in
-//! discovery and `subscriptions.status` (subscriptions spec §7). `--ledger`
+//! discovery and `subscriptions.status` (subscriptions spec §7), among them
+//! `proof.cause`, whose commits carry their row as cause (wire v2 §12). `--ledger`
 //! also enables `proofseat`, which projects the seat model in that file
 //! (`seats.rs`, projections v1 §9).
 
@@ -36,8 +37,17 @@ pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool) {
     let _consumers = ledger
         .zip(registry.as_ref())
         .map(|(path, registry)| crate::ledger::subscribe(path, registry));
-    let (_owner, client) =
-        start_runtime_with(Some(&worker_dir), true, sources.clone(), registry, ledger);
+    let (_owner, client) = start_runtime_with(
+        Some(&worker_dir),
+        true,
+        sources.clone(),
+        registry.clone(),
+        ledger,
+    );
+    // After the runtime: proof.cause commits through its client.
+    let _cause = ledger
+        .zip(registry.as_ref())
+        .map(|(path, registry)| crate::ledger::subscribe_cause(path, registry, client.clone()));
     for declarations in [
         nvext_declarations().to_json(),
         nvingest_declarations().to_json(),

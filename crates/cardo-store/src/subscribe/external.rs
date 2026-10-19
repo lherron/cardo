@@ -4,6 +4,7 @@
 //! row's event until that row settles, so a crash anywhere leaves either an
 //! `in_flight` row that replay checks for evidence, or a settlement.
 
+use super::cause::{cause, scoped};
 use super::driver::{Core, Effects, Fault, advance, commit_cursor, immediate};
 use super::status::EffectMode;
 use super::step::Reset;
@@ -81,6 +82,18 @@ impl<H: ExternalHandler + 'static> ExternalEffects<H> {
 
     fn deadline(core: &Core) -> Instant {
         Instant::now() + core.spec.effect_timeout
+    }
+
+    /// A perform in the cause scope of the row it is for (wire v2 §12), or
+    /// in none when the intent has no origin.
+    fn perform(&mut self, core: &Core, intent: &H::Intent, origin: Option<&Origin>) -> Evidence {
+        let deadline = Self::deadline(core);
+        match origin {
+            Some(origin) => scoped(cause(&origin.source, &origin.at), || {
+                self.handler.perform(intent, deadline)
+            }),
+            None => self.handler.perform(intent, deadline),
+        }
     }
 
     /// Phase 2's settlement of one row with the cursor at its event. A
@@ -167,7 +180,7 @@ impl<H: ExternalHandler + 'static> ExternalEffects<H> {
                 idempotency::begin_attempt(&tx, &scope, key)?;
                 tx.commit()?;
                 core.update(|status| status.uncertain.redone += 1);
-                match self.handler.perform(&intent, Self::deadline(core)) {
+                match self.perform(core, &intent, row.origin.as_ref()) {
                     Evidence::Landed(result) => {
                         let tx = immediate(&mut core.store)?;
                         idempotency::complete(&tx, &scope, key, &result)?;
@@ -266,21 +279,26 @@ impl<H: ExternalHandler + 'static> Effects for ExternalEffects<H> {
         // Phase 2, per row in order.
         let mut handled = core.position.cursor.clone();
         let mut progressed = false;
+        let source = core.source.source().to_owned();
         for (row, plan) in rows.into_iter().zip(plans) {
             if core.stop_requested() {
                 break;
             }
             let at = Cursor::new(incarnation.clone(), row.seq);
+            let origin = Origin {
+                source: source.clone(),
+                at: at.clone(),
+            };
             let outcome = match plan {
                 Plan::Advance => Ok(()),
                 Plan::Perform { key, intent } => self.attempt(core, &key).and_then(|()| {
-                    let evidence = self.handler.perform(&intent, Self::deadline(core));
+                    let evidence = self.perform(core, &intent, Some(&origin));
                     self.settle(core, &key, evidence, at.clone())
                 }),
                 Plan::Check { key, intent } => {
                     match self.handler.evidence(&intent, Self::deadline(core)) {
                         Evidence::NotWritten => self.attempt(core, &key).and_then(|()| {
-                            let evidence = self.handler.perform(&intent, Self::deadline(core));
+                            let evidence = self.perform(core, &intent, Some(&origin));
                             self.settle(core, &key, evidence, at.clone())
                         }),
                         evidence => self.settle(core, &key, evidence, at.clone()),

@@ -2046,6 +2046,154 @@ def subscriptions(run):
         shutil.rmtree(work, ignore_errors=True)
 
 
+
+# --- cause, wire v2 §12 (D2) ------------------------------------------------------------
+
+# The external-mode consumer `cardo-proof serve --ledger PATH --subscriptions`
+# runs for D2: for each proof.cause row it creates `cause-<seq>` in the
+# document the row names, through its KernelClient from perform, passing no
+# cause.
+CAUSE_KIND = "proof.cause"
+
+
+def _caused(wire, op, args, cause):
+    """A request with an envelope `cause`: {id, op, args, cause}."""
+    wire.next_id += 1
+    request_id = f"r-{wire.next_id}"
+    response = wire.line(json.dumps({"id": request_id, "op": op, "args": args, "cause": cause}))
+    check(response.get("id") == request_id, f"{op}: the response echoes the request id", response)
+    return response
+
+
+def _reads_back(path, cause, claim):
+    """The ledger row a ledger-form cause names: the first row of a stream
+    from seq - 1 in its incarnation must be that seq."""
+    stream = Stream(path, {"source": cause["source"], "after": cause["seq"] - 1,
+                           "incarnation": cause["incarnation"]})
+    try:
+        check(stream.response.get("ok") is True, f"{claim}: the cause's ledger resumes at seq - 1", stream.response)
+        rows = wait_for(lambda: stream.of("ledger.row"), 10, f"{claim}: the cause's row streams",
+                        lambda: stream.events[-3:])
+        event = rows[0][1]
+        check(event.get("cursor") == cause["seq"] and event.get("incarnation") == cause["incarnation"],
+              f"{claim}: the cause reads back to its source event", {"cause": cause, "row": event})
+        return event["row"]
+    finally:
+        stream.close()
+
+
+def _receipt_event(stream, claim, match):
+    """The first receipt event on `stream` whose detail `match` accepts."""
+    return wait_for(lambda: next((e["detail"] for _, e in stream.of("receipt") if match(e.get("detail") or {})),
+                                 None), 15, claim, lambda: stream.events[-3:])
+
+
+def cause(run):
+    """wire v2 §12 (D2): a cause the product supplies, or S3 fills in for a
+    cursored handler, is carried on the receipt and on ingest.settled, and a
+    ledger-form cause reads back to the ledger row it names."""
+    binary = os.path.join(REPO, "target", "debug", run.p.host_binary)
+    if not os.path.exists(binary):
+        raise RuntimeError(f"no {binary}: build it before the cause class")
+    # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
+    work = tempfile.mkdtemp(prefix="cardo-cause.", dir="/tmp")
+    host_socket = os.path.join(work, "host.sock")
+    ledger = os.path.join(work, "ledger.sqlite")
+    argv = run.p.serve_argv(binary, host_socket, os.path.join(work, "state")) + ["--ledger", ledger,
+                                                                                 "--subscriptions"]
+    host = stream = wire = None
+    try:
+        with run.front(host_socket) as path:
+            host = Host(argv, os.path.join(work, "host.log"))
+            wire = Wire(path)
+            leg = Run(wire, run.p, run.workdir, path)
+            doc = leg.doc("cause")
+            stream = Stream(path, {"documents": [doc["id"], SEATS_DOC], "kinds": ["receipt", "ingest.settled"]})
+            check(stream.response.get("ok") is True, "a kernel stream for the document starts", stream.response)
+            incarnation = Stream(path, {"source": LEDGER})
+            incarnation.close()
+            check(incarnation.response.get("ok") is True, "the proof ledger stream starts", incarnation.response)
+            ledger_incarnation = incarnation.response["result"]["incarnation"]
+            # 1. product-supplied, ledger form
+            r = _ledger(binary, ledger, "append", 1)["seqs"][0]
+            supplied = {"source": LEDGER, "incarnation": ledger_incarnation, "seq": r}
+            response = _caused(wire, run.p.write_op, run.p.fenced(doc, {"edits": [run.p.new_edit("supplied")]}),
+                               supplied)
+            check(response.get("ok") is True, "a write with an envelope cause commits", response)
+            doc["revision"] = run.p.committed_revision(response)
+            check(response["receipt"].get("cause") == supplied,
+                  "answers a receipt whose cause is that object", response["receipt"])
+            receipt_id = response["receipt"]["receipt_id"]
+            event = _receipt_event(stream, "the write's receipt event arrives",
+                                   lambda d: d.get("document_id") == doc["id"] and d.get("receipt_id") == receipt_id)
+            check(event.get("cause") == supplied, "the receipt event carries the cause under detail", event)
+            _reads_back(path, supplied, "a product-supplied cause")
+            # 2. product-supplied, other forms; none; not an object
+            envelope = {"envelope_id": f"E-{os.getpid()}"}
+            response = _caused(wire, run.p.write_op, run.p.fenced(doc, {"edits": [run.p.new_edit("enveloped")]}),
+                               envelope)
+            check(response.get("ok") is True and response["receipt"].get("cause") == envelope,
+                  "a product-form cause rides the receipt verbatim", response)
+            doc["revision"] = run.p.committed_revision(response)
+            action = {"action_id": f"A-{os.getpid()}"}
+            fenced = run.p.fenced(doc, {})
+            response = _caused(wire, "document.undo", fenced, action)
+            check(response.get("ok") is True and response.get("receipt", {}).get("cause") == action
+                  and response["receipt"].get("kind") == "undo",
+                  "document.undo carries its own command's cause on the undo receipt", response)
+            doc["revision"] = run.p.committed_revision(response)
+            response = _write(leg, doc, [run.p.new_edit("uncaused")])
+            check("cause" not in response["receipt"], "a write without a cause answers a receipt without the key",
+                  response["receipt"])
+            response = _caused(wire, run.p.write_op, run.p.fenced(doc, {"edits": [run.p.new_edit("bad")]}), "x")
+            check(response.get("ok") is False and response["error"].get("code") == "malformed_request",
+                  "a cause that is not an object refuses malformed_request", response)
+            # 3. an S3 handler's commit: proof.cause performs through the kernel
+            s = _ledger(binary, ledger, "cause", doc["id"])["seqs"][0]
+            event = _receipt_event(stream, f"proof.cause commits cause-{s} to the document",
+                                   lambda d: f"cause-{s}" in (d.get("created") or []))
+            filled = {"source": LEDGER, "incarnation": ledger_incarnation, "seq": s}
+            check(event.get("cause") == filled,
+                  "S3 fills the handler's receipt cause with the row it was performing", event)
+            row = _reads_back(path, event["cause"], "an S3 handler's cause")
+            check(row.get("kind") == CAUSE_KIND and (row.get("payload") or {}).get("document_id") == doc["id"],
+                  "the S3 cause's row is the proof.cause row naming the document", row)
+            # 4. ingest.settled: the seat projection's run carries its newest row
+            wire.ok("document.open", {"document_id": SEATS_DOC, "durability": {"mode": "none"}, "rebuildable": True})
+            wire.ok("ingest.attach", {"document_id": SEATS_DOC, "binding": "seats", "operation": SEATS_OP,
+                                      "config": {}, "interval_ms": 60000})
+            _seats_caught_up(wire, ledger, "the seat projection bootstraps")
+            head = _seats(binary, ledger, "put", "cause-seat", "live")["head"]
+            wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+            status = _seats_caught_up(wire, ledger, "the seat projection replays the put")
+            seats_cause = {"source": "seats", "incarnation": status["cursor"]["incarnation"], "seq": head}
+            settled = wait_for(lambda: next((e["detail"] for _, e in stream.of("ingest.settled")
+                                             if (e.get("detail") or {}).get("result") == "committed"
+                                             and (e["detail"].get("cause") or {}).get("seq") == head), None),
+                               15, "the replay's ingest.settled carries the newest applied row as its cause",
+                               lambda: [e.get("detail") for _, e in stream.of("ingest.settled")][-3:])
+            check(settled["cause"] == seats_cause,
+                  "ingest.settled's cause is {source: seats, incarnation of the binding's cursor, seq: head}",
+                  {"settled": settled, "expected": seats_cause})
+            # Receipt ids are per document.
+            receipt = _receipt_event(stream, "the run's receipt arrives",
+                                     lambda d: d.get("document_id") == SEATS_DOC
+                                     and d.get("receipt_id") == settled.get("receipt_id"))
+            check(receipt.get("cause") == seats_cause, "the run's receipt carries the same cause", receipt)
+    finally:
+        for closing in (stream, wire):
+            if closing is not None:
+                with contextlib.suppress(OSError):
+                    (closing.wire if isinstance(closing, Stream) else closing).sock.close()
+        if host is not None:
+            host.stop()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# It serves its own host with a ledger, as subscriptions does.
+DURABLE_CLASSES.append("cause")
+RED_CLASSES.append("cause")
+
 # --- node_verbs, wire v2 §7 -----------------------------------------------------------
 
 VERBS = ["node.link", "node.patch", "node.remove", "node.set", "node.unlink"]
@@ -2597,7 +2745,7 @@ def idempotency(run):
     finally:
         p.idempotent_reload(run.wire)
 
-V2_CLASSES = [query, replay, restart, durable, subscriptions, node_verbs, refusal_detail, resources,
+V2_CLASSES = [query, replay, restart, durable, subscriptions, cause, node_verbs, refusal_detail, resources,
               idempotency]
 
 
@@ -3420,7 +3568,7 @@ RED_CLASSES.append("ingest_ledger")
 # A red class whose break_proxy mode isn't its own name.
 RED_BREAKS = {"ingest_ledger": "drop_cursor_write"}
 # The class assertion a red class must fail on; any other red is not proof.
-RED_CLAIMS = {"ingest_ledger": "resumed, not reset"}
+RED_CLAIMS = {"ingest_ledger": "resumed, not reset", "cause": "answers a receipt whose cause is that object"}
 
 
 # --- projection cells -----------------------------------------------------------

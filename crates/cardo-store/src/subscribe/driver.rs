@@ -98,7 +98,7 @@ impl<H: DbHandler + 'static> Effects for DbEffects<H> {
         through: Cursor,
     ) -> Result<bool, Fault> {
         let tx = immediate(&mut core.store)?;
-        let outcomes = self.0.handle(&tx, &rows)?;
+        let outcomes = self.0.handle(&tx, &rows, &through.incarnation)?;
         if outcomes.len() > rows.len() {
             return Err(Fault::new(
                 "handler_outcomes",

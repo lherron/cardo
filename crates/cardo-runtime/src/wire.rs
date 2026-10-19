@@ -719,11 +719,27 @@ fn answer(
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     if let Some(key) = request
         .keys()
-        .find(|key| !matches!(key.as_str(), "id" | "op" | "args"))
+        .find(|key| !matches!(key.as_str(), "id" | "op" | "args" | "cause"))
     {
-        let message = format!("unknown request field {key:?}; a request has id, op and args");
+        let message =
+            format!("unknown request field {key:?}; a request has id, op, args and cause");
         return (error(id, "malformed_request", &message), false);
     }
+    // The product's reason, carried on the receipt (wire v2 §12).
+    let cause = match request.get("cause") {
+        None => None,
+        Some(cause @ Value::Object(_)) => Some(cause.clone()),
+        Some(_) => {
+            return (
+                error(
+                    id,
+                    "malformed_request",
+                    "a request's cause is a JSON object",
+                ),
+                false,
+            );
+        }
+    };
     let Some(operation) = request.get("op").and_then(Value::as_str) else {
         return (
             error(id, "malformed_request", "the request names no op"),
@@ -768,6 +784,7 @@ fn answer(
         operation: operation.into(),
         arguments,
         persistence: None,
+        cause,
     };
     let request = match fence {
         Some(fence) => Request::Command(CommandRequest::Guarded { fence, command }),

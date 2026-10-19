@@ -20,6 +20,7 @@ impl DbHandler for Count {
         &mut self,
         tx: &Transaction<'_>,
         rows: &[LedgerRow],
+        _: &str,
     ) -> Result<Vec<Outcome>, HandlerError> {
         for row in rows {
             tx.execute("INSERT INTO seen (seq) VALUES (?1)", [row.seq])?;

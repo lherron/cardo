@@ -164,6 +164,7 @@ fn command(operation: &str, arguments: Value) -> Request {
         operation: operation.into(),
         arguments,
         persistence: None,
+        cause: None,
     }))
 }
 

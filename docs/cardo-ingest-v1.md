@@ -153,7 +153,7 @@ A **source** is a long-lived watcher process, declared by the provider beside it
 
 - `ingest.status {document_id?}` lists each binding with: operation and generation; state; cursor revision; last run start, settle, result and edit count; last error and the backoff remaining; and source state (`running` / `restarting` / `none`) with its restart count.
   - This is how a reader answers "is this situation current?" without trusting the data blindly.
-- Every settled run publishes `ingest.settled {document_id, binding, receipt_id?, edits, cursor_changed, error?}` in order on the runtime event stream (semantics §7.3). Source restarts and protocol violations publish `ingest.source`.
+- Every settled run publishes `ingest.settled {document_id, binding, receipt_id?, edits, cursor_changed, cause?, error?}` (`cause`: wire v2 §12, from an optional `cause` in the ingest result) in order on the runtime event stream (semantics §7.3). Source restarts and protocol violations publish `ingest.source`.
 
 ### 7.1 Event subscription over cardo-wire (new; lifts wire §8's deferral)
 

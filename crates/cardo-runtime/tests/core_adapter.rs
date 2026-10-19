@@ -72,6 +72,7 @@ fn command(operation: &str, arguments: Value) -> Request {
         operation: operation.into(),
         arguments,
         persistence: None,
+        cause: None,
     }))
 }
 fn call(client: &KernelClient, operation: &str, arguments: Value) -> CommandOutcome {
@@ -351,7 +352,8 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
                 command: KernelCommand {
                     operation: "demo.native".into(),
                     arguments: json!({}),
-                    persistence: None
+                    persistence: None,
+                    cause: None,
                 }
             })
         )),
@@ -365,7 +367,8 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
                 command: KernelCommand {
                     operation: "demo.native".into(),
                     arguments: json!({"document_id":"two"}),
-                    persistence: None
+                    persistence: None,
+                    cause: None,
                 }
             })
         )),
@@ -794,6 +797,7 @@ fn parked_lane_keeps_other_document_live_and_reloads_refuse() {
                 operation: "demo.native".into(),
                 arguments: json!({}),
                 persistence: None,
+                cause: None,
             },
         }))
         .unwrap();

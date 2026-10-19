@@ -357,6 +357,7 @@ fn call(client: &KernelClient, operation: &str, arguments: Value) -> CommandOutc
         operation: operation.into(),
         arguments,
         persistence: None,
+        cause: None,
     }));
     match client
         .request(request)

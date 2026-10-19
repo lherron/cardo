@@ -154,6 +154,8 @@ enum Pending<E> {
         operation: String,
         generation: u64,
         output: cardo_core::Schema,
+        /// The command's cause, for the commit after the worker answers.
+        cause: Option<Value>,
     },
     Check {
         document_id: String,
@@ -634,6 +636,7 @@ where
             shutdown_persistence: None,
         })
     }
+    #[allow(clippy::too_many_arguments)]
     fn stage_edits(
         &mut self,
         command_id: CommandId,
@@ -641,12 +644,14 @@ where
         target: Target,
         edits: Vec<D::Edit>,
         operation: &str,
+        cause: Option<Value>,
         value: Value,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let context = self.context();
+        let origin = Origin::new(operation, "runtime").with_cause(cause);
         let stage = self
             .document(id)?
-            .stage(&target, edits, Origin::new(operation, "runtime"), &context)
+            .stage(&target, edits, origin, &context)
             .map_err(refused)?;
         self.commit_stage(command_id, id, stage, Some(value))
     }
@@ -692,6 +697,7 @@ where
                 operation,
                 generation,
                 output,
+                cause,
                 ..
             } => {
                 if generation != self.registry.generation() {
@@ -726,6 +732,7 @@ where
                     proposal_target,
                     edits,
                     &operation,
+                    cause,
                     proposed.value,
                 )
                 .map_err(|failure| rooted(failure, &wire_edits))
@@ -849,6 +856,7 @@ where
             operation,
             mut arguments,
             persistence: _,
+            cause,
         } = command;
         let mut changes = Vec::new();
         let value = match operation.as_str() {
@@ -1121,7 +1129,12 @@ where
                     let doc = self.document(&id)?;
                     let edits = node_verbs::edits(&operation, arguments, doc.doms(), &context)?;
                     let stage = doc
-                        .stage_core(&target, edits, Origin::new(&operation, "runtime"), &context)
+                        .stage_core(
+                            &target,
+                            edits,
+                            Origin::new(&operation, "runtime").with_cause(cause),
+                            &context,
+                        )
                         .map_err(refused)?;
                     return self.commit_stage(command_id, &id, stage, None);
                 } else if operation == "document.undo" || operation == "document.redo" {
@@ -1136,12 +1149,14 @@ where
                     }
                     let context = self.context();
                     let doc = self.documents.get_mut(&id).expect("checked document");
-                    let receipt = if operation == "document.undo" {
+                    let mut receipt = if operation == "document.undo" {
                         doc.undo(&target, "runtime", &context)
                     } else {
                         doc.redo(&target, "runtime", &context)
                     }
                     .map_err(refused)?;
+                    // The undo command's own cause (wire v2 §12 D2.3).
+                    receipt.cause = cause;
                     changes.push(Self::change(
                         ChangeKind::Receipt,
                         Some(doc),
@@ -1191,6 +1206,7 @@ where
                                     target,
                                     edits,
                                     &operation,
+                                    cause,
                                     result.value,
                                 )
                                 .map_err(|failure| rooted(failure, &wire_edits));
@@ -1223,6 +1239,7 @@ where
                                 operation: operation.clone(),
                                 generation: context.generation(),
                                 output: entry.declaration.output.clone(),
+                                cause,
                             },
                         );
                     }

@@ -287,7 +287,7 @@ A reset is never silent:
 
 ```rust
 pub trait DbHandler: Send {
-    fn handle(&mut self, tx: &Transaction, rows: &[LedgerRow]) -> Result<Vec<Outcome>, HandlerError>;
+    fn handle(&mut self, tx: &Transaction, rows: &[LedgerRow], incarnation: &str) -> Result<Vec<Outcome>, HandlerError>; // incarnation: wire v2 §12 D2.5
     fn reset(&mut self, tx: &Transaction, reset: &Reset) -> Result<(), HandlerError>;
 }
 pub enum Outcome { Advance, Skip, Uncertain { reason: String } }

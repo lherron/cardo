@@ -53,6 +53,9 @@ Modes (the class each one breaks):
                knows only running drivers: drops every dormant entry from a
                subscriptions.status reply, and every fence a dormant
                consumer holds (the blocker spec 1 §7 R6 makes visible)
+  cause        a kernel without D2: strips cause from every request envelope,
+               reply receipt and receipt result, and from every receipt and
+               ingest.settled event's detail (wire v2 §12)
 """
 
 import argparse
@@ -99,6 +102,9 @@ def broken(mode, write_op, upstream, text):
             response["id"] = "0"
         return response
     op, args = request.get("op"), request.get("args") or {}
+    if mode == "cause" and "cause" in request:
+        del request["cause"]
+        text = json.dumps(request)
     if mode == "idempotency" and isinstance(args, dict) and KEY_FIELDS.get(op) in args:
         del args[KEY_FIELDS[op]]
         text = json.dumps(dict(request, args=args))
@@ -150,6 +156,10 @@ def broken(mode, write_op, upstream, text):
                                    if entry.get("state") != "dormant"]
         result["fences"] = {source: fence for source, fence in (result.get("fences") or {}).items()
                             if fence.get("holder_state") != "dormant"}
+    elif mode == "cause" and ok:
+        for receipt in (response.get("receipt"), result):
+            if isinstance(receipt, dict) and "receipt_id" in receipt:
+                receipt.pop("cause", None)
     elif mode == "refusal_detail" and ok is False and isinstance(response.get("error"), dict):
         response["error"]["details"] = {}
     elif mode == "cells":
@@ -219,12 +229,24 @@ def dropped(mode, line):
     return mode == "query" and "diff" in line
 
 
+def uncaused(line):
+    """--mode cause: an event line without its detail's cause."""
+    detail = json.loads(line).get("event", {}).get("detail")
+    if not (isinstance(detail, dict) and "cause" in detail):
+        return line
+    parsed = json.loads(line)
+    del parsed["event"]["detail"]["cause"]
+    return json.dumps(parsed) + "\n"
+
+
 def subscribed(client, reader, upstream, first, mode):
     """A subscribed connection: pump both ways, dropping the mode's lines."""
     def events():
         for line in upstream.file:
             if dropped(mode, json.loads(line)):
                 continue
+            if mode == "cause":
+                line = uncaused(line)
             try:
                 client.sendall(line.encode())
             except OSError:
@@ -256,7 +278,7 @@ def serve_client(client, args):
             continue
         if args.mode == "restart":
             line = forgetful(line)
-        if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions") and '"events.subscribe"' in line
+        if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions", "cause") and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
             break
@@ -273,7 +295,7 @@ def main():
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
-        "idempotency", "subscriptions", "drop_cursor_write"])
+        "idempotency", "subscriptions", "drop_cursor_write", "cause"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

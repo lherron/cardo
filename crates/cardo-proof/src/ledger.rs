@@ -10,25 +10,31 @@
 //! `proof.mirror`, must-see, handles every row; `proof.stall` refuses every
 //! `proof.poison` row, so it stalls there and retries. `cardo-proof ledger
 //! register NAME` writes a must-see C3 row with no driver: a dormant
-//! consumer.
+//! consumer. `proof.cause` is an external-mode consumer that, for each
+//! `proof.cause` row (`cardo-proof ledger cause DOC`), creates `cause-<seq>`
+//! in the document the row names through the kernel, from `perform`, and
+//! passes no cause: S3's scope supplies it (wire v2 §12).
 
 use cardo_runtime::ledger::LedgerSources;
+use cardo_runtime::service::{CommandOutcome, KernelClient};
 use cardo_store::cursors::{self, Cursor, OnReset, Registration, Start};
 use cardo_store::ledger::{Ledger, LedgerRow, LedgerSource};
 use cardo_store::subscribe::{
-    Cursored, CursoredHandle, DbHandler, HandlerError, Outcome, Reset, SubscriptionRegistry,
-    subscribe_db,
+    Cursored, CursoredHandle, DbHandler, Evidence, ExternalHandler, HandlerError, Intend, Outcome,
+    Reset, SubscriptionRegistry, subscribe_db, subscribe_external,
 };
 use cardo_store::{Mode, schema};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const NAME: &str = "proof";
 /// The row kind `proof.stall` refuses.
 const POISON: &str = "proof.poison";
+/// The row kind `proof.cause` performs.
+const CAUSE: &str = "proof.cause";
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
@@ -77,6 +83,7 @@ impl DbHandler for Mirror {
         &mut self,
         _: &Transaction<'_>,
         rows: &[LedgerRow],
+        _: &str,
     ) -> Result<Vec<Outcome>, HandlerError> {
         Ok(rows.iter().map(|_| Outcome::Advance).collect())
     }
@@ -93,6 +100,7 @@ impl DbHandler for Stall {
         &mut self,
         _: &Transaction<'_>,
         rows: &[LedgerRow],
+        _: &str,
     ) -> Result<Vec<Outcome>, HandlerError> {
         match rows.iter().position(|row| row.kind == POISON) {
             None => Ok(rows.iter().map(|_| Outcome::Advance).collect()),
@@ -106,6 +114,102 @@ impl DbHandler for Stall {
     fn reset(&mut self, _: &Transaction<'_>, _: &Reset) -> Result<(), HandlerError> {
         Ok(())
     }
+}
+
+/// Commits `cause-<seq>` for each `proof.cause` row through the kernel. Its
+/// intent is `{document_id, node_id}`.
+struct Causer {
+    client: KernelClient,
+}
+
+impl ExternalHandler for Causer {
+    type Intent = Value;
+    fn intend(
+        &mut self,
+        _: &Transaction<'_>,
+        row: &LedgerRow,
+        at: &Cursor,
+    ) -> Result<Intend<Value>, HandlerError> {
+        if row.kind != CAUSE {
+            return Ok(Intend::Skip);
+        }
+        let document_id = row.payload["document_id"].as_str().ok_or_else(|| {
+            HandlerError::new(
+                "proof_cause_row",
+                format!("row {} names no document", row.seq),
+            )
+        })?;
+        Ok(Intend::Effect {
+            key: format!("{}:{}", at.incarnation, at.seq),
+            correlation: json!({}),
+            intent: json!({"document_id": document_id, "node_id": format!("cause-{}", at.seq)}),
+        })
+    }
+    fn perform(&mut self, stamp: &Value, _: Instant) -> Evidence {
+        let (Some(document_id), Some(node_id)) =
+            (stamp["document_id"].as_str(), stamp["node_id"].as_str())
+        else {
+            return Evidence::Unknown(format!("{stamp} is not a proof.cause intent"));
+        };
+        let edits = json!({"edits": [crate::put(node_id, "metric", json!(1))]});
+        match crate::send(
+            &self.client,
+            None,
+            "nonvisual.apply_batch",
+            crate::current(document_id, edits),
+        ) {
+            CommandOutcome::Succeeded { value } => Evidence::Landed(value),
+            CommandOutcome::Refused { .. } => Evidence::NotWritten,
+            other => Evidence::Unknown(format!("{other:?}")),
+        }
+    }
+    fn evidence(&mut self, stamp: &Value, _: Instant) -> Evidence {
+        let snapshot = match self.client.snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(failure) => return Evidence::Unknown(failure.message),
+        };
+        let landed = snapshot
+            .documents
+            .get(stamp["document_id"].as_str().unwrap_or_default())
+            .and_then(|readback| readback.authored.as_ref().ok())
+            .and_then(|authored| authored.get("nodes"))
+            .and_then(Value::as_array)
+            .is_some_and(|nodes| nodes.iter().any(|node| node["id"] == stamp["node_id"]));
+        if landed {
+            Evidence::Landed(json!({}))
+        } else {
+            Evidence::NotWritten
+        }
+    }
+    fn expired(&mut self, _: &Transaction<'_>, _: &Value, _: &str) -> Result<(), HandlerError> {
+        Ok(())
+    }
+    fn reset(&mut self, _: &Transaction<'_>, _: &Reset) -> Result<(), HandlerError> {
+        Ok(())
+    }
+}
+
+/// Starts `proof.cause` on the ledger at `path`, committing through
+/// `client`, listed in `registry`. Keep the handle.
+pub fn subscribe_cause(
+    path: &Path,
+    registry: &SubscriptionRegistry,
+    client: KernelClient,
+) -> CursoredHandle {
+    let spec = Cursored {
+        poll: Duration::from_millis(200),
+        backoff: Duration::from_millis(50),
+        backoff_max: Duration::from_millis(500),
+        ..Cursored::new("proof.cause")
+    };
+    subscribe_external(
+        Arc::new(reader(path)),
+        connect(path).expect("open proof.cause's store"),
+        spec,
+        Causer { client },
+        Some(registry.clone()),
+    )
+    .expect("start proof.cause")
 }
 
 /// Starts `proof.mirror` and `proof.stall` on the ledger at `path`, listed
@@ -144,14 +248,16 @@ pub fn subscribe(path: &Path, registry: &SubscriptionRegistry) -> Vec<CursoredHa
     handles
 }
 
-fn append(conn: &mut Connection, kind: &str, count: i64) -> serde_json::Value {
+fn append(conn: &mut Connection, kind: &str, count: i64, payload: Value) -> Value {
     let ledger = Ledger::new(NAME);
     let tx = conn.transaction().expect("begin");
     let seqs: Vec<i64> = (0..count)
         .map(|n| {
             let identity = Map::from_iter([("n".to_owned(), json!(n))]);
+            let mut payload = payload.clone();
+            payload["n"] = json!(n);
             ledger
-                .append(&tx, kind, &identity, &json!({"n": n}))
+                .append(&tx, kind, &identity, &payload)
                 .expect("append")
         })
         .collect();
@@ -160,15 +266,16 @@ fn append(conn: &mut Connection, kind: &str, count: i64) -> serde_json::Value {
 }
 
 /// `cardo-proof ledger --ledger PATH (append N | poison N | delete SEQ |
-/// prune SEQ | register NAME)`. Prints one JSON line: the appended seqs, what
+/// prune SEQ | register NAME | cause DOC)`. Prints one JSON line: the appended seqs, what
 /// was deleted, or the registered cursor.
 pub fn command(path: &Path, verb: &str, value: &str) {
     let mut conn = open(path);
     let ledger = Ledger::new(NAME);
     let number = || -> i64 { value.parse().expect("a number") };
     let answer = match verb {
-        "append" => append(&mut conn, "proof.row", number()),
-        "poison" => append(&mut conn, POISON, number()),
+        "append" => append(&mut conn, "proof.row", number(), json!({})),
+        "poison" => append(&mut conn, POISON, number(), json!({})),
+        "cause" => append(&mut conn, CAUSE, 1, json!({"document_id": value})),
         "register" => {
             // A must-see consumer from the floor, with no driver: dormant.
             let source = reader(path);

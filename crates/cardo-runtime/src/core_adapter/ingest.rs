@@ -105,6 +105,10 @@ struct Batch {
     cursor: Value,
     edits: Vec<Value>,
     more: bool,
+    /// Why, as the provider says (wire v2 §12): carried on the receipt and
+    /// on ingest.settled.
+    #[serde(default)]
+    cause: Option<Value>,
 }
 
 fn invalid(error: serde_json::Error) -> DispatchFailure {
@@ -696,7 +700,7 @@ where
             .stage_core(
                 &target,
                 edits,
-                Origin::new(run.operation, "ingest"),
+                Origin::new(run.operation, "ingest").with_cause(batch.cause.clone()),
                 &context,
             )
             .and_then(|mut stage| {
@@ -709,6 +713,7 @@ where
         match outcome {
             Ok(Some(receipt)) => {
                 let receipt_id = receipt.receipt_id.clone();
+                let cause = receipt.cause.clone();
                 changes.push(Self::change(
                     ChangeKind::Receipt,
                     Some(document),
@@ -717,6 +722,7 @@ where
                 ));
                 Settled::Committed {
                     receipt_id,
+                    cause,
                     edits: count,
                     cursor_changed,
                     more: batch.more,

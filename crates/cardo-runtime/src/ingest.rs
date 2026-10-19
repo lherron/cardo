@@ -69,6 +69,8 @@ pub enum Settled {
     /// Edits and the cursor committed.
     Committed {
         receipt_id: String,
+        /// The receipt's cause (wire v2 §12).
+        cause: Option<Value>,
         edits: usize,
         cursor_changed: bool,
         more: bool,
@@ -146,6 +148,12 @@ impl Settled {
         });
         if let Some(id) = self.receipt_id() {
             event["receipt_id"] = json!(id);
+        }
+        if let Self::Committed {
+            cause: Some(cause), ..
+        } = self
+        {
+            event["cause"] = cause.clone();
         }
         if let Some(error) = self.error() {
             event["error"] = error;

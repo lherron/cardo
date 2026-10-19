@@ -23,12 +23,14 @@
 //! subscription while it runs (S6, §7); its [`report`](SubscriptionRegistry::report)
 //! is what a kernel's `subscriptions.status` answers.
 
+mod cause;
 mod driver;
 mod external;
 mod registry;
 mod status;
 mod step;
 
+pub use cause::{cause, current_cause};
 pub use registry::{Dormant, Entry, Fence, HolderState, Report, SubscriptionRegistry, Watched};
 pub use status::{
     EffectMode, Failed, LastError, Resets, Skipped, SubscriptionClass, SubscriptionState,
@@ -159,10 +161,13 @@ pub enum Outcome {
 pub trait DbHandler: Send {
     /// One outcome per row, for a prefix of `rows`, in order. A shorter
     /// vector is an early return: the cursor stops at the last handled row.
+    /// `incarnation` is the batch's, so a row the handler writes can carry
+    /// its row's ledger-form [`cause`] (wire v2 §12).
     fn handle(
         &mut self,
         tx: &Transaction<'_>,
         rows: &[LedgerRow],
+        incarnation: &str,
     ) -> Result<Vec<Outcome>, HandlerError>;
     /// The consumer is about to restart from `reset.from`; in the transaction
     /// that moves its cursor.
@@ -201,7 +206,9 @@ pub trait ExternalHandler: Send {
         row: &LedgerRow,
         at: &Cursor,
     ) -> Result<Intend<Self::Intent>, HandlerError>;
-    /// Outside any transaction, bounded by `deadline`.
+    /// Outside any transaction, bounded by `deadline`. It runs in its row's
+    /// cause scope ([`current_cause`]), so a kernel command it sends on this
+    /// thread carries the row as its cause (wire v2 §12).
     fn perform(&mut self, intent: &Self::Intent, deadline: Instant) -> Evidence;
     /// For an intent found in flight on replay, or by the reconciler.
     fn evidence(&mut self, intent: &Self::Intent, deadline: Instant) -> Evidence;
