@@ -440,6 +440,8 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
         }
         _ => {}
     }
+    // A resume consults only the lanes these documents name (wire v2 §3.6).
+    let lanes = documents.clone();
     let admits = move |event: &Value| {
         let document_id = event.get("document_id").and_then(Value::as_str);
         let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -449,7 +451,7 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
     let refused = |failure: AdmissionRefusal| error(id.clone(), &failure.code, &failure.message);
     let (subscription, replay) = match after {
         None => (client.subscribe().map_err(refused)?, None),
-        Some(after) => match client.resume(after).map_err(refused)? {
+        Some(after) => match client.resume(after, lanes).map_err(refused)? {
             Resumed::Replay {
                 lines,
                 subscription,

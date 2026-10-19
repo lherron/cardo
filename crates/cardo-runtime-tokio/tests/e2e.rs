@@ -391,7 +391,8 @@ fn resume_streams_the_retained_lines_then_live_changes_and_a_lag_refuses() {
         let first = client.call(slow(0)).await.expect("first call");
         assert!(succeeded(&first), "{:?}", first.outcome);
 
-        let Resumed::Replay(mut resumed) = client.resume(before).await.expect("resume") else {
+        let Resumed::Replay(mut resumed) = client.resume(before, None).await.expect("resume")
+        else {
             panic!("the ring holds every line after {before}");
         };
         let second = client.request(slow(0)).await.expect("admitted");
@@ -421,7 +422,11 @@ fn resume_streams_the_retained_lines_then_live_changes_and_a_lag_refuses() {
         assert!(retained_settled, "the first call's settle was replayed");
         assert!(succeeded(&second.reply.await.expect("reply")));
 
-        match client.resume(cursor + 1000).await.expect("resume ahead") {
+        match client
+            .resume(cursor + 1000, None)
+            .await
+            .expect("resume ahead")
+        {
             Resumed::Lagged { after, .. } => assert_eq!(after, cursor + 1000),
             Resumed::Replay(_) => panic!("a cursor past the newest seq lags"),
         }

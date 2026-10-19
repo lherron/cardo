@@ -589,7 +589,7 @@ pub(super) fn tools(names: &[&str]) -> Vec<Value> {
         .collect()
 }
 
-/// The event ring bound discovery reports (wire v2 §3.1).
+/// The event ring bound discovery reports (wire v2 §3.1), per lane (§3.6).
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct RingBound {
     pub events: usize,
@@ -702,7 +702,8 @@ pub fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
             .iter()
             .map(|(name, version)| json!({"name": name, "version": version}))
             .collect::<Vec<_>>(),
-        "ring": ring,
+        // Each lane is bounded on its own: one per open document (§3.6).
+        "ring": {"events": ring.events, "bytes": ring.bytes, "per": "document"},
         "operations": operations,
         "node_types": node_types,
         "node_families": node_families,

@@ -352,6 +352,7 @@ where
             registry_generation: generation,
             job: None,
             detail,
+            document_id: None,
         }
     }
     fn document(&self, id: &str) -> Result<&Document<D>, DispatchFailure> {

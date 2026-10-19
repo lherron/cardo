@@ -175,8 +175,9 @@ class CardoProfile(Profile):
     # Every edit kind the write op accepts.
     edit_kinds = ["nonvisual.put", "nonvisual.remove", "nonvisual.create", "upsert", "remove_by_key"]
     stale_codes = ["stale_revision", "stale_session", "stale_read"]
-    # The event ring bound cardo-proof is composed with (wire v2 §3.1).
-    RING = {"events": 4096, "bytes": 33554432}
+    # The event ring bound cardo-proof is composed with (wire v2 §3.1), per
+    # document lane (§3.6).
+    RING = {"events": 4096, "bytes": 33554432, "per": "document"}
     # The wire revision of a created document; the persisted file carries
     # wire - CREATED_REVISION (cardo: equal).
     created_revision = 0
@@ -369,6 +370,9 @@ class FoundryProfile(CardoProfile):
 
     name = "foundry"
     format = "foundry"
+    # foundry pins cardo at fb54685, before wire v2 §3.6's lanes; drop this
+    # override when the pin moves past them.
+    RING = {"events": 4096, "bytes": 33554432}
     host_binary = None
     read_op = "situation.read"
     write_op = "foundry_wrkp.ingest"
@@ -1094,9 +1098,10 @@ def _discovery_v2(run):
               f"error {code} is declared with a description", sorted(errors))
     # 7. the ring bound (the replay class cross-checks it against behaviour)
     ring = result["ring"]
-    check(isinstance(ring, dict) and set(ring) == {"events", "bytes"}
-          and all(isinstance(ring[k], int) and ring[k] >= 1 for k in ring),
-          "ring is {events, bytes}, both positive", ring)
+    check(isinstance(ring, dict) and {"events", "bytes"} <= set(ring) <= {"events", "bytes", "per"}
+          and all(isinstance(ring[k], int) and ring[k] >= 1 for k in ("events", "bytes"))
+          and ring.get("per", "kernel") in ("kernel", "document"),
+          "ring is {events, bytes, per?}, both positive, per kernel or document (§3.6)", ring)
     kinds = result["fence_kinds"]
     check(isinstance(kinds, list) and kinds and set(kinds) <= {"whole_document", "node_scoped"},
           "discovery declares supported fence kinds", kinds)

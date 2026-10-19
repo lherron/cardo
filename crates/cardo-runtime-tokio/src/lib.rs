@@ -32,6 +32,7 @@ use cardo_runtime::service::{
 };
 use cardo_runtime::wire::{WireServer, WireStop};
 use futures_core::Stream;
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -103,27 +104,34 @@ impl AsyncKernelClient {
 
     /// Resumes after `after` (wire v2 §3.2): a `Stream` of the retained ring
     /// lines and then live observations, or `Lagged` when the ring no longer
-    /// holds every line after `after`.
-    pub async fn resume(&self, after: ServiceSeq) -> Result<Resumed, AdmissionRefusal> {
+    /// holds every line after `after`. `documents` limits the lanes consulted
+    /// (§3.6), as [`KernelClient::resume`](cardo_runtime::service::KernelClient::resume).
+    pub async fn resume(
+        &self,
+        after: ServiceSeq,
+        documents: Option<BTreeSet<String>>,
+    ) -> Result<Resumed, AdmissionRefusal> {
         let client = self.client.clone();
-        Ok(match blocking(move || client.resume(after)).await? {
-            cardo_runtime::service::Resumed::Replay {
-                lines,
-                subscription,
-            } => Resumed::Replay(ResumeStream {
-                lines: lines.into_iter(),
-                live: SubscriptionStream::new(subscription, self.clone()),
-            }),
-            cardo_runtime::service::Resumed::Lagged {
-                after,
-                oldest,
-                newest,
-            } => Resumed::Lagged {
-                after,
-                oldest,
-                newest,
+        Ok(
+            match blocking(move || client.resume(after, documents)).await? {
+                cardo_runtime::service::Resumed::Replay {
+                    lines,
+                    subscription,
+                } => Resumed::Replay(ResumeStream {
+                    lines: lines.into_iter(),
+                    live: SubscriptionStream::new(subscription, self.clone()),
+                }),
+                cardo_runtime::service::Resumed::Lagged {
+                    after,
+                    oldest,
+                    newest,
+                } => Resumed::Lagged {
+                    after,
+                    oldest,
+                    newest,
+                },
             },
-        })
+        )
     }
 }
 

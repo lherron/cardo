@@ -14,7 +14,7 @@ pub mod service {
     use crossbeam_channel::{Receiver, Sender, TrySendError};
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
-    use std::collections::{BTreeMap, HashMap, VecDeque};
+    use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex, OnceLock};
     use std::thread::{self, JoinHandle};
@@ -270,6 +270,10 @@ pub mod service {
         pub job: Option<JobReadback>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub detail: Option<Value>,
+        /// The document a change without a readback concerns: a
+        /// `result.settled`'s command's document (wire v2 §3.6 L1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub document_id: Option<String>,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ServiceChange {
@@ -317,6 +321,14 @@ pub mod service {
             map.insert("document_id".into(), id.clone());
         }
         Some(body)
+    }
+    /// A command's `args.document_id`, when it is a string.
+    fn addressed_document(command: &KernelCommand) -> Option<String> {
+        command
+            .arguments
+            .get("document_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AdapterSnapshot {
@@ -666,11 +678,22 @@ pub mod service {
         /// Resumes after `after` (wire v2 §3.2): the ring's lines with a
         /// greater cursor plus a live subscription, or `Lagged` when the ring
         /// no longer holds every line after `after` (or `after` is ahead of
-        /// the newest seq).
-        pub fn resume(&self, after: ServiceSeq) -> Result<Resumed, AdmissionRefusal> {
+        /// the newest seq). With `documents`, only the kernel lane and those
+        /// documents' lanes are consulted (§3.6), so another document's
+        /// traffic cannot make it lag; the lines are the consulted lanes'
+        /// and the caller still filters them by document.
+        pub fn resume(
+            &self,
+            after: ServiceSeq,
+            documents: Option<BTreeSet<String>>,
+        ) -> Result<Resumed, AdmissionRefusal> {
             let (response, received) = crossbeam_channel::bounded(1);
             self.sender
-                .try_send(OwnerMessage::Resume { after, response })
+                .try_send(OwnerMessage::Resume {
+                    after,
+                    documents,
+                    response,
+                })
                 .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?;
             Ok(
                 match received
@@ -839,6 +862,16 @@ pub mod service {
         ) -> Result<SubmissionReceipt, AdmissionRefusal> {
             self.client.request(Request::Shutdown(request))
         }
+        /// The ids of the ring's document lanes, sorted (wire v2 §3.6).
+        #[cfg(test)]
+        pub(crate) fn test_lanes(&self) -> Vec<String> {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let _ = self
+                .client
+                .sender
+                .send(OwnerMessage::TestLanes { response: tx });
+            rx.recv().unwrap_or_default()
+        }
         #[cfg(test)]
         pub(crate) fn test_subscriber_count(&self) -> usize {
             let (tx, rx) = crossbeam_channel::bounded(1);
@@ -964,6 +997,7 @@ pub mod service {
         },
         Resume {
             after: ServiceSeq,
+            documents: Option<BTreeSet<String>>,
             response: Sender<Result<ResumeParts, AdmissionRefusal>>,
         },
         Snapshot {
@@ -976,6 +1010,33 @@ pub mod service {
         TestSubscriberCount {
             response: Sender<usize>,
         },
+        #[cfg(test)]
+        TestLanes {
+            response: Sender<Vec<String>>,
+        },
+    }
+    /// One ring lane (wire v2 §3.6): its lines oldest first, bounded by
+    /// `config.ring_events` and `config.ring_bytes`, and its floor, the
+    /// cursor of the newest line it evicted. Every line after the floor is
+    /// retained.
+    #[derive(Default)]
+    struct Lane {
+        lines: VecDeque<RingLine>,
+        bytes: usize,
+        floor: ServiceSeq,
+    }
+    impl Lane {
+        fn push(&mut self, line: RingLine, config: &RuntimeConfig) {
+            self.bytes += line.line.len();
+            self.lines.push_back(line);
+            while self.lines.len() > config.ring_events || self.bytes > config.ring_bytes {
+                let Some(evicted) = self.lines.pop_front() else {
+                    break;
+                };
+                self.bytes -= evicted.line.len();
+                self.floor = evicted.cursor;
+            }
+        }
     }
     struct LiveCommand {
         client: ClientId,
@@ -986,6 +1047,9 @@ pub mod service {
         _permit: Permit,
         pending: Option<WorkId>,
         kind: LiveKind,
+        /// The document the command addressed, which its settlement carries
+        /// (wire v2 §3.6 L1).
+        document: Option<String>,
     }
     #[derive(Clone, Copy)]
     enum LiveKind {
@@ -1027,13 +1091,13 @@ pub mod service {
         tombstones: VecDeque<Tombstone>,
         subscribers: HashMap<Uuid, Subscriber>,
         seq: ServiceSeq,
-        /// Every captured change's event line, oldest first, bounded by
-        /// `config.ring_events` and `config.ring_bytes`.
-        ring: VecDeque<RingLine>,
-        ring_bytes: usize,
-        /// The cursor of the newest line the ring evicted (0: none yet).
-        /// Every line after it is retained.
-        evicted_through: ServiceSeq,
+        /// The ring (wire v2 §3.6): lines with no open document's lane.
+        kernel_lane: Lane,
+        /// One lane per open document, from its `document.opened` line to
+        /// its `document.closed` line.
+        lanes: HashMap<String, Lane>,
+        /// The cursor of the newest retired lane's last line (0: none yet).
+        retired_through: ServiceSeq,
         incarnation: u64,
         availability: Availability,
         pending_lifecycle: Option<PendingLifecycle>,
@@ -1067,9 +1131,9 @@ pub mod service {
                 tombstones: VecDeque::new(),
                 subscribers: HashMap::new(),
                 seq: 0,
-                ring: VecDeque::new(),
-                ring_bytes: 0,
-                evicted_through: 0,
+                kernel_lane: Lane::default(),
+                lanes: HashMap::new(),
+                retired_through: 0,
                 incarnation,
                 availability: Availability::Running,
                 pending_lifecycle: None,
@@ -1109,6 +1173,10 @@ pub mod service {
                     #[cfg(test)]
                     OwnerMessage::TestSubscriberCount { response } => {
                         let _ = response.send(usize::MAX);
+                    }
+                    #[cfg(test)]
+                    OwnerMessage::TestLanes { response } => {
+                        let _ = response.send(Vec::new());
                     }
                 }
             }
@@ -1168,8 +1236,12 @@ pub mod service {
                 OwnerMessage::Subscribe { response } => {
                     let _ = response.send(self.subscribe());
                 }
-                OwnerMessage::Resume { after, response } => {
-                    let _ = response.send(self.resume(after));
+                OwnerMessage::Resume {
+                    after,
+                    documents,
+                    response,
+                } => {
+                    let _ = response.send(self.resume(after, documents.as_ref()));
                 }
                 OwnerMessage::Snapshot { response } => {
                     let _ = response.send(self.snapshot());
@@ -1180,6 +1252,12 @@ pub mod service {
                 #[cfg(test)]
                 OwnerMessage::TestSubscriberCount { response } => {
                     let _ = response.send(self.subscribers.len());
+                }
+                #[cfg(test)]
+                OwnerMessage::TestLanes { response } => {
+                    let mut ids: Vec<String> = self.lanes.keys().cloned().collect();
+                    ids.sort();
+                    let _ = response.send(ids);
                 }
             }
         }
@@ -1195,6 +1273,14 @@ pub mod service {
             let command_id = Uuid::new_v4();
             let admitted = self.next_seq();
             let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+            let document = match request {
+                Request::Command(CommandRequest::Guarded { fence, command }) => fence
+                    .document_id
+                    .clone()
+                    .or_else(|| addressed_document(command)),
+                Request::Command(CommandRequest::Unguarded(command)) => addressed_document(command),
+                _ => None,
+            };
             let kind = match request {
                 Request::Command(_) => LiveKind::Command,
                 Request::Cancel(_) => LiveKind::Cancel,
@@ -1209,6 +1295,7 @@ pub mod service {
                     _permit: permit,
                     pending: None,
                     kind,
+                    document,
                 },
             );
             self.active_clients
@@ -1523,6 +1610,7 @@ pub mod service {
                     kind: ChangeKind::AvailabilityChanged,
                     document: None,
                     detail: None,
+                    document_id: None,
                     persistence: None,
                     registry_generation: None,
                     job: None,
@@ -1716,6 +1804,7 @@ pub mod service {
                                 kind: ChangeKind::ActorReset,
                                 document: None,
                                 detail: None,
+                                document_id: None,
                                 persistence: None,
                                 registry_generation: None,
                                 job: None,
@@ -1798,39 +1887,85 @@ pub mod service {
             Ok((snapshot.clone(), snapshot.cursor, receiver, lag, id))
         }
         /// The ring read and the subscription happen in this one owner turn,
-        /// so the first live change is the first seq after the newest.
-        fn resume(&mut self, after: ServiceSeq) -> Result<ResumeParts, AdmissionRefusal> {
+        /// so the first live change is the first seq after the newest. It
+        /// consults the kernel lane and the lanes `documents` names (every
+        /// lane without it); a named id with no lane, or no filter, also
+        /// consults `retired_through` (wire v2 §3.6 L3).
+        fn resume(
+            &mut self,
+            after: ServiceSeq,
+            documents: Option<&BTreeSet<String>>,
+        ) -> Result<ResumeParts, AdmissionRefusal> {
             let newest = self.seq;
-            if after > newest || after < self.evicted_through {
-                let oldest = self.ring.front().map_or(newest, |line| line.cursor);
+            let mut lanes = vec![&self.kernel_lane];
+            let mut floor = 0;
+            match documents {
+                None => {
+                    lanes.extend(self.lanes.values());
+                    floor = self.retired_through;
+                }
+                Some(ids) => {
+                    for id in ids {
+                        match self.lanes.get(id) {
+                            Some(lane) => lanes.push(lane),
+                            None => floor = self.retired_through,
+                        }
+                    }
+                }
+            }
+            let floor = lanes
+                .iter()
+                .map(|lane| lane.floor)
+                .fold(floor, ServiceSeq::max);
+            let consulted = || lanes.iter().flat_map(|lane| lane.lines.iter());
+            if after > newest || after < floor {
+                let oldest = consulted()
+                    .map(|line| line.cursor)
+                    .filter(|cursor| *cursor > floor)
+                    .min()
+                    .unwrap_or(newest);
                 return Ok(Err((oldest, newest)));
             }
-            let lines = self
-                .ring
-                .iter()
+            let mut lines: Vec<RingLine> = consulted()
                 .filter(|line| line.cursor > after)
                 .cloned()
                 .collect();
+            lines.sort_by_key(|line| line.cursor);
             Ok(Ok((lines, self.subscribe()?)))
         }
+        /// Files the change's line in its document's lane, or the kernel
+        /// lane when that document has none (wire v2 §3.6 L1, L2).
         fn retain(&mut self, change: &ServiceChange) {
             let Some(body) = event_body(change) else {
                 return;
             };
-            let line: Arc<str> = json!({ "event": body }).to_string().into();
-            self.ring_bytes += line.len();
-            self.ring.push_back(RingLine {
+            let document = body
+                .get("document_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let line = RingLine {
                 cursor: change.seq,
-                line,
-            });
-            while self.ring.len() > self.config.ring_events
-                || self.ring_bytes > self.config.ring_bytes
-            {
-                let Some(evicted) = self.ring.pop_front() else {
-                    break;
-                };
-                self.ring_bytes -= evicted.line.len();
-                self.evicted_through = evicted.cursor;
+                line: json!({ "event": body }).to_string().into(),
+            };
+            let Some(id) = document else {
+                self.kernel_lane.push(line, &self.config);
+                return;
+            };
+            if change.change.kind == ChangeKind::DocumentOpened {
+                let floor = self.retired_through;
+                self.lanes.entry(id.clone()).or_insert_with(|| Lane {
+                    floor,
+                    ..Lane::default()
+                });
+            }
+            let Some(lane) = self.lanes.get_mut(&id) else {
+                self.kernel_lane.push(line, &self.config);
+                return;
+            };
+            lane.push(line, &self.config);
+            if change.change.kind == ChangeKind::DocumentClosed {
+                self.lanes.remove(&id);
+                self.retired_through = change.seq;
             }
         }
         fn snapshot(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
@@ -1891,6 +2026,7 @@ pub mod service {
                             registry_generation: None,
                             job: None,
                             detail: Some(detail),
+                            document_id: live.document.clone(),
                         },
                         Some(id),
                     );
@@ -2157,6 +2293,7 @@ pub mod service {
                 kind: ChangeKind::AuthoredCommitted,
                 document: None,
                 detail: None,
+                document_id: None,
                 persistence: None,
                 registry_generation: None,
                 job: None,
@@ -2183,6 +2320,10 @@ pub mod service {
                 id: CommandId,
                 command: KernelCommand,
             ) -> Result<AdapterDispatchReport, DispatchFailure> {
+                let document = command
+                    .arguments
+                    .get("document_id")
+                    .map(|id| json!({ "document_id": id }));
                 let disposition = if command.operation == "pending" {
                     AdapterDisposition::Pending(WorkRequest {
                         work_id: Uuid::new_v4(),
@@ -2198,10 +2339,20 @@ pub mod service {
                 };
                 Ok(AdapterDispatchReport {
                     disposition,
-                    changes: if command.operation == "change" {
-                        vec![change()]
-                    } else {
-                        vec![]
+                    changes: match command.operation.as_str() {
+                        "change" | "open" | "close" => {
+                            let kind = match command.operation.as_str() {
+                                "open" => ChangeKind::DocumentOpened,
+                                "close" => ChangeKind::DocumentClosed,
+                                _ => ChangeKind::AuthoredCommitted,
+                            };
+                            vec![AdapterChange {
+                                kind,
+                                detail: document,
+                                ..change()
+                            }]
+                        }
+                        _ => vec![],
                     },
                     shutdown_persistence: None,
                 })
@@ -2421,14 +2572,14 @@ pub mod service {
             let owner = ringed(8, usize::MAX);
             let client = owner.client(ClientRole::External);
             let replies: Vec<_> = (0..8).map(|_| settle(&client)).collect();
-            let (lines, _) = replayed(client.resume(0).unwrap());
+            let (lines, _) = replayed(client.resume(0, None).unwrap());
             assert_eq!(lines.len(), 8, "eight captures fit an eight-line ring");
             // Each settled line precedes its terminal seq; cursors are not dense.
             for (line, reply) in lines.iter().zip(&replies) {
                 assert!(reply.admitted_seq < line.cursor && line.cursor < reply.terminal_seq);
             }
             settle(&client);
-            match client.resume(0).unwrap() {
+            match client.resume(0, None).unwrap() {
                 Resumed::Lagged {
                     after,
                     oldest,
@@ -2441,7 +2592,7 @@ pub mod service {
                 Resumed::Replay { .. } => panic!("the ninth capture evicts the first line"),
             }
             // The evicted line's own cursor is still a valid resume point.
-            let (kept, _) = replayed(client.resume(lines[0].cursor).unwrap());
+            let (kept, _) = replayed(client.resume(lines[0].cursor, None).unwrap());
             assert_eq!(kept.len(), 8);
             assert_eq!(kept[..7], lines[1..]);
         }
@@ -2450,18 +2601,148 @@ pub mod service {
             let probe = ringed(8, usize::MAX);
             let client = probe.client(ClientRole::External);
             settle(&client);
-            let (lines, _) = replayed(client.resume(0).unwrap());
+            let (lines, _) = replayed(client.resume(0, None).unwrap());
             let budget = lines[0].line.len();
             let owner = ringed(8, budget);
             let client = owner.client(ClientRole::External);
             settle(&client);
-            let (first, _) = replayed(client.resume(0).unwrap());
+            let (first, _) = replayed(client.resume(0, None).unwrap());
             assert_eq!(first.len(), 1, "one line fits a one-line budget");
             settle(&client);
-            assert!(matches!(client.resume(0).unwrap(), Resumed::Lagged { .. }));
-            let (second, _) = replayed(client.resume(first[0].cursor).unwrap());
+            assert!(matches!(
+                client.resume(0, None).unwrap(),
+                Resumed::Lagged { .. }
+            ));
+            let (second, _) = replayed(client.resume(first[0].cursor, None).unwrap());
             assert_eq!(second.len(), 1);
             assert!(second[0].cursor > first[0].cursor);
+        }
+        /// A command addressed to `document`: `open`, `close` and `change`
+        /// capture a line for it, any other operation only its settlement.
+        fn addressed(client: &KernelClient, operation: &str, document: &str) -> CorrelatedReply {
+            client
+                .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                    operation: operation.into(),
+                    arguments: json!({ "document_id": document }),
+                    persistence: None,
+                })))
+                .unwrap()
+                .reply
+                .recv()
+                .unwrap()
+        }
+        fn only(ids: &[&str]) -> Option<BTreeSet<String>> {
+            Some(ids.iter().map(|id| id.to_string()).collect())
+        }
+        fn described(lines: &[RingLine]) -> Vec<(String, String)> {
+            lines
+                .iter()
+                .map(|line| {
+                    let body: Value = serde_json::from_str(&line.line).unwrap();
+                    let event = &body["event"];
+                    (
+                        event["document_id"].as_str().unwrap_or("").to_string(),
+                        event["kind"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect()
+        }
+        #[test]
+        fn a_chatty_document_cannot_push_another_documents_cursor_off_the_ring() {
+            let owner = ringed(4, usize::MAX);
+            let client = owner.client(ClientRole::External);
+            addressed(&client, "open", "A");
+            addressed(&client, "open", "B");
+            addressed(&client, "change", "A");
+            let c = client.snapshot().unwrap().cursor;
+            // Each command to B captures a line and a settlement, ten times
+            // B's bound of four.
+            for _ in 0..20 {
+                addressed(&client, "change", "B");
+            }
+            addressed(&client, "change", "A");
+            let (lines, _) = replayed(client.resume(c, only(&["A"])).unwrap());
+            assert_eq!(
+                described(&lines),
+                [("A", "authored.committed"), ("A", "result.settled")]
+                    .map(|(id, kind)| (id.to_string(), kind.to_string())),
+                "A's lines after c, nothing of B, no gap"
+            );
+            // B's settlements are B's: B's own lane passed c.
+            assert!(matches!(
+                client.resume(c, only(&["B"])).unwrap(),
+                Resumed::Lagged { .. }
+            ));
+            // A subscriber with no filter asked for B too.
+            assert!(matches!(
+                client.resume(c, None).unwrap(),
+                Resumed::Lagged { .. }
+            ));
+        }
+        #[test]
+        fn only_an_open_creates_a_lane_and_a_close_retires_it() {
+            let owner = ringed(4, usize::MAX);
+            let client = owner.client(ClientRole::External);
+            addressed(&client, "open", "A");
+            addressed(&client, "open", "B");
+            addressed(&client, "change", "A");
+            // Commands addressed to ids that were never opened create no lane;
+            // their settlements carry the id and fall in the kernel lane.
+            let before = client.snapshot().unwrap().cursor;
+            for index in 0..20 {
+                addressed(&client, "change", &format!("never-{index}"));
+            }
+            assert_eq!(owner.test_lanes(), ["A", "B"]);
+            // Each command consumes four seqs: admitted, line, settlement, terminal.
+            let last = client.snapshot().unwrap().cursor - 4;
+            let (kernel, _) = replayed(client.resume(last, only(&[])).unwrap());
+            assert_eq!(
+                described(&kernel),
+                [
+                    ("never-19", "authored.committed"),
+                    ("never-19", "result.settled")
+                ]
+                .map(|(id, kind)| (id.to_string(), kind.to_string()))
+            );
+            assert!(
+                matches!(
+                    client.resume(before, only(&["A"])).unwrap(),
+                    Resumed::Lagged { .. }
+                ),
+                "the kernel lane every resume consults passed `before`"
+            );
+            let c = client.snapshot().unwrap().cursor;
+            // B closes: its lane goes, the close's settlement is the kernel
+            // lane's, and A still resumes.
+            addressed(&client, "close", "B");
+            assert_eq!(owner.test_lanes(), ["A"]);
+            addressed(&client, "change", "A");
+            // The owner hands back the consulted lanes' lines; the wire's
+            // filter then drops B's settlement from the kernel lane.
+            let (lines, _) = replayed(client.resume(c, only(&["A"])).unwrap());
+            assert_eq!(
+                described(&lines),
+                [
+                    ("B", "result.settled"),
+                    ("A", "authored.committed"),
+                    ("A", "result.settled"),
+                ]
+                .map(|(id, kind)| (id.to_string(), kind.to_string()))
+            );
+            // A cursor before the close lags when it names B or no document.
+            for documents in [only(&["B"]), None] {
+                assert!(matches!(
+                    client.resume(c, documents).unwrap(),
+                    Resumed::Lagged { .. }
+                ));
+            }
+            // B reopens past its bound: A is untouched.
+            addressed(&client, "open", "B");
+            for _ in 0..10 {
+                addressed(&client, "change", "B");
+            }
+            assert_eq!(owner.test_lanes(), ["A", "B"]);
+            assert_eq!(replayed(client.resume(c, only(&["A"])).unwrap()).0.len(), 3);
         }
         #[test]
         fn a_resume_replays_then_goes_live_with_no_gap() {
@@ -2471,7 +2752,7 @@ pub mod service {
             for _ in 0..3 {
                 settle(&client);
             }
-            let (lines, mut live) = replayed(client.resume(start).unwrap());
+            let (lines, mut live) = replayed(client.resume(start, None).unwrap());
             assert_eq!(lines.len(), 3);
             assert!(lines.windows(2).all(|pair| pair[0].cursor < pair[1].cursor));
             let newest = live.cursor();
@@ -2487,15 +2768,15 @@ pub mod service {
             assert!(change.seq > newest);
             assert_eq!(
                 json!({ "event": event_body(&change).unwrap() }).to_string(),
-                client.resume(change.seq - 1).map(replayed).unwrap().0[0]
+                client.resume(change.seq - 1, None).map(replayed).unwrap().0[0]
                     .line
                     .as_ref()
             );
             // after == newest replays nothing; after > newest lags.
             let newest = client.snapshot().unwrap().cursor;
-            assert!(replayed(client.resume(newest).unwrap()).0.is_empty());
+            assert!(replayed(client.resume(newest, None).unwrap()).0.is_empty());
             assert!(matches!(
-                client.resume(newest + 1).unwrap(),
+                client.resume(newest + 1, None).unwrap(),
                 Resumed::Lagged { .. }
             ));
         }
@@ -2716,6 +2997,7 @@ pub mod service {
                             kind: ChangeKind::JobChanged,
                             document: None,
                             detail: None,
+                            document_id: None,
                             persistence: None,
                             registry_generation: Some(9),
                             job: None,
