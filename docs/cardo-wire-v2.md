@@ -11,6 +11,7 @@ Everything here is additive to v1. A v1 client keeps working against a v2 kernel
 | `discovery` | `registry.discover` returns one object: operations with `fences_on` and `effect`, node types with payload schemas and hints, hierarchies, edit kinds, errors, `ring` | `discovery`: removes the write op **and** empties `node_types` | T-10987 |
 | `query` | `document.query` (rows + whole-document fence + cursor), `query.subscribe` (snapshot, then diffs tagged with the causing receipt) | `query`: drops every `diff` line on a `query.subscribe` connection | T-10988 |
 | `replay` | `events.subscribe {after}` replays from a bounded ring; off the ring refuses `lag` | `replay`: answers every `events.subscribe` that carries `after` with `lag` (eats the ring) | T-10989 |
+| `restart` (§3.5, amendment) | a restart mints a new `host_incarnation`; `resync` and the `events.subscribe` reply carry it; `events.subscribe {after, incarnation}` refuses `lag` on a mismatch | `restart`: strips `incarnation` from every `events.subscribe` | T-11428 |
 | all of the above | `cardo-ui serve` passes the full suite with the `ui` domain | — | T-10990 |
 
 Each class is a function of the same name in `conformance/wire_suite.py` and runs against every cardo target (`cardo-proof`, `cardo-ui`, later `foundry-kernel`). **RULED:** arris's profile keeps the v1 `discovery` shape and skips the three phase 1 classes until consumer 3 (contract §7); the profile carries `WIRE = 1 | 2` and the suite grades the v2 classes only where `WIRE == 2`. A target may never speak v2 for one class and v1 for another.
@@ -183,7 +184,7 @@ Cursors are the owner's `seq` (v1 §9): strictly increasing, not dense (terminal
 - No `after`: v1 behaviour, reply `{"cursor"}` and live events only.
 - Overflow of a live subscriber keeps v1's shape: `{"event": {"kind": "lag"}}` then close. Recovery is now `events.subscribe {after: <last cursor seen>}` on a new connection, without a `resync` when the gap is on the ring. The `lag` event body gains `{"after": <last delivered cursor>}` so the client need not track it.
 
-`lag` is added to the base provider's `errors`. `resync` is unchanged.
+`lag` is added to the base provider's `errors`. `resync` is unchanged (§3.5 amends this: it gains `host_incarnation`).
 
 ### 3.3 Class assertions
 
@@ -198,6 +199,28 @@ Break: `--mode replay` answers any `events.subscribe` that carries `after` with 
 ### 3.4 Implementation notes
 
 The ring lives in the owner (`lib.rs` next to `subscribers`/`seq`): `capture()` serialises the event body once (the wire's `event_body()` moves into the runtime or is duplicated for the ring), pushes `(seq, bytes)` into a `VecDeque`, evicts by both bounds, then fans out as today. `Subscription::resume(after)` returns either `Lagged{oldest, newest}` or the retained lines plus a live subscription taken atomically. `wire.rs` `events.subscribe` parses `after`, maps `Lagged` to the refusal and leaves the connection in the unsubscribed state. `RuntimeConfig` gains the two bounds; `cardo-proof` and `cardo-ui` pass 4096 / 32 MiB; tests pass small ones.
+
+### 3.5 Amendment: the restart is visible (`host_incarnation`) — T-11428
+
+Status: amendment, 2026-10-19, clod (T-11428). It implements the second half of §3.1's ruling, which no code did: every owner started at `host_incarnation: 1`, so a restarted kernel accepted the previous process's cursor whenever it fell on the new ring, and a mount resumed against a new process with no resync (`docs/explorations/restart-contract.md` §1.2, K1–K4).
+
+- **K1.** The owner mints `host_incarnation` once, at `RuntimeOwner::start`: wall-clock microseconds since the Unix epoch. It is not persisted and not configured. Microseconds rather than `mint_session`'s nanoseconds keep it below 2^53, so a JSON client that reads numbers as doubles (Swift's `JSONSerialization`, JavaScript) holds it exactly.
+- **K2.** `resync`'s result is `{cursor, host_incarnation, documents}`, and the `events.subscribe` reply is `{cursor, host_incarnation[, replayed]}`.
+- **K3.** `events.subscribe` accepts an optional `incarnation` (non-negative integer) beside `after`; `incarnation` without `after` is `invalid_argument`. When it differs from the current incarnation, the subscribe refuses `{"code": "lag", "details": {"after", "incarnation", "current_incarnation"}}` whatever the ring holds. As with an off-ring `after`, the connection stays open and unsubscribed. Without `incarnation`, `after` behaves as in §3.2, so current clients keep working; a client that resumes across restarts sends the incarnation from its `resync` (loggia's mount: K5, a loggia task).
+- Write fencing is unchanged (K6): a wire write from before a restart is refused `stale_session` by the new session.
+
+Class assertions (`restart`, in the replay section of `wire_suite.py`). The class starts its own host from `target/debug/<host_binary>` (`cardo-proof`, or `cardo-ui` with a state directory) on a private socket, so it grades N/A on a target the suite cannot start (foundry, arris).
+1. In process 1, after a commit: `resync` carries an integer `host_incarnation`, and `events.subscribe {after: <cursor>, incarnation: <it>}` resumes with a reply carrying the same `host_incarnation`.
+2. The host is stopped and started again on the same socket and state. Process 2 commits until its cursor reaches process 1's cursor `c`, then repeats check 1. Its `host_incarnation` differs from process 1's, and `c` lies on its ring.
+3. `events.subscribe {after: c, incarnation: <process 1's>}` refuses `lag` with details exactly `{after, incarnation, current_incarnation}`. On the same connection, `{after: c, incarnation: <process 2's>}` then resumes: the connection is reusable, and only the incarnation refused the cursor.
+4. `events.subscribe {incarnation}` without `after` refuses `invalid_argument`.
+
+Break: `--mode restart` strips `incarnation` from every `events.subscribe` before forwarding, so check 3's stale resume reaches the host as a bare `{after: c}` and is accepted. Check 3 goes red. Because the class serves its own host, the red leg puts the break in front of that host (`Run.front`); the proxy dials the host per connection, so it spans the restart.
+
+Dispositions.
+- **Additive except K3's refusal.** K2's fields are new keys in existing results. K3 refuses a request that names an incarnation which is not the current one; no client sends `incarnation` today, so no current client sees the refusal. This restores the behaviour §3.1 already **RULED**, so the amendment takes no daedalus cycle.
+- **The incarnation check is in the wire, not the owner.** The incarnation is constant for a process's life, so `KernelClient` carries it and `events.subscribe` compares it before `resume`. An in-process client cannot outlive its process, so `KernelClient::resume` and `Resumed` keep their shape.
+- **Why `lag` and not a new code.** A client's recovery is identical (resync, then subscribe again), and loggia already handles `lag`. It is HRC's rule on `/v1/events/bounded-stream`: a replacement at this seam never makes the numeric cursor admissible.
 
 ## 4. The `ui` domain and `cardo-ui` — T-10990
 

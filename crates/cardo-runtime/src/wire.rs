@@ -360,10 +360,12 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
     let Some(args) = args.as_object() else {
         return Err(error(id, "invalid_argument", "args must be an object"));
     };
-    if args
-        .keys()
-        .any(|key| !matches!(key.as_str(), "documents" | "kinds" | "after"))
-    {
+    if args.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "documents" | "kinds" | "after" | "incarnation"
+        )
+    }) {
         return Err(error(
             id,
             "invalid_argument",
@@ -403,16 +405,41 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
     }) {
         return Err(error(id, "invalid_argument", "unknown event kind"));
     }
-    let after = match args.get("after") {
-        None => None,
-        Some(after) => Some(after.as_u64().ok_or_else(|| {
-            error(
-                id.clone(),
-                "invalid_argument",
-                "after must be a non-negative integer",
-            )
-        })?),
+    let count = |key: &str| -> Result<Option<u64>, Value> {
+        args.get(key)
+            .map(|value| {
+                value.as_u64().ok_or_else(|| {
+                    error(
+                        id.clone(),
+                        "invalid_argument",
+                        &format!("{key} must be a non-negative integer"),
+                    )
+                })
+            })
+            .transpose()
     };
+    let after = count("after")?;
+    let incarnation = count("incarnation")?;
+    let current_incarnation = client.host_incarnation();
+    match (after, incarnation) {
+        (None, Some(_)) => {
+            return Err(error(id, "invalid_argument", "incarnation requires after"));
+        }
+        // A cursor from another process is never admissible, whatever this
+        // process's ring holds (wire v2 §3.5).
+        (Some(after), Some(incarnation)) if incarnation != current_incarnation => {
+            return Err(json!({"id": id, "ok": false, "error": {
+                "code": "lag",
+                "message": format!(
+                    "cursor {after} belongs to host incarnation {incarnation}, not the current \
+                     {current_incarnation}; resync, then subscribe again"
+                ),
+                "details": {"after": after, "incarnation": incarnation,
+                            "current_incarnation": current_incarnation},
+            }}));
+        }
+        _ => {}
+    }
     let admits = move |event: &Value| {
         let document_id = event.get("document_id").and_then(Value::as_str);
         let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -443,7 +470,8 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
             }
         },
     };
-    let mut result = json!({"cursor": subscription.cursor()});
+    let mut result =
+        json!({"cursor": subscription.cursor(), "host_incarnation": current_incarnation});
     let replay: Vec<RingLine> = replay
         .map(|lines| {
             let lines: Vec<RingLine> = lines
@@ -810,7 +838,8 @@ pub fn resync(client: &KernelClient, id: Value, arguments: &Value) -> Value {
                     )
                 })
                 .collect();
-            json!({"id": id, "ok": true, "result": {"cursor": snapshot.cursor, "documents": documents}})
+            json!({"id": id, "ok": true, "result": {"cursor": snapshot.cursor,
+                "host_incarnation": snapshot.host_incarnation, "documents": documents}})
         }
         Err(failure) => error(id, &failure.code, &failure.message),
     }

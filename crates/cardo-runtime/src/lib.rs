@@ -596,8 +596,14 @@ pub mod service {
         capacity: Arc<Capacity>,
         interrupt: Option<Arc<dyn Fn(CommandId) -> bool + Send + Sync>>,
         active_clients: Arc<Mutex<HashMap<CommandId, ClientId>>>,
+        incarnation: u64,
     }
     impl KernelClient {
+        /// This process's `host_incarnation` (wire v2 §3.5): minted once at
+        /// [`RuntimeOwner::start`], constant for the owner's life.
+        pub fn host_incarnation(&self) -> u64 {
+            self.incarnation
+        }
         pub fn request(&self, mut request: Request) -> Result<SubmissionReceipt, AdmissionRefusal> {
             let permit = self.capacity.acquire().ok_or_else(|| {
                 refusal(
@@ -756,6 +762,15 @@ pub mod service {
         }
     }
 
+    /// A `host_incarnation` that differs from every earlier process of the
+    /// same kernel (wire v2 §3.5): wall-clock microseconds at start, below
+    /// 2^53 so a client reading JSON numbers as doubles holds it exactly.
+    fn mint_incarnation() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |since| since.as_micros() as u64)
+    }
+
     pub struct RuntimeOwner {
         client: KernelClient,
         join: Mutex<Option<JoinHandle<Result<ShutdownReport, OwnerFailure>>>>,
@@ -772,6 +787,7 @@ pub mod service {
             let active_clients = Arc::new(Mutex::new(HashMap::new()));
             let capacity = Arc::new(Capacity::new(config.command_capacity));
             let (sender, receiver) = crossbeam_channel::bounded(config.command_capacity.max(1));
+            let incarnation = mint_incarnation();
             let owner_client = KernelClient {
                 sender: sender.clone(),
                 client_id: Uuid::new_v4(),
@@ -779,6 +795,7 @@ pub mod service {
                 capacity: capacity.clone(),
                 interrupt: interrupt.clone(),
                 active_clients: active_clients.clone(),
+                incarnation,
             };
             let join = thread::Builder::new()
                 .name("cardo-owner".into())
@@ -791,6 +808,7 @@ pub mod service {
                             config,
                             receiver,
                             active_clients,
+                            incarnation,
                         )
                         .run()
                     })
@@ -809,6 +827,7 @@ pub mod service {
                 capacity: self.client.capacity.clone(),
                 interrupt: self.client.interrupt.clone(),
                 active_clients: self.client.active_clients.clone(),
+                incarnation: self.client.incarnation,
             }
         }
         pub fn request_actor_reset(&self) -> Result<SubmissionReceipt, AdmissionRefusal> {
@@ -1029,6 +1048,7 @@ pub mod service {
             config: RuntimeConfig,
             input: Receiver<OwnerMessage>,
             active_clients: Arc<Mutex<HashMap<CommandId, ClientId>>>,
+            incarnation: u64,
         ) -> Self {
             let (work_tx, work_rx) = crossbeam_channel::unbounded();
             let (lifecycle_tx, lifecycle_rx) = crossbeam_channel::unbounded();
@@ -1050,7 +1070,7 @@ pub mod service {
                 ring: VecDeque::new(),
                 ring_bytes: 0,
                 evicted_through: 0,
-                incarnation: 1,
+                incarnation,
                 availability: Availability::Running,
                 pending_lifecycle: None,
                 pending_shutdown_policy: None,

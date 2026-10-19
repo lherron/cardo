@@ -28,6 +28,10 @@ Modes (the class each one breaks):
   replay       eats the ring: answers every events.subscribe that carries
                after with a lag refusal and never forwards it; subscribes
                without after are forwarded
+  restart      forgets the incarnation: strips incarnation from every
+               events.subscribe before forwarding it, so a resume naming a
+               previous process's incarnation reaches the host as a bare
+               {after} (the cardo-ui restart bug, restart contract K3)
   node_verbs   answers every edit_refused refusal as {ok: true, result: {}}
                (a refused verb changed nothing, so the lie is the answer)
   resources    drops the window suffix from every resource.attach
@@ -129,6 +133,19 @@ def lag_refusal(text):
         "details": {"after": after, "oldest": after + 1, "newest": after + 1}}}
 
 
+def forgetful(line):
+    """--mode restart: an events.subscribe line without its incarnation."""
+    try:
+        request = json.loads(line)
+    except ValueError:
+        return line
+    if (isinstance(request, dict) and request.get("op") == "events.subscribe"
+            and isinstance(request.get("args"), dict) and "incarnation" in request["args"]):
+        del request["args"]["incarnation"]
+        return json.dumps(request) + "\n"
+    return line
+
+
 def resumes(line):
     try:
         request = json.loads(line)
@@ -163,7 +180,8 @@ def subscribed(client, reader, upstream, first, mode):
     upstream.file.write(first)
     upstream.file.flush()
     for line in reader:
-        upstream.file.write(line)
+        # A refused subscribe leaves the connection free to subscribe again.
+        upstream.file.write(forgetful(line) if mode == "restart" else line)
         upstream.file.flush()
 
 
@@ -176,7 +194,9 @@ def serve_client(client, args):
         if args.mode == "replay" and resumes(line):
             client.sendall((json.dumps(lag_refusal(line)) + "\n").encode())
             continue
-        if (args.mode in ("ingest", "replay", "query") and '"events.subscribe"' in line
+        if args.mode == "restart":
+            line = forgetful(line)
+        if (args.mode in ("ingest", "replay", "query", "restart") and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
             break
@@ -192,7 +212,7 @@ def main():
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
-        "ingest", "query", "replay", "node_verbs", "refusal_detail", "resources"])
+        "ingest", "query", "replay", "restart", "node_verbs", "refusal_detail", "resources"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

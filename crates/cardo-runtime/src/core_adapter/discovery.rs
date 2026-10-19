@@ -535,17 +535,36 @@ fn built_ins() -> Vec<BuiltIn> {
             "every open document and the event cursor they were read at",
             object(&[], &[]),
             object(
-                &[("cursor", count()), ("documents", any())],
-                &["cursor", "documents"],
+                &[
+                    ("cursor", count()),
+                    ("host_incarnation", count()),
+                    ("documents", any()),
+                ],
+                &["cursor", "host_incarnation", "documents"],
             ),
         ),
         op(
             "events.subscribe",
             None,
             Read,
-            "turn this connection into an event stream, optionally filtered",
-            object(&[("documents", strings()), ("kinds", strings())], &[]),
-            object(&[("cursor", count())], &["cursor"]),
+            "turn this connection into an event stream, optionally filtered and resumed",
+            object(
+                &[
+                    ("documents", strings()),
+                    ("kinds", strings()),
+                    ("after", count()),
+                    ("incarnation", count()),
+                ],
+                &[],
+            ),
+            object(
+                &[
+                    ("cursor", count()),
+                    ("host_incarnation", count()),
+                    ("replayed", count()),
+                ],
+                &["cursor", "host_incarnation"],
+            ),
         ),
         op(
             "session.shutdown",

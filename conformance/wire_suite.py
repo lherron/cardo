@@ -31,6 +31,7 @@ when every class holds and 1 when any class is red.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -155,6 +156,13 @@ class Profile:
     def logical(self, row):
         """The suite's node id for a row; None for a target's bookkeeping row."""
         return row["id"]
+
+    # The restart class (wire v2 §3.5) starts and restarts its own host from
+    # target/debug/<host_binary>; a target the suite cannot start grades N/A.
+    host_binary = None
+
+    def serve_argv(self, binary, socket_path, state):
+        return [binary, "serve", "--socket", socket_path]
 
 
 class CardoProfile(Profile):
@@ -348,6 +356,7 @@ class CardoProfile(Profile):
     CELLS = []
     # Classes only this target hosts (cardo-proof's ingest runtime, wire §9).
     EXTRA = ["ingest"]
+    host_binary = "cardo-proof"
 
 
 class FoundryProfile(CardoProfile):
@@ -360,6 +369,7 @@ class FoundryProfile(CardoProfile):
 
     name = "foundry"
     format = "foundry"
+    host_binary = None
     read_op = "situation.read"
     write_op = "foundry_wrkp.ingest"
     edit_kinds = ["upsert", "remove_by_key"]
@@ -584,6 +594,10 @@ class UiProfile(CardoProfile):
         return edits, "pl-ws", "pane_law/one_main"
 
     PROVIDER = "ui"
+    host_binary = "cardo-ui"
+
+    def serve_argv(self, binary, socket_path, state):
+        return [binary, "serve", "--socket", socket_path, "--state", state]
 
     # node_verbs: leaf and mount are generic; the pane law owns the rest.
     verb_type = "leaf"
@@ -859,10 +873,31 @@ class ArrisProfile(Profile):
 
 
 class Run:
-    def __init__(self, wire, profile, workdir, socket_path=None, artifact_dir=None):
+    def __init__(self, wire, profile, workdir, socket_path=None, artifact_dir=None, break_mode=None):
         self.wire, self.p, self.workdir = wire, profile, workdir
         self.socket_path, self.artifact_dir = socket_path, artifact_dir
+        # Under --prove-red, the break a class that serves its own host puts
+        # in front of it (front below).
+        self.break_mode = break_mode
         self.count = 0
+
+    @contextlib.contextmanager
+    def front(self, upstream):
+        """The socket a class that serves its own host talks to: the host's,
+        or under --prove-red its break_proxy in front of it. The proxy dials
+        the host per connection, so it survives a host restart."""
+        if not self.break_mode:
+            yield upstream
+            return
+        listen = os.path.join(os.path.dirname(upstream), "red.sock")
+        proxy = break_proxy(listen, upstream, self.break_mode, self.p.write_op)
+        if proxy is None:
+            raise RuntimeError(f"break_proxy --mode {self.break_mode} did not serve")
+        try:
+            yield listen
+        finally:
+            proxy.kill()
+            proxy.wait()
 
     def doc(self, stem):
         self.count += 1
@@ -1226,7 +1261,7 @@ CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generat
 CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence", "refusal_detail"]
 # The wire v2 classes the red leg proves red behind break_proxy.py --mode
 # <class> (wire v2 §0).
-RED_CLASSES = ["discovery", "query", "replay", "node_verbs", "refusal_detail", "resources"]
+RED_CLASSES = ["discovery", "query", "replay", "restart", "node_verbs", "refusal_detail", "resources"]
 
 
 # --- wire v2 classes (docs/cardo-wire-v2.md), graded only where WIRE == 2 ----------
@@ -1535,6 +1570,112 @@ def replay(run):
     check(revisions == expected, "the stalled stream plus the resume hold every receipt once, with no resync",
           {"commits": commits, "got": len(revisions), "missing": sorted(set(expected) - set(revisions))[:5],
            "duplicated": len(revisions) - len(set(revisions))})
+
+
+# --- restart, wire v2 §3.5 (K1–K4) ------------------------------------------------
+
+
+# The classes that start their own host: N/A where the profile names none.
+RESTART_CLASSES = ["restart"]
+
+
+class Host:
+    """A kernel process the suite owns, on its own socket and state."""
+
+    def __init__(self, argv, log):
+        with open(log, "a") as stderr:
+            self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr, text=True)
+        ready = self.process.stdout.readline()
+        if '"serving"' not in ready:
+            self.stop()
+            raise RuntimeError(f"{argv[0]} did not print its ready line: {ready!r}")
+
+    def stop(self):
+        self.process.terminate()
+        try:
+            self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+
+def _incarnation_leg(run, path, at_least=0):
+    """One process's leg: commit to the scratch document until the cursor
+    reaches `at_least`, then resync and resume at the resync's own
+    incarnation. Answers the resync result."""
+    leg = Run(Wire(path), run.p, run.workdir, path)
+    try:
+        doc = leg.doc("restart")
+        for n in range(50):
+            leg.commit(doc, f"k{n}")
+            result = leg.wire.ok("resync")["result"]
+            if result["cursor"] >= at_least:
+                break
+        check(isinstance(result.get("host_incarnation"), int),
+              "resync carries host_incarnation", sorted(result))
+        incarnation = result["host_incarnation"]
+        stream = Stream(path, {"after": result["cursor"], "incarnation": incarnation})
+        stream.close()
+        check(stream.response.get("ok") is True
+              and stream.response["result"].get("host_incarnation") == incarnation,
+              "events.subscribe {after, incarnation} at the current incarnation resumes, "
+              "and its reply carries that host_incarnation", stream.response)
+        return result
+    finally:
+        leg.wire.sock.close()
+
+
+def restart(run):
+    """wire v2 §3.5: a restarted kernel mints a new host_incarnation, and a
+    resume naming the old one is refused lag although its cursor lies on the
+    new process's ring."""
+    binary = os.path.join(REPO, "target", "debug", run.p.host_binary)
+    if not os.path.exists(binary):
+        raise RuntimeError(f"no {binary}: build it before the restart class")
+    # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
+    work = tempfile.mkdtemp(prefix="cardo-restart.", dir="/tmp")
+    host_socket = os.path.join(work, "host.sock")
+    argv = run.p.serve_argv(binary, host_socket, os.path.join(work, "state"))
+    log = os.path.join(work, "host.log")
+    try:
+        with run.front(host_socket) as path:
+            host = Host(argv, log)
+            try:
+                old = _incarnation_leg(run, path)
+            finally:
+                host.stop()
+            host = Host(argv, log)
+            try:
+                new = _incarnation_leg(run, path, at_least=old["cursor"])
+                check(new["host_incarnation"] != old["host_incarnation"],
+                      "a restarted kernel mints a new host_incarnation", [old["host_incarnation"], new["host_incarnation"]])
+                check(new["cursor"] >= old["cursor"],
+                      "the old cursor lies on the new process's ring (the seq space restarted)",
+                      [old["cursor"], new["cursor"]])
+                wire = Wire(path)
+                try:
+                    stale = {"after": old["cursor"], "incarnation": old["host_incarnation"]}
+                    error = wire.refused("events.subscribe", stale, "lag",
+                                         "a resume that names the previous process's incarnation")
+                    check(error.get("details") == dict(stale, current_incarnation=new["host_incarnation"]),
+                          "the incarnation lag names after, incarnation and current_incarnation", error)
+                    resumed = wire.call("events.subscribe", {"after": old["cursor"],
+                                                             "incarnation": new["host_incarnation"]})
+                    check(resumed.get("ok") is True,
+                          "the same connection resumes the same cursor at the current incarnation "
+                          "(reusable, and only the incarnation refused it)", resumed)
+                finally:
+                    wire.sock.close()
+                wire = Wire(path)
+                try:
+                    wire.refused("events.subscribe", {"incarnation": new["host_incarnation"]}, "invalid_argument",
+                                 "an incarnation without after")
+                finally:
+                    wire.sock.close()
+            finally:
+                host.stop()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # --- node_verbs, wire v2 §7 -----------------------------------------------------------
@@ -1974,7 +2115,7 @@ def resources(run):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-V2_CLASSES = [query, replay, node_verbs, refusal_detail, resources]
+V2_CLASSES = [query, replay, restart, node_verbs, refusal_detail, resources]
 
 
 # --- ingest class (cardo-proof, ingest v1 §12) -----------------------------------------
@@ -2735,6 +2876,20 @@ def arris_load_refuses_envelope_version_unsupported(run):
 # --- driver ----------------------------------------------------------------------
 
 
+def break_proxy(listen, upstream, mode, write_op):
+    """break_proxy.py --mode <mode> in front of `upstream`, serving on
+    `listen`; None when it never prints its ready line."""
+    proxy = subprocess.Popen(
+        [sys.executable, os.path.join(REPO, "conformance", "break_proxy.py"), "--listen", listen,
+         "--upstream", upstream, "--mode", mode, "--write-op", write_op],
+        stdout=subprocess.PIPE, text=True)
+    if '"serving"' in (proxy.stdout.readline() or ""):
+        return proxy
+    proxy.kill()
+    proxy.wait()
+    return None
+
+
 def prove_red(args, profile, workdir):
     """Each RED_CLASSES class behind its break must go red on a class
     assertion. A crash is not red, and a proxy that never serves is a harness
@@ -2750,23 +2905,24 @@ def prove_red(args, profile, workdir):
             selected = [name for name in selected if name not in CLIENT_WRITE_CLASSES]
         if profile.WIRE == 2 and not attachable_types(Run(wire, profile, workdir)):
             selected = [name for name in selected if name not in ATTACH_CLASSES]
+        if not profile.host_binary:
+            selected = [name for name in selected if name not in RESTART_CLASSES]
     finally:
         wire.sock.close()
     failures = 0
     for name in selected:
         # Beside the host socket: short, under the AF_UNIX path limit.
         listen = os.path.join(os.path.dirname(os.path.realpath(args.socket)), f"red-{name}.sock")
-        proxy = subprocess.Popen(
-            [sys.executable, os.path.join(REPO, "conformance", "break_proxy.py"), "--listen", listen,
-             "--upstream", args.socket, "--mode", name, "--write-op", profile.write_op],
-            stdout=subprocess.PIPE, text=True)
+        proxy = break_proxy(listen, args.socket, name, profile.write_op)
+        if proxy is None:
+            print(f"HARNESS {args.target} {name}: break_proxy --mode {name} did not serve", flush=True)
+            return 1
         try:
-            if '"serving"' not in (proxy.stdout.readline() or ""):
-                print(f"HARNESS {args.target} {name}: break_proxy --mode {name} did not serve", flush=True)
-                return 1
             wire = Wire(listen)
             try:
-                globals()[name](Run(wire, profile, workdir, listen, args.artifact_dir))
+                # A class that serves its own host puts the break in front of
+                # that host instead (Run.front).
+                globals()[name](Run(wire, profile, workdir, listen, args.artifact_dir, break_mode=name))
                 failure, went_red = None, False
             except Red as red:
                 failure, went_red = str(red), True
@@ -2848,6 +3004,10 @@ def main():
         if name in ATTACH_CLASSES and not attachable:
             na += 1
             print(f"N/A   {args.target} {name}: no attachable node type declared")
+            continue
+        if name in RESTART_CLASSES and not profile.host_binary:
+            na += 1
+            print(f"N/A   {args.target} {name}: the suite starts no host for this target")
             continue
         wire = Wire(args.socket)
         try:
