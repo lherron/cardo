@@ -10,7 +10,8 @@
 //! discovery and `subscriptions.status` (subscriptions spec §7), among them
 //! `proof.cause`, whose commits carry their row as cause (wire v2 §12). `--ledger`
 //! also enables `proofseat`, which projects the seat model in that file
-//! (`seats.rs`, projections v1 §9).
+//! (`seats.rs`, projections v1 §9). `--clock FILE` fixes the runtime's
+//! clock at the time in FILE, which a test moves (projections v1 §4).
 
 use crate::{
     INGEST_SOURCE, INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations,
@@ -21,7 +22,7 @@ use cardo_store::subscribe::SubscriptionRegistry;
 use serde_json::json;
 use std::path::Path;
 
-pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool) {
+pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: Option<&Path>) {
     // Setup: the worker module sits beside the socket, so removing the
     // socket's directory removes everything the serve wrote.
     let worker_dir = socket.with_extension("worker");
@@ -43,6 +44,9 @@ pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool) {
         sources.clone(),
         registry.clone(),
         ledger,
+        clock.map_or_else(cardo_runtime::clock::system, |path| {
+            crate::seats::file_clock(path.to_path_buf())
+        }),
     );
     // After the runtime: proof.cause commits through its client.
     let _cause = ledger

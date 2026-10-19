@@ -450,6 +450,7 @@ fn node_type(
         validate: false,
         natural_key: Vec::new(),
         observation: false,
+        live_until: None,
         description: description.into(),
         hints: NodeTypeHints {
             title_field: (!title.is_empty()).then(|| title.into()),
@@ -676,6 +677,7 @@ fn operations() -> Vec<OperationDeclaration> {
     );
     vec![OperationDeclaration {
         idempotency: None,
+        reports_catch_up: false,
         name: "ui.apply_batch".into(),
         kind: OperationKind::Command,
         writes: Vec::new(),

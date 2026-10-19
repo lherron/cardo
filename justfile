@@ -27,10 +27,14 @@ install-ui prefix=(env_var('HOME') / ".cargo"):
 # owns its served processes (it SIGKILLs them), then proves every class red
 # behind its break and leaves one <class>.red.log each in `red_logs`. The wire
 # red leg (docs/cardo-wire-v2.md §0) proves each wire v2 class red behind
-# break_proxy.py and leaves its <class>.red.log in `wire_red_logs`.
+# break_proxy.py and leaves its <class>.red.log in `wire_red_logs`. A host
+# break (projections v1 §8) needs cardo-proof's redproof build, kept beside
+# the shipped one as target/debug/cardo-proof-redproof.
 conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     #!/usr/bin/env bash
     set -euo pipefail
+    cargo build --locked -p cardo-proof --features redproof
+    cp target/debug/cardo-proof target/debug/cardo-proof-redproof
     cargo build --locked -p cardo-proof -p cardo-ui
     work=$(mktemp -d /tmp/cardo-wire.XXXXXX)
     socket="$work/host.sock"

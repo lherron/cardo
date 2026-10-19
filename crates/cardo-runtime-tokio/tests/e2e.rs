@@ -105,6 +105,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
     let mut provider = ProviderDeclarations::new("demo", "1");
     provider.operations.push(OperationDeclaration {
         idempotency: None,
+        reports_catch_up: false,
         effect: Default::default(),
         fences: Default::default(),
         description: String::new(),

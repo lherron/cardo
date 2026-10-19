@@ -423,6 +423,7 @@ fn node_type(name: &str, payload: Schema) -> NodeTypeDeclaration {
         validate: false,
         natural_key: Vec::new(),
         observation: false,
+        live_until: None,
     }
 }
 

@@ -976,6 +976,9 @@ fn document_result(readback: &DocumentReadback, registry_generation: u64) -> Val
                 "nodes".into(),
                 authored.get("nodes").cloned().unwrap_or_else(|| json!([])),
             );
+            if let Some(flag) = authored.get("bootstrapping") {
+                document.insert("bootstrapping".into(), flag.clone());
+            }
         }
         Err(failure) => {
             document.insert(

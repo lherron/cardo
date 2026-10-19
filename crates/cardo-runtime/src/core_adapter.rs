@@ -124,6 +124,13 @@ where
     subscriptions: Option<cardo_store::subscribe::SubscriptionRegistry>,
     /// The owner's live-class subscriber count.
     live_subscribers: usize,
+    /// The runtime's wall clock, which `live_until` is compared with
+    /// (projections v1 §4).
+    clock: crate::clock::Clock,
+    /// Documents only ingest may write (projections v1 §5).
+    ingest_only: BTreeSet<String>,
+    /// Each document's last `bootstrapping` flag (§5, R2), for R3's events.
+    flags: BTreeMap<String, bool>,
 }
 
 /// What waits in a document's write lane: a command, or an ingest run's
@@ -182,6 +189,10 @@ struct OpenArgs {
     /// Admits only observation types (semantics §2.12, ingest spec §2.2).
     #[serde(default)]
     rebuildable: bool,
+    /// Only ingest runs may commit to it (projections v1 §5); requires
+    /// `rebuildable`.
+    #[serde(default)]
+    ingest_only: bool,
 }
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -259,7 +270,16 @@ where
             ledger_sources: Default::default(),
             subscriptions: None,
             live_subscribers: 0,
+            clock: crate::clock::system(),
+            ingest_only: BTreeSet::new(),
+            flags: BTreeMap::new(),
         }
+    }
+    /// The wall clock ingest compares `live_until` with (projections v1
+    /// §4); the system clock by default.
+    pub fn with_clock(mut self, clock: crate::clock::Clock) -> Self {
+        self.clock = clock;
+        self
     }
     pub fn with_format(mut self, format: Format) -> Self {
         self.format = Some(format);
@@ -655,6 +675,16 @@ where
             .map_err(refused)?;
         self.commit_stage(command_id, id, stage, Some(value))
     }
+    /// Only ingest writes an `ingest_only` document (projections v1 §5).
+    fn writable(&self, id: &str) -> Result<(), DispatchFailure> {
+        if self.ingest_only.contains(id) {
+            return Err(failure(
+                "projection_read_only",
+                &format!("{id} is ingest_only: only its ingest bindings write it"),
+            ));
+        }
+        Ok(())
+    }
     fn release_lane(&mut self, id: &str) {
         if let Some(resume) = self.lanes.release(id) {
             self.resume_lane(id, resume);
@@ -869,6 +899,12 @@ where
                 if self.documents.contains_key(&args.document_id) {
                     return Err(failure("document_open", "already open"));
                 }
+                if args.ingest_only && !args.rebuildable {
+                    return Err(failure(
+                        "not_rebuildable",
+                        "ingest_only requires rebuildable: true",
+                    ));
+                }
                 if matches!(args.durability, Durability::None) {
                     if !args.rebuildable {
                         return Err(failure(
@@ -930,7 +966,12 @@ where
                     None,
                     None,
                 ));
+                if args.ingest_only {
+                    self.ingest_only.insert(args.document_id.clone());
+                }
+                let document_id = args.document_id.clone();
                 self.documents.insert(args.document_id, document);
+                self.update_bootstrapping(&document_id, &mut changes);
                 value
             }
             "document.close" => {
@@ -945,6 +986,8 @@ where
                     .ok_or_else(|| failure("document_unknown", &args.document_id))?;
                 self.explicit_paths.remove(&args.document_id);
                 self.explicit_documents.remove(&args.document_id);
+                self.ingest_only.remove(&args.document_id);
+                self.flags.remove(&args.document_id);
                 self.ingest.detach_document(&args.document_id);
                 self.stop_document_sources(&args.document_id);
                 changes.push(Self::change(
@@ -993,6 +1036,10 @@ where
                 if operation == "registry.reload" {
                     // A reload wakes the provider's bindings (ingest spec §4).
                     self.wake_provider(&provider, &mut changes);
+                }
+                let ids: Vec<String> = self.documents.keys().cloned().collect();
+                for id in ids {
+                    self.update_bootstrapping(&id, &mut changes);
                 }
                 json!({"generation": snapshot.generation()})
             }
@@ -1102,6 +1149,18 @@ where
                 }
                 let (id, target) = Self::target(fence.as_ref(), &mut arguments)?;
                 self.check_target(&id, &target)?;
+                // Everything but provisioning ids and a read-only operation
+                // writes the document.
+                let reads = operation == "ids.provision"
+                    || self
+                        .context()
+                        .registry()
+                        .operations()
+                        .get(&operation)
+                        .is_some_and(|entry| !entry.declaration.effect.is_write());
+                if !reads {
+                    self.writable(&id)?;
+                }
                 if operation == "ids.provision" {
                     #[derive(Deserialize)]
                     #[serde(deny_unknown_fields)]
@@ -1464,6 +1523,10 @@ where
                     if let Ok(Value::Object(authored)) = &mut readback.authored {
                         authored.insert("node_types".into(), json!(node_types));
                         authored.insert("hierarchies".into(), json!(hierarchies));
+                        // `resync` and `document.query` carry it (§5, R2).
+                        if let Some(flag) = self.bootstrapping(id) {
+                            authored.insert("bootstrapping".into(), json!(flag));
+                        }
                     }
                     (id.clone(), readback)
                 })

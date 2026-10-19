@@ -463,7 +463,14 @@ pub(crate) fn query(
             json!({"s": readback.session_token, "r": readback.revision, "h": digest, "o": end});
         format!("p:{}", hex(&state.to_string()))
     });
-    Ok(json!({"fence": fence, "cursor": cursor, "rows": rows, "next": next}))
+    let mut result = json!({"fence": fence, "cursor": cursor, "rows": rows, "next": next});
+    // A rebuildable document's flag (projections v1 §5, R2).
+    if let Ok(authored) = &readback.authored
+        && let Some(flag) = authored.get("bootstrapping")
+    {
+        result["bootstrapping"] = flag.clone();
+    }
+    Ok(result)
 }
 
 /// What changed between two row sets: rows created or changed (`upsert`)

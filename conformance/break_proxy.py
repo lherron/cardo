@@ -53,6 +53,13 @@ Modes (the class each one breaks):
                knows only running drivers: drops every dormant entry from a
                subscriptions.status reply, and every fence a dormant
                consumer holds (the blocker spec 1 §7 R6 makes visible)
+  no_resync    rebuild_live's deleted-unread leg: strips resync_every_ms from
+               every ingest.attach, so the host never runs a resync pass
+               (projections v1 §2.1, §8)
+  skip_sweep, snapshot_pages, more_means_caught_up
+               host breaks: the proxy forwards unchanged, and the class serves
+               its host's redproof build with the break named in
+               CARDO_RUNTIME_BREAK and CARDO_PROOF_BREAK (projections v1 §8)
   cause        a kernel without D2: strips cause from every request envelope,
                reply receipt and receipt result, and from every receipt and
                ingest.settled event's detail (wire v2 §12)
@@ -107,6 +114,9 @@ def broken(mode, write_op, upstream, text):
         text = json.dumps(request)
     if mode == "idempotency" and isinstance(args, dict) and KEY_FIELDS.get(op) in args:
         del args[KEY_FIELDS[op]]
+        text = json.dumps(dict(request, args=args))
+    if mode == "no_resync" and op == "ingest.attach" and isinstance(args, dict) and "resync_every_ms" in args:
+        del args["resync_every_ms"]
         text = json.dumps(dict(request, args=args))
     if mode == "drop_cursor_write" and op == "document.open" and isinstance(args.get("source"), str):
         drop_cursors(args["source"])
@@ -278,7 +288,9 @@ def serve_client(client, args):
             continue
         if args.mode == "restart":
             line = forgetful(line)
-        if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions", "cause") and '"events.subscribe"' in line
+        if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions", "cause",
+                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up")
+                and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
             break
@@ -295,7 +307,8 @@ def main():
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
-        "idempotency", "subscriptions", "drop_cursor_write", "cause"])
+        "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
+        "snapshot_pages", "more_means_caught_up"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

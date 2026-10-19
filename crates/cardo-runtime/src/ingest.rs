@@ -12,7 +12,7 @@ pub use ledger::{Applied, BootstrapPage, LedgerIngest, Projector, ProjectorError
 
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The most edits one ingest call may return; `more` asks for another run.
@@ -162,10 +162,54 @@ impl Settled {
     }
 }
 
+/// What one run of a binding calls its provider for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunKind {
+    /// A steady-state call from the binding's cursor.
+    Step,
+    /// One page of a resync pass (projections v1 §2.1), from `page`'s token
+    /// (`null` for the first page). The cursor doesn't move.
+    Page(Value),
+}
+
+/// A resync pass in progress (projections v1 §2.1).
+#[derive(Debug)]
+pub struct Pass {
+    /// The next page's token; `null` before the first page.
+    pub page: Value,
+    pub started_at_ms: u64,
+    pub pages: u64,
+    /// Every `(type, key)` an upsert of this binding committed since the
+    /// pass started, by a page or a steady-state call.
+    pub recorded: BTreeSet<(String, String)>,
+    /// Upserts whose key the document didn't hold.
+    pub added: u64,
+}
+
 pub struct Binding {
     pub operation: String,
     pub config: Value,
     pub interval: Duration,
+    /// How often a resync pass runs; `None` is off, the default.
+    pub resync_every: Option<Duration>,
+    resync_due: Option<Instant>,
+    pass: Option<Pass>,
+    /// The last finished pass: `{started_at_ms, finished_at_ms, pages, added,
+    /// removed}`.
+    last_resync: Option<Value>,
+    /// A wake or a full batch asked for a steady-state call, which runs
+    /// between a pass's pages.
+    step_wanted: bool,
+    last_was_page: bool,
+    /// The operation declares `reports_catch_up` (projections v1 §5).
+    reports_catch_up: bool,
+    /// It answered `caught_up: true` since its last attach or reset.
+    caught_up: bool,
+    /// The ledger position a resumed binding catches up to, sampled once.
+    catch_up_target: Option<Value>,
+    /// The earliest pending `live_until` among its nodes, in ms since the
+    /// epoch by the runtime's clock (projections v1 §4).
+    sweep_at: Option<i64>,
     /// Bumped by every attach and reset. A run started under another epoch
     /// is dropped when it settles.
     pub epoch: u64,
@@ -226,6 +270,8 @@ impl Bindings {
         operation: String,
         config: Value,
         interval: Duration,
+        resync_every: Option<Duration>,
+        reports_catch_up: bool,
     ) -> u64 {
         self.epochs += 1;
         let previous = self.bindings.remove(&key);
@@ -235,6 +281,16 @@ impl Bindings {
                 operation,
                 config,
                 interval,
+                resync_every,
+                resync_due: resync_every.map(|every| Instant::now() + every),
+                pass: None,
+                last_resync: previous.as_ref().and_then(|b| b.last_resync.clone()),
+                step_wanted: false,
+                last_was_page: false,
+                reports_catch_up,
+                caught_up: false,
+                catch_up_target: None,
+                sweep_at: None,
                 epoch: self.epochs,
                 state: RunState::Idle,
                 backoff: Duration::ZERO,
@@ -256,12 +312,76 @@ impl Bindings {
     }
 
     /// A new epoch for a binding about to be reset, so a run in flight
-    /// cannot commit into the half-reset stream.
+    /// cannot commit into the half-reset stream. The reset binding catches
+    /// up again from its bootstrap, and a pass in progress is abandoned.
     pub fn bump_epoch(&mut self, key: &BindingKey) -> Option<u64> {
         self.epochs += 1;
         let binding = self.bindings.get_mut(key)?;
         binding.epoch = self.epochs;
+        binding.caught_up = false;
+        binding.catch_up_target = None;
+        binding.pass = None;
         Some(binding.epoch)
+    }
+
+    /// Whether the binding has answered `caught_up: true` since its last
+    /// attach or reset; `None` when its operation doesn't report catch-up.
+    pub fn caught_up(&self, key: &BindingKey) -> Option<bool> {
+        self.bindings
+            .get(key)
+            .and_then(|binding| binding.reports_catch_up.then_some(binding.caught_up))
+    }
+
+    /// The catch-up target the provider sampled, if any.
+    pub fn catch_up_target(&self, key: &BindingKey) -> Option<&Value> {
+        self.bindings.get(key)?.catch_up_target.as_ref()
+    }
+
+    /// A reporting run's answer: the target it sampled, kept only the first
+    /// time, and whether its committed cursor reached the target.
+    pub fn report_catch_up(&mut self, key: &BindingKey, target: Option<Value>, caught_up: bool) {
+        if let Some(binding) = self.bindings.get_mut(key) {
+            if binding.catch_up_target.is_none() {
+                binding.catch_up_target = target;
+            }
+            binding.caught_up |= caught_up;
+        }
+    }
+
+    /// The pass in progress.
+    pub fn pass(&self, key: &BindingKey) -> Option<&Pass> {
+        self.bindings.get(key)?.pass.as_ref()
+    }
+
+    /// The pass in progress, for its page commits and for steady-state
+    /// commits to record their keys in.
+    pub fn pass_mut(&mut self, key: &BindingKey) -> Option<&mut Pass> {
+        self.bindings.get_mut(key)?.pass.as_mut()
+    }
+
+    /// The pass's last page committed: record it and schedule the next.
+    pub fn finish_pass(&mut self, key: &BindingKey, removed: usize) {
+        let Some(binding) = self.bindings.get_mut(key) else {
+            return;
+        };
+        let Some(pass) = binding.pass.take() else {
+            return;
+        };
+        binding.last_resync = Some(json!({
+            "started_at_ms": pass.started_at_ms,
+            "finished_at_ms": now_ms(),
+            "pages": pass.pages,
+            "added": pass.added,
+            "removed": removed,
+        }));
+        binding.resync_due = binding.resync_every.map(|every| Instant::now() + every);
+    }
+
+    /// The earliest pending `live_until` of the binding's nodes.
+    pub fn sweep_at(&mut self, key: &BindingKey, at: Option<i64>) {
+        if let Some(binding) = self.bindings.get_mut(key) {
+            binding.sweep_at = at;
+        }
     }
 
     /// Record why a binding is being reset (projections v1 §3).
@@ -307,6 +427,7 @@ impl Bindings {
         };
         binding.backoff = Duration::ZERO;
         binding.retry_at = None;
+        binding.step_wanted = true;
         match binding.state {
             RunState::Idle => true,
             RunState::Running => {
@@ -318,14 +439,43 @@ impl Bindings {
     }
 
     /// The owner starts a run for a binding the last wake or settle said to
-    /// run. Returns its epoch.
-    pub fn start(&mut self, key: &BindingKey, generation: u64) -> Option<u64> {
+    /// run. Returns its epoch and what the run calls for.
+    ///
+    /// A due resync pass starts once the binding has caught up, when its
+    /// operation reports catch-up. While a pass runs, its pages and wanted
+    /// steady-state calls alternate, so neither starves the other.
+    pub fn start(
+        &mut self,
+        key: &BindingKey,
+        generation: u64,
+        reports_catch_up: bool,
+    ) -> Option<(u64, RunKind)> {
         let binding = self.bindings.get_mut(key)?;
+        binding.reports_catch_up = reports_catch_up;
+        if binding.pass.is_none() && binding.resync_ready(Instant::now()) {
+            binding.pass = Some(Pass {
+                page: Value::Null,
+                started_at_ms: now_ms(),
+                pages: 0,
+                recorded: BTreeSet::new(),
+                added: 0,
+            });
+        }
+        let kind = match &binding.pass {
+            Some(pass) if !(binding.step_wanted && binding.last_was_page) => {
+                RunKind::Page(pass.page.clone())
+            }
+            _ => {
+                binding.step_wanted = false;
+                RunKind::Step
+            }
+        };
+        binding.last_was_page = matches!(kind, RunKind::Page(_));
         binding.state = RunState::Running;
         binding.runs_started += 1;
         binding.started_at_ms = Some(now_ms());
         binding.generation = Some(generation);
-        Some(binding.epoch)
+        Some((binding.epoch, kind))
     }
 
     /// A run of an earlier epoch ended after its binding was re-attached:
@@ -357,18 +507,23 @@ impl Bindings {
         binding.runs_settled += 1;
         binding.next_tick = now + binding.interval;
         let dirty = binding.state == RunState::RunningDirty;
+        // A pass keeps running its pages until the last one commits.
+        let passing = binding.pass.is_some();
         let again = match &settled {
             Settled::Committed { more, .. } => {
                 binding.backoff = Duration::ZERO;
                 binding.retry_at = None;
                 binding.last_error = None;
-                *more || dirty
+                if *more && !binding.last_was_page {
+                    binding.step_wanted = true;
+                }
+                *more || dirty || passing
             }
             Settled::Unchanged => {
                 binding.backoff = Duration::ZERO;
                 binding.retry_at = None;
                 binding.last_error = None;
-                dirty
+                dirty || passing
             }
             Settled::Reset { .. } => true,
             Settled::Discarded { .. } => true,
@@ -401,17 +556,23 @@ impl Bindings {
         again
     }
 
-    /// Idle bindings whose backoff expired or whose safety-net interval
-    /// since the last settled run elapsed (ingest spec §6). A binding in
-    /// backoff waits for its retry, not its interval.
-    pub fn due(&self, now: Instant) -> Vec<BindingKey> {
+    /// Idle bindings whose backoff expired, whose safety-net interval since
+    /// the last settled run elapsed (ingest spec §6), whose resync pass is
+    /// due (projections v1 §2.1), or whose earliest `live_until` is at or
+    /// before `wall`, the runtime clock's now in ms (§4). A binding in
+    /// backoff waits for its retry.
+    pub fn due(&self, now: Instant, wall: i64) -> Vec<BindingKey> {
         self.bindings
             .iter()
             .filter(|(_, binding)| {
                 binding.state == RunState::Idle
                     && match binding.retry_at {
                         Some(retry) => retry <= now,
-                        None => binding.next_tick <= now,
+                        None => {
+                            binding.next_tick <= now
+                                || binding.resync_ready(now)
+                                || binding.sweep_at.is_some_and(|at| at <= wall)
+                        }
                     }
             })
             .map(|(key, _)| key.clone())
@@ -469,6 +630,19 @@ impl Bindings {
             }),
             "last_error": binding.last_error,
             "last_reset_reason": binding.last_reset_reason,
+            "caught_up": binding.reports_catch_up.then_some(binding.caught_up),
+            "catch_up_target": binding.catch_up_target,
+            "live_until_next_ms": binding.sweep_at,
+            "resync": binding.resync_every.map(|every| json!({
+                "every_ms": every.as_millis() as u64,
+                "running": binding.pass.as_ref().map(|pass| json!({
+                    "started_at_ms": pass.started_at_ms,
+                    "pages": pass.pages,
+                    "recorded": pass.recorded.len(),
+                })),
+                "last_resync_at_ms": binding.last_resync.as_ref().map(|last| last["finished_at_ms"].clone()),
+                "last": binding.last_resync,
+            })),
             "backoff_ms": binding
                 .retry_at
                 .map_or(0, |retry| retry.saturating_duration_since(now).as_millis() as u64),
@@ -476,6 +650,16 @@ impl Bindings {
                 .then(|| binding.next_tick.saturating_duration_since(now).as_millis() as u64),
             "source": source,
         }))
+    }
+}
+
+impl Binding {
+    /// A pass is due and may start: its interval elapsed and, when the
+    /// operation reports catch-up, the binding has caught up.
+    fn resync_ready(&self, now: Instant) -> bool {
+        self.pass.is_none()
+            && self.resync_due.is_some_and(|due| due <= now)
+            && (!self.reports_catch_up || self.caught_up)
     }
 }
 

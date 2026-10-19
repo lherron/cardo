@@ -10,7 +10,14 @@
 //! what it names (§2), so a removed seat appends a row for each of its
 //! runtimes too. `CARDO_PROOF_SEAT_PAUSE_MS` holds every projector read open,
 //! so the `ingest_ledger` class can kill the host mid-catch-up.
+//!
+//! A seat may carry `live_until`, an RFC 3339 time (§4): the seat and its
+//! runtimes leave the live set then. The bootstrap reads only the live set
+//! at the clock's now, and every upsert carries `live_until` as a domain
+//! attribute, so the runtime sweeps what time ends. The operation reports
+//! catch-up (§5).
 
+use cardo_runtime::clock::{Clock, millis, parse_rfc3339};
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::ingest::{Applied, BootstrapPage, LedgerIngest, Projector, ProjectorError};
 use cardo_store::ledger::{Ledger, LedgerRow};
@@ -18,9 +25,10 @@ use cardo_store::{Mode, schema};
 use nonvisual_domain::NonvisualDomain;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 const LEDGER: &str = "seats";
 const PROVIDER: &str = "proofseat";
@@ -47,7 +55,8 @@ fn open(path: &Path) -> Connection {
         .expect("apply cardo-store's schema");
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS proof_seats (
-             seat TEXT PRIMARY KEY, status TEXT NOT NULL);
+             seat TEXT PRIMARY KEY, status TEXT NOT NULL,
+             live_until TEXT, live_until_ms INTEGER);
          CREATE TABLE IF NOT EXISTS proof_runtimes (
              runtime TEXT PRIMARY KEY, seat TEXT NOT NULL, state TEXT NOT NULL);",
     )
@@ -66,21 +75,25 @@ pub fn declarations() -> Value {
         "provider": PROVIDER,
         "version": "1",
         "node_families": [{"name": PROVIDER, "domain_attributes": {
-            "kind": "object", "fields": {"source": text}, "required": ["source"]}}],
+            "kind": "object", "fields": {"source": text, "live_until": {"kind": "string"}},
+            "required": ["source"], "nullable": ["live_until"]}}],
         "node_types": [
             {"name": SEAT, "schema_version": 1, "family": PROVIDER, "root": true,
              "validate": false, "natural_key": ["seat"], "observation": true,
+             "live_until": "live_until",
              "description": "a seat, projected from the seat model",
              "payload": {"kind": "object", "required": ["seat", "status"],
                          "fields": {"seat": text, "status": text}}},
             {"name": RUNTIME, "schema_version": 1, "family": PROVIDER, "root": true,
              "validate": false, "natural_key": ["runtime"], "observation": true,
+             "live_until": "live_until",
              "description": "a seat's runtime, projected from the seat model",
              "payload": {"kind": "object", "required": ["runtime", "seat", "state"],
                          "fields": {"runtime": text, "seat": text, "state": text}}},
         ],
         "operations": [{
             "name": OPERATION, "kind": "ingest", "writes": [SEAT, RUNTIME],
+            "reports_catch_up": true,
             "description": "project the seat model from its ledger (LedgerIngest)",
             "input": {"kind": "object", "fields": {}},
             "output": {"kind": "object", "fields": {}},
@@ -88,9 +101,18 @@ pub fn declarations() -> Value {
     })
 }
 
+/// A clock that reads now from `path`, an RFC 3339 time a test rewrites.
+pub fn file_clock(path: PathBuf) -> Clock {
+    Arc::new(move || {
+        let text = std::fs::read_to_string(&path).expect("read the clock file");
+        let ms = parse_rfc3339(text.trim()).expect("the clock file holds an RFC 3339 time");
+        UNIX_EPOCH + Duration::from_millis(ms as u64)
+    })
+}
+
 /// Registers `proofseat.project`'s in-process worker over the seat model at
-/// `path`.
-pub fn register(adapter: &mut CoreAdapter<NonvisualDomain>, path: &Path) {
+/// `path`. The live set is read at `clock`'s now.
+pub fn register(adapter: &mut CoreAdapter<NonvisualDomain>, path: &Path, clock: Clock) {
     drop(open(path));
     let at = path.to_path_buf();
     let source = Arc::new(
@@ -112,6 +134,8 @@ pub fn register(adapter: &mut CoreAdapter<NonvisualDomain>, path: &Path) {
                     path: path.clone(),
                     conn: None,
                     pause,
+                    clock: clock.clone(),
+                    snapshot: VecDeque::new(),
                 },
             )
             .batch(BATCH),
@@ -124,6 +148,10 @@ struct Seats {
     path: PathBuf,
     conn: Option<Connection>,
     pause: Duration,
+    clock: Clock,
+    /// Under the `snapshot_pages` break: the later pages of the first
+    /// page's read.
+    snapshot: VecDeque<BootstrapPage>,
 }
 
 impl Seats {
@@ -152,81 +180,144 @@ impl Seats {
     }
 }
 
+/// The seat as it is now. An expired seat is still upserted, with its
+/// `live_until`: the runtime turns that upsert into a remove (§4).
 fn seat(tx: &Transaction<'_>, seat: &str) -> rusqlite::Result<Value> {
-    let status: Option<String> = tx
+    let state: Option<(String, Option<String>)> = tx
         .query_row(
-            "SELECT status FROM proof_seats WHERE seat = ?1",
+            "SELECT status, live_until FROM proof_seats WHERE seat = ?1",
             params![seat],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
     let key = json!({"seat": seat});
-    Ok(match status {
-        Some(status) => json!({"kind": "upsert", "type": SEAT, "key": key,
-                               "payload": {"seat": seat, "status": status}}),
+    Ok(match state {
+        Some((status, live_until)) => json!({"kind": "upsert", "type": SEAT, "key": key,
+                               "payload": {"seat": seat, "status": status},
+                               "domain": {"live_until": live_until}}),
         None => json!({"kind": "remove_by_key", "type": SEAT, "key": key}),
     })
 }
 
+/// The runtime as it is now, live as long as its seat.
 fn runtime(tx: &Transaction<'_>, runtime: &str) -> rusqlite::Result<Value> {
-    let state: Option<(String, String)> = tx
+    let state: Option<(String, String, Option<String>)> = tx
         .query_row(
-            "SELECT seat, state FROM proof_runtimes WHERE runtime = ?1",
+            "SELECT r.seat, r.state, s.live_until FROM proof_runtimes r
+             LEFT JOIN proof_seats s ON s.seat = r.seat WHERE r.runtime = ?1",
             params![runtime],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
     let key = json!({"runtime": runtime});
     Ok(match state {
-        Some((seat, state)) => json!({"kind": "upsert", "type": RUNTIME, "key": key,
-                                      "payload": {"runtime": runtime, "seat": seat, "state": state}}),
+        Some((seat, state, live_until)) => json!({"kind": "upsert", "type": RUNTIME, "key": key,
+                                      "payload": {"runtime": runtime, "seat": seat, "state": state},
+                                      "domain": {"live_until": live_until}}),
         None => json!({"kind": "remove_by_key", "type": RUNTIME, "key": key}),
     })
 }
 
+/// One bootstrap page: live seats in key order after `after`, each with its
+/// runtimes, and the ledger's position, all in `tx`.
+fn page(
+    tx: &Transaction<'_>,
+    after: &str,
+    now: i64,
+    limit: usize,
+) -> rusqlite::Result<BootstrapPage> {
+    let at = Ledger::new(LEDGER)
+        .position(tx)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    let seats: Vec<String> = tx
+        .prepare(
+            "SELECT seat FROM proof_seats WHERE seat > ?1
+               AND (live_until_ms IS NULL OR live_until_ms > ?3)
+             ORDER BY seat LIMIT ?2",
+        )?
+        .query_map(params![after, PAGE as i64 + 1, now], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut edits = Vec::new();
+    let mut last = None;
+    for name in seats.iter().take(PAGE) {
+        let runtimes: Vec<String> = tx
+            .prepare("SELECT runtime FROM proof_runtimes WHERE seat = ?1 ORDER BY runtime")?
+            .query_map(params![name], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if last.is_some() && edits.len() + 1 + runtimes.len() > limit {
+            break;
+        }
+        edits.push(seat(tx, name)?);
+        for name in &runtimes {
+            edits.push(runtime(tx, name)?);
+        }
+        last = Some(name.clone());
+    }
+    let next = match last {
+        Some(last) if seats.last() != Some(&last) => Some(json!({"after": last})),
+        _ => None,
+    };
+    Ok(BootstrapPage { edits, next, at })
+}
+
+/// A break mode for red-proving F2 (projections v1 §8), active only in a
+/// `redproof` build while `CARDO_PROOF_BREAK` names it.
+#[cfg(feature = "redproof")]
+fn broken(name: &str) -> bool {
+    std::env::var("CARDO_PROOF_BREAK")
+        .is_ok_and(|breaks| breaks.split(',').any(|active| active.trim() == name))
+}
+
+#[cfg(not(feature = "redproof"))]
+#[inline(always)]
+fn broken(_name: &str) -> bool {
+    false
+}
+
 impl Projector for Seats {
-    /// Seats in key order after the page's last seat, each with its
-    /// runtimes, read with the ledger's position in one transaction.
+    /// Live seats in key order after the page's last seat, each with its
+    /// runtimes, read with the ledger's position in one transaction at
+    /// call time.
     fn bootstrap(
         &mut self,
-        page: Option<Value>,
+        token: Option<Value>,
         limit: usize,
     ) -> Result<BootstrapPage, ProjectorError> {
-        let after = page
+        let now = millis((self.clock)());
+        if broken("snapshot_pages") {
+            // Every page from the first page's snapshot (EN-32447): the
+            // first call reads all of them in one transaction.
+            if token.is_some()
+                && let Some(next) = self.snapshot.pop_front()
+            {
+                // Paced like a read, so only the snapshot differs.
+                std::thread::sleep(self.pause);
+                return Ok(next);
+            }
+            let mut pages = self.read(|tx| {
+                let mut pages = VecDeque::new();
+                let mut after = String::new();
+                loop {
+                    let next = page(tx, &after, now, limit)?;
+                    let token = next.next.as_ref().and_then(|token| token["after"].as_str());
+                    let last = token.is_none();
+                    after = token.unwrap_or_default().to_owned();
+                    pages.push_back(next);
+                    if last {
+                        return Ok(pages);
+                    }
+                }
+            })?;
+            let first = pages.pop_front().expect("one page at least");
+            self.snapshot = pages;
+            return Ok(first);
+        }
+        let after = token
             .as_ref()
-            .and_then(|page| page["after"].as_str())
+            .and_then(|token| token["after"].as_str())
             .unwrap_or("")
             .to_owned();
-        self.read(|tx| {
-            let at = Ledger::new(LEDGER)
-                .position(tx)
-                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-            let seats: Vec<String> = tx
-                .prepare("SELECT seat FROM proof_seats WHERE seat > ?1 ORDER BY seat LIMIT ?2")?
-                .query_map(params![after, PAGE as i64 + 1], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            let mut edits = Vec::new();
-            let mut last = None;
-            for name in seats.iter().take(PAGE) {
-                let runtimes: Vec<String> = tx
-                    .prepare("SELECT runtime FROM proof_runtimes WHERE seat = ?1 ORDER BY runtime")?
-                    .query_map(params![name], |row| row.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-                if last.is_some() && edits.len() + 1 + runtimes.len() > limit {
-                    break;
-                }
-                edits.push(seat(tx, name)?);
-                for name in &runtimes {
-                    edits.push(runtime(tx, name)?);
-                }
-                last = Some(name.clone());
-            }
-            let next = match last {
-                Some(last) if seats.last() != Some(&last) => Some(json!({"after": last})),
-                _ => None,
-            };
-            Ok(BootstrapPage { edits, next, at })
-        })
+        self.read(|tx| page(tx, &after, now, limit))
     }
 
     /// The seat and runtime each row names, as they are now.
@@ -254,13 +345,25 @@ impl Projector for Seats {
     }
 }
 
-/// `cardo-proof seats --ledger PATH (put SEAT STATUS | runtime SEAT RUNTIME
-/// STATE | remove SEAT | bulk PREFIX N)`. Each verb is one transaction that
-/// changes state and appends the rows naming it. Prints one JSON line with
-/// the appended seqs' count and the ledger's head.
+/// `cardo-proof seats --ledger PATH (put SEAT STATUS [LIVE_UNTIL] | runtime
+/// SEAT RUNTIME STATE | remove SEAT | bulk PREFIX N | delete SEQ | compact
+/// SEQ | prune SEQ)`. Each state verb is one transaction that changes state
+/// and appends the rows naming it. `delete` is an interior delete of one row
+/// above the floor, `compact` empties a row's payload in place and `prune`
+/// deletes every row through SEQ. Prints one JSON line with the appended
+/// seqs' count (or the rows the ledger verb touched) and the ledger's head.
 pub fn command(path: &Path, args: &[&str]) {
     let mut conn = open(path);
     let ledger = Ledger::new(LEDGER);
+    if let ["prune", seq] = args {
+        let seq: i64 = seq.parse().expect("a seq");
+        let rows = ledger
+            .prune_through(&mut conn, seq, 500, Duration::from_millis(250))
+            .expect("prune");
+        let head = ledger.position(&conn).expect("position").seq;
+        println!("{}", json!({"rows": rows, "head": head}));
+        return;
+    }
     let tx = conn.transaction().expect("begin");
     let append = |kind: &str, names: &[(&str, &str)]| {
         let identity: Map<String, Value> = names
@@ -272,14 +375,44 @@ pub fn command(path: &Path, args: &[&str]) {
             .expect("append")
     };
     let rows = match args {
-        ["put", name, status] => {
+        ["put", name, status, rest @ ..] if rest.len() <= 1 => {
+            let live_until = rest.first().copied();
+            let live_until_ms =
+                live_until.map(|at| parse_rfc3339(at).expect("LIVE_UNTIL is an RFC 3339 time"));
             tx.execute(
-                "INSERT INTO proof_seats (seat, status) VALUES (?1, ?2)
-                 ON CONFLICT (seat) DO UPDATE SET status = excluded.status",
-                params![name, status],
+                "INSERT INTO proof_seats (seat, status, live_until, live_until_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (seat) DO UPDATE SET status = excluded.status,
+                   live_until = excluded.live_until, live_until_ms = excluded.live_until_ms",
+                params![name, status, live_until, live_until_ms],
             )
             .expect("put seat");
-            vec![append("seat.changed", &[("seat", name)])]
+            // Its runtimes' live_until is the seat's, so the rows name them.
+            let runtimes: Vec<String> = tx
+                .prepare("SELECT runtime FROM proof_runtimes WHERE seat = ?1")
+                .expect("prepare")
+                .query_map(params![name], |row| row.get(0))
+                .expect("runtimes")
+                .collect::<rusqlite::Result<_>>()
+                .expect("runtimes");
+            let mut rows: Vec<i64> = runtimes
+                .iter()
+                .map(|id| append("runtime.changed", &[("seat", name), ("runtime", id)]))
+                .collect();
+            rows.push(append("seat.changed", &[("seat", name)]));
+            rows
+        }
+        ["delete", seq] => {
+            let deleted = ledger
+                .delete(&tx, seq.parse().expect("a seq"))
+                .expect("delete");
+            vec![0; usize::from(deleted)]
+        }
+        ["compact", seq] => {
+            let compacted = ledger
+                .compact(&tx, seq.parse().expect("a seq"), &json!({}))
+                .expect("compact");
+            vec![0; usize::from(compacted)]
         }
         ["runtime", name, id, state] => {
             tx.execute(

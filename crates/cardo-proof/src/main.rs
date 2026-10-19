@@ -16,6 +16,8 @@
 //! wire v2 §3.7). It also projects the seat model in that file through an
 //! in-process `LedgerIngest` worker, which `cardo-proof seats --ledger PATH
 //! put | runtime | remove | bulk …` writes (`seats.rs`, projections v1 §9).
+//! `--clock FILE` reads the runtime's and the seat model's now from FILE, an
+//! RFC 3339 time a test rewrites (projections v1 §4).
 
 mod agent_serve;
 mod ledger;
@@ -64,9 +66,9 @@ fn main() {
         ["--crash-child", path] => crash_child(Path::new(path)),
         [] => run(default_out()),
         ["--out", out] => run(PathBuf::from(out)),
-        ["serve", "--socket", socket] => serve::serve(Path::new(socket), None, false),
+        ["serve", "--socket", socket] => serve::serve(Path::new(socket), None, false, None),
         ["serve", "--socket", socket, "--ledger", path] => {
-            serve::serve(Path::new(socket), Some(Path::new(path)), false)
+            serve::serve(Path::new(socket), Some(Path::new(path)), false, None)
         }
         [
             "serve",
@@ -74,14 +76,28 @@ fn main() {
             socket,
             "--ledger",
             path,
+            "--clock",
+            clock,
+        ] => serve::serve(
+            Path::new(socket),
+            Some(Path::new(path)),
+            false,
+            Some(Path::new(clock)),
+        ),
+        [
+            "serve",
+            "--socket",
+            socket,
+            "--ledger",
+            path,
             "--subscriptions",
-        ] => serve::serve(Path::new(socket), Some(Path::new(path)), true),
+        ] => serve::serve(Path::new(socket), Some(Path::new(path)), true, None),
         ["ledger", "--ledger", path, verb, value] => ledger::command(Path::new(path), verb, value),
         ["seats", "--ledger", path, args @ ..] => seats::command(Path::new(path), args),
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
         _ => {
             eprintln!(
-                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--ledger PATH [--subscriptions]] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH (append|poison|delete|prune N | register NAME | cause DOC)"
+                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--ledger PATH [--subscriptions | --clock FILE]] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH (append|poison|delete|prune N | register NAME | cause DOC)"
             );
             std::process::exit(2);
         }
@@ -142,7 +158,14 @@ impl LifecycleParticipant for Lifecycle {
 /// worker directory is given, and the `nvingest` worker too when `ingest`.
 /// The nonvisual provider is enabled.
 fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, KernelClient) {
-    start_runtime_with(worker_dir, ingest, Default::default(), None, None)
+    start_runtime_with(
+        worker_dir,
+        ingest,
+        Default::default(),
+        None,
+        None,
+        cardo_runtime::clock::system(),
+    )
 }
 
 /// [`start_runtime`], declaring `sources` in discovery (wire v2 §3.7), and
@@ -153,10 +176,12 @@ fn start_runtime_with(
     sources: cardo_runtime::ledger::LedgerSources,
     subscriptions: Option<cardo_store::subscribe::SubscriptionRegistry>,
     seat_model: Option<&Path>,
+    clock: cardo_runtime::clock::Clock,
 ) -> (RuntimeOwner, KernelClient) {
     let mut adapter =
         CoreAdapter::<NonvisualDomain>::new(|| NonvisualDomain, decode_edits, CALL_TIMEOUT)
-            .with_format(Format::new("nonvisual", 1));
+            .with_format(Format::new("nonvisual", 1))
+            .with_clock(clock.clone());
     for binding in bindings() {
         adapter.bind(binding).expect("nonvisual binding");
     }
@@ -192,7 +217,7 @@ fn start_runtime_with(
     }
     adapter.ledger_sources(sources);
     if let Some(path) = seat_model {
-        seats::register(&mut adapter, path);
+        seats::register(&mut adapter, path, clock);
     }
     if let Some(registry) = subscriptions {
         adapter.subscriptions(registry);
@@ -254,10 +279,12 @@ fn nvext_declarations() -> ProviderDeclarations {
         validate: false,
         natural_key: Vec::new(),
         observation: false,
+        live_until: None,
     });
     provider.operations.push(OperationDeclaration {
         // The idempotency class (wire v2 §10) keys calls by `request_id`.
         idempotency: Some(IdempotencyDeclaration::new("request_id")),
+        reports_catch_up: false,
         effect: Default::default(),
         fences: Default::default(),
         description: "increment a stamp node through the nvext worker".into(),
@@ -332,9 +359,11 @@ fn nvingest_declarations() -> ProviderDeclarations {
         validate: false,
         natural_key: vec!["key".into()],
         observation: true,
+        live_until: None,
     });
     provider.operations.push(OperationDeclaration {
         idempotency: None,
+        reports_catch_up: false,
         effect: Default::default(),
         fences: Default::default(),
         description: "tail a JSON Lines file into nvingest.fact observations".into(),

@@ -10,6 +10,10 @@ description = "Neutral single-owner application runtime service"
 [lib]
 name = "cardo_runtime"
 
+[features]
+# Break modes for red-proving guards (src/redproof.rs); never in a product build.
+redproof = []
+
 [dependencies]
 cardo-core = { path = "../cardo-core" }
 cardo-execution = { path = "../cardo-execution" }

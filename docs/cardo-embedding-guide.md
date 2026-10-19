@@ -57,6 +57,8 @@ The order matters. Foundry's `main` (`crates/foundry-kernel/src/main.rs:329-414`
 
 The rest of the process is product code, not cardo: the single-instance lock (`main.rs:130-158`), the ready line (`main.rs:393-401`), and the exit on stdin EOF (`main.rs:406-413`).
 
+**The ready line means accepting** (restart contract R1, `docs/cardo-projections-v1.md` §5). Print it after the bind, and never wait for a projection's bootstrap first: a host supervisor's start timeout (loggia's is 30 s) must not kill a kernel that is still rebuilding. A mount learns readiness from the document's `bootstrapping` flag (§10), not from the process. cardo-ui and cardo-proof print theirs right after `wire::bind`.
+
 ## 4. The product's SQLite beside the kernel
 
 The product's database belongs to the product. cardo never opens it for writing, migrates it or takes a lock on it; the one open cardo provides is B7's read-only open for readers outside the daemon (below). The kernel's documents sit beside it.
@@ -291,3 +293,13 @@ The kit doesn't check **8 (filter) or 9 (fence database)**. The product tests th
 For a read-only source (§9.8), the `Mutator` writes through its own writable connection to a fixture file under the temp directory. The source opens that file with `open_readonly` and `OpenOptions::test()`.
 
 **Subscribing.** The S3 driver itself, `subscribe_*` with batches, DB-only and external effect modes and resets, is build 1c (T-11414, spec 1 §5). It is in flight and not yet at HEAD.
+
+## 10. Projections: `ingest_only`, live sets, resync and `bootstrapping` (projections v1 §2.1, §4, §5)
+
+A projection of another store, such as HRC's `hrc` document, is a rebuildable document that only ingest writes. Five declarations make it one (wire v2 §13 has the wire shapes):
+
+- **Open it `ingest_only`.** `{"durability": {"mode": "none"}, "rebuildable": true, "ingest_only": true}`. Every write but its ingest runs is refused `projection_read_only`. A mirrored fact changes through the owner's own op (an HRC op calls HRC's API), and comes back through ingest.
+- **Declare `reports_catch_up: true` on the ingest operation.** `LedgerIngest` answers `caught_up` for you. Then the document carries `bootstrapping`, true until every binding has caught up since its attach or reset, on `document.query` and `resync`, and each change is a `document.bootstrapping` event.
+- **Declare `live_until` on observation types whose membership ends with time** (HRC's 24 h activity window), naming a nullable string domain attribute, and have the projector set it on every upsert: an RFC 3339 time, or `null` while live. Bootstrap only the live set. The runtime removes what has expired in the same commit as the upserts, turns an expired upsert into a remove, and commits a sweep on its own when the earliest time passes. Inject a fixed clock with `CoreAdapter::with_clock` to test it.
+- **Attach with `resync_every_ms` when the source deletes above the floor** (HRC's interior prunes; HRC uses 10 min). A pass re-reads the projection with the same paged `bootstrap` and removes what it no longer finds, so a key whose only event was deleted unread is fixed within one interval. Every page must be a fresh read at call time; never hold a snapshot across pages.
+- **Print the ready line after the bind** (§3), not after the bootstrap.

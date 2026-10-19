@@ -137,6 +137,17 @@ impl<S: LedgerSource, P: Projector> LedgerIngest<S, P> {
         let limit = input["limit"]
             .as_u64()
             .map_or(super::INGEST_LIMIT, |limit| limit as usize);
+        if let Some(resync) = input.get("resync") {
+            // A resync pass's page (§2.1): the same paged state read as a
+            // bootstrap, at call time, against the live document. The
+            // cursor doesn't move, so its `at` is unused.
+            let page = resync["page"].clone();
+            let page = self
+                .projector
+                .bootstrap((!page.is_null()).then_some(page), limit)
+                .map_err(projector)?;
+            return Ok(json!({"edits": page.edits, "next": page.next}));
+        }
         match stored(&input["cursor"])? {
             Stored::None => {
                 let page = self.projector.bootstrap(None, limit).map_err(projector)?;
@@ -151,25 +162,73 @@ impl<S: LedgerSource, P: Projector> LedgerIngest<S, P> {
                     .map_err(projector)?;
                 Ok(self.paged(page.edits, at, page.next))
             }
-            Stored::Ledger(cursor) => self.replay(cursor, &input["config"], limit),
+            Stored::Ledger(cursor) => {
+                self.replay(cursor, &input["config"], limit, input.get("catch_up"))
+            }
         }
     }
 
     /// A bootstrap page's answer. After the last page the cursor is `at`,
-    /// and `more` asks for the replay from it at once.
+    /// and `more` asks for the replay from it at once. The last page is
+    /// caught up (§5): its state is current as of `at`, so nothing before
+    /// `at` is unread.
     fn paged(&self, edits: Vec<Value>, at: Cursor, next: Option<Value>) -> Value {
+        let caught_up = next.is_none();
         let cursor = match next {
             Some(page) => json!({"bootstrap": {"at": cursor_json(&at), "page": page}}),
             None => cursor_json(&at),
         };
-        json!({"edits": edits, "cursor": cursor, "more": true})
+        json!({"edits": edits, "cursor": cursor, "more": true, "caught_up": caught_up})
     }
 
+    /// Replay from a ledger cursor. While the runtime says the binding is
+    /// catching up (`catch_up: {target}`), the answer is caught up once its
+    /// cursor is at or past the target; a resumed binding with no target
+    /// yet samples the head once and reports it (§5).
     fn replay(
         &mut self,
         cursor: Cursor,
         config: &Value,
         limit: usize,
+        catch_up: Option<&Value>,
+    ) -> Result<Value, DispatchFailure> {
+        let mut sampled = None;
+        let target = match catch_up {
+            None => None,
+            Some(catch_up) => match catch_up.get("target").and_then(parse_cursor) {
+                Some(target) => Some(target),
+                None => {
+                    let target = Cursor::new(
+                        self.source.incarnation().map_err(source)?,
+                        self.source.head().map_err(source)?,
+                    );
+                    sampled = Some(cursor_json(&target));
+                    Some(target)
+                }
+            },
+        };
+        let reached = |cursor: &Cursor| {
+            target.as_ref().is_none_or(|target| {
+                cursor.incarnation == target.incarnation && cursor.seq >= target.seq
+            })
+        };
+        let mut answer = self.replay_step(cursor, config, limit, &reached)?;
+        if answer.get("reset").is_none() {
+            let committed = parse_cursor(&answer["cursor"]).expect("a replay answers a cursor");
+            answer["caught_up"] = json!(reached(&committed));
+            if let Some(sampled) = sampled {
+                answer["catch_up_target"] = sampled;
+            }
+        }
+        Ok(answer)
+    }
+
+    fn replay_step(
+        &mut self,
+        cursor: Cursor,
+        config: &Value,
+        limit: usize,
+        reached: &dyn Fn(&Cursor) -> bool,
     ) -> Result<Value, DispatchFailure> {
         let position = Position {
             cursor,
@@ -212,10 +271,13 @@ impl<S: LedgerSource, P: Projector> LedgerIngest<S, P> {
             }
             Step::Idle { through } => {
                 let key = config.to_string();
+                // Catching up overrides the throttle: an idle read that
+                // reaches the target commits it.
                 let due = self
                     .idle_advanced
                     .get(&key)
-                    .is_none_or(|at| at.elapsed() >= self.idle_every);
+                    .is_none_or(|at| at.elapsed() >= self.idle_every)
+                    || (!reached(&position.cursor) && reached(&through));
                 let cursor = if through != position.cursor && due {
                     self.idle_advanced.insert(key, Instant::now());
                     through

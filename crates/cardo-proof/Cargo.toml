@@ -11,6 +11,11 @@ description = "Installed end-to-end proof of cardo through the runtime's public 
 name = "cardo-proof"
 path = "src/main.rs"
 
+[features]
+# Break modes for red-proving projections v1 §8's guards: the seat model's
+# own (src/seats.rs) and cardo-runtime's. Never in an installed build.
+redproof = ["cardo-runtime/redproof"]
+
 [dependencies]
 cardo-agent = { path = "../cardo-agent" }
 cardo-agent-contracts.workspace = true

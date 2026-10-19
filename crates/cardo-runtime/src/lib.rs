@@ -3,6 +3,7 @@
 //! The service owns admission and ordered publication; [`core_adapter`] binds
 //! core documents and operations to that existing owner thread.
 
+pub mod clock;
 pub mod core_adapter;
 pub mod ingest;
 mod keys;
@@ -10,6 +11,7 @@ pub mod lane;
 pub mod ledger;
 pub mod operation;
 mod query;
+mod redproof;
 pub mod wire;
 
 pub mod service {
@@ -269,6 +271,10 @@ pub mod service {
         /// A binding's source process restarted or broke protocol (ingest
         /// spec §5, §7). Reserved for the source supervisor.
         IngestSource,
+        /// A rebuildable document's `bootstrapping` flag changed
+        /// (projections v1 §5, R3); `detail` carries `{document_id,
+        /// bootstrapping}`.
+        DocumentBootstrapping,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AdapterChange {

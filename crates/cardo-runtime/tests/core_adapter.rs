@@ -210,10 +210,12 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         validate: true,
         natural_key: Vec::new(),
         observation: false,
+        live_until: None,
     });
     provider.operations = vec![
         OperationDeclaration {
             idempotency: None,
+            reports_catch_up: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -226,6 +228,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         },
         OperationDeclaration {
             idempotency: None,
+            reports_catch_up: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -241,6 +244,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         },
         OperationDeclaration {
             idempotency: None,
+            reports_catch_up: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -253,6 +257,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         },
         OperationDeclaration {
             idempotency: None,
+            reports_catch_up: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -268,6 +273,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     let mut crash = ProviderDeclarations::new("crash", "1");
     crash.operations.push(OperationDeclaration {
         idempotency: None,
+        reports_catch_up: false,
         effect: Default::default(),
         fences: Default::default(),
         description: String::new(),
@@ -282,6 +288,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     let mut cancel_provider = ProviderDeclarations::new("cancel", "1");
     cancel_provider.operations.push(OperationDeclaration {
         idempotency: None,
+        reports_catch_up: false,
         effect: Default::default(),
         fences: Default::default(),
         description: String::new(),
@@ -649,10 +656,12 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         validate: true,
         natural_key: Vec::new(),
         observation: false,
+        live_until: None,
     });
     provider.operations = vec![
         OperationDeclaration {
             idempotency: None,
+            reports_catch_up: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -665,6 +674,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         },
         OperationDeclaration {
             idempotency: None,
+            reports_catch_up: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -680,6 +690,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         },
         OperationDeclaration {
             idempotency: None,
+            reports_catch_up: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),

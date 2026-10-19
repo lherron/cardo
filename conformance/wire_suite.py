@@ -3571,6 +3571,429 @@ RED_BREAKS = {"ingest_ledger": "drop_cursor_write"}
 RED_CLAIMS = {"ingest_ledger": "resumed, not reset", "cause": "answers a receipt whose cause is that object"}
 
 
+# --- rebuild_live (F2) and bootstrapping (B6), projections v1 §8 ----------------
+
+# Breaks a host carries only in its redproof build (cardo-proof's `redproof`
+# feature, projections v1 §8): the class serves target/debug/<host>-redproof
+# with CARDO_RUNTIME_BREAK and CARDO_PROOF_BREAK naming the mode, and
+# break_proxy forwards unchanged. Every other mode is the proxy's own.
+HOST_BREAKS = {"skip_sweep", "snapshot_pages", "more_means_caught_up"}
+SEATS_T0 = "2026-01-01T00:00:00.000Z"
+
+
+def _minutes(minutes):
+    """SEATS_T0 plus `minutes`, in RFC 3339."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(1767225600 + minutes * 60))
+
+
+class SeatHost:
+    """cardo-proof serve --ledger (and --clock) on a seat model the class
+    owns, through run.front, restartable on the same ledger and clock."""
+
+    def __init__(self, run, work, path, clock=None):
+        self.run, self.work, self.path, self.clock = run, work, path, clock
+        self.ledger = os.path.join(work, "seats.sqlite")
+        self.socket = os.path.join(work, "host.sock")
+        name = run.p.host_binary
+        self.env = dict(os.environ)
+        if run.break_mode in HOST_BREAKS:
+            name += "-redproof"
+            self.env.update(CARDO_RUNTIME_BREAK=run.break_mode, CARDO_PROOF_BREAK=run.break_mode)
+        self.binary = os.path.join(REPO, "target", "debug", name)
+        if not os.path.exists(self.binary):
+            raise RuntimeError(f"no {self.binary}: build it before this class")
+        self.host = self.wire = None
+
+    def seats(self, *args):
+        return _seats(os.path.join(REPO, "target", "debug", self.run.p.host_binary), self.ledger, *args)
+
+    def set_clock(self, minutes):
+        with open(self.clock, "w") as handle:
+            handle.write(_minutes(minutes) + "\n")
+
+    def start(self, pause_ms=0):
+        argv = self.run.p.serve_argv(self.binary, self.socket, os.path.join(self.work, "state"))
+        argv += ["--ledger", self.ledger] + (["--clock", self.clock] if self.clock else [])
+        env = dict(self.env, CARDO_PROOF_SEAT_PAUSE_MS=str(pause_ms))
+        self.host = Host(argv, os.path.join(self.work, "host.log"), env)
+        self.wire = Wire(self.path)
+        return self.wire
+
+    def open(self):
+        """The projection: rebuildable, ingest_only, never persisted."""
+        return self.wire.ok("document.open", {"document_id": SEATS_DOC, "durability": {"mode": "none"},
+                                              "rebuildable": True, "ingest_only": True})["result"]
+
+    def attach(self, binding="seats", resync_every_ms=None):
+        args = {"document_id": SEATS_DOC, "binding": binding, "operation": SEATS_OP, "config": {},
+                "interval_ms": 60000}
+        if resync_every_ms:
+            args["resync_every_ms"] = resync_every_ms
+        return self.wire.ok("ingest.attach", args)["result"]
+
+    def status(self, binding="seats"):
+        bindings = self.wire.ok("ingest.status", {"document_id": SEATS_DOC})["result"]["bindings"]
+        return next((b for b in bindings if b["binding"] == binding), None)
+
+    def head(self):
+        conn = sqlite3.connect(f"file:{self.ledger}?mode=ro", uri=True)
+        try:
+            return conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'cardo_ledger_rows'").fetchone()[0]
+        finally:
+            conn.close()
+
+    def quiet(self, claim, after_ms=0, timeout=30):
+        """Idle with every run settled, caught up, the cursor at the
+        ledger's head, and a run settled since `after_ms`."""
+        def done():
+            status = self.status()
+            cursor = status["cursor"] or {}
+            last = status["last_run"] or {}
+            if (status["state"] != "idle" or status["runs"]["started"] != status["runs"]["settled"]
+                    or status["caught_up"] is not True or cursor.get("seq") != self.head()
+                    or (last.get("settled_at_ms") or 0) < after_ms):
+                return None
+            return status
+        return wait_for(done, timeout, claim, lambda: {"status": self.status(), "head": self.head()})
+
+    def kill(self):
+        if self.wire is not None:
+            self.wire.sock.close()
+            self.wire = None
+        if self.host is not None:
+            self.host.kill()
+            self.host = None
+
+    def stop(self):
+        if self.wire is not None:
+            self.wire.sock.close()
+            self.wire = None
+        if self.host is not None:
+            self.host.stop()
+            self.host = None
+
+
+def _observations(wire):
+    """The projection's observation nodes by (type, natural key), with
+    their payload and domain attributes (F2's snapshot)."""
+    nodes = wire.ok("document.inspect", {"document_id": SEATS_DOC})["result"]["nodes"]
+    return {(n["type"], n["payload"][n["type"].split(".")[1]]): {"payload": n["payload"], "domain": n["domain_attributes"]}
+            for n in nodes if n["type"] in ("proofseat.seat", "proofseat.runtime")}
+
+
+def _diff(live, rebuilt):
+    return {f"{kind} {key}": {"live": live.get((kind, key)), "rebuilt": rebuilt.get((kind, key))}
+            for kind, key in sorted(set(live) | set(rebuilt)) if live.get((kind, key)) != rebuilt.get((kind, key))}
+
+
+def _rebuilt(seats, live, head, claim, evidence):
+    """F2: snapshot the live projection, restart the process (durability
+    none, so it opens empty), bootstrap and catch up to the same head, and
+    diff by (type, natural key). The binding is detached first, so nothing
+    moves the snapshot."""
+    seats.wire.ok("ingest.detach", {"document_id": SEATS_DOC, "binding": "seats"})
+    seats.kill()
+    seats.start()
+    seats.open()
+    seats.attach()
+    status = seats.quiet("the restarted host rebuilds the projection to the same head")
+    check(status["cursor"]["seq"] == head, "the rebuild caught up to the same head",
+          {"cursor": status["cursor"], "head": head})
+    rebuilt = _observations(seats.wire)
+    diff = _diff(live, rebuilt)
+    evidence.update(live=len(live), rebuilt=len(rebuilt), head=head, diff=dict(list(diff.items())[:6]))
+    check(not diff, claim, {"differs": len(diff), "first": dict(list(diff.items())[:4])})
+    return rebuilt
+
+
+def _f2_main(run, path, work, evidence):
+    """Appends, interior deletes of read rows, compaction, pruning, and
+    live_until expiry at a fixed clock, both by time (a sweep commit with no
+    event) and by an upsert whose live_until has passed (turned into a
+    remove)."""
+    seats = SeatHost(run, work, path, clock=os.path.join(work, "clock"))
+    try:
+        seats.set_clock(0)
+        seats.seats("bulk", "a", 120)
+        seats.seats("runtime", "a-00001", "r-1", "live")
+        for seat, minutes in (("x-1", 30), ("x-2", 30), ("z-1", None)):
+            seats.seats("put", seat, "live", *([_minutes(minutes)] if minutes else []))
+        seats.seats("runtime", "x-1", "rx-1", "live")
+        seats.seats("runtime", "z-1", "rz-1", "live")
+        seats.seats("put", "y-1", "live")
+        seats.start()
+        seats.open()
+        seats.attach()
+        seats.quiet("the main leg's bootstrap catches up")
+        # Steady state, then deletes, compaction and a prune of rows the
+        # binding has read: none of them may change the projection.
+        seats.seats("put", "a-00002", "idle")
+        seats.seats("remove", "a-00003")
+        read = seats.seats("runtime", "a-00004", "r-4", "live")["head"]
+        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+        seats.quiet("the main leg applies its updates")
+        seats.seats("delete", read)
+        seats.seats("compact", read - 1)
+        seats.seats("prune", 40)
+        # Expiry: y-1's change sets a live_until already past at the clock
+        # it is applied at, z-1's one still ahead; then time passes x-1 and
+        # x-2 (and rx-1) with no event at all.
+        seats.seats("put", "y-1", "idle", _minutes(40))
+        seats.seats("put", "z-1", "idle", _minutes(50))
+        seats.set_clock(45)
+        mark = now_ms()
+        head = seats.seats("put", "a-00005", "idle")["head"]
+        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+        status = seats.quiet("the main leg settles after the clock passes x-1's live_until", after_ms=mark)
+        evidence["main"] = {"live_until_next_ms": status["live_until_next_ms"], "cursor": status["cursor"]}
+        live = _observations(seats.wire)
+        _rebuilt(seats, live, head, "F2 main leg: the rebuilt projection equals the live one",
+                 evidence["main"])
+        gone = [key for key in (("proofseat.seat", "x-1"), ("proofseat.seat", "x-2"),
+                                ("proofseat.runtime", "rx-1"), ("proofseat.seat", "y-1")) if key in live]
+        check(not gone, "expired seats and runtimes left the live projection", gone)
+        check(live.get(("proofseat.seat", "z-1"), {}).get("domain", {}).get("live_until") == _minutes(50),
+              "a seat whose live_until is still ahead stays, with it", live.get(("proofseat.seat", "z-1")))
+    finally:
+        seats.stop()
+
+
+def _f2_deleted_unread(run, path, work, evidence):
+    """A key whose only event was deleted before ingest read it, and a
+    removed key whose events were deleted unread: the live projection learns
+    of both only from a resync pass that started after the deletes."""
+    seats = SeatHost(run, work, path)
+    try:
+        seats.seats("bulk", "a", 60)
+        seats.seats("put", "j-1", "live")
+        seats.seats("runtime", "j-1", "rj-1", "live")
+        seats.start()
+        seats.open()
+        seats.attach(resync_every_ms=1500)
+        seats.quiet("the deleted-unread leg's bootstrap catches up")
+        added = seats.seats("put", "k-new", "live")["head"]
+        seats.seats("delete", added)
+        removed = seats.seats("remove", "j-1")
+        for seq in range(removed["head"] - removed["rows"] + 1, removed["head"] + 1):
+            seats.seats("delete", seq)
+        head = seats.seats("put", "l-1", "live")["head"]
+        mark = now_ms()
+        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+
+        def passed():
+            status = seats.status()
+            last = (status.get("resync") or {}).get("last") or {}
+            return status if (last.get("started_at_ms") or 0) > mark else None
+        deadline = time.time() + 8
+        while not passed() and time.time() < deadline:
+            time.sleep(0.05)
+        status = seats.quiet("the deleted-unread leg settles")
+        evidence["deleted_unread"] = {"resync": status.get("resync")}
+        live = _observations(seats.wire)
+        _rebuilt(seats, live, head, "F2 deleted-unread leg: after a resync pass that started after the "
+                 "deletes, the rebuilt projection equals the live one", evidence["deleted_unread"])
+        last = status["resync"]["last"]
+        check(last["added"] >= 1 and last["removed"] >= 2,
+              "the pass added the unread key and removed the unread removal's keys", last)
+    finally:
+        seats.stop()
+
+
+def _f2_interleaving(run, path, work, evidence):
+    """EN-32447: a pass starts, K is updated and its event applied between
+    pages, and K's page commits later. The final value is the newer one."""
+    seats = SeatHost(run, work, path)
+    try:
+        seats.seats("bulk", "a", 240)
+        seats.seats("put", "z-k", "old")
+        # Every projector read holds 200 ms: a pass is five pages of 50
+        # seats, z-k on the last, and the suite updates z-k between them.
+        seats.start(pause_ms=200)
+        seats.open()
+        seats.attach(resync_every_ms=2000)
+        seats.quiet("the interleaving leg's bootstrap catches up")
+
+        def paging():
+            running = (seats.status().get("resync") or {}).get("running") or {}
+            return running if running.get("pages", 0) >= 1 else None
+        running = wait_for(paging, 15, "a resync pass has committed its first page", seats.status)
+        if running["pages"] > 2:
+            raise RuntimeError(f"the suite missed the window between pages: {running}")
+        updated = now_ms()
+        head = seats.seats("put", "z-k", "new")["head"]
+        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+
+        def finished():
+            last = (seats.status().get("resync") or {}).get("last") or {}
+            return last if (last.get("finished_at_ms") or 0) > updated else None
+        last = wait_for(finished, 15, "the pass finishes after z-k's update", seats.status)
+        check(last["started_at_ms"] < updated, "z-k changed during the pass, between its pages",
+              {"pass": last, "updated_at_ms": updated})
+        seats.quiet("the interleaving leg settles")
+        live = _observations(seats.wire)
+        evidence["interleaving"] = {"pass": last, "z-k": live.get(("proofseat.seat", "z-k"))}
+        _rebuilt(seats, live, head, "F2 interleaving leg: a page read after an applied update keeps the "
+                 "newer value, so the rebuilt projection equals the live one", evidence["interleaving"])
+    finally:
+        seats.stop()
+
+
+def rebuild_live(run):
+    """projections v1 §8, F2: a rebuilt projection equals the live one. A
+    LedgerIngest binding projects cardo-proof's seat model into an
+    ingest_only rebuildable document; each leg drives the live projection,
+    snapshots its observation nodes by (type, natural key) with payload and
+    domain attributes, restarts the host and rebuilds, and the diff must be
+    empty."""
+    if not (run.p.host_binary and run.p.serves_ledger):
+        raise RuntimeError("rebuild_live needs a host binary that serves a ledger")
+    evidence = {}
+    work = tempfile.mkdtemp(prefix="cardo-f2.", dir="/tmp")
+    try:
+        with run.front(os.path.join(work, "host.sock")) as path:
+            for leg in (_f2_main, _f2_deleted_unread, _f2_interleaving):
+                shutil.rmtree(os.path.join(work, "state"), ignore_errors=True)
+                for name in ("seats.sqlite", "seats.sqlite-wal", "seats.sqlite-shm", "clock"):
+                    if os.path.exists(os.path.join(work, name)):
+                        os.unlink(os.path.join(work, name))
+                leg(run, path, work, evidence)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        if evidence and run.artifact_dir and not run.break_mode:
+            os.makedirs(run.artifact_dir, exist_ok=True)
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            with open(os.path.join(run.artifact_dir, f"rebuild-live-{stamp}.json"), "w") as handle:
+                json.dump({"suite": "cardo wire conformance, class rebuild_live (projections v1 §8 F2)",
+                           "target": run.p.name, "evidence": evidence}, handle, indent=2)
+                handle.write("\n")
+
+
+def _flag(wire):
+    return wire.ok("document.query", {"document_id": SEATS_DOC, "limit": 1})["result"].get("bootstrapping")
+
+
+def _flag_events(stream, after_ms=0):
+    return [event["detail"]["bootstrapping"] for at, event in stream.of("document.bootstrapping")
+            if at >= after_ms and event["detail"]["document_id"] == SEATS_DOC]
+
+
+def bootstrapping(run):
+    """projections v1 §8, B6: `bootstrapping` is true until every binding
+    reports catch-up, then false, and each transition is an event. A
+    resumed binding catches up to the head sampled at its attach, so a
+    source that stays busy still finishes; an ingest_only document refuses
+    any other write."""
+    if not (run.p.host_binary and run.p.serves_ledger):
+        raise RuntimeError("bootstrapping needs a host binary that serves a ledger")
+    evidence = {}
+    work = tempfile.mkdtemp(prefix="cardo-b6.", dir="/tmp")
+    seats = writer = stream = None
+    stop = threading.Event()
+    try:
+        with run.front(os.path.join(work, "host.sock")) as path:
+            seats = SeatHost(run, work, path)
+            seats.seats("bulk", "a", 400)
+            # Every projector read holds 60 ms: the bootstrap is eight pages.
+            wire = seats.start(pause_ms=60)
+            stream = Stream(path)
+            opened = seats.open()
+            check(_flag(wire) is True, "an ingest_only document is bootstrapping from open", opened)
+            upsert = {"kind": "upsert", "type": "proofseat.seat", "key": {"seat": "intruder"},
+                      "payload": {"seat": "intruder", "status": "live"}}
+            doc = {"id": SEATS_DOC, "session": opened["session"], "revision": opened["revision"]}
+            wire.refused(run.p.write_op, run.p.fenced(doc, {"edits": [upsert]}), "projection_read_only",
+                         "an ingest_only document refuses a write that isn't an ingest run")
+            seats.attach()
+            during = wait_for(lambda: (lambda s: s if "bootstrap" in (s["cursor"] or {}) else None)(seats.status()),
+                              15, "the binding is mid-bootstrap", seats.status)
+            check(_flag(wire) is True, "document.query reads bootstrapping: true during a slow bootstrap",
+                  during["cursor"])
+            wait_for(lambda: False in _flag_events(stream), 30, "a document.bootstrapping {false} event arrives",
+                     lambda: {"events": _flag_events(stream), "status": seats.status()})
+            check(_flag_events(stream) == [True, False],
+                  "the flag's two transitions are events: {true} at open, then one {false}",
+                  _flag_events(stream))
+            check(_flag(wire) is False, "after the event, document.query reads bootstrapping: false")
+            # Resume from a stored cursor behind a backlog, with a writer that
+            # outpaces ingest: the target is the head at the attach.
+            wire.ok("ingest.detach", {"document_id": SEATS_DOC, "binding": "seats"})
+            check(_flag(wire) is True, "with no binding left, the ingest_only document is bootstrapping again")
+            seats.seats("bulk", "b", 400)
+            binary = os.path.join(REPO, "target", "debug", run.p.host_binary)
+            mark = now_ms()
+            resumed = seats.attach()
+            check(resumed["resumed"] is True, "the binding re-attaches resumed", resumed)
+            check(_flag(wire) is True, "a resumed binding is bootstrapping until it reaches its target")
+            status = wait_for(lambda: (lambda s: s if s["catch_up_target"] else None)(seats.status()),
+                              15, "the resumed binding samples its catch-up target", seats.status)
+            target = status["catch_up_target"]
+
+            # From now on the source outpaces ingest (about 1000 rows a second
+            # against 20 rows a read held 60 ms), so every batch is full.
+            def write():
+                n = 0
+                while not stop.is_set():
+                    _seats(binary, seats.ledger, "bulk", f"c{n}", 50)
+                    n += 1
+                    time.sleep(0.03)
+            writer = threading.Thread(target=write, daemon=True)
+            writer.start()
+            behind = status["cursor"]["seq"] < target["seq"]
+            check(not behind or _flag(wire) is True,
+                  "a call that leaves the cursor before the target keeps bootstrapping true",
+                  {"cursor": status["cursor"], "target": target})
+
+            def cleared():
+                if False not in _flag_events(stream, mark):
+                    return None
+                return seats.status()
+            status = wait_for(cleared, 15,
+                              "the flag clears once the cursor reaches the catch-up target, while the source "
+                              "stays busy", lambda: {"events": _flag_events(stream, mark), "status": seats.status(),
+                                                     "head": seats.head()})
+            evidence["resume"] = {"target": target, "cleared_at": status["cursor"], "head": seats.head()}
+            check(status["cursor"]["seq"] >= target["seq"], "it cleared at or past the target",
+                  evidence["resume"])
+            stop.set()
+            writer.join(30)
+            # A second binding's attach turns the ready document back at once.
+            mark = now_ms()
+            seats.attach(binding="seats2")
+            check(_flag(wire) is True, "after a second binding's attach, document.query reads true")
+            wait_for(lambda: _flag_events(stream, mark)[:1] == [True], 5,
+                     "a second binding's attach emits document.bootstrapping {true} at once",
+                     lambda: _flag_events(stream, mark))
+    finally:
+        stop.set()
+        if writer is not None:
+            writer.join(30)
+        if stream is not None:
+            stream.close()
+        if seats is not None:
+            seats.stop()
+        shutil.rmtree(work, ignore_errors=True)
+        if evidence and run.artifact_dir and not run.break_mode:
+            os.makedirs(run.artifact_dir, exist_ok=True)
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            with open(os.path.join(run.artifact_dir, f"bootstrapping-{stamp}.json"), "w") as handle:
+                json.dump({"suite": "cardo wire conformance, class bootstrapping (projections v1 §8 B6)",
+                           "target": run.p.name, "evidence": evidence}, handle, indent=2)
+                handle.write("\n")
+
+
+# Both serve their own host with a ledger, as ingest_ledger does. F2 has a
+# break per leg, each red on its own leg's claim (projections v1 §8).
+DURABLE_CLASSES.extend(["rebuild_live", "bootstrapping"])
+V2_CLASSES.extend([rebuild_live, bootstrapping])
+RED_CLASSES.extend(["rebuild_live", "bootstrapping"])
+# A red class with several breaks: (mode, the class assertion it must fail on).
+RED_LEGS = {
+    "rebuild_live": [("skip_sweep", "F2 main leg"), ("no_resync", "F2 deleted-unread leg"),
+                     ("snapshot_pages", "F2 interleaving leg")],
+    "bootstrapping": [("more_means_caught_up", "the flag clears once the cursor reaches the catch-up target")],
+}
+
+
 # --- projection cells -----------------------------------------------------------
 
 
@@ -3717,11 +4140,15 @@ def prove_red(args, profile, workdir):
             selected = [name for name in selected if name not in IDEMPOTENCY_CLASSES]
     finally:
         wire.sock.close()
-    failures = 0
+    # Each (class, break, claim): one per break, several for a class with legs.
+    proofs = []
     for name in selected:
+        legs = RED_LEGS.get(name) or [(RED_BREAKS.get(name, name), RED_CLAIMS.get(name, ""))]
+        proofs.extend((name, mode, claim, len(legs) > 1) for mode, claim in legs)
+    failures = 0
+    for name, mode, claim, several in proofs:
         # Beside the host socket: short, under the AF_UNIX path limit.
         listen = os.path.join(os.path.dirname(os.path.realpath(args.socket)), f"red-{name}.sock")
-        mode = RED_BREAKS.get(name, name)
         proxy = break_proxy(listen, args.socket, mode, profile.write_op)
         if proxy is None:
             print(f"HARNESS {args.target} {name}: break_proxy --mode {mode} did not serve", flush=True)
@@ -3734,7 +4161,7 @@ def prove_red(args, profile, workdir):
                 globals()[name](Run(wire, profile, workdir, listen, args.artifact_dir, break_mode=mode))
                 failure, went_red = None, False
             except Red as red:
-                failure, went_red = str(red), RED_CLAIMS.get(name, "") in str(red)
+                failure, went_red = str(red), claim in str(red)
             except Exception:  # a crash under the break is not the class going red
                 failure, went_red = traceback.format_exc(limit=3).strip(), False
             finally:
@@ -3750,12 +4177,13 @@ def prove_red(args, profile, workdir):
             failures += 1
             print(f"NOT RED {args.target} {name} under --mode {mode}: {failure or 'the class held'}", flush=True)
         os.makedirs(args.log_dir, exist_ok=True)
-        with open(os.path.join(args.log_dir, f"{name}.red.log"), "w") as handle:
+        log = f"{name}.{mode}.red.log" if several else f"{name}.red.log"
+        with open(os.path.join(args.log_dir, log), "w") as handle:
             handle.write(json.dumps({
-                "class": name, "break_mode": mode, "went_red": went_red,
+                "class": name, "break_mode": mode, "went_red": went_red, "claim": claim,
                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "failure": failure,
             }, indent=2) + "\n")
-    print(f"{args.target}: {len(selected) - failures}/{len(selected)} went red under their break")
+    print(f"{args.target}: {len(proofs) - failures}/{len(proofs)} went red under their break")
     return 1 if failures else 0
 
 

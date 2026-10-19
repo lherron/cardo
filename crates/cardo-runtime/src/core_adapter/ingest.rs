@@ -4,18 +4,21 @@
 
 use super::{CoreAdapter, LaneWork, SourceBinding, failure, input_refused, refused};
 use crate::ingest::{
-    BindingKey, DEFAULT_INTERVAL_MS, INGEST_LIMIT, IngestWaker, MIN_INTERVAL_MS, Settled, cursor_id,
+    BindingKey, DEFAULT_INTERVAL_MS, INGEST_LIMIT, IngestWaker, MIN_INTERVAL_MS, RunKind, Settled,
+    cursor_id,
 };
+use crate::redproof::broken;
 use crate::service::{AdapterChange, ChangeKind, DispatchFailure, fatal_on_panic};
-use cardo_core::document::{CoreEdit, Domain, Origin};
+use cardo_core::document::{CoreEdit, Document, Domain, Origin};
+use cardo_core::doms::Node;
 use cardo_core::schema::{JsonSchema, ObjectSchema, StringSchema};
 use cardo_core::{
-    Fence, INGEST_CURSOR_TYPE, NodeScopedFence, NodeTypeDeclaration, OperationKind,
+    Context, Fence, INGEST_CURSOR_TYPE, NodeScopedFence, NodeTypeDeclaration, OperationKind,
     ProviderDeclarations, ReadPredicate, Schema, Target,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// A provider call's answer, carried back to the owner with everything the
@@ -30,6 +33,10 @@ pub(super) struct RunResult {
     writes: Vec<String>,
     /// The cursor node's value and `updated_revision` when the run read it.
     read: Option<(Value, u64)>,
+    /// A steady-state call or a resync pass's page.
+    kind: RunKind,
+    /// The operation declares `reports_catch_up`.
+    reports: bool,
     reply: Result<Value, DispatchFailure>,
 }
 
@@ -68,6 +75,7 @@ pub(super) fn cursor_declarations() -> ProviderDeclarations {
         validate: false,
         natural_key: Vec::new(),
         observation: false,
+        live_until: None,
     });
     provider
 }
@@ -83,6 +91,10 @@ struct Attach {
     interval_ms: Option<u64>,
     #[serde(default)]
     source: bool,
+    /// How often a resync pass re-reads the projection (projections v1
+    /// §2.1); off when absent.
+    #[serde(default)]
+    resync_every_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +121,87 @@ struct Batch {
     /// on ingest.settled.
     #[serde(default)]
     cause: Option<Value>,
+    /// Required from an operation that declares `reports_catch_up`
+    /// (projections v1 §5).
+    #[serde(default)]
+    caught_up: Option<bool>,
+    /// The position a resumed binding catches up to, sampled once.
+    #[serde(default)]
+    catch_up_target: Option<Value>,
+}
+
+/// A resync page's answer (projections v1 §2.1): its edits, and the next
+/// page's token or `null` after the last page.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageBatch {
+    edits: Vec<Value>,
+    next: Value,
+}
+
+/// A step's or a page's answer, as the commit reads it.
+struct Answer {
+    cursor: Value,
+    edits: Vec<Value>,
+    more: bool,
+    cause: Option<Value>,
+    caught_up: Option<bool>,
+    catch_up_target: Option<Value>,
+    /// A page's next token; `None` after the last page, and for a step.
+    next: Option<Value>,
+}
+
+impl Answer {
+    fn parse(reply: Value, page: bool, reports: bool) -> Result<Self, DispatchFailure> {
+        let invalid = |message: &str| failure("worker_result_invalid", message);
+        if page {
+            let batch: PageBatch =
+                serde_json::from_value(reply).map_err(|e| invalid(&e.to_string()))?;
+            return Ok(Self {
+                cursor: Value::Null,
+                edits: batch.edits,
+                more: false,
+                cause: None,
+                caught_up: None,
+                catch_up_target: None,
+                next: (!batch.next.is_null()).then_some(batch.next),
+            });
+        }
+        let batch: Batch = serde_json::from_value(reply).map_err(|e| invalid(&e.to_string()))?;
+        if batch.cursor.is_null() {
+            return Err(invalid("an ingest result has a cursor"));
+        }
+        let caught_up =
+            if !reports {
+                None
+            } else if broken("more_means_caught_up") {
+                Some(!batch.more)
+            } else {
+                Some(batch.caught_up.ok_or_else(|| {
+                    invalid("an operation that reports catch-up answers caught_up")
+                })?)
+            };
+        Ok(Self {
+            cursor: batch.cursor,
+            edits: batch.edits,
+            more: batch.more,
+            cause: batch.cause,
+            caught_up,
+            catch_up_target: batch.catch_up_target,
+            next: None,
+        })
+    }
+}
+
+/// What a committed run changes in its binding's scheduling state.
+struct Progress {
+    caught_up: Option<bool>,
+    upserted: Vec<Key>,
+    added: u64,
+    /// A page's next token (`null` after the last); `None` for a step.
+    page: Option<Value>,
+    last_page: bool,
+    removed: usize,
 }
 
 fn invalid(error: serde_json::Error) -> DispatchFailure {
@@ -146,6 +239,7 @@ where
                     return Err(failure("binding_unknown", &key.1));
                 }
                 self.sources.remove(&key);
+                self.update_bootstrapping(&key.0, changes);
                 Ok(json!({"document_id": key.0, "binding": key.1, "detached": true}))
             }
             "ingest.wake" => {
@@ -196,6 +290,15 @@ where
                 &format!("interval_ms is at least {MIN_INTERVAL_MS}"),
             ));
         }
+        if args
+            .resync_every_ms
+            .is_some_and(|every| every < MIN_INTERVAL_MS)
+        {
+            return Err(failure(
+                "invalid_argument",
+                &format!("resync_every_ms is at least {MIN_INTERVAL_MS}"),
+            ));
+        }
         let document = self.document(&args.document_id)?;
         let context = self.context();
         let entry = context
@@ -208,6 +311,7 @@ where
                 &format!("{} is not an ingest operation", args.operation),
             ));
         }
+        let reports = entry.declaration.reports_catch_up;
         entry
             .declaration
             .input
@@ -250,6 +354,8 @@ where
             args.operation,
             args.config,
             Duration::from_millis(interval),
+            args.resync_every_ms.map(Duration::from_millis),
+            reports,
         );
         let receipt = if stored.is_some() && !resumed {
             self.ingest.reset_reason(&key, "config_changed");
@@ -272,6 +378,10 @@ where
                 .clone();
             self.start_source(&key, worker, entry, config, 0);
         }
+        // A new binding hasn't caught up, so the document is bootstrapping
+        // again from this attach (R3).
+        self.refresh_sweep(&key);
+        self.update_bootstrapping(&key.0, changes);
         self.wake_binding(&key, changes);
         Ok(json!({
             "document_id": key.0,
@@ -471,7 +581,14 @@ where
     /// the write lane (§3.3 steps 1–2). The answer returns to the owner.
     fn start_run(&mut self, key: &BindingKey, changes: &mut Vec<AdapterChange>) {
         let generation = self.registry.generation();
-        let Some(epoch) = self.ingest.start(key, generation) else {
+        let reports = self.ingest.get(key).is_some_and(|binding| {
+            self.registry
+                .snapshot()
+                .operations()
+                .get(&binding.operation)
+                .is_some_and(|entry| entry.declaration.reports_catch_up)
+        });
+        let Some((epoch, kind)) = self.ingest.start(key, generation, reports) else {
             return;
         };
         let binding = self.ingest.get(key).expect("started binding");
@@ -517,11 +634,21 @@ where
                 return self.settle_run(key, settled, changes);
             }
         };
-        let input = json!({
+        let mut input = json!({
             "cursor": read.as_ref().map_or(Value::Null, |(cursor, _)| cursor.clone()),
             "config": config,
             "limit": INGEST_LIMIT,
         });
+        match &kind {
+            // A pass's page: a fresh read of the next key range (§2.1).
+            RunKind::Page(page) => input["resync"] = json!({"page": page}),
+            // Until it catches up, a reporting binding is told the target
+            // it sampled, or that it has none yet (§5).
+            RunKind::Step if reports && self.ingest.caught_up(key) == Some(false) => {
+                input["catch_up"] = json!({"target": self.ingest.catch_up_target(key).cloned()});
+            }
+            RunKind::Step => {}
+        }
         let sender = self.ingest_runs.0.clone();
         let timeout = self.timeout;
         let key = key.clone();
@@ -543,6 +670,8 @@ where
                 config,
                 writes,
                 read,
+                kind,
+                reports,
                 reply,
             });
         });
@@ -555,7 +684,10 @@ where
             Some(settled.event(&key.0, &key.1)),
             None,
         ));
-        if self.ingest.settle(key, settled) {
+        let again = self.ingest.settle(key, settled);
+        self.refresh_sweep(key);
+        self.update_bootstrapping(&key.0, changes);
+        if again {
             self.start_run(key, changes);
         }
     }
@@ -568,7 +700,8 @@ where
         for key in self.ingest.posted_wakes() {
             self.wake_binding(&key, &mut changes);
         }
-        for key in self.ingest.due(Instant::now()) {
+        let wall = crate::clock::millis((self.clock)());
+        for key in self.ingest.due(Instant::now(), wall) {
             self.wake_binding(&key, &mut changes);
         }
         while let Ok(run) = self.ingest_runs.1.try_recv() {
@@ -605,7 +738,9 @@ where
     }
 
     /// §3.3 steps 3–6: stage the edits plus the cursor under the cursor
-    /// fence and commit, inside the lane.
+    /// fence and commit, inside the lane. Every commit also carries the
+    /// binding's live-set sweep (projections v1 §4), and a resync pass's
+    /// last page removes what the pass didn't record (§2.1).
     fn commit_run(&mut self, run: RunResult, changes: &mut Vec<AdapterChange>) -> Settled {
         let error = |code: &str, message: &str| Settled::Error {
             code: code.into(),
@@ -628,7 +763,8 @@ where
                 };
             }
         }
-        if let Some(reason) = reset_reason(&reply) {
+        let page = matches!(run.kind, RunKind::Page(_));
+        if !page && let Some(reason) = reset_reason(&reply) {
             if self.ingest.reset_again(&run.key) {
                 return error(
                     "ingest_reset_loop",
@@ -642,43 +778,101 @@ where
                 Err(failure) => error(&failure.code, &failure.message),
             };
         }
-        let batch: Batch = match serde_json::from_value(reply) {
-            Ok(batch) => batch,
-            Err(e) => return error("worker_result_invalid", &e.to_string()),
+        let answer = match Answer::parse(reply, page, run.reports) {
+            Ok(answer) => answer,
+            Err(failure) => return error(&failure.code, &failure.message),
         };
-        if batch.cursor.is_null() {
-            return error("worker_result_invalid", "an ingest result has a cursor");
+        if answer.catch_up_target.is_some() {
+            self.ingest
+                .report_catch_up(&run.key, answer.catch_up_target.clone(), false);
         }
-        if batch.edits.len() > INGEST_LIMIT {
+        if answer.edits.len() > INGEST_LIMIT {
             return error(
                 "ingest_edit_refused",
                 &format!(
                     "{} edits exceed the limit {INGEST_LIMIT}",
-                    batch.edits.len()
+                    answer.edits.len()
                 ),
             );
         }
-        let count = batch.edits.len();
-        let mut edits = match decode_ingest_edits(batch.edits, &run.writes, &run.key.1) {
-            Ok(edits) => edits,
-            Err(failure) => return error(&failure.code, &failure.message),
+        let context = self.context();
+        let now = crate::clock::millis((self.clock)());
+        let sweep = !broken("skip_sweep");
+        let mut edits =
+            match decode_ingest_edits(answer.edits, &run.writes, &run.key.1).and_then(|edits| {
+                if sweep {
+                    expire(edits, now, &context)
+                } else {
+                    Ok(edits)
+                }
+            }) {
+                Ok(edits) => edits,
+                Err(failure) => return error(&failure.code, &failure.message),
+            };
+        let touched: BTreeSet<Key> = edits
+            .iter()
+            .filter_map(|edit| edit_key(edit, &context))
+            .collect();
+        let upserted: Vec<Key> = edits
+            .iter()
+            .filter(|edit| matches!(edit, CoreEdit::Upsert { .. }))
+            .filter_map(|edit| edit_key(edit, &context))
+            .collect();
+        let document = self.documents.get(&run.key.0).expect("checked document");
+        let stamped = stamped(document, &run.key.1, &context);
+        let held: BTreeSet<&Key> = stamped.iter().map(|node| &node.key).collect();
+        let added = upserted.iter().filter(|key| !held.contains(key)).count() as u64;
+        let mut removes = Vec::new();
+        for node in &stamped {
+            if touched.contains(&node.key) {
+                continue;
+            }
+            if sweep && node.live_until.is_some_and(|at| at <= now) {
+                removes.push(node.remove());
+            }
+        }
+        // The last page: every stamped node the pass never saw is gone.
+        let last_page = page && answer.next.is_none();
+        let mut unrecorded = 0;
+        if last_page && let Some(pass) = self.ingest.pass(&run.key) {
+            for node in &stamped {
+                let expired = sweep && node.live_until.is_some_and(|at| at <= now);
+                if !touched.contains(&node.key) && !expired && !pass.recorded.contains(&node.key) {
+                    removes.push(node.remove());
+                    unrecorded += 1;
+                }
+            }
+        }
+        let cursor_changed =
+            !page && run.read.as_ref().map(|(cursor, _)| cursor) != Some(&answer.cursor);
+        let count = edits.len() + removes.len();
+        edits.extend(removes);
+        let progress = Progress {
+            caught_up: answer.caught_up,
+            upserted,
+            added,
+            page: page.then(|| answer.next.clone().unwrap_or(Value::Null)),
+            last_page,
+            removed: unrecorded,
         };
-        let cursor_changed = run.read.as_ref().map(|(cursor, _)| cursor) != Some(&batch.cursor);
         if edits.is_empty() && !cursor_changed {
+            self.progress(&run.key, progress);
             return Settled::Unchanged;
         }
         let id = cursor_id(&run.key.1);
-        edits.push(CoreEdit::PutById {
-            id: id.clone(),
-            type_name: INGEST_CURSOR_TYPE.into(),
-            payload: json!({
-                "binding": run.key.1,
-                "operation": run.operation,
-                "cursor": batch.cursor,
-                "config": run.config,
-            }),
-            domain: json!({}),
-        });
+        if !page {
+            edits.push(CoreEdit::PutById {
+                id: id.clone(),
+                type_name: INGEST_CURSOR_TYPE.into(),
+                payload: json!({
+                    "binding": run.key.1,
+                    "operation": run.operation,
+                    "cursor": answer.cursor,
+                    "config": run.config,
+                }),
+                domain: json!({}),
+            });
+        }
         let read = match &run.read {
             Some((_, revision)) => ReadPredicate::Node {
                 id,
@@ -691,7 +885,6 @@ where
             session: run.session,
             reads: vec![read],
         }));
-        let context = self.context();
         let document = self
             .documents
             .get_mut(&run.key.0)
@@ -700,7 +893,7 @@ where
             .stage_core(
                 &target,
                 edits,
-                Origin::new(run.operation, "ingest").with_cause(batch.cause.clone()),
+                Origin::new(run.operation, "ingest").with_cause(answer.cause.clone()),
                 &context,
             )
             .and_then(|mut stage| {
@@ -720,12 +913,13 @@ where
                     Some(json!(receipt)),
                     None,
                 ));
+                self.progress(&run.key, progress);
                 Settled::Committed {
                     receipt_id,
                     cause,
                     edits: count,
                     cursor_changed,
-                    more: batch.more,
+                    more: answer.more,
                 }
             }
             Ok(None) => error(
@@ -744,6 +938,92 @@ where
                     error(&failure.code, &failure.message)
                 }
             }
+        }
+    }
+
+    /// A run committed (or had nothing to commit): its catch-up report, the
+    /// keys it recorded in a pass in progress, and the pass's page.
+    fn progress(&mut self, key: &BindingKey, progress: Progress) {
+        if progress.caught_up == Some(true) {
+            self.ingest.report_catch_up(key, None, true);
+        }
+        if let Some(pass) = self.ingest.pass_mut(key) {
+            pass.recorded.extend(progress.upserted);
+            pass.added += progress.added;
+            if let Some(page) = progress.page {
+                pass.pages += 1;
+                pass.page = page;
+            }
+        }
+        if progress.last_page {
+            self.ingest.finish_pass(key, progress.removed);
+        }
+    }
+
+    /// The earliest pending `live_until` among a binding's nodes, which the
+    /// poll tick wakes it at (projections v1 §4).
+    fn refresh_sweep(&mut self, key: &BindingKey) {
+        let context = self.context();
+        let at = self
+            .documents
+            .get(&key.0)
+            .filter(|_| !broken("skip_sweep"))
+            .and_then(|document| {
+                stamped(document, &key.1, &context)
+                    .iter()
+                    .filter_map(|node| node.live_until)
+                    .min()
+            });
+        self.ingest.sweep_at(key, at);
+    }
+
+    /// A rebuildable document's `bootstrapping` flag (projections v1 §5,
+    /// R2): true until every binding has answered `caught_up: true` since
+    /// its last attach or reset. Only a document whose every binding's
+    /// operation reports catch-up has one; an `ingest_only` document has it
+    /// from open, before any binding attaches.
+    pub(super) fn bootstrapping(&self, document_id: &str) -> Option<bool> {
+        let document = self.documents.get(document_id)?;
+        if !document.is_rebuildable() {
+            return None;
+        }
+        let mut bound = false;
+        let mut caught_up = true;
+        for key in self
+            .ingest
+            .keys()
+            .filter(|(document, _)| document == document_id)
+        {
+            bound = true;
+            caught_up &= self.ingest.caught_up(key)?;
+        }
+        if !bound {
+            return self.ingest_only.contains(document_id).then_some(true);
+        }
+        Some(!caught_up)
+    }
+
+    /// Every change of the flag is a `document.bootstrapping` event (R3),
+    /// in either direction.
+    pub(super) fn update_bootstrapping(
+        &mut self,
+        document_id: &str,
+        changes: &mut Vec<AdapterChange>,
+    ) {
+        let now = self.bootstrapping(document_id);
+        let before = match now {
+            Some(flag) => self.flags.insert(document_id.to_owned(), flag),
+            None => self.flags.remove(document_id),
+        };
+        if let Some(flag) = now
+            && before != Some(flag)
+        {
+            changes.push(Self::change(
+                ChangeKind::DocumentBootstrapping,
+                None,
+                Some(json!({"document_id": document_id, "bootstrapping": flag})),
+                None,
+            ));
         }
     }
 
@@ -874,4 +1154,145 @@ fn decode_ingest_edits(
             }
         })
         .collect()
+}
+
+/// A node type and the canonical JSON of its key values, in declared order.
+type Key = (String, String);
+
+fn canonical(type_name: &str, fields: &[String], key: &Map<String, Value>) -> Option<Key> {
+    let values: Option<Vec<&Value>> = fields.iter().map(|field| key.get(field)).collect();
+    Some((
+        type_name.to_owned(),
+        serde_json::to_string(&values?).expect("key values serialise"),
+    ))
+}
+
+/// The key an upsert or remove_by_key names.
+fn edit_key(edit: &CoreEdit, context: &Context) -> Option<Key> {
+    let (type_name, key) = match edit {
+        CoreEdit::Upsert { type_name, key, .. } | CoreEdit::RemoveByKey { type_name, key } => {
+            (type_name, key)
+        }
+        _ => return None,
+    };
+    let entry = context.registry().node_types().get(type_name)?;
+    canonical(type_name, &entry.declaration.natural_key, key)
+}
+
+/// A `live_until` value (projections v1 §4): `null` or absent is "live
+/// until removed", otherwise an RFC 3339 time in ms.
+fn live_until(value: Option<&Value>) -> Result<Option<i64>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => crate::clock::parse_rfc3339(text)
+            .map(Some)
+            .ok_or_else(|| format!("live_until {text:?} is not an RFC 3339 time")),
+        Some(other) => Err(format!(
+            "live_until {other} is not an RFC 3339 time or null"
+        )),
+    }
+}
+
+/// Turns every upsert whose `live_until` is at or before `now` into a
+/// `remove_by_key` for its key: dropping it would leave an older live
+/// version of the node in place (projections v1 §4).
+fn expire(
+    edits: Vec<CoreEdit>,
+    now: i64,
+    context: &Context,
+) -> Result<Vec<CoreEdit>, DispatchFailure> {
+    edits
+        .into_iter()
+        .map(|edit| {
+            let CoreEdit::Upsert {
+                type_name,
+                key,
+                payload,
+                domain,
+            } = edit
+            else {
+                return Ok(edit);
+            };
+            let attribute = context
+                .registry()
+                .node_types()
+                .get(&type_name)
+                .and_then(|entry| entry.declaration.live_until.as_deref());
+            let expired = match attribute {
+                Some(attribute) => live_until(domain.get(attribute))
+                    .map_err(|message| failure("ingest_edit_refused", &message))?
+                    .is_some_and(|at| at <= now),
+                None => false,
+            };
+            Ok(if expired {
+                CoreEdit::RemoveByKey { type_name, key }
+            } else {
+                CoreEdit::Upsert {
+                    type_name,
+                    key,
+                    payload,
+                    domain,
+                }
+            })
+        })
+        .collect()
+}
+
+/// A node a binding stamped, with its key and its `live_until`.
+struct Stamped {
+    type_name: String,
+    key: Key,
+    fields: Map<String, Value>,
+    live_until: Option<i64>,
+}
+
+impl Stamped {
+    fn remove(&self) -> CoreEdit {
+        CoreEdit::RemoveByKey {
+            type_name: self.type_name.clone(),
+            key: self.fields.clone(),
+        }
+    }
+}
+
+/// Every keyed node stamped with `binding` as its `source`. A
+/// `live_until` that isn't a time is treated as live: the commit that
+/// wrote it already checked it.
+fn stamped<D: Domain>(document: &Document<D>, binding: &str, context: &Context) -> Vec<Stamped> {
+    document
+        .doms()
+        .nodes()
+        .values()
+        .filter(|node| {
+            node.domain_attributes.get("source").and_then(Value::as_str) == Some(binding)
+        })
+        .filter_map(|node| stamped_node(node, context))
+        .collect()
+}
+
+fn stamped_node(node: &Node, context: &Context) -> Option<Stamped> {
+    let entry = context.registry().node_types().get(&node.type_name)?;
+    let declaration = &entry.declaration;
+    let fields: Map<String, Value> = declaration
+        .natural_key
+        .iter()
+        .map(|field| {
+            [&node.payload, &node.domain_attributes]
+                .into_iter()
+                .find_map(|layer| layer.get(field))
+                .map(|value| (field.clone(), value.clone()))
+        })
+        .collect::<Option<_>>()?;
+    let key = canonical(&node.type_name, &declaration.natural_key, &fields)?;
+    let live_until = declaration.live_until.as_deref().and_then(|attribute| {
+        live_until(node.domain_attributes.get(attribute))
+            .ok()
+            .flatten()
+    });
+    Some(Stamped {
+        type_name: node.type_name.clone(),
+        key,
+        fields,
+        live_until,
+    })
 }

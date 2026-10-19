@@ -85,6 +85,12 @@ pub struct NodeTypeDeclaration {
     /// observation types may live in a rebuildable document (§2.12).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub observation: bool,
+    /// The domain attribute that ends an observation's membership of its
+    /// live set (projections v1 §4): an RFC 3339 time, or `null` for "live
+    /// until removed". Ingest removes a node of this type once the time has
+    /// passed, in the same commit as its upserts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_until: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// Advisory presentation hints (wire v2 §1.1). Nothing in the kernel
@@ -267,6 +273,11 @@ pub struct OperationDeclaration {
     /// The argument whose value keys a call for dedupe (wire v2 §10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency: Option<IdempotencyDeclaration>,
+    /// An ingest operation whose every result carries `caught_up: bool`
+    /// (projections v1 §5). Only then does its document have a
+    /// `bootstrapping` flag; `more` keeps its scheduling meaning only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reports_catch_up: bool,
 }
 
 /// `field` names a top-level string input field; a settled key is kept for
@@ -878,6 +889,27 @@ impl RegistrySnapshot {
                     ));
                 }
             }
+            if let Some(attribute) = &entry.declaration.live_until {
+                let declared = snapshot
+                    .domain_attributes(name)
+                    .and_then(|schema| object_field(schema, attribute));
+                let rule = if !entry.declaration.observation {
+                    Some("only an observation type declares live_until".to_string())
+                } else if !matches!(declared, Some(Schema::String(_))) {
+                    Some(format!(
+                        "live_until names {attribute:?}, which is not a string domain attribute"
+                    ))
+                } else {
+                    None
+                };
+                if let Some(message) = rule {
+                    out.push(violation(
+                        &format!("{path}.live_until"),
+                        "live_until_attribute",
+                        message,
+                    ));
+                }
+            }
             if entry.declaration.edits == NodeEdits::Generic
                 && (entry.declaration.observation || name.starts_with(RESERVED_TYPE_PREFIX))
             {
@@ -954,6 +986,13 @@ impl RegistrySnapshot {
     ) {
         let path = format!("operation:{name}.writes");
         if operation.kind.is_command() {
+            if operation.reports_catch_up {
+                out.push(violation(
+                    &format!("operation:{name}.reports_catch_up"),
+                    "operation_reports_catch_up",
+                    "only an ingest operation reports catch-up",
+                ));
+            }
             if operation.source.is_some() {
                 out.push(violation(
                     &format!("operation:{name}.source"),

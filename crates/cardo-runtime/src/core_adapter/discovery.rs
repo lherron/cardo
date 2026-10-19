@@ -265,6 +265,7 @@ fn built_ins() -> Vec<BuiltIn> {
                     ("source", text()),
                     ("durability", any()),
                     ("rebuildable", flag()),
+                    ("ingest_only", flag()),
                 ],
                 &["document_id", "durability"],
             ),
@@ -483,6 +484,7 @@ fn built_ins() -> Vec<BuiltIn> {
                     ("config", any()),
                     ("interval_ms", count()),
                     ("source", flag()),
+                    ("resync_every_ms", count()),
                 ],
                 &["document_id", "binding", "operation", "config"],
             ),
@@ -681,6 +683,7 @@ pub(super) fn project_with(
                 "fences_on": tag(built_in.fences_on), "effect": tag(built_in.effect),
                 "description": built_in.description,
                 "input": built_in.input, "output": built_in.output, "idempotency": null,
+                "reports_catch_up": false,
             })
         })
         .collect();
@@ -690,6 +693,7 @@ pub(super) fn project_with(
             "name": name, "provider": item.provider, "kind": tag(d.kind),
             "fences_on": tag(d.fences), "effect": tag(d.effect), "description": d.description,
             "input": d.input, "output": d.output, "idempotency": d.idempotency,
+            "reports_catch_up": d.reports_catch_up,
         })
     }));
     operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
@@ -705,6 +709,7 @@ pub(super) fn project_with(
                 json!({
                     "family": d.family, "parents": d.parents, "root": d.root,
                     "natural_key": d.natural_key, "observation": d.observation,
+                    "live_until": d.live_until,
                     "capabilities": d.capabilities, "ports": d.ports,
                     "edits": tag(d.edits), "hints": d.hints, "description": d.description,
                 }),
