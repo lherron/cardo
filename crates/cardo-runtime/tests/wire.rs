@@ -170,3 +170,38 @@ fn a_hooked_op_without_a_target_runs_at_current_and_nothing_else_changes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_stop_closes_the_socket_and_every_connection_and_run_returns() {
+    let (owner, client) = host();
+    let dir = std::env::temp_dir().join(format!("cardo-wire-stop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("socket dir");
+    let socket = dir.join("s.sock");
+    let server = wire::bind(client, &socket)
+        .expect("bind")
+        .with_current(|op| (op == "demo.hooked").then(|| "one".to_string()));
+    let stop = server.stop_handle();
+    let run = std::thread::spawn(move || server.run());
+
+    // One idle connection and one subscribed connection are both open.
+    let mut idle = BufReader::new(UnixStream::connect(&socket).expect("connect"));
+    let answer = ask(&mut idle, "demo.hooked", json!({}));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let mut subscribed = BufReader::new(UnixStream::connect(&socket).expect("connect"));
+    let answer = ask(&mut subscribed, "events.subscribe", json!({}));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+
+    stop.stop();
+    stop.stop();
+    run.join().expect("run thread").expect("run returns Ok");
+
+    // Both connections read EOF, and the socket file is gone with the listener.
+    for connection in [&mut idle, &mut subscribed] {
+        let mut rest = String::new();
+        assert_eq!(connection.read_line(&mut rest).expect("read"), 0, "{rest}");
+    }
+    assert!(!socket.exists(), "socket file left behind");
+    assert!(UnixStream::connect(&socket).is_err());
+    drop(owner);
+    let _ = std::fs::remove_dir_all(&dir);
+}

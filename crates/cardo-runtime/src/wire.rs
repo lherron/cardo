@@ -50,6 +50,32 @@ pub struct WireServer {
     listener: UnixListener,
     socket: PathBuf,
     current: Option<Current>,
+    stop: Arc<Stopping>,
+}
+
+/// Ends a [`WireServer::run`] from another thread. Cloneable; stopping twice
+/// is harmless.
+#[derive(Clone)]
+pub struct WireStop {
+    stopping: Arc<Stopping>,
+}
+
+struct Stopping {
+    requested: AtomicBool,
+    socket: PathBuf,
+}
+
+impl WireStop {
+    /// Asks `run` to return. It stops accepting, shuts down every open
+    /// connection, joins their threads and then returns `Ok`; join the
+    /// thread that called `run` to wait for that. A blocked `accept` wakes
+    /// for neither `O_NONBLOCK` nor `shutdown` on macOS, so this connects
+    /// once to the socket to wake it.
+    pub fn stop(&self) {
+        if !self.stopping.requested.swap(true, Ordering::SeqCst) {
+            let _ = UnixStream::connect(&self.stopping.socket);
+        }
+    }
 }
 
 /// The product's map from an op to the document it runs on at `"current"`.
@@ -70,6 +96,10 @@ pub fn bind(client: KernelClient, socket: &Path) -> io::Result<WireServer> {
         listener,
         socket: socket.to_path_buf(),
         current: None,
+        stop: Arc::new(Stopping {
+            requested: AtomicBool::new(false),
+            socket: socket.to_path_buf(),
+        }),
     })
 }
 
@@ -93,11 +123,24 @@ impl WireServer {
         self
     }
 
-    /// Accepts connections, one thread each, until the listener fails. A
-    /// failed connection drops only that connection; a transient accept
-    /// failure is skipped; any other listener error is returned.
+    /// The handle that ends [`WireServer::run`].
+    pub fn stop_handle(&self) -> WireStop {
+        WireStop {
+            stopping: self.stop.clone(),
+        }
+    }
+
+    /// Accepts connections, one thread each, until the listener fails or
+    /// [`WireStop::stop`] is called. A failed connection drops only that
+    /// connection; a transient accept failure is skipped; any other listener
+    /// error is returned. On a stop, every open connection is shut down and
+    /// its thread joined before `run` returns.
     pub fn run(self) -> io::Result<()> {
+        let mut open: Vec<(UnixStream, std::thread::JoinHandle<()>)> = Vec::new();
         for stream in self.listener.incoming() {
+            if self.stop.requested.load(Ordering::SeqCst) {
+                break;
+            }
             let stream = match stream {
                 Ok(stream) => stream,
                 Err(failure)
@@ -112,7 +155,20 @@ impl WireServer {
             };
             let (client, events) = (self.client.clone(), self.events.clone());
             let current = self.current.clone();
-            std::thread::spawn(move || connection(stream, &client, &events, current.as_deref()));
+            open.retain(|(_, thread)| !thread.is_finished());
+            let Ok(handle) = stream.try_clone() else {
+                continue;
+            };
+            let thread = std::thread::spawn(move || {
+                connection(stream, &client, &events, current.as_deref())
+            });
+            open.push((handle, thread));
+        }
+        for (stream, _) in &open {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        for (_, thread) in open {
+            let _ = thread.join();
         }
         Ok(())
     }
