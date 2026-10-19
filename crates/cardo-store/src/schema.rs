@@ -13,11 +13,16 @@ pub const COMPONENT: &str = "cardo-store";
 /// The migration that creates C5's `cardo_timers` and `cardo_periodic`.
 pub const TIMERS: u32 = 1;
 
-const MIGRATIONS: [Migration; 1] = [Migration {
-    version: TIMERS,
-    name: "timers",
-    step: Step::Sql(
-        "CREATE TABLE cardo_timers (
+/// The migration that creates C3's `cardo_consumer_cursors` and C4's
+/// `cardo_idempotency` (docs/cardo-subscriptions-v1.md §3, §4).
+pub const CURSORS: u32 = 2;
+
+const MIGRATIONS: [Migration; 2] = [
+    Migration {
+        version: TIMERS,
+        name: "timers",
+        step: Step::Sql(
+            "CREATE TABLE cardo_timers (
              kind        TEXT NOT NULL,
              key         TEXT NOT NULL,
              fire_at_ms  INTEGER NOT NULL,
@@ -39,8 +44,48 @@ const MIGRATIONS: [Migration; 1] = [Migration {
              last_error     TEXT,
              last_error_ms  INTEGER
          );",
-    ),
-}];
+        ),
+    },
+    Migration {
+        version: CURSORS,
+        name: "cursors",
+        step: Step::Sql(
+            "CREATE TABLE cardo_consumer_cursors (
+                 consumer    TEXT NOT NULL,
+                 source      TEXT NOT NULL,
+                 incarnation TEXT NOT NULL,
+                 seq         INTEGER NOT NULL,
+                 filter      TEXT NOT NULL,
+                 must_see    INTEGER NOT NULL,
+                 start       TEXT NOT NULL,
+                 on_reset    TEXT NOT NULL,
+                 updated_at  TEXT NOT NULL,
+                 PRIMARY KEY (consumer, source)
+             );
+             CREATE INDEX cardo_consumer_cursors_fence
+                 ON cardo_consumer_cursors (source, incarnation, must_see, seq);
+             CREATE TABLE cardo_idempotency (
+                 scope        TEXT NOT NULL,
+                 key          TEXT NOT NULL,
+                 state        TEXT NOT NULL,
+                 correlation  TEXT NOT NULL,
+                 result       TEXT,
+                 reason       TEXT,
+                 created_at   TEXT NOT NULL,
+                 updated_at   TEXT NOT NULL,
+                 settle_by    TEXT,
+                 attempts     INTEGER NOT NULL,
+                 source       TEXT,
+                 incarnation  TEXT,
+                 seq          INTEGER,
+                 PRIMARY KEY (scope, key)
+             );
+             CREATE INDEX cardo_idempotency_by_state ON cardo_idempotency (scope, state);
+             CREATE INDEX cardo_idempotency_by_event
+                 ON cardo_idempotency (scope, source, incarnation, seq);",
+        ),
+    },
+];
 
 /// cardo-store's migrations, component [`COMPONENT`].
 pub fn schema() -> Migrations {

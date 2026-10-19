@@ -474,8 +474,9 @@ fn every_call_refuses_schema_behind_until_the_set_is_applied() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(
-        ledger,
-        vec![("cardo-store".into(), 1), ("product".into(), 1)]
-    );
+    let mut expected: Vec<(String, u32)> = (1..=schema().known())
+        .map(|version| ("cardo-store".into(), version))
+        .collect();
+    expected.push(("product".into(), 1));
+    assert_eq!(ledger, expected);
 }

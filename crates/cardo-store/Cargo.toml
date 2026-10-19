@@ -10,5 +10,13 @@ description = "Product-neutral SQLite primitives over the product's own connecti
 [lib]
 name = "cardo_store"
 
+[features]
+# Break modes for red-proving guards (docs/cardo-subscriptions-v1.md §10).
+# Never enabled in a shipped build; see src/redproof.rs.
+redproof = []
+
 [dependencies]
-rusqlite.workspace = true
+# modern_sqlite exposes transaction_state, which fenced_bound and register use
+# to refuse a transaction that does not hold the write lock.
+rusqlite = { workspace = true, features = ["modern_sqlite"] }
+serde_json.workspace = true

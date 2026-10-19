@@ -50,3 +50,32 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent"
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent-red" \
         --prove-red --log-dir "{{red_logs}}"
+
+# Red-prove cardo-store's guards (docs/cardo-subscriptions-v1.md §10). Runs the
+# guard tests green with the `redproof` feature built in, then each break
+# against its test: the test must fail on its own class assertion, not on
+# setup. Leaves one <break>.red.log each in `red_logs`.
+redproof-store red_logs="var/cardo-store-red":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "{{red_logs}}"
+    cargo test --locked -p cardo-store --features redproof
+    status=0
+    # break | test target | test name | the class assertion's message
+    while IFS='|' read -r brk target name class; do
+        log="{{red_logs}}/$brk.red.log"
+        if CARDO_STORE_BREAK="$brk" cargo test --locked -q -p cardo-store --features redproof \
+            --test "$target" -- --exact "$name" > "$log" 2>&1; then
+            echo "NOT RED  $brk: $target::$name passed"; status=1
+        elif grep -qF "$class" "$log"; then
+            echo "red      $brk: $class"
+        else
+            echo "WRONG    $brk: $target::$name failed, but not on \"$class\" (see $log)"; status=1
+        fi
+    done <<'ROWS'
+    stale_bound|cursors|register_against_chunked_delete_at_every_ordering|F0 fence race:
+    prune_by_floor_only|idempotency|prune_ledger_keys_spares_a_key_above_the_committed_cursor|F1 prune race:
+    unqualified_floor|idempotency|prune_ledger_keys_ignores_a_floor_from_another_incarnation|F1 replacement:
+    clear_on_rearm|idempotency|rearm_keeps_the_row_in_flight|F1 rearm:
+    ROWS
+    exit $status
