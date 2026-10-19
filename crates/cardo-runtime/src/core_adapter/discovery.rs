@@ -341,7 +341,17 @@ fn built_ins() -> Vec<BuiltIn> {
             Document,
             Write,
             "reserve count fresh node ids in a document",
-            object(&[("count", count()), ("prefix", text())], &["count"]),
+            object(
+                &[
+                    (
+                        "count",
+                        json!({"kind": "integer", "minimum": 0.0,
+                               "maximum": super::MAX_PROVISION as f64}),
+                    ),
+                    ("prefix", text()),
+                ],
+                &["count"],
+            ),
             object(&[("ids", strings())], &["ids"]),
         ),
         op(

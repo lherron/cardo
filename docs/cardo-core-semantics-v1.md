@@ -113,7 +113,7 @@ Field mapping for arris (RULED, C-24852):
 - A create with a duplicate id is refused. No other identity gates are added.
 - Ids are stable across save and load.
 - Composite ids (`box-1.caption`) are a naming convention only. The kernel gives dots no meaning.
-- **`ids.provision(document_id, count, prefix?)`** returns ids that are unique in the document and were never issued, used or deleted in the current session. How the client uses them is up to the client. Unused provisioned ids expire with the session. "Never reused" is a property of provisioned ids, not a rule enforced on client-authored ids.
+- **`ids.provision(document_id, count, prefix?)`** returns ids that are unique in the document and were never issued, used or deleted in the current session. One call reserves at most 10,000 ids; a larger `count` is refused `invalid_input`. How the client uses them is up to the client. Unused provisioned ids expire with the session. "Never reused" is a property of provisioned ids, not a rule enforced on client-authored ids.
 - **RULED (C-24854):** a new session, started by load or reset, begins a fresh issued set that always excludes ids present in the loaded document. Ids deleted in an earlier session may be provisioned again. This is safe because history is cleared on load.
 - **RULED (C-24854):** copy-with-remap is a generic operation. It provisions new ids and rewrites every reference inside the copied subtree using the declared reference fields.
 

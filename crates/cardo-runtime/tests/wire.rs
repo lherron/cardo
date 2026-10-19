@@ -8,6 +8,7 @@ use cardo_runtime::service::*;
 use cardo_runtime::wire;
 use crossbeam_channel::Sender;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::num::NonZeroUsize;
 use std::os::unix::net::UnixStream;
@@ -51,8 +52,51 @@ fn object(fields: &[(&str, Schema)]) -> Schema {
     })
 }
 
+const DEMO_OPS: [&str; 4] = ["demo.hooked", "demo.plain", "demo.panic", "demo.feed"];
+
+/// `demo`'s declarations, one per op in [`DEMO_OPS`].
+fn demo_provider() -> ProviderDeclarations {
+    let mut provider = ProviderDeclarations::new("demo", "1");
+    let text = json!({"kind": "string", "nonblank": true});
+    provider.node_families.push(
+        serde_json::from_value(json!({"name": "demo.fact", "domain_attributes":
+            {"kind": "object", "fields": {"source": text}, "required": ["source"]}}))
+        .expect("family"),
+    );
+    provider.node_types.push(
+        serde_json::from_value(json!({"name": "demo.fact", "schema_version": 1,
+            "family": "demo.fact", "root": true, "natural_key": ["key"], "observation": true,
+            "payload": {"kind": "object", "fields": {"key": text}, "required": ["key"]}}))
+        .expect("node type"),
+    );
+    for name in DEMO_OPS {
+        provider.operations.push(OperationDeclaration {
+            effect: Default::default(),
+            fences: Default::default(),
+            description: String::new(),
+            name: name.into(),
+            kind: if name == "demo.feed" {
+                OperationKind::Ingest
+            } else {
+                OperationKind::Command
+            },
+            writes: if name == "demo.feed" {
+                vec!["demo.fact".into()]
+            } else {
+                Vec::new()
+            },
+            source: None,
+            input: object(&[]),
+            output: object(&[("revision", Schema::Integer(Default::default()))]),
+        });
+    }
+    provider
+}
+
 /// A runtime with `demo.hooked` and `demo.plain`, both reads of the
-/// document's revision, and document `one` open.
+/// document's revision, `demo.panic`, whose handler panics on the owner
+/// thread, and `demo.feed`, an ingest op with no worker; document `one` is
+/// open.
 fn host() -> (RuntimeOwner, KernelClient) {
     let mut adapter = CoreAdapter::<CoreDomain>::new(
         || CoreDomain,
@@ -60,14 +104,16 @@ fn host() -> (RuntimeOwner, KernelClient) {
         Duration::from_millis(50),
     )
     .with_format(Format::new("demo", 1));
-    let mut provider = ProviderDeclarations::new("demo", "1");
-    for name in ["demo.hooked", "demo.plain"] {
+    for name in DEMO_OPS {
         adapter
             .bind(OperationBinding {
                 name: name.into(),
                 provider: "demo".into(),
                 declaration: (),
-                handler: Box::new(|doc, _, _| {
+                handler: Box::new(move |doc, _, _| {
+                    if name == "demo.panic" {
+                        panic!("injected owner panic");
+                    }
                     Ok(OperationResult::write(
                         json!({"revision": doc.revision()}),
                         vec![],
@@ -75,17 +121,6 @@ fn host() -> (RuntimeOwner, KernelClient) {
                 }),
             })
             .expect("binding");
-        provider.operations.push(OperationDeclaration {
-            effect: Default::default(),
-            fences: Default::default(),
-            description: String::new(),
-            name: name.into(),
-            kind: OperationKind::Command,
-            writes: Vec::new(),
-            source: None,
-            input: object(&[]),
-            output: object(&[("revision", Schema::Integer(Default::default()))]),
-        });
     }
     let owner = RuntimeOwner::start(
         adapter,
@@ -102,7 +137,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
     );
     let client = owner.client(ClientRole::External);
     for (operation, arguments) in [
-        ("registry.enable", provider.to_json()),
+        ("registry.enable", demo_provider().to_json()),
         (
             "document.open",
             json!({"document_id": "one", "durability": {"mode": "explicit_save"}}),
@@ -204,4 +239,351 @@ fn a_stop_closes_the_socket_and_every_connection_and_run_returns() {
     assert!(UnixStream::connect(&socket).is_err());
     drop(owner);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The child half of `an_owner_panic_ends_the_process_with_its_reason`, a
+/// no-op unless the parent names a socket directory in
+/// `CARDO_OWNER_PANIC_CHILD`. A wire client waits on `demo.panic` while its
+/// handler panics on the owner thread; the process must end under it.
+#[test]
+fn owner_panic_child() {
+    let Some(dir) = std::env::var_os("CARDO_OWNER_PANIC_CHILD") else {
+        return;
+    };
+    let (_owner, client) = host();
+    let socket = std::path::Path::new(&dir).join("s.sock");
+    let server = wire::bind(client, &socket)
+        .expect("bind")
+        .with_current(|op| (op == "demo.panic").then(|| "one".to_string()));
+    std::thread::spawn(move || server.run());
+    let mut connection = BufReader::new(UnixStream::connect(&socket).expect("connect"));
+    writeln!(
+        connection.get_mut(),
+        r#"{{"id": 1, "op": "demo.panic", "args": {{}}}}"#
+    )
+    .expect("write request");
+    let mut answer = String::new();
+    let read = connection.read_line(&mut answer);
+    // Reaching this line means the server outlived its owner.
+    println!("the client was answered behind a dead owner: {read:?} {answer}");
+}
+
+#[test]
+fn an_owner_panic_ends_the_process_with_its_reason() {
+    let dir = std::env::temp_dir().join(format!("cardo-owner-panic-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("socket dir");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "owner_panic_child",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("CARDO_OWNER_PANIC_CHILD", &dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn the child");
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while child.try_wait().expect("wait for the child").is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the child hung behind a dead owner");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().expect("child output");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(OWNER_PANIC_EXIT),
+        "the process must end, non-zero, when its owner panics\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stderr.contains("cardo-runtime: the runtime owner panicked")
+            && stderr.contains("injected owner panic"),
+        "the reason is on stderr\n{stderr}"
+    );
+}
+
+/// Every line the fuzz run sends gets one JSON answer, nothing panics
+/// anywhere in the process, and the owner still answers afterwards.
+#[test]
+fn malformed_wire_input_never_panics() {
+    static PANICS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        PANICS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        previous(info);
+    }));
+
+    let (_owner, client) = host();
+    let dir = std::env::temp_dir().join(format!("cardo-wire-fuzz-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("socket dir");
+    let socket = dir.join("s.sock");
+    let server = wire::bind(client.clone(), &socket).expect("bind");
+    std::thread::spawn(move || server.run());
+
+    let lines = fuzz_lines(&client);
+    assert!(lines.len() > 2000, "{} lines", lines.len());
+    for line in &lines {
+        restore(&client);
+        let stream = UnixStream::connect(&socket).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .expect("read timeout");
+        let mut connection = BufReader::new(stream);
+        connection
+            .get_mut()
+            .write_all(line)
+            .and_then(|()| connection.get_mut().write_all(b"\n"))
+            .expect("write request");
+        let mut answer = Vec::new();
+        let read = connection.read_until(b'\n', &mut answer);
+        let shown = String::from_utf8_lossy(line);
+        let shown = &shown[..shown.floor_char_boundary(300)];
+        match read {
+            Ok(0) => panic!("the connection closed unanswered on {shown}"),
+            Ok(_) => {
+                let answer: Value = serde_json::from_slice(&answer)
+                    .unwrap_or_else(|_| panic!("not a JSON answer to {shown}"));
+                assert!(answer.get("ok").is_some(), "{answer} for {shown}");
+            }
+            Err(error) => panic!("no answer to {shown}: {error}"),
+        }
+    }
+    assert_eq!(
+        PANICS.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a malformed line panicked"
+    );
+    assert!(client.snapshot().is_ok(), "the owner still answers");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Puts back what a fuzz line may have taken away: the `demo` provider and
+/// document `one`. Both refuse harmlessly when already in place.
+fn restore(client: &KernelClient) {
+    for (operation, arguments) in [
+        ("registry.enable", demo_provider().to_json()),
+        (
+            "document.open",
+            json!({"document_id": "one", "durability": {"mode": "explicit_save"}}),
+        ),
+    ] {
+        let _ = client
+            .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                operation: operation.into(),
+                arguments,
+                persistence: None,
+            })))
+            .map(|receipt| receipt.reply.recv());
+    }
+}
+
+/// A small deterministic generator, so a failing line reproduces.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() % bound as u64) as usize
+    }
+}
+
+/// The fuzz corpus, built from discovery so every op the kernel answers is
+/// covered: each op with each field replaced by each hostile value, broken
+/// envelopes and targets, and random byte mutations of well-formed lines.
+/// Lines that could name a filesystem path, and `demo.panic`, are left out.
+fn fuzz_lines(client: &KernelClient) -> Vec<Vec<u8>> {
+    let snapshot = client.snapshot().expect("snapshot");
+    let one = &snapshot.documents["one"];
+    let fence = json!({"fence": {"kind": "whole_document", "document_id": "one",
+        "session": one.session_token, "revision": one.revision}});
+    let discovery = call(client, "registry.discover", json!({}));
+    let operations = discovery["operations"].as_array().expect("operations");
+    let deep = format!("{}{}", "[".repeat(5000), "]".repeat(5000));
+    let long = format!("\"{}\"", "a".repeat(100_000));
+    let hostile: Vec<String> = [
+        "null",
+        "true",
+        "0",
+        "-1",
+        "1.5",
+        "-0.0",
+        "1e308",
+        "18446744073709551615",
+        "18446744073709551616",
+        "-9223372036854775808",
+        "\"\"",
+        "\" \"",
+        "\"x\"",
+        "\"\\u0000\u{e9}\"",
+        "[]",
+        "[null]",
+        "{}",
+        "{\"fence\": null}",
+        "\"current\"",
+        &deep,
+        &long,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let seeds: BTreeMap<&str, Value> = BTreeMap::from([
+        ("ids.provision", json!({"count": 2, "target": fence})),
+        ("document.undo", json!({"target": fence})),
+        ("document.redo", json!({"target": fence})),
+        ("demo.hooked", json!({"target": fence})),
+        ("demo.plain", json!({"target": fence})),
+        (
+            "document.query",
+            json!({"document_id": "one", "type": "x", "where": {"a": 1},
+                   "fields": ["a.b"], "order": [{"field": "a", "dir": "desc"}], "limit": 5}),
+        ),
+        ("query.subscribe", json!({"document_id": "one", "limit": 5})),
+        (
+            "events.subscribe",
+            json!({"documents": ["one"], "kinds": ["receipt"], "after": 0}),
+        ),
+        (
+            "ingest.attach",
+            json!({"document_id": "one", "binding": "b", "operation": "demo.feed",
+                   "config": {}, "interval_ms": 60000}),
+        ),
+        (
+            "ingest.detach",
+            json!({"document_id": "one", "binding": "b"}),
+        ),
+        ("ingest.wake", json!({"document_id": "one", "binding": "b"})),
+        (
+            "ingest.status",
+            json!({"document_id": "one", "binding": "b"}),
+        ),
+        ("registry.disable", json!({"provider": "nobody"})),
+        (
+            "node.set",
+            json!({"id": "n", "type": "t", "payload": {}, "target": fence}),
+        ),
+        ("node.delete", json!({"id": "n", "target": fence})),
+    ]);
+    let compose = |op: &str, args: &BTreeMap<String, String>| -> Vec<u8> {
+        let fields: Vec<String> = args
+            .iter()
+            .map(|(key, raw)| format!("{}: {raw}", json!(key)))
+            .collect();
+        format!(
+            "{{\"id\": 7, \"op\": {}, \"args\": {{{}}}}}",
+            json!(op),
+            fields.join(", ")
+        )
+        .into_bytes()
+    };
+    let mut lines = Vec::new();
+    let mut wellformed = Vec::new();
+    for entry in operations {
+        let op = entry["name"].as_str().expect("op name");
+        if matches!(op, "document.save" | "demo.panic") {
+            continue;
+        }
+        let seed: BTreeMap<String, String> = seeds
+            .get(op)
+            .cloned()
+            .unwrap_or_else(|| json!({"document_id": "one"}))
+            .as_object()
+            .expect("seed object")
+            .iter()
+            .map(|(key, value)| (key.clone(), value.to_string()))
+            .collect();
+        wellformed.push(compose(op, &seed));
+        let mut fields: BTreeSet<String> = seed.keys().cloned().collect();
+        fields.extend(
+            entry["input"]["fields"]
+                .as_object()
+                .into_iter()
+                .flat_map(|fields| fields.keys().cloned()),
+        );
+        fields.extend(["target".to_string(), "unknown".to_string()]);
+        for field in &fields {
+            for value in &hostile {
+                let mut args = seed.clone();
+                args.insert(field.clone(), value.clone());
+                lines.push(compose(op, &args));
+            }
+        }
+        for value in &hostile {
+            lines.push(
+                format!("{{\"id\": 7, \"op\": {}, \"args\": {value}}}", json!(op)).into_bytes(),
+            );
+        }
+    }
+    for value in &hostile {
+        lines.push(format!("{{\"id\": {value}, \"op\": \"resync\"}}").into_bytes());
+        lines.push(format!("{{\"id\": 7, \"op\": {value}}}").into_bytes());
+        lines.push(value.clone().into_bytes());
+    }
+    for envelope in [
+        "{",
+        "}",
+        "{\"id\": 7}",
+        "{\"id\": 7, \"op\": \"resync\", \"args\": {}, \"extra\": 1}",
+        "\"op\"",
+        "{\"op\": \"resync\", \"op\": \"resync\"}",
+    ] {
+        lines.push(envelope.as_bytes().to_vec());
+    }
+    lines.push(b"{\"id\": 7, \"op\": \"resync\", \"args\": {}}\xff\xfe".to_vec());
+    lines.push(b"\xc3\x28".to_vec());
+    // Random byte mutations of the well-formed lines.
+    let alphabet = b"{}[]\":,.-+0123456789eEaxtrufnl \\/";
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for _ in 0..2000 {
+        let mut line = wellformed[rng.below(wellformed.len())].clone();
+        for _ in 0..1 + rng.below(4) {
+            let at = rng.below(line.len() + 1);
+            match rng.below(4) {
+                0 if at < line.len() => {
+                    line.remove(at);
+                }
+                1 => line.insert(at, alphabet[rng.below(alphabet.len())]),
+                2 if at < line.len() => line[at] = alphabet[rng.below(alphabet.len())],
+                _ => line.truncate(at),
+            }
+        }
+        lines.push(line);
+    }
+    // A blank line is skipped unanswered, by design.
+    lines.retain(|line| {
+        let text = String::from_utf8_lossy(line);
+        !(text.trim().is_empty()
+            || text.contains("path")
+            || text.contains("source")
+            || text.contains("demo.panic"))
+    });
+    lines
+}
+
+fn call(client: &KernelClient, operation: &str, arguments: Value) -> Value {
+    let reply = client
+        .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+            operation: operation.into(),
+            arguments,
+            persistence: None,
+        })))
+        .expect("admitted")
+        .reply
+        .recv()
+        .expect("reply");
+    match reply.outcome {
+        RequestOutcome::Command(CommandOutcome::Succeeded { value }) => value,
+        other => panic!("{operation}: {other:?}"),
+    }
 }

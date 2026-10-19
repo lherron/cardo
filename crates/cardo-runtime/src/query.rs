@@ -249,13 +249,20 @@ fn rank(value: &Value) -> u8 {
 fn compare_values(a: &Value, b: &Value) -> Ordering {
     rank(a).cmp(&rank(b)).then_with(|| match (a, b) {
         (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
-        (Value::Number(a), Value::Number(b)) => match (a.as_i64(), b.as_i64()) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            _ => a
-                .as_f64()
-                .partial_cmp(&b.as_f64())
-                .unwrap_or(Ordering::Equal),
-        },
+        // A total order, which `sort_by` requires and may panic without:
+        // by value as a float, then integers that round to the same float
+        // exactly, after a float of that value.
+        (Value::Number(a), Value::Number(b)) => {
+            let float = |n: &serde_json::Number| n.as_f64().unwrap_or_default();
+            let exact = |n: &serde_json::Number| {
+                n.as_i64()
+                    .map(i128::from)
+                    .or_else(|| n.as_u64().map(i128::from))
+            };
+            float(a)
+                .total_cmp(&float(b))
+                .then_with(|| exact(a).cmp(&exact(b)))
+        }
         (Value::String(a), Value::String(b)) => a.cmp(b),
         _ => a.to_string().cmp(&b.to_string()),
     })
@@ -444,7 +451,7 @@ pub(crate) fn query(
         .filter(|node| filter.matches(node))
         .collect();
     matched.sort_by(|a, b| compare_nodes(a, b, &page.order));
-    let end = matched.len().min(offset + page.limit);
+    let end = matched.len().min(offset.saturating_add(page.limit));
     let rows: Vec<Value> = matched
         .get(offset..end)
         .unwrap_or_default()
@@ -644,6 +651,48 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(forged.code, "invalid_argument");
+    }
+
+    #[test]
+    fn a_page_token_forged_past_the_end_reads_an_empty_page() {
+        let snapshot = readback(12, metrics());
+        let first = run(json!({"document_id": "d-1", "limit": 1}), &snapshot).unwrap();
+        let token = first["next"].as_str().unwrap();
+        let mut state: Value =
+            serde_json::from_str(&unhex(token.strip_prefix("p:").unwrap()).unwrap()).unwrap();
+        state["o"] = json!(u64::MAX);
+        let forged = format!("p:{}", hex(&state.to_string()));
+        let page = run(
+            json!({"document_id": "d-1", "limit": 1, "after": forged}),
+            &snapshot,
+        )
+        .unwrap();
+        assert_eq!(page["rows"], json!([]));
+    }
+
+    #[test]
+    fn numbers_compare_in_a_total_order() {
+        // 2^53 + 1 rounds to the float 2^53: equal as floats, unequal as
+        // integers, so comparing some pairs one way and some the other is
+        // not transitive.
+        let values = [
+            json!(9_007_199_254_740_993_i64),
+            json!(9_007_199_254_740_992.0),
+            json!(9_007_199_254_740_992_i64),
+            json!(u64::MAX),
+            json!(-1),
+            json!(-0.5),
+        ];
+        for a in &values {
+            for b in &values {
+                assert_eq!(compare_values(a, b), compare_values(b, a).reverse());
+                for c in &values {
+                    if compare_values(a, b).is_le() && compare_values(b, c).is_le() {
+                        assert!(compare_values(a, c).is_le(), "{a} <= {b} <= {c}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

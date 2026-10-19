@@ -160,7 +160,13 @@ impl WireServer {
                 continue;
             };
             let thread = std::thread::spawn(move || {
-                connection(stream, &client, &events, current.as_deref())
+                let closer = stream.try_clone();
+                connection(stream, &client, &events, current.as_deref());
+                // `open` still holds a clone, so the client would see no EOF
+                // until the next accept pruned it.
+                if let Ok(closer) = closer {
+                    let _ = closer.shutdown(Shutdown::Both);
+                }
             });
             open.push((handle, thread));
         }
@@ -228,14 +234,15 @@ fn connection(
     let mut reader = BufReader::new(reader);
     let mut writer = stream;
     let mut first = true;
-    loop {
-        let mut line = String::new();
-        let Ok(read) = reader.read_line(&mut line) else {
-            break;
+    while let Some(line) = read_line(&mut reader) {
+        let Ok(line) = String::from_utf8(line) else {
+            first = false;
+            let answer = error(Value::Null, "malformed_request", "the line is not UTF-8");
+            if write_line(&mut writer, &answer).is_err() {
+                break;
+            }
+            continue;
         };
-        if read == 0 {
-            break;
-        }
         if line.trim().is_empty() {
             continue;
         }
@@ -276,6 +283,16 @@ fn connection(
         if write_line(&mut writer, &answer).is_err() || detach {
             break;
         }
+    }
+}
+
+/// The next line's bytes, or `None` at EOF or on a failed read. The bytes
+/// are not decoded here, so a line that is not UTF-8 can still be answered.
+fn read_line(reader: &mut BufReader<UnixStream>) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    match reader.read_until(b'\n', &mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line),
     }
 }
 
@@ -580,14 +597,8 @@ fn subscribed(
         }
         event_stopped.store(true, Ordering::Relaxed);
     });
-    loop {
-        let mut line = String::new();
-        let Ok(read) = reader.read_line(&mut line) else {
-            break;
-        };
-        if read == 0 {
-            break;
-        }
+    while let Some(line) = read_line(reader) {
+        let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
             continue;
         }

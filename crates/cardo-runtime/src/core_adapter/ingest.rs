@@ -6,7 +6,7 @@ use super::{CoreAdapter, LaneWork, SourceBinding, failure, input_refused, refuse
 use crate::ingest::{
     BindingKey, DEFAULT_INTERVAL_MS, INGEST_LIMIT, IngestWaker, MIN_INTERVAL_MS, Settled, cursor_id,
 };
-use crate::service::{AdapterChange, ChangeKind, DispatchFailure};
+use crate::service::{AdapterChange, ChangeKind, DispatchFailure, fatal_on_panic};
 use cardo_core::document::{CoreEdit, Domain, Origin};
 use cardo_core::schema::{JsonSchema, ObjectSchema, StringSchema};
 use cardo_core::{
@@ -519,11 +519,15 @@ where
         let sender = self.ingest_runs.0.clone();
         let timeout = self.timeout;
         let key = key.clone();
+        // The binding stays running until this answer arrives, so a panic
+        // here ends the process rather than wedge the binding.
         std::thread::spawn(move || {
-            let reply = worker
-                .lock()
-                .expect("worker lock")
-                .call(&operation, input, timeout);
+            let reply = fatal_on_panic("an ingest run", || {
+                worker
+                    .lock()
+                    .expect("worker lock")
+                    .call(&operation, input, timeout)
+            });
             let _ = sender.send(RunResult {
                 key,
                 epoch,

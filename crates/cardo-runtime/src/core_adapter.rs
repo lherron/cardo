@@ -151,6 +151,10 @@ enum Pending<E> {
     },
 }
 
+/// The most ids one `ids.provision` reserves; a larger count is refused
+/// rather than allocated.
+pub const MAX_PROVISION: usize = 10_000;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenArgs {
@@ -1023,6 +1027,12 @@ where
                     }
                     let args: Provision = serde_json::from_value(arguments)
                         .map_err(|e| failure("invalid_input", &e.to_string()))?;
+                    if args.count > MAX_PROVISION {
+                        return Err(failure(
+                            "invalid_input",
+                            &format!("count is at most {MAX_PROVISION}"),
+                        ));
+                    }
                     let ids = self
                         .documents
                         .get_mut(&id)
@@ -1189,28 +1199,32 @@ where
             .clone();
         let active = self.active_call.clone();
         let timeout = self.timeout;
+        // Its command waits on this thread's completion, so a panic here
+        // ends the process rather than leave the command pending forever.
         thread::spawn(move || {
-            let mut worker = worker.lock().expect("worker lock");
-            let cancelled = Arc::new(AtomicBool::new(false));
-            if let Some(abort) = worker.abort_handle() {
+            fatal_on_panic("a worker call", || {
+                let mut worker = worker.lock().expect("worker lock");
+                let cancelled = Arc::new(AtomicBool::new(false));
+                if let Some(abort) = worker.abort_handle() {
+                    active
+                        .lock()
+                        .expect("active call lock")
+                        .insert(work.command_id, (abort, cancelled.clone()));
+                }
+                let mut result = worker.call(&operation, input, timeout);
+                if cancelled.load(Ordering::SeqCst) {
+                    result = Err(failure("cancelled", "worker call cancelled"));
+                }
                 active
                     .lock()
                     .expect("active call lock")
-                    .insert(work.command_id, (abort, cancelled.clone()));
-            }
-            let mut result = worker.call(&operation, input, timeout);
-            if cancelled.load(Ordering::SeqCst) {
-                result = Err(failure("cancelled", "worker call cancelled"));
-            }
-            active
-                .lock()
-                .expect("active call lock")
-                .remove(&work.command_id);
-            let _ = completion.send(WorkCompletion {
-                work_id: work.work_id,
-                command_id: work.command_id,
-                result,
-            });
+                    .remove(&work.command_id);
+                let _ = completion.send(WorkCompletion {
+                    work_id: work.work_id,
+                    command_id: work.command_id,
+                    result,
+                });
+            })
         });
         Ok(())
     }

@@ -731,6 +731,31 @@ pub mod service {
         pub message: String,
     }
 
+    /// The exit status of a process whose runtime owner panicked: Rust's
+    /// own status for a panic that unwinds out of `main`.
+    pub const OWNER_PANIC_EXIT: i32 = 101;
+
+    /// Runs `body`, ending the process if it panics. The owner thread runs
+    /// under this, and so does every thread whose death would leave a
+    /// caller waiting on it forever: a dead owner behind a live server
+    /// looks healthy to its supervisor, so the process ends instead, with
+    /// [`OWNER_PANIC_EXIT`] and the reason on stderr after the panic hook's
+    /// own report.
+    pub(crate) fn fatal_on_panic<T>(thread: &str, body: impl FnOnce() -> T) -> T {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+            Ok(value) => value,
+            Err(payload) => {
+                let reason = payload
+                    .downcast_ref::<&str>()
+                    .map(|reason| reason.to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "a panic without a message".into());
+                eprintln!("cardo-runtime: {thread} panicked: {reason}; ending the process");
+                std::process::exit(OWNER_PANIC_EXIT)
+            }
+        }
+    }
+
     pub struct RuntimeOwner {
         client: KernelClient,
         join: Mutex<Option<JoinHandle<Result<ShutdownReport, OwnerFailure>>>>,
@@ -755,17 +780,22 @@ pub mod service {
                 interrupt: interrupt.clone(),
                 active_clients: active_clients.clone(),
             };
-            let join = thread::spawn(move || {
-                OwnerLoop::new(
-                    adapter,
-                    executor,
-                    lifecycle,
-                    config,
-                    receiver,
-                    active_clients,
-                )
-                .run()
-            });
+            let join = thread::Builder::new()
+                .name("cardo-owner".into())
+                .spawn(move || {
+                    fatal_on_panic("the runtime owner", || {
+                        OwnerLoop::new(
+                            adapter,
+                            executor,
+                            lifecycle,
+                            config,
+                            receiver,
+                            active_clients,
+                        )
+                        .run()
+                    })
+                })
+                .expect("spawn the runtime owner thread");
             Self {
                 client: owner_client,
                 join: Mutex::new(Some(join)),
