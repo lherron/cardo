@@ -1,6 +1,6 @@
 # S0 (G1): the cardo subscription model
 
-Status: finding, 2026-10-19, clod@cardo:primary. Task T-11390 (campaign P-00862). Item S0 of `pre-hrc-cardo-gaps.md` r6 §1. No code. Spec 1 (T-11411, `docs/cardo-subscriptions-v1.md`) builds on it, and so does P4 (T-11406). Design target: `diagrams/kernel-event-subscriptions.png`. The LedgerSource and S3 semantics were agreed with mable@hrc-runtime (EN-32346, EN-32353, EN-32356). The external-effect mode rests on P2 (T-11383, `q3-delivery-semantics.md`).
+Status: finding, 2026-10-19, clod@cardo:primary. Task T-11390 (campaign P-00862). Item S0 of `pre-hrc-cardo-gaps.md` r6 §1. No code. r2 takes P2's two refinements (EN-32376 from T-11383): stalling effects use a work queue, and uncertainty is settled by a reconciler after an evidence check. Spec 1 (T-11411, `docs/cardo-subscriptions-v1.md`) builds on it, and so does P4 (T-11406). Design target: `diagrams/kernel-event-subscriptions.png`. The LedgerSource and S3 semantics were agreed with mable@hrc-runtime (EN-32346, EN-32353, EN-32356). The external-effect mode rests on P2 (T-11383, `q3-delivery-semantics.md`).
 
 ## 1. What exists today
 
@@ -85,14 +85,26 @@ All three advance the cursor, in the same transaction as whatever the handler wr
 
 **Two effect modes.**
 - **DB-only.** The effect is rows in the product's database, written in the handed transaction, so the effect and the cursor commit together. A crash before commit loses both, and the batch is redelivered whole. These handlers need no dedupe: the projector, HRC's transcript indexer, ingest (S5).
-- **External.** The effect leaves the database: a post to wrkq, a dispatch, a send-keys into a pane. The transaction never contains the effect. The order is:
-  1. In the handed transaction, write a C4 key or an intent row for the event, and commit it.
-  2. Run the effect, outside any transaction.
+- **External.** The effect leaves the database, and its target **answers promptly**: a post to wrkq keyed by `hrcSeq`, or a dispatch keyed by `dispatch_idempotency_key`. The transaction never contains the effect. The order is:
+  1. In the handed transaction, write a C4 key or an intent row for the event, carrying its correlation ids, and commit it.
+  2. Run the effect, outside any transaction, under a bound. A timeout is an outcome, not a wait.
   3. Commit the intent's completion and the cursor.
 
-  A replay that finds an intent without a completion knows the effect may already have happened. If the target dedupes by key (dispatch and steer on `dispatch_idempotency_key`, wrkq receipts), it resends under the same key: at-least-once, deduplicated. If it doesn't (pane input), it answers **uncertain** and does not resend: at-most-once, with the uncertainty surfaced. P2 fixes which effect gets which. This is the shape D-journal will take later. Until it lands, HRC keeps its own intent rows, and cardo supplies only C4.
+  A replay that finds an intent without a completion knows the effect may already have happened. It **looks for evidence first** (P2, T-11383):
+  - positive landing evidence (the target holds the key, or a receipt exists) completes the intent under its own id, and the event advances;
+  - positive evidence that nothing was written clears the intent, and the effect is redone;
+  - anything else (a timeout, a dead runtime, a lost response, missing identity) answers **uncertain**, and the effect is never redone.
 
-A per-row status work queue (HRC's broker-event projection, `pending`/`done` per row) is not a cursored subscription. It is C6-shaped and stays out of S3 (EN-32353).
+  A target that dedupes by key makes the first two cheap: resending under the same key is the evidence check. This is the shape D-journal will take later. Until it lands, HRC keeps its own intent rows, and cardo supplies only C4.
+
+**Effects that can stall go through a work queue, not through the external mode.** Pane presentation is the case in point. A pane can refuse a write for an unbounded time: a seat parked on a question refused `not_written` every 30 s for hours (T-10233). An ordered handler that waited for it would stall every later event behind one seat. For such an effect, the subscription is DB-only. It commits an intent row (HRC's `hrcmail_delivery_intents`, keyed by envelope), and a C6-shaped per-intent worker performs and settles the effect on its own clock, with hold and release. A per-row status work queue (that worker, and HRC's broker-event projection with `pending`/`done` per row) is not a cursored subscription. It is C6-shaped and stays out of S3 (EN-32353).
+
+**Uncertainty outlives the cursor.** An uncertain result commits the cursor, so the subscription is no longer the one settling it. Each consumer that can answer uncertain owns a **reconciler** over its open uncertain intents. The reconciler:
+- applies the same evidence rule later;
+- never redoes the effect on a timer (T-08401: reinjecting `possibly_written` after a 30-minute TTL had to be reverted, 70e683c7);
+- ends every intent at a bounded terminal that the sender can see (T-08394: 35 uncertain intents were stranded with no owner; wrkq's 24 h implicit expiry is that terminal).
+
+Intent rows carry their correlation ids, so an intent can always be joined to its evidence (T-08394 defect 2: empty submission ids could never be joined). S6 reports each consumer's count of open uncertain intents.
 
 **Where the cursor lives.** It lives with the effect. For a product handler that is a C3 row in the product's own database, written in the same transaction as the effect. For ingest it is the cursor node in the document (ingest v1's cursor boundary), so S5 is S3 with a document sink, and the two use one mechanism. A cursor that lives anywhere else can get ahead of its effect, or fall behind it, after a crash.
 
@@ -154,7 +166,7 @@ Requirements:
 1. The two classes, named, and every subscription declares one (§2).
 2. `LedgerSource` with `incarnation`, `head`, `floor`, `read_after` and `wake`, and the hole-tolerant semantics in §3.1, using `floor` with `retentionFloorSeq`'s meaning.
 3. S2 reference ledger: dense seq, but interior deletes and payload compaction are supported, so tests run with holes; a post-commit hub announces in order, only after commit.
-4. `subscribe_cursored` with batches, the product transaction, advance, skip or uncertain, early return, retry on error, the pull fallback, and the two effect modes (§4).
+4. `subscribe_cursored` with batches, the product transaction, advance, skip or uncertain, early return, retry on error, and the pull fallback. The two effect modes, with the external mode limited to bounded effects and its replay starting with an evidence check. Stalling effects go to a DB-only intent plus a C6 worker. A reconciler contract applies to uncertain intents (§4).
 5. C3 cursors with `start` and `on_reset`, the reset call, and `min_consumer_cursor` over must-see consumers (§5, §6).
 6. C4 keys for the external mode, and C7 retention helpers that keep `floor()` accurate.
 7. S6 registry: consumer, class, source, filter, must-see, cursor, head, lag, last error, retries, uncertain count, and the oldest fence blocker.
