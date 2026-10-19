@@ -1,0 +1,112 @@
+id: cardo.wire-v2-idempotency
+kind: contract
+status: active
+owner: cardo
+title: Wire v2 idempotent operations
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-10-19
+task: T-11424
+task_slug: d1-idempotency-on-wire-ops
+
+approved_source:
+  base_revision: d34b716
+  draft: r2
+  source_state: Working-tree amendment reviewed before its implementation commit.
+  contract: docs/cardo-wire-v2.md
+  normative_sections: "10 and the idempotency row in section 0"
+  submission: EN-32487
+
+scope: >-
+  Approves D1's kernel-side idempotency declaration, discovery, owner claim
+  state machine and incarnation-bounded retention, with F6's wire guard.
+  This is a design ruling, not an implementation grade or durable replay
+  guarantee across kernel restarts.
+
+boundaries:
+  - >-
+    A non-ingest operation may declare idempotency with a top-level string
+    input field and a positive horizon_s, defaulting to 3600. Activation
+    checks that declaration. Discovery always reports idempotency on each
+    operation, null when absent, and declares idempotency_in_flight and
+    idempotency_uncertain among the base errors. Built-ins declare null.
+  - >-
+    For keyed calls the owner claims the operation name and key before
+    dispatch, fence, session and schema checks. The key alone identifies
+    the call; no request-content comparison applies. A done key replays
+    its stored outcome without dispatch, another receipt or a document
+    event. Each command still captures its result.settled line. Live and
+    uncertain keys refuse with their declared codes and operation/key
+    details. Calls without a string key retain existing behavior.
+  - >-
+    Succeeded stores the outcome as done. Refused and Unavailable release
+    the claiming key because nothing committed. A binding with effects
+    outside the document must preserve the refusal contract to declare
+    idempotency. Uncertain retains ownership of the key. A refusal of a
+    duplicate claim does not settle the original command's claim.
+  - >-
+    The map belongs to the owner and has durability none. Done rows prune
+    only after their declared replay horizon; released keys leave at once.
+    In-flight rows remain until their command terminalizes. Uncertain
+    rows are open and never pruned, reconciled or expired by the kernel;
+    they refuse retries until the host incarnation ends. The horizon is
+    not an uncertainty timeout.
+  - >-
+    Kernel document commits and product SQLite transactions remain separate
+    atomicity boundaries. The runtime gains neither SQLite nor cardo-store
+    as a dependency for this map. Durable product effects receive the key
+    in their arguments and use cardo_store::idempotency in the effect's
+    own product transaction. This preserves cardo.subscriptions-v1's
+    product-owned durable C4 boundary.
+  - >-
+    Restart loses the kernel map. Old fenced writes remain subject to
+    stale_session under K6; target current resends can land again after a
+    restart. host_incarnation signals that boundary through resync. This
+    amendment adds no durable kernel keys, ingest dedupe, replay across
+    restart or waiting for an in-flight call.
+
+required_tests:
+  source: docs/cardo-wire-v2.md section 10, amendment r2
+  F6: >-
+    Preserve the idempotency wire class: discovery shape; reload cutting
+    off a held worker call with registry_generation_moved and no document
+    change; successful resend landing once; equal-outcome replay without
+    revision or stamp changes; a concurrent duplicate refusing in-flight;
+    and a done key becoming eligible after the declared horizon.
+  red_proof: >-
+    The idempotency proxy break learns declared key fields from discovery
+    and strips them from requests. Step 4 must then detect a second stamp.
+    The proof worker timeout is 3 seconds and its held call 2 seconds, so
+    reload, rather than the former 500 ms timeout, cuts off the call.
+
+review_disposition:
+  F1: >-
+    Resolved in r2. I5 no longer deletes uncertain rows after horizon_s;
+    it preserves C4's open-row retention for the map's entire lifetime.
+
+verification:
+  method: Source and document reading across r1 and the r2 revision.
+  gates_run: []
+  implementation_grade: Not assessed by this ruling.
+  evidence:
+    - docs/cardo-wire-v2.md section 10 amendment r2, working tree
+    - architecture/contracts/cardo-subscriptions-v1.yaml
+    - architecture/contracts/cardo-ecosystem-v1.yaml
+    - docs/cardo-subscriptions-v1.md section 4
+    - docs/explorations/pre-hrc-cardo-gaps.md sections 6-7
+    - docs/explorations/restart-contract.md K6
+    - docs/cardo-runtime-v1.md
+    - crates/cardo-runtime/src/lib.rs
+    - crates/cardo-runtime/src/core_adapter.rs
+    - crates/cardo-runtime/Cargo.toml
+    - crates/cardo-store/src/idempotency.rs
+    - EN-32485
+    - EN-32486
+    - EN-32487
+
+law_disposition: >-
+  Creates cardo.wire-v2-idempotency as the approved producer contract for
+  the D1/F6 amendment. Leaves cardo.subscriptions-v1's durable C4 contract
+  and cardo.ecosystem-v1 unchanged. No risk exception is adopted or retired.
+  This record does not adopt repository-wide record governance or claim
+  any implementation gate has passed.
