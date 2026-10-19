@@ -5,17 +5,20 @@
 //! worker), plus the `nvingest` ingest provider (ingest spec §12), served by
 //! the runtime's wire library (`cardo_runtime::wire`), and the attachable
 //! `wiresuite.terminal` probe type (`terminal.rs`, wire v2 phase 3 §1). With
-//! `--ledger PATH` it also serves that S2 ledger as a ledger source (§3.7).
+//! `--ledger PATH` it also serves that S2 ledger as a ledger source (§3.7),
+//! and with `--subscriptions` too runs cursored consumers of it, listed in
+//! discovery and `subscriptions.status` (subscriptions spec §7).
 
 use crate::{
     INGEST_SOURCE, INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations,
     send, start_runtime_with,
 };
 use cardo_runtime::wire;
+use cardo_store::subscribe::SubscriptionRegistry;
 use serde_json::json;
 use std::path::Path;
 
-pub fn serve(socket: &Path, ledger: Option<&Path>) {
+pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool) {
     // Setup: the worker module sits beside the socket, so removing the
     // socket's directory removes everything the serve wrote.
     let worker_dir = socket.with_extension("worker");
@@ -26,7 +29,12 @@ pub fn serve(socket: &Path, ledger: Option<&Path>) {
     std::fs::write(worker_dir.join("nvingest_source.py"), INGEST_SOURCE)
         .expect("write ingest source");
     let sources = ledger.map(crate::ledger::sources).unwrap_or_default();
-    let (_owner, client) = start_runtime_with(Some(&worker_dir), true, sources.clone());
+    let registry = subscriptions.then(SubscriptionRegistry::new);
+    // Held while the socket serves: dropping a handle stops its consumer.
+    let _consumers = ledger
+        .zip(registry.as_ref())
+        .map(|(path, registry)| crate::ledger::subscribe(path, registry));
+    let (_owner, client) = start_runtime_with(Some(&worker_dir), true, sources.clone(), registry);
     for declarations in [
         nvext_declarations().to_json(),
         nvingest_declarations().to_json(),

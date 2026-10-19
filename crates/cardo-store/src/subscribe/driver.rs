@@ -9,7 +9,10 @@ use super::status::{
     EffectMode, Failed, LastError, Skipped, SubscriptionState, SubscriptionStatus,
 };
 use super::step::{Position, Reset, ResetReason, Step, StepSpec, next_step};
-use super::{Control, Cursored, CursoredHandle, DbHandler, HandlerError, Outcome, SubscribeError};
+use super::{
+    Control, Cursored, CursoredHandle, DbHandler, HandlerError, Outcome, SubscribeError,
+    SubscriptionRegistry,
+};
 use crate::cursors::{self, Cursor, Registration, Start};
 use crate::ledger::{LedgerRow, LedgerSource, SourceError, Wake};
 use crate::redproof::broken;
@@ -217,7 +220,10 @@ impl Core {
         });
     }
 
-    fn error(&self, fault: &Fault) {
+    /// Records `fault` and refreshes head and behind, so a stalled consumer
+    /// shows how far behind it is falling.
+    fn error(&mut self, fault: &Fault) {
+        self.observe();
         self.update(|status| {
             status.last_error = Some(LastError {
                 code: fault.code.clone(),
@@ -265,6 +271,7 @@ pub(super) fn spawn<S: LedgerSource + 'static, E: Effects>(
     store: Connection,
     spec: Cursored,
     effects: E,
+    registry: Option<SubscriptionRegistry>,
 ) -> Result<CursoredHandle, SubscribeError> {
     if spec.batch == 0 {
         return Err(SubscribeError::InvalidSpec(
@@ -315,6 +322,9 @@ pub(super) fn spawn<S: LedgerSource + 'static, E: Effects>(
         .name(format!("cardo-subscribe-{}", core.spec.consumer))
         .spawn(move || run(core, effects))
         .map_err(SubscribeError::Spawn)?;
+    if let Some(registry) = registry {
+        registry.add(&status);
+    }
     Ok(CursoredHandle {
         status,
         control,

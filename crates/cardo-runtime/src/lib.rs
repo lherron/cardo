@@ -434,6 +434,9 @@ pub mod service {
         fn interrupt_handle(&self) -> Option<Arc<dyn Fn(CommandId) -> bool + Send + Sync>> {
             None
         }
+        /// The owner's count of live-class subscribers, whenever it changes
+        /// (docs/cardo-subscriptions-v1.md §7).
+        fn live_subscribers(&mut self, _count: usize) {}
         fn apply_shutdown_policy(
             &mut self,
             command_id: CommandId,
@@ -1273,7 +1276,9 @@ pub mod service {
                     let _ = response.send(self.snapshot());
                 }
                 OwnerMessage::Unsubscribe { id } => {
-                    self.subscribers.remove(&id);
+                    if self.subscribers.remove(&id).is_some() {
+                        self.subscribers_changed();
+                    }
                 }
                 #[cfg(test)]
                 OwnerMessage::TestSubscriberCount { response } => {
@@ -1952,6 +1957,7 @@ pub mod service {
                     lag: lag.clone(),
                 },
             );
+            self.subscribers_changed();
             Ok((snapshot.clone(), snapshot.cursor, receiver, lag, id))
         }
         /// The ring read and the subscription happen in this one owner turn,
@@ -2063,6 +2069,7 @@ pub mod service {
             self.retain(&captured);
             // An overflowed subscriber is dropped at once: its receiver
             // drains what was queued, then reports one Lagged and ends.
+            let subscribers = self.subscribers.len();
             self.subscribers.retain(|_, subscriber| {
                 match subscriber
                     .sender
@@ -2078,6 +2085,12 @@ pub mod service {
                     Err(TrySendError::Disconnected(_)) => false,
                 }
             });
+            if self.subscribers.len() != subscribers {
+                self.subscribers_changed();
+            }
+        }
+        fn subscribers_changed(&mut self) {
+            self.adapter.live_subscribers(self.subscribers.len());
         }
         fn terminalize(&mut self, id: CommandId, outcome: RequestOutcome) {
             if let Some(live) = self.live.remove(&id) {
@@ -2128,6 +2141,7 @@ pub mod service {
                 let _ = sub.sender.try_send(Observation::Closed { reason });
             }
             self.subscribers.clear();
+            self.subscribers_changed();
         }
         fn force_owner_loss(&mut self) -> Result<(), OwnerFailure> {
             self.availability = Availability::Unavailable;

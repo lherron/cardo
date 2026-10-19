@@ -18,12 +18,18 @@
 //!
 //! The cursor rule itself is [`next_step`], which spec 2's ledger ingest
 //! calls with its own cursor.
+//!
+//! A [`SubscriptionRegistry`] given to either constructor lists the
+//! subscription while it runs (S6, §7); its [`report`](SubscriptionRegistry::report)
+//! is what a kernel's `subscriptions.status` answers.
 
 mod driver;
 mod external;
+mod registry;
 mod status;
 mod step;
 
+pub use registry::{Dormant, Entry, Fence, HolderState, Report, SubscriptionRegistry, Watched};
 pub use status::{
     EffectMode, Failed, LastError, Resets, Skipped, SubscriptionClass, SubscriptionState,
     SubscriptionStatus, UncertainCounts,
@@ -270,25 +276,33 @@ impl fmt::Display for SubscribeError {
 impl std::error::Error for SubscribeError {}
 
 /// Starts a DB-only subscription (§5.3) on its own driver thread, which owns
-/// `store`.
+/// `store`. `registry` lists it while it runs.
 pub fn subscribe_db<S: LedgerSource + 'static, H: DbHandler + 'static>(
     source: Arc<S>,
     store: Connection,
     spec: Cursored,
     handler: H,
+    registry: Option<SubscriptionRegistry>,
 ) -> Result<CursoredHandle, SubscribeError> {
-    driver::spawn(source, store, spec, driver::DbEffects(handler))
+    driver::spawn(source, store, spec, driver::DbEffects(handler), registry)
 }
 
 /// Starts an external-mode subscription (§5.5) on its own driver thread,
-/// which owns `store`.
+/// which owns `store`. `registry` lists it while it runs.
 pub fn subscribe_external<S: LedgerSource + 'static, H: ExternalHandler + 'static>(
     source: Arc<S>,
     store: Connection,
     spec: Cursored,
     handler: H,
+    registry: Option<SubscriptionRegistry>,
 ) -> Result<CursoredHandle, SubscribeError> {
-    driver::spawn(source, store, spec, external::ExternalEffects::new(handler))
+    driver::spawn(
+        source,
+        store,
+        spec,
+        external::ExternalEffects::new(handler),
+        registry,
+    )
 }
 
 pub(crate) enum Control {

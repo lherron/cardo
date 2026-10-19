@@ -1069,7 +1069,8 @@ def _discovery_v2(run):
     result = _discover(run)
     # 1. one object with exactly the §1.1 keys
     # `sources` (§3.7) is optional: a kernel that has not taken it (arris) omits it.
-    check(isinstance(result, dict) and set(result) - {"sources"} == DISCOVERY_KEYS,
+    # So is `subscriptions` (subscriptions §7): only a kernel given a registry has it.
+    check(isinstance(result, dict) and set(result) - {"sources", "subscriptions"} == DISCOVERY_KEYS,
           "discovery answers one object with exactly the wire v2 keys",
           sorted(result) if isinstance(result, dict) else result)
     check(result["wire"] == 2, "the shape marker is wire: 2", result["wire"])
@@ -1307,7 +1308,7 @@ CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence", "refusa
 # The wire v2 classes the red leg proves red behind break_proxy.py --mode
 # <class> (wire v2 §0).
 RED_CLASSES = ["discovery", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
-               "idempotency"]
+               "idempotency", "subscriptions"]
 
 
 # --- wire v2 classes (docs/cardo-wire-v2.md), graded only where WIRE == 2 ----------
@@ -1727,7 +1728,7 @@ def restart(run):
 # --- durable, wire v2 §3.7 (F5) ---------------------------------------------------
 
 # The classes that serve their own host with a ledger source.
-DURABLE_CLASSES = ["durable"]
+DURABLE_CLASSES = ["durable", "subscriptions"]
 LEDGER = "proof"
 
 
@@ -1869,6 +1870,170 @@ def durable(run):
                       "the ring source's lag names after, oldest and newest", error)
             finally:
                 wire.sock.close()
+    finally:
+        if host is not None:
+            host.stop()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# --- subscriptions, spec 1 §7 (S6) ----------------------------------------------------
+
+# The consumers `cardo-proof serve --ledger PATH --subscriptions` runs on its
+# ledger: `proof.mirror` handles every row and is must-see; `proof.stall`
+# refuses every proof.poison row, so it stalls there and retries. `proof.audit`
+# is the dormant must-see consumer `cardo-proof ledger register` writes, with
+# no driver.
+MIRROR, STALL, AUDIT = "proof.mirror", "proof.stall", "proof.audit"
+ENTRY_KEYS = {"consumer", "class", "source", "filter", "must_see", "mode", "state", "cursor", "head", "floor",
+              "behind", "catch_up_target", "last_batch_at", "last_error", "retries", "resets", "uncertain",
+              "holds_fence", "failure", "updated_at"}
+FENCE_KEYS = {"incarnation", "seq", "holder", "holder_state", "as_of"}
+
+
+def _status(path, consumer=None):
+    wire = Wire(path)
+    try:
+        result = wire.ok("subscriptions.status", {"consumer": consumer} if consumer else {})["result"]
+    finally:
+        wire.sock.close()
+    check(isinstance(result, dict) and isinstance(result.get("subscriptions"), list)
+          and isinstance(result.get("fences"), dict),
+          "subscriptions.status answers {subscriptions: [...], fences: {source: fence}}", result)
+    return result
+
+
+def _listeners(path, source):
+    """Who listens to `source`, and how far behind: {consumer: entry}."""
+    return {entry.get("consumer"): entry for entry in _status(path)["subscriptions"]
+            if entry.get("source") == source}
+
+
+def subscriptions(run):
+    """spec 1 §7 (S6): discovery lists the cursored subscriptions and the
+    live class's count; subscriptions.status answers who listens to a source
+    and how far behind, shows a stalled handler's state, last error and
+    retries, and shows a dormant must-see consumer as the fence holder."""
+    binary = os.path.join(REPO, "target", "debug", run.p.host_binary)
+    if not os.path.exists(binary):
+        raise RuntimeError(f"no {binary}: build it before the subscriptions class")
+    # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
+    work = tempfile.mkdtemp(prefix="cardo-subs.", dir="/tmp")
+    host_socket = os.path.join(work, "host.sock")
+    ledger = os.path.join(work, "ledger.sqlite")
+    argv = run.p.serve_argv(binary, host_socket, os.path.join(work, "state")) + ["--ledger", ledger,
+                                                                                 "--subscriptions"]
+    host = None
+    try:
+        with run.front(host_socket) as path:
+            host = Host(argv, os.path.join(work, "host.log"))
+            # 1. discovery lists each cursored subscription and the live count
+            wire = Wire(path)
+            try:
+                result = wire.ok("registry.discover")["result"]
+            finally:
+                wire.sock.close()
+            listed = result.get("subscriptions")
+            check(isinstance(listed, list), "discovery carries subscriptions", sorted(result))
+            cursored = _named([e for e in listed if e.get("class") == "cursored"], "consumer")
+            for consumer, must_see in [(MIRROR, True), (STALL, False)]:
+                entry = cursored.get(consumer)
+                check(entry == {"consumer": consumer, "class": "cursored", "source": LEDGER, "filter": {},
+                                "must_see": must_see, "mode": "db"},
+                      f"discovery lists {consumer} as {{consumer, class, source, filter, must_see, mode}}", listed)
+            live = [e for e in listed if e.get("class") == "live"]
+            check(len(live) == 1 and set(live[0]) == {"class", "count"} and isinstance(live[0]["count"], int),
+                  "discovery carries one {class: live, count} summary", listed)
+            operations = _named(result["operations"])
+            check(operations.get("subscriptions.status", {}).get("effect") == READ,
+                  "subscriptions.status is a read built-in", operations.get("subscriptions.status"))
+
+            def live_count():
+                wire = Wire(path)
+                try:
+                    found = wire.ok("registry.discover")["result"]["subscriptions"]
+                finally:
+                    wire.sock.close()
+                return next(e["count"] for e in found if e.get("class") == "live")
+            before = live_count()
+            stream = Stream(path, {"source": "kernel"})
+            try:
+                check(stream.response.get("ok") is True, "a kernel events.subscribe starts", stream.response)
+                wait_for(lambda: live_count() == before + 1, 10,
+                         "an open kernel stream counts in the live summary", lambda: [before, live_count()])
+            finally:
+                # The drain thread's file keeps the fd open past close().
+                with contextlib.suppress(OSError):
+                    stream.wire.sock.shutdown(socket.SHUT_RDWR)
+                stream.close()
+            wait_for(lambda: live_count() == before, 10,
+                     "a closed kernel stream leaves the live summary", lambda: [before, live_count()])
+            # 2. who listens to the proof ledger, and how far behind: both at its head
+            head = _ledger(binary, ledger, "append", 40)["seqs"][-1]
+
+            def caught_up(consumer):
+                entry = _listeners(path, LEDGER).get(consumer) or {}
+                return (entry.get("cursor") or {}).get("seq") == head and entry.get("behind") == 0 \
+                    and entry.get("head") == head and entry.get("state") == "waiting"
+            for consumer in (MIRROR, STALL):
+                wait_for(lambda: caught_up(consumer), 15,
+                         f"{consumer} reports its cursor at the ledger's head, behind 0, waiting",
+                         lambda: _listeners(path, LEDGER).get(consumer))
+            listeners = _listeners(path, LEDGER)
+            for consumer, entry in listeners.items():
+                check(set(entry) == ENTRY_KEYS, f"{consumer}'s status entry carries every §7 key",
+                      sorted(set(entry) ^ ENTRY_KEYS))
+            mirror = listeners[MIRROR]
+            check(mirror["holds_fence"] is True and listeners[STALL]["holds_fence"] is False,
+                  "the must-see consumer at the fence holds it; the other does not", listeners)
+            # The fence is the registry's cache of the C3 rows, read every poll.
+            fence = wait_for(lambda: (lambda f: f.get("seq") == mirror["cursor"]["seq"] and f)(
+                _status(path)["fences"].get(LEDGER) or {}), 10,
+                "the ledger's fence reaches the running must-see consumer's cursor",
+                lambda: _status(path)["fences"])
+            check(set(fence) == FENCE_KEYS and fence["holder"] == MIRROR and fence["holder_state"] == "running"
+                  and fence["incarnation"] == mirror["cursor"]["incarnation"] and isinstance(fence["as_of"], str),
+                  "the ledger's fence names the running must-see consumer as its holder", fence)
+            # 3. a stalled handler: state, last_error and retries, and how far behind
+            poison = _ledger(binary, ledger, "poison", 1)["seqs"][0]
+            head = _ledger(binary, ledger, "append", 5)["seqs"][-1]
+            wait_for(lambda: caught_up(MIRROR), 15, "the mirror handles past the poison row",
+                     lambda: _listeners(path, LEDGER).get(MIRROR))
+
+            def stalled():
+                entry = _status(path, STALL)["subscriptions"]
+                return len(entry) == 1 and (entry[0].get("retries") or 0) >= 2 and entry[0]
+            entry = wait_for(stalled, 15, "the stalled consumer retries the poison row",
+                             lambda: _status(path, STALL))
+            check(entry["consumer"] == STALL and entry["state"] == "backoff",
+                  "a stalled handler shows state backoff", entry)
+            error = entry.get("last_error") or {}
+            check(error.get("code") == "proof_stalled" and str(poison) in error.get("message", "")
+                  and isinstance(error.get("at"), str),
+                  "a stalled handler shows its last error {code, message, at}", error)
+            check(entry["cursor"]["seq"] == poison - 1 and entry["head"] == head
+                  and entry["behind"] == head - (poison - 1),
+                  "a stalled handler's cursor stops below the poison row and behind is head - seq",
+                  {"poison": poison, "head": head, "entry": entry})
+            # 4. a dormant must-see consumer holds the fence and shows as its holder
+            audit = _ledger(binary, ledger, "register", AUDIT)
+
+            def dormant():
+                return (_listeners(path, LEDGER).get(AUDIT) or {}).get("state") == "dormant"
+            wait_for(dormant, 15, "a must-see consumer with no running driver is listed dormant",
+                     lambda: _listeners(path, LEDGER))
+            entry = _listeners(path, LEDGER)[AUDIT]
+            check(set(entry) == ENTRY_KEYS and entry["must_see"] is True and entry["cursor"] == audit["cursor"]
+                  and isinstance(entry["updated_at"], str) and entry["holds_fence"] is True,
+                  "the dormant entry carries its cursor, must_see and updated_at, and holds the fence", entry)
+            fence = wait_for(lambda: (_status(path)["fences"].get(LEDGER) or {}).get("holder") == AUDIT
+                             and _status(path)["fences"][LEDGER], 10,
+                             "the dormant consumer becomes the fence holder", lambda: _status(path)["fences"])
+            check(fence.get("holder") == AUDIT and fence.get("holder_state") == "dormant"
+                  and fence.get("seq") == audit["cursor"]["seq"] and isinstance(fence.get("as_of"), str),
+                  "the fence names the dormant consumer as its holder", fence)
+            only = _status(path, AUDIT)["subscriptions"]
+            check([e.get("consumer") for e in only] == [AUDIT],
+                  "subscriptions.status {consumer} answers that consumer alone", only)
     finally:
         if host is not None:
             host.stop()
@@ -2426,7 +2591,8 @@ def idempotency(run):
     finally:
         p.idempotent_reload(run.wire)
 
-V2_CLASSES = [query, replay, restart, durable, node_verbs, refusal_detail, resources, idempotency]
+V2_CLASSES = [query, replay, restart, durable, subscriptions, node_verbs, refusal_detail, resources,
+              idempotency]
 
 
 # --- ingest class (cardo-proof, ingest v1 §12) -----------------------------------------

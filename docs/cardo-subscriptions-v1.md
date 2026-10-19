@@ -402,6 +402,8 @@ Discovery and the new built-in are an additive wire v2 amendment: one optional d
 
 So the oldest blocker is visible over the wire whether or not it is running. The owner thread never reads a product database.
 
+As built (T-11415): the wire shape of discovery's `subscriptions` and of `subscriptions.status` is recorded in `cardo-wire-v2.md` §11.
+
 ## 8. S9: the shape providers will get
 
 When G3 resumes, a provider subscription is §5's contract unchanged:

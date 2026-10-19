@@ -590,6 +590,19 @@ fn built_ins() -> Vec<BuiltIn> {
             ),
         ),
         op(
+            super::subscriptions::STATUS,
+            None,
+            Read,
+            "every cursored subscription, running or dormant, or one consumer's: its cursor, \
+             head, floor, behind, state, last error, retries, resets and uncertain counts; and \
+             each watched source's retention fence and the consumer that holds it",
+            object(&[("consumer", text())], &[]),
+            object(
+                &[("subscriptions", any()), ("fences", any())],
+                &["subscriptions", "fences"],
+            ),
+        ),
+        op(
             "session.shutdown",
             None,
             Read,
@@ -647,10 +660,21 @@ pub(super) fn attaches(snapshot: &RegistrySnapshot) -> bool {
 }
 
 pub fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
+    project_with(snapshot, ring, false)
+}
+
+/// [`project`], with `subscriptions.status` among the built-ins when the
+/// kernel has a subscription registry (subscriptions spec §7).
+pub(super) fn project_with(
+    snapshot: &RegistrySnapshot,
+    ring: RingBound,
+    subscriptions: bool,
+) -> Value {
     let attaches = attaches(snapshot);
     let mut operations: Vec<Value> = built_ins()
         .into_iter()
         .filter(|built_in| attaches || built_in.name != RESOURCE_ATTACH)
+        .filter(|built_in| subscriptions || built_in.name != super::subscriptions::STATUS)
         .map(|built_in| {
             json!({
                 "name": built_in.name, "provider": "cardo", "kind": "command",

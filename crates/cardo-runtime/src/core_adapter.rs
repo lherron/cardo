@@ -5,6 +5,7 @@ pub mod discovery;
 mod ingest;
 mod node_verbs;
 pub mod resources;
+mod subscriptions;
 
 use crate::ingest::Bindings;
 use crate::lane::{QUEUED_WORK_KIND, WriteLanes};
@@ -117,6 +118,11 @@ where
     ledger_sources: crate::ledger::LedgerSources,
     /// `resource.attach` answers, by attachable node type (phase 3 §1).
     attachers: BTreeMap<String, resources::Attacher>,
+    /// The cursored subscriptions discovery lists and
+    /// `subscriptions.status` reports (subscriptions spec §7).
+    subscriptions: Option<cardo_store::subscribe::SubscriptionRegistry>,
+    /// The owner's live-class subscriber count.
+    live_subscribers: usize,
 }
 
 /// What waits in a document's write lane: a command, or an ingest run's
@@ -243,6 +249,8 @@ where
             },
             attachers: BTreeMap::new(),
             ledger_sources: Default::default(),
+            subscriptions: None,
+            live_subscribers: 0,
         }
     }
     pub fn with_format(mut self, format: Format) -> Self {
@@ -307,10 +315,24 @@ where
     pub fn ledger_sources(&mut self, sources: crate::ledger::LedgerSources) {
         self.ledger_sources = sources;
     }
-    /// `registry.discover`'s result (wire v2 §1.1), with `sources` (§3.7).
+    /// Lists `registry`'s cursored subscriptions in discovery and answers
+    /// `subscriptions.status` from it (subscriptions spec §7). The product
+    /// passes the same registry to `subscribe_*` and `watch_cursors`.
+    pub fn subscriptions(&mut self, registry: cardo_store::subscribe::SubscriptionRegistry) {
+        self.subscriptions = Some(registry);
+    }
+    /// `registry.discover`'s result (wire v2 §1.1), with `sources` (§3.7),
+    /// and `subscriptions` when a registry is composed (subscriptions §7).
     pub fn discovery(&self) -> Value {
-        let mut discovery = discovery::project(&self.registry.snapshot(), self.ring);
+        let mut discovery = discovery::project_with(
+            &self.registry.snapshot(),
+            self.ring,
+            self.subscriptions.is_some(),
+        );
         discovery["sources"] = self.ledger_sources.discovery(&discovery["ring"]);
+        if let Some(registry) = &self.subscriptions {
+            discovery["subscriptions"] = subscriptions::discovery(registry, self.live_subscribers);
+        }
         discovery
     }
     /// The same declarations supply agent tool names and input schemas, in
@@ -974,6 +996,16 @@ where
                 let doms = self.document(&id)?.doms();
                 resources::attach(doms, &self.context(), &self.attachers, arguments)?
             }
+            subscriptions::STATUS if self.subscriptions.is_some() => {
+                if fence.is_some() {
+                    return Err(failure(
+                        "invalid_target",
+                        "subscriptions.status takes no fence",
+                    ));
+                }
+                let registry = self.subscriptions.as_ref().expect("matched above");
+                subscriptions::status(registry, arguments)?
+            }
             "registry.discover" => {
                 if fence.is_some() || arguments != json!({}) {
                     return Err(failure(
@@ -1180,6 +1212,9 @@ where
             events: config.ring_events,
             bytes: config.ring_bytes,
         };
+    }
+    fn live_subscribers(&mut self, count: usize) {
+        self.live_subscribers = count;
     }
     fn idempotency(&self, command: &KernelCommand) -> Option<IdempotencyKey> {
         let snapshot = self.registry.snapshot();

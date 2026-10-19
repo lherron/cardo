@@ -14,6 +14,7 @@ Everything here is additive to v1. A v1 client keeps working against a v2 kernel
 | `durable` (§3.7, amendment) | `events.subscribe {source, after, incarnation}` on a `durability: ledger` source replays from the product's ledger, past the ring and across a restart; a `ring` source still refuses `lag` | `durable`: answers every `events.subscribe` that names a ledger source and carries `after` with `lag` | T-11420 |
 | `restart` (§3.5, amendment) | a restart mints a new `host_incarnation`; `resync` and the `events.subscribe` reply carry it; `events.subscribe {after, incarnation}` refuses `lag` on a mismatch | `restart`: strips `incarnation` from every `events.subscribe` | T-11428 |
 | `idempotency` (§10, amendment) | an operation declares `idempotency: {field, horizon_s}`; a keyed call is claimed before dispatch, so a resend after `registry_generation_moved` lands once and a replay answers the stored result | `idempotency`: strips each declared key field from requests | T-11424 |
+| `subscriptions` (§11, amendment) | discovery's optional `subscriptions` lists each cursored subscription and a `{class: live, count}` summary; the read built-in `subscriptions.status {consumer?}` answers each subscription's cursor, head, lag, state, last error and retries, dormant must-see consumers, and each watched source's fence | `subscriptions`: drops dormant entries and every fence a dormant consumer holds from `subscriptions.status` | T-11415 |
 | all of the above | `cardo-ui serve` passes the full suite with the `ui` domain | — | T-10990 |
 
 Each class is a function of the same name in `conformance/wire_suite.py` and runs against every cardo target (`cardo-proof`, `cardo-ui`, later `foundry-kernel`). **RULED:** arris's profile keeps the v1 `discovery` shape and skips the three phase 1 classes until consumer 3 (contract §7); the profile carries `WIRE = 1 | 2` and the suite grades the v2 classes only where `WIRE == 2`. A target may never speak v2 for one class and v1 for another.
@@ -497,3 +498,43 @@ Dispositions.
 - **Why `idempotency_in_flight` refuses rather than waits.** A resend racing its own first attempt is rare: a client resends after a reply or a refusal. A refusal is explicit, and the client retries after the first settles. Attaching the resend to the live command would add a second reply path to the owner for no named consumer.
 - **Why the scope is the operation.** The key is a client-chosen identity, such as a UUID or an envelope id. Scoping it by operation keeps two operations' namespaces apart without comparing request contents. A key reused within one operation on another document replays the first result: the key is the identity, and Lance ruled out request comparison.
 - **What D1 does not do.** It adds no durable kernel-side keys (I4), and no dedupe for ingest-kind operations, whose runs are not client calls. It adds no replay-after-restart and no wait-for-in-flight.
+
+## 11. Amendment: subscriptions in discovery and `subscriptions.status` (S6) — T-11415
+
+Status: amendment, 2026-10-19, clod (T-11415). Approved as part of spec 1 (`cardo-subscriptions-v1.md` r3.1 §7, Daedalus EN-32431), which names it an additive wire v2 amendment: one optional discovery key and one read op, with no change to an existing shape. It takes no review of its own. This section records the wire shape as built. Spec 1 §7 owns the semantics.
+
+A kernel has these only when the product composes a `cardo_store::subscribe::SubscriptionRegistry` with `CoreAdapter::subscriptions(registry)`. The product passes the same registry to `subscribe_db` and `subscribe_external`, and calls `registry.watch_cursors(source, conn_factory)` once for each source whose C3 rows it keeps. A kernel without a registry has neither key nor op, and the `discovery` class allows the key to be absent.
+
+**Discovery.** `subscriptions` is an array. It holds one entry per running cursored subscription, `{consumer, class: "cursored", source, filter, must_see, mode: "db" | "external"}`, sorted by source and then consumer. The array ends with one `{class: "live", count}` entry, where `count` is the number of the owner's live-class subscribers (`KernelClient::subscribe` and `resume`, and so every kernel `events.subscribe` and `query.subscribe` connection). The owner reports the count to its adapter whenever it changes (`DispatchAdapter::live_subscribers`).
+
+**`subscriptions.status {consumer?}`** is a built-in with `fences_on: none` and `effect: read`. It answers `{subscriptions: [entry], fences: {source: fence}}`. `consumer` narrows `subscriptions` to that consumer's entries, and `fences` is unaffected. Every entry carries every key below, so a reader never branches on presence:
+
+| key | running entry | dormant entry |
+|---|---|---|
+| `consumer`, `class`, `source`, `filter`, `must_see` | from the declaration | from the C3 row |
+| `mode` | `db` or `external` | `null` |
+| `state` | `catching_up`, `running`, `waiting`, `backoff`, `failed`, `stopped` | `dormant` |
+| `cursor` | `{incarnation, seq}` once the start commits, else `null` | the row's `{incarnation, seq}` |
+| `head`, `floor` | the driver's last observation | the watcher's last read |
+| `behind` | `head - seq`, a seq distance | the same, or `null` when the row's incarnation is not the source's |
+| `catch_up_target` | `{incarnation, seq}`, the head sampled at start | `null` |
+| `last_batch_at` | time or `null` | `null` |
+| `last_error` | `{code, message, at}` or `null` | `null` |
+| `retries` | count | `0` |
+| `resets` | `{count, last_reason}` | `null` |
+| `uncertain` | `{open, expired, redone, reported}` | `null` |
+| `holds_fence` | this consumer's seq is the source's fence | the same, from the watcher's read |
+| `failure` | `{code, reason}` when the driver stopped itself, else `null` | `null` |
+| `updated_at` | `null` | the row's `updated_at` |
+
+A dormant entry is a C3 row of a watched source that no running subscription in the registry has, matched by consumer and source. A fence is `{incarnation, seq, holder, holder_state: "running" | "dormant", as_of}`. Its `seq` and `holder` are the oldest must-see cursor at the source's current incarnation and the consumer that holds it, or `null` when nothing fences the source. `as_of` is when the watcher last read the rows. Times are UTC in SQLite's `updated_at` form, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+
+**Where the reads happen.** A running entry is the driver's own status. Its driver refreshes `head` and `behind` after each commit, at most once per poll, while idle, and after each error, so a stalled consumer shows its lag growing. Dormant entries and fences come from the registry's watcher thread, which reads `cursors::list` and `min_consumer_cursor` every poll (1 s by default) and caches them. Discovery and the op read only that memory, so the owner thread never reads a product database.
+
+Class `subscriptions` (in `wire_suite.py`). It serves its own host, `cardo-proof serve --ledger PATH --subscriptions`, which runs two DB-only consumers of the `proof` ledger: `proof.mirror` (must-see, handles every row) and `proof.stall` (refuses every `proof.poison` row with `proof_stalled`). `cardo-proof ledger --ledger PATH register NAME` writes a must-see C3 row at the floor with no driver. The class is N/A where the suite serves no ledger, as `durable` is.
+1. Discovery lists both consumers with exactly the six keys and one `{class: live, count}` entry, and `subscriptions.status` is a read built-in. Opening a kernel `events.subscribe` raises `count` by one, and closing it lowers it again.
+2. **Who listens, and how far behind.** After 40 appends, both consumers report `cursor.seq == head`, `behind: 0` and `state: waiting`, with every key. The mirror holds the fence, and the fence names it with `holder_state: running`.
+3. **A stalled handler.** After one poison row and 5 more rows, the mirror reaches the head. `proof.stall` reports `state: backoff`, `last_error {code: proof_stalled, message naming the seq, at}`, `retries >= 2`, a cursor one below the poison row, and `behind == head - seq`.
+4. **A dormant fence holder.** After `register proof.audit`, the audit consumer is listed with `state: dormant`, its cursor, `must_see: true`, `updated_at` and `holds_fence: true`. The fence names it as holder with `holder_state: dormant`. `{consumer: "proof.audit"}` answers that entry alone.
+
+Break: `--mode subscriptions` is a status that knows only running drivers. It drops dormant entries and every fence a dormant consumer holds, and the class goes red on step 4's "listed dormant". That is the blocker spec 1 R6 (EN-32402) required status to show.

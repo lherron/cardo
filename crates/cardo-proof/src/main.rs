@@ -61,15 +61,23 @@ fn main() {
         ["--crash-child", path] => crash_child(Path::new(path)),
         [] => run(default_out()),
         ["--out", out] => run(PathBuf::from(out)),
-        ["serve", "--socket", socket] => serve::serve(Path::new(socket), None),
+        ["serve", "--socket", socket] => serve::serve(Path::new(socket), None, false),
         ["serve", "--socket", socket, "--ledger", path] => {
-            serve::serve(Path::new(socket), Some(Path::new(path)))
+            serve::serve(Path::new(socket), Some(Path::new(path)), false)
         }
+        [
+            "serve",
+            "--socket",
+            socket,
+            "--ledger",
+            path,
+            "--subscriptions",
+        ] => serve::serve(Path::new(socket), Some(Path::new(path)), true),
         ["ledger", "--ledger", path, verb, value] => ledger::command(Path::new(path), verb, value),
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
         _ => {
             eprintln!(
-                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--ledger PATH] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH append|delete|prune N"
+                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--ledger PATH [--subscriptions]] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH (append|poison|delete|prune N | register NAME)"
             );
             std::process::exit(2);
         }
@@ -130,14 +138,16 @@ impl LifecycleParticipant for Lifecycle {
 /// worker directory is given, and the `nvingest` worker too when `ingest`.
 /// The nonvisual provider is enabled.
 fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, KernelClient) {
-    start_runtime_with(worker_dir, ingest, Default::default())
+    start_runtime_with(worker_dir, ingest, Default::default(), None)
 }
 
-/// [`start_runtime`], declaring `sources` in discovery (wire v2 §3.7).
+/// [`start_runtime`], declaring `sources` in discovery (wire v2 §3.7), and
+/// `subscriptions` when given (subscriptions spec §7).
 fn start_runtime_with(
     worker_dir: Option<&Path>,
     ingest: bool,
     sources: cardo_runtime::ledger::LedgerSources,
+    subscriptions: Option<cardo_store::subscribe::SubscriptionRegistry>,
 ) -> (RuntimeOwner, KernelClient) {
     let mut adapter =
         CoreAdapter::<NonvisualDomain>::new(|| NonvisualDomain, decode_edits, CALL_TIMEOUT)
@@ -176,6 +186,9 @@ fn start_runtime_with(
         }
     }
     adapter.ledger_sources(sources);
+    if let Some(registry) = subscriptions {
+        adapter.subscriptions(registry);
+    }
     let owner = RuntimeOwner::start(
         adapter,
         Arc::new(NoWork),

@@ -72,6 +72,7 @@ async fn a_cursored_handle_is_stopped_and_read_from_async_code() {
                 ..Cursored::new("projector")
             },
             Count,
+            None,
         )
         .unwrap(),
     );

@@ -44,6 +44,10 @@ Modes (the class each one breaks):
                from the registry.discover replies it forwards, and strips that
                field from every later request for the operation, so a resend
                reaches the host as a fresh call (wire v2 §10)
+  subscriptions
+               knows only running drivers: drops every dormant entry from a
+               subscriptions.status reply, and every fence a dormant
+               consumer holds (the blocker spec 1 §7 R6 makes visible)
 """
 
 import argparse
@@ -125,6 +129,11 @@ def broken(mode, write_op, upstream, text):
         for key in ("generation", "epoch"):
             if key in result and op.startswith(("registry.", "provider.")) and op != "provider.inspect":
                 result[key] = 1
+    elif mode == "subscriptions" and ok and op == "subscriptions.status" and isinstance(result, dict):
+        result["subscriptions"] = [entry for entry in result.get("subscriptions", [])
+                                   if entry.get("state") != "dormant"]
+        result["fences"] = {source: fence for source, fence in (result.get("fences") or {}).items()
+                            if fence.get("holder_state") != "dormant"}
     elif mode == "refusal_detail" and ok is False and isinstance(response.get("error"), dict):
         response["error"]["details"] = {}
     elif mode == "cells":
@@ -231,7 +240,7 @@ def serve_client(client, args):
             continue
         if args.mode == "restart":
             line = forgetful(line)
-        if (args.mode in ("ingest", "replay", "query", "restart", "durable") and '"events.subscribe"' in line
+        if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions") and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
             break
@@ -248,7 +257,7 @@ def main():
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
-        "idempotency"])
+        "idempotency", "subscriptions"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

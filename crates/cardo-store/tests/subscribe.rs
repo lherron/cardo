@@ -515,6 +515,7 @@ fn child() {
                 kill_in_batch: Some(3),
                 ..Recorder::new("projector")
             },
+            None,
         ),
         "f1-land-then-die" => external(&dir, source, vec![Answer::LandThenDie]),
         "f1-die-before" => external(&dir, source, vec![Answer::DieBefore]),
@@ -540,6 +541,7 @@ fn external(
         open(&store_path(dir)),
         spec("injector"),
         Target::new(&dir.join("target.sqlite3"), script),
+        None,
     )
 }
 
@@ -577,6 +579,7 @@ fn f0_never_skips_across_a_burst_a_stop_and_a_restart() {
         open(&path),
         start.clone(),
         slow(),
+        None,
     )
     .unwrap();
     wait_for(&handle, DEADLINE, at_head(&path));
@@ -586,7 +589,14 @@ fn f0_never_skips_across_a_burst_a_stop_and_a_restart() {
     std::thread::sleep(Duration::from_millis(30));
     handle.stop();
     append(&hub, &mut conn, ORDERS, 50);
-    let handle = subscribe_db(reader(ORDERS, &path, &hub), open(&path), start, slow()).unwrap();
+    let handle = subscribe_db(
+        reader(ORDERS, &path, &hub),
+        open(&path),
+        start,
+        slow(),
+        None,
+    )
+    .unwrap();
     append(&hub, &mut conn, ORDERS, 50);
     wait_for(&handle, DEADLINE, at_head(&path));
     let expected = existing(&conn, ORDERS, 0);
@@ -624,6 +634,7 @@ fn f0_a_sigkilled_child_mid_batch_is_redelivered_exactly_once() {
             ..spec("projector")
         },
         Recorder::new("projector"),
+        None,
     )
     .unwrap();
     wait_for(&handle, DEADLINE, at_head(&path));
@@ -648,6 +659,7 @@ fn f0_a_prune_leaves_a_behind_must_see_consumers_rows() {
         open(&path),
         must_see.clone(),
         Recorder::new("follower"),
+        None,
     )
     .unwrap();
     let behind = wait_for(&handle, DEADLINE, at_head(&path)).cursor.unwrap();
@@ -672,6 +684,7 @@ fn f0_a_prune_leaves_a_behind_must_see_consumers_rows() {
         open(&path),
         must_see,
         Recorder::new("follower"),
+        None,
     )
     .unwrap();
     let status = wait_for(&handle, DEADLINE, at_head(&path));
@@ -697,6 +710,7 @@ fn a_must_see_subscription_refuses_a_store_that_is_not_the_fence_database() {
             ..spec("shadow")
         },
         Recorder::new("shadow"),
+        None,
     )
     .err()
     .unwrap();
@@ -708,6 +722,7 @@ fn a_must_see_subscription_refuses_a_store_that_is_not_the_fence_database() {
         open(&other_path),
         spec("shadow"),
         Recorder::new("shadow"),
+        None,
     )
     .unwrap();
     wait_for(&handle, DEADLINE, at_head(&path));
@@ -727,6 +742,7 @@ fn f3_replace_resets_from_floor_with_incarnation_changed() {
         open(&path),
         spec("projector"),
         Recorder::new("projector"),
+        None,
     )
     .unwrap();
     let before = wait_for(&handle, DEADLINE, at_head(&path)).cursor.unwrap();
@@ -800,6 +816,7 @@ fn f3_a_prune_past_a_consumer_that_is_not_must_see_resets_below_floor() {
         open(&path),
         spec("shadow"),
         Recorder::new("shadow"),
+        None,
     )
     .unwrap();
     wait_for(&handle, DEADLINE, at_head(&path));
@@ -822,6 +839,7 @@ fn f3_a_prune_past_a_consumer_that_is_not_must_see_resets_below_floor() {
         open(&path),
         spec("shadow"),
         Recorder::new("shadow"),
+        None,
     )
     .unwrap();
     let status = wait_for(&handle, DEADLINE, at_head(&path));
@@ -855,6 +873,7 @@ fn f3_fail_stops_the_driver_with_reset_required() {
         open(&path),
         failing.clone(),
         Recorder::new("strict"),
+        None,
     )
     .unwrap();
     wait_for(&handle, DEADLINE, at_head(&path));
@@ -893,6 +912,7 @@ fn f3_fail_stops_the_driver_with_reset_required() {
         open(&path),
         failing,
         Recorder::new("strict"),
+        None,
     )
     .unwrap();
     let status = wait_for(&handle, Duration::from_secs(3), |status| {
@@ -1024,6 +1044,7 @@ fn status_reports_catch_up_and_the_driver_never_gates_its_caller() {
             delay: Duration::from_millis(10),
             ..Recorder::new("projector")
         },
+        None,
     )
     .unwrap();
     assert!(
@@ -1062,6 +1083,7 @@ fn a_poison_row_blocks_until_skip_through() {
             poison: Some(poison),
             ..Recorder::new("projector")
         },
+        None,
     )
     .unwrap();
     let blocked = wait_for(&handle, DEADLINE, |status| status.retries >= 2);
