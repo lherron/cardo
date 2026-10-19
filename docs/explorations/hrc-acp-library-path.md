@@ -1,134 +1,161 @@
 # HRC and ACP on cardo: the library path
 
-Status: draft r1, 2026-10-19, clod@cardo:primary. Campaign P-00862. **Lance ruled Q1 (T-11381) for HRC: library.** HRC becomes a Rust binary that embeds `cardo-runtime`, as foundry does. It is not a provider inside a shared platform kernel. This page lists every piece of cardo work that should land before the HRC port starts, and the work that should land before the ACP port, so that neither port has to stop and wait for cardo. Assumptions about HRC and ACP are being checked with mable@hrc-runtime:primary (§9).
+Status: draft r2, 2026-10-19, clod@cardo:primary. Campaign P-00862. **Lance ruled Q1 (T-11381) for HRC: library.** HRC becomes a Rust binary that embeds `cardo-runtime`, as foundry does. It is not a provider in someone else's kernel. This page lists every piece of cardo work that should land before the HRC port starts, and the work that should land before the ACP port, so that neither port has to stop and wait for cardo. r2 takes mable@hrc-runtime:primary's review of r1 (EN-32339, summarized in §9) and adds one open decision for Lance (§0.1).
 
 Evidence comes from two surveys of the TypeScript code (hrc-runtime and agent-control-plane, 2026-10-19), from the cardo specs, and from the live HRC store. Paths are relative to each repo.
 
 ## 0. What the library ruling settles
 
-HRC keeps what it owns today, and cardo does not take any of it over:
+"Library" decides **cardo's role**: HRC embeds cardo, and cardo hosts nothing of HRC's. HRC keeps what it owns today:
 
-- **The store.** `state.sqlite` is 20 GB. It holds about 100 migrations, triggers, FTS5, partial unique indexes, more than 35 multi-table transactions, and a ledger kept forever (`hrc_events`, 1.58 M rows; about 27 k on the last day, peaking around 600 a minute). The CLI, ACP, the prune job and the capture verifier also read it from outside the daemon. A whole-document snapshot store cannot hold this, and it doesn't need to. HRC owns its SQLite the way foundry owns `foundry.db` (foundry-on-cardo §3.3).
-- **The event record.** `hrcSeq` plus `ledger_incarnation_id` remains the record that ACP, the mail injector and federation consume (Q2). The cardo ring is a change stream over HRC's *projection documents* for mounts. It is not a second record.
-- **The HTTP API.** About 110 routes on `hrc.sock`, NDJSON follow streams, the ingest listener and the federation peer listener. hrc-sdk, hcs (Go), ACP and agent-loop call them. The Rust HRC serves the same API, so its clients don't change. The cardo wire is an *additional* socket, the mount surface for loggia and agents.
-- **Process model and federation.** launchd KeepAlive, `server.lock`, brokers in leased tmux servers that outlive a restart and reattach by `eventsSince(lastProjectedSeq)`, and federation v1.3. All of this is HRC code ported as HRC code.
+- **The store.** `state.sqlite` is 20 GB. It holds about 100 migrations, triggers, FTS5, partial unique indexes, more than 35 multi-table transactions, and a ledger kept forever (`hrc_events`, 1.58 M rows). The CLI, ACP, the prune job and the capture verifier also read it from outside the daemon. HRC owns its SQLite the way foundry owns `foundry.db` (foundry-on-cardo §3.3).
+- **The event record.** `hrcSeq` plus `ledger_incarnation_id` stays the record that ACP, the injector and federation consume (Q2). HRC also owns a second cursor, over the wrkq ledger (`wrkq_ledger_cursors`, used for presentation). The cardo ring is a change stream over HRC's **projection documents** for mounts. It is not a second record.
+- **The HTTP API.** About 110 routes on `hrc.sock`, including the internal routes that hook bridges call (`/v1/internal/hooks/ingest`, `/v1/internal/mail/stop-decision`, `hint-decision`), plus the NDJSON follow streams, the ingest listener and the federation peer listener. The cardo wire is an **additional** socket: the mount surface for loggia and agents.
+- **Federation** stays HRC code.
 
-What cardo adds to HRC is a set of **projection documents** (live sessions, runtimes, seats and brokers as `doms`) that loggia mounts, discovery-generated agent tools, `query.subscribe`, `resource.attach` for tmux, and shared Rust primitives that HRC and ACP would otherwise each re-write.
+What cardo adds is a set of **projection documents** (seats and runtimes as `doms`) that loggia mounts, discovery-generated agent tools, `query.subscribe`, `resource.attach` for tmux, and shared Rust primitives that HRC and ACP would otherwise each re-write.
 
-The ruling also takes these questions off the HRC path (§8): Q4 (the combined blast radius; HRC and ACP stay separate processes), G8 (calls between kernels), the exec-in-place spike in G11, and the plugin-platform gaps (G3, G4, the JS host in G5, Q5, Q9).
+### 0.1 Open decision for Lance: what the HRC binary contains
 
-## 1. The migration shape this plan serves
+Earlier on 2026-10-19 Lance set goals that the library ruling sits inside: minimize running processes; recombine aspc, the harness broker, HRC and the injector; install the injector with one kernel reload command; and Loggia-style hot-reload plugins under plugin model (a), meaning cardo providers extended with an in-process JS host and actor capabilities. Library mode does not rule these out, because a Rust HRC that embeds cardo can still host broker tasks and a reloadable injector provider. The plan differs depending on which binary is meant:
 
-The port runs as a strangler. Each stage is usable on its own and reversible:
+| | **(i) Port first, consolidate later** | **(ii) Consolidated HRC binary** |
+|---|---|---|
+| HRC binary | today's daemon in Rust | the daemon, broker tasks, aspc, and the injector as a reloadable provider |
+| Processes | unchanged for now: about 70 broker processes (3.5 GB, six ASP releases live, measured by mable 2026-10-19) plus aspd and the injector | one HRC process per node, plus tmux |
+| Injector's home | moves with ACP (stage 3) | the HRC binary; it already owns presentation, the stop gate and hint decisions |
+| Off the path (§8) | G3, G4, G5 in-process JS host, Q5, exec-in-place | **back on the path**: G4 actor model, G5 in-process JS host, G3 provider subscriptions, G10 timers on reload, Q5 plugin reach, and E2 exec-in-place once brokers fold in |
+| Process-count goal | explicitly deferred | met |
 
-1. **Shadow projector.** A Rust `hrc-kernel` binary embeds cardo, opens `state.sqlite` **read-only** beside the live TS daemon, projects it into rebuildable documents, serves the cardo wire, and gets mounted in loggia. This is ecosystem contract §7 step 4, and it tests every cardo primitive below against real HRC data before Rust takes a single write.
-2. **Rust HRC takes writes.** It is the same binary with the ported server. The schema is the same and the HTTP API is the same, so the shadow projector becomes the in-process projector, and its wake comes from the commit hub instead of from WAL polling.
-3. **ACP ports to the same primitives** (cardo-store ledger, cursors, intents and queues). gateway-discord stays a Node sidecar (§6).
+The rest of this page is written for (i), because every (i) item is also needed under (ii). Under (ii), Track G (§7a) is added and the order in §10 changes. Stage 1 (the shadow projector) is the same under both.
 
-Every item below says which stage needs it.
+## 1. The migration shape
+
+The port runs as a strangler, and each stage is usable on its own and reversible:
+
+1. **Shadow projector.** A Rust `hrc-kernel` binary embeds cardo, opens `state.sqlite` read-only beside the live TS daemon, projects it into rebuildable documents, serves the cardo wire, and gets mounted in loggia. This is ecosystem contract §7 step 4, and it tests the cardo primitives against real HRC data before Rust takes a single write.
+2. **Rust front, sliced by state.** Not a single cutover of about 92 k lines. A Rust front takes over `hrc.sock`, serves the route families it owns, and proxies the rest to the TS daemon on a private socket. Both processes share the one WAL database, which outside writers (the prune job) already do. The slices go in this order: pure SQLite reads (seats, runtimes, events tail), then wrkq presentation and messages, then broker control, dispatch and the follow hub, which hold in-memory state. While the daemon is split, the Rust post-commit hub can't see TS writes, so Rust followers need a seq-poll fallback. **This needs its own finding before the HRC port starts** (HRC-side).
+3. **ACP ports** onto the same primitives. gateway-discord stays a Node sidecar (§6).
+
+The reversibility rule: **Rust adds no schema migration until the TS daemon is retired on every node.** Otherwise a rollback meets C1's rule that a reader behind the schema refuses, and the TS daemon refuses its own database.
 
 ## 2. Track A: embedding cardo in a large async product
 
-cardo-runtime is synchronous: one owner thread, crossbeam channels, no tokio (`crates/cardo-runtime/src/lib.rs`). Foundry is small enough for that not to matter. HRC is an async HTTP server with hundreds of concurrent streams.
+cardo-runtime is synchronous: one owner thread, crossbeam channels, no tokio (`crates/cardo-runtime/src/lib.rs`). HRC is an async HTTP server with hundreds of concurrent streams.
 
-| # | Work | Why HRC/ACP needs it | Stage |
+| # | Work | Why | Stage |
 |---|---|---|---|
-| A1 | **Async bridge.** Make `KernelClient` calls awaitable without blocking a runtime worker, expose `Subscription` and `resume` as a `Stream`, and make `WireServer` stoppable from async code (the `WireStop` from d4925ae is the start). Prefer a feature-gated `cardo-runtime-tokio` adapter crate over making the core async. | HRC runs axum/hyper over a Unix socket. Blocking the owner channel from request handlers would starve the executor. | 1 |
-| A2 | **Owner liveness and panic policy.** If the owner thread panics, the process ends (abort, with a reason on stderr) rather than leaving a client whose calls hang. Also audit the wire and adapter for panics an input can trigger. | Inside HRC, a dead owner with a live HTTP server is the worst outcome: launchd sees a healthy process. A crash is recoverable because brokers reattach. | 1 |
-| A3 | **Embedding guide and pin discipline.** Write up how a product pins cardo (foundry pins by git rev, `foundry/Cargo.toml:12-21`), which crates it composes, and how its own SQLite sits beside the kernel. Make foundry's `with_current` hook, unfenced product ops (`fences_on: none`) and product Rust bindings the documented pattern rather than folklore. | Two products would otherwise invent two embedding styles. | 1 |
-| A4 | **Workspace SQLite build.** Enable `bundled` rusqlite with **FTS5** (and keep JSON1), then pin one SQLite version across cardo, foundry, HRC and ACP. | HRC uses `transcript_turns_fts` (`broker-migrations-events.ts:306-323`). cardo-agent and foundry already link the same bundled SQLite (`foundry/Cargo.toml:21`). | 1 |
-| A5 | **Performance budget at HRC scale.** Measure: a projection document of about 3 k sessions plus about 300 runtimes (live counts: 2,472 active sessions, about 350 non-terminated runtimes); commit rate on the owner at 10 commits/s sustained and 50/s burst; `document.query` and `query.subscribe` fan-out on that document; and rebuild time from `state.sqlite` at startup. Record the numbers; gate nothing (semantics §11.2 style). | HRC restart must be fast enough that broker reattach isn't delayed by a projection rebuild. Query on a large document has never been measured. | 1 |
+| A1 | **Async bridge.** Make `KernelClient` calls awaitable without blocking a runtime worker, expose `Subscription` and `resume` as a `Stream`, and make `WireServer` stoppable from async code (the `WireStop` from d4925ae is the start). Put this in a feature-gated `cardo-runtime-tokio` adapter crate rather than making the core async. | HRC runs axum/hyper over a Unix socket. Blocking on the owner channel would starve the executor. | 1 |
+| A2 | **Owner liveness and panic policy.** If the owner thread panics, the process exits with a reason on stderr instead of leaving clients whose calls hang. Also audit the wire and adapter for panics an input can trigger. | Inside HRC, a dead owner behind a live HTTP server is the worst outcome, because launchd sees a healthy process. A crash is recoverable. | 1 |
+| A3 | **Embedding guide and pin discipline.** How a product pins cardo (foundry pins by git rev, `foundry/Cargo.toml:12-21`), which crates it composes, and how its own SQLite sits beside the kernel. `with_current`, unfenced product ops (`fences_on: none`) and product Rust bindings become the documented pattern. | Otherwise the two products invent two embedding styles. | 1 |
+| A4 | **Workspace SQLite build.** Bundled rusqlite with **FTS5** and JSON1, and one pinned SQLite version across cardo, foundry, HRC and ACP. | `transcript_turns_fts` (`broker-migrations-events.ts:306-323`). cardo-agent and foundry already link the same bundled SQLite. | 1 |
+| A5 | **Performance budget at HRC scale.** Measure a projection document at the live-set size from B4 (tens to low hundreds of seats plus their runtimes) and at 10× that; owner commit rate at 10/s sustained and 50/s in bursts; `document.query` and `query.subscribe` fan-out; and rebuild time from `state.sqlite`. Record the numbers; gate nothing. | Rebuild on restart must not delay broker reattach. Query on a document this large has never been measured. | 1 |
 
 ## 3. Track B: projection documents from a product store
 
-This is G9 reframed. The library model doesn't need a kernel-owned store or a transaction spanning a document and a store. A **document is always derived from the product's store**, rebuildable and with durability `none`, so it never has to commit atomically with SQLite. What's missing is a Rust way to feed it.
+This is G9 reframed. Every document is **derived from the product's store**: rebuildable, with durability `none`. It never commits atomically with SQLite, so no transaction has to span a document and a store. What's missing is a Rust way to feed it.
 
 | # | Work | Why | Stage |
 |---|---|---|---|
-| B1 | **Rust ingest bindings.** Today an ingest operation runs only in a Python worker (ingest v1 §3, `cardo-execution/src/worker.rs`). Add an in-process `IngestHandler` (Rust, run off the owner thread) behind the same binding machinery: a cursor value in, upserts and `remove_by_key` plus the next cursor out, committed under the cursor node fence, with coalescing, scheduler, `ingest.status` and `ingest.settled` unchanged. | The HRC projector reads HRC's own SQLite with cursor `{incarnation, hrcSeq}`. A Python worker per HRC kernel would add a process for no reason, and it would read the database from another runtime. | 1 |
-| B2 | **Product wakes.** Expose `IngestWaker` as a public handle that a product calls after its own commit (HRC's `LifecycleAppendHub` fires post-commit in seq order, `lifecycle-append-hub.ts:1-80`). For stage 1, provide a generic SQLite source that wakes on a WAL change (stat the `-wal` file on the poll tick). | Stage 1 has no hub, because the TS daemon is the writer. Stage 2 has one. | 1 (WAL), 2 (hub) |
-| B3 | **Cursor reset on incarnation change.** This is mostly built: a provider replying `{"reset": true}` gets a reset commit, and a second reset in a row is refused as `ingest_reset_loop` (`core_adapter/ingest.rs:621-629`). What remains is carrying the reset over to Rust handlers (B1) and grading the incarnation case (F4). | `hrc_event_ledger_metadata` can be replaced (`schema-migrations-session-index.ts:511-518`), and the ACP mobile projector already handles `producer_incarnation_changed`. | 1 |
-| B4 | **Bounded projections.** Natural-key upsert works today. Add `remove_by_key` sweeps keyed on a "live set" so that a projection holding only *active* sessions drops rows that leave it, plus a declared size note in discovery. | Sessions are never deleted (11 k archived). The document must hold the current situation only (semantics §2.11), not 13.5 k sessions. | 1 |
-| B5 | **Per-document ring quota (G2).** Either give each document a share of the 4096-event / 32 MB ring, or let discovery declare the bound per document. | An HRC kernel serves runtimes (chatty: broker projections arrive at up to about 10/s) next to sessions and seats. The runtimes document must not push the other documents' replay off the ring and force loggia to resync. | 2 |
-| B6 | **Rules for writing a projection, documented.** A projection is written only by its ingest binding. A client edit to a mirrored fact acts on the owner (an HRC op), and the change comes back through ingest (semantics §2.10). Spell out what a wire client sees during a rebuild: `bootstrapping`, as in foundry §3.4. | This keeps the "document plus store transaction" out of scope for good. | 1 |
+| B1 | **Rust ingest bindings.** Today ingest operations run only in a Python worker (ingest v1 §3, `cardo-execution/src/worker.rs`). Add an in-process Rust `IngestHandler`, run off the owner thread, behind the same binding machinery: cursor value in, upserts and `remove_by_key` plus the next cursor out, committed under the cursor-node fence, with coalescing, scheduler, `ingest.status` and `ingest.settled` unchanged. | The projector reads HRC's own SQLite with cursor `{incarnation, hrcSeq}`. A Python worker would add a process and read the database from a second runtime. | 1 |
+| B2 | **Product wakes.** Expose `IngestWaker` as a public handle that a product calls. In stage 1 the wake is a follow of HRC's `/v1/events/follow`, or a tail by `hrcSeq`, and SQLite rows are the truth. That is seq-ordered and avoids WAL-stat heuristics and checkpoint-truncation edge cases. In stage 2 the wake comes from HRC's post-commit hub (`lifecycle-append-hub.ts:1-80`), with the seq-poll fallback while the daemon is split (§1). | Wakes are for latency; correctness comes from the cursor. | 1, 2 |
+| B3 | **Cursor reset on incarnation change.** Mostly built: a provider replying `{"reset": true}` gets a reset commit, and a second reset in a row refuses `ingest_reset_loop` (`core_adapter/ingest.rs:621-629`). What remains is carrying it over to Rust handlers (B1) and grading the incarnation case (F4). | `hrc_event_ledger_metadata` can be replaced. | 1 |
+| B4 | **Bounded projections.** Sweeps with `remove_by_key` over a "live set", so a projection holds the current situation only. HRC's live-set rule is the one ACP's dashboard already uses (T-10833): a live runtime, **or** activity in the last 24 h, taking the latest generation per seat. Derive no liveness from `runs`: since T-11306, broker-native input mints no HRC run. | continuities: 9,742 seats ever; sessions: 13.5 k generations; non-terminal runtimes: 560, mostly stale or crashed. The document must not mirror history (semantics §2.11). | 1 |
+| B5 | **Per-document ring quota (G2).** Either give each document its own share of the 4096-event / 32 MB ring, or let discovery declare the bound per document. | The runtimes document is chatty and must not evict seat replay, which would force loggia to resync. | 2 |
+| B6 | **Rules for writing a projection, documented.** Only its ingest binding writes a projection. A client changes a mirrored fact by acting on the owner (an HRC op), and the change comes back through ingest (semantics §2.10). Define what a wire client sees during rebuild: `bootstrapping`, as in foundry §3.4. | This keeps transactions spanning a document and a store out of scope for good. | 1 |
+| B7 | **Safe read-only open of a foreign SQLite**, as a helper with its rules stated: find the database through the product's `stateRoot` (`hrc server status --json`), not by guessing a filename, since stateRoot also holds a 0-byte `hrc.sqlite` decoy; open with `SQLITE_OPEN_READONLY` and a `file:` URI, because a bare `state.sqlite?mode=ro` path *creates* an empty database (one has sat in stateRoot since Jun 11); keep read transactions short so the reader doesn't pin the WAL and block checkpoints while the nightly prune runs; and never point a test fixture at a live root (test servers once wrote 48 rows to live wrkq). | The stage-1 projector, and every outside reader after it. | 1 |
+
+**The projection shape** belongs to HRC, but it is recorded here because B4, A5 and F6 depend on it. `hrc.seat` is keyed by sessionRef `(scope_ref, lane_ref)`, the primary key of `continuities`, and carries the current hostSessionId, generation and runtimeId. `hrc.runtime` is keyed by runtimeId. There is **no sessions document**: a sessions row is one generation, and keying on hsid would repeat foundry's EN-30664 defect. The attach fence is `[hostSessionId, generation, runtimeId]`, the same triple as `HrcAttachDescriptor.fence`.
 
 ## 4. Track C: `cardo-store`, shared SQLite primitives for products
 
-HRC and ACP each hand-roll the same mechanics, ACP in seven separate databases with no atomicity between them (the ACP survey, §1). A new crate, `cardo-store`, provides them **over a connection and transaction the product supplies**, so the product's rows, cursors, intents and timers commit together. It is product-neutral and knows no HRC vocabulary. This is the library-model answer to G1, G7, G9 and G10.
+HRC and ACP each hand-roll the same mechanics. ACP spreads them over seven databases with no atomicity between them (ACP survey §1). The new `cardo-store` crate provides them **over a connection and transaction the product supplies**, so the product's rows, cursors, intents and timers commit together. It is product-neutral. This is the library-model answer to G1, G7, G9 and G10.
 
 | # | Primitive | HRC today | ACP today | Stage |
 |---|---|---|---|---|
-| C1 | **Migrations runner**: a numbered ledger table, a batch under `BEGIN IMMEDIATE`, one-at-a-time table rebuilds with foreign keys off, only the owner migrates and other readers refuse a schema that is behind. | `migrations.ts:42-49,220-269`, `database.ts:62-74` | four styles across seven DBs | 2 |
-| C2 | **Append ledger**: dense `seq`, a per-database `incarnation`, an append inside the caller's transaction, a **post-commit hub** that announces in seq order only after commit, `tail` (reverse paging), `follow` (replay then live, deduplicated at the high-water mark) and a **bounded stream** with `gap` records. | `event-repositories.ts:273-500`, `bounded-event-stream.ts:56-70`, `contracts-events.ts:111-146` | `coordination_events`, `system_events` | 2 |
-| C3 | **Durable consumer cursors** (G1): `{consumer, source, incarnation, seq}` committed in the consumer's transaction with its effect records. An incarnation mismatch returns `reset`. The cold-start policy (from the beginning vs from the head) is explicit, never implicit. | `wrkq_ledger_cursors`, `last_projected_seq` | the injector's in-memory cursors (`policy/controller.ts:100-108`), the T-07643 and T-07620 pitfalls | 2 (ACP critical) |
-| C4 | **Idempotency keys** (G7): a unique `(scope, key)` with an optional `request_hash`. A replay answers from the stored result, and a different hash refuses. The retention is declared: forever (HRC's choice) or a window. | `runs`, `steer_contributions`, `inputs` (`broker-migrations-format2.ts:136-165`) | `input_attempts`, `delivery_request_idempotency` | 2 |
-| C5 | **Durable timers and periodic tasks** (G10): `fire_at` rows committed with state; on start, overdue ones fire once; periodic tasks registered with an interval and reported in a status op (last run, error, next due) so an agent can answer "is the sweep running?". This is the ingest scheduler's poll-tick pattern, generalized. | 13 loops (`sweep-handlers.ts`, `first-turn-watch.ts`, …) | the 2 s and 5 s dispatchers and the jobs tick (`acp-server/src/cli.ts:1335-1583`) | 2 |
-| C6 | **Leased work queue**: claim with a lease, then renew, release or reap, with backoff, max attempts and a TTL. | `runtime_operations` | `acp-jobs` (`scheduler.ts:66-75,299-400`), the input queue, deliveries | 3 |
-| C7 | **Retention helpers**: chunked deletes that bound how long the write lock is held, plus a freelist drain with `incremental_vacuum`. | the nightly prune (`com.praesidium.hrc-prune-deltas.plist`, `:121-191`) | none at all (the ACP survey, §1) | 2 |
-
-Decision for Lance: whether HRC adopts C2 for `hrc_events` itself or ports its own ledger code and only shares C1, C3 and C7. The ledger's columns are HRC's, so C2 must take a table the product declares rather than own the schema. The question is open with mable (§9).
+| C1 | **Migrations runner**: a numbered ledger, a batch under `BEGIN IMMEDIATE`, table rebuilds one at a time with foreign keys off; only the owner migrates, and readers behind the schema refuse. While the TS daemon is still live anywhere, a Rust owner applies no migration (§1). | `migrations.ts:42-49,220-269`, `database.ts:62-74` | four styles across seven databases | 2 |
+| C3 | **Durable consumer cursors** (G1): `{consumer, source, incarnation, seq}` committed in the consumer's transaction alongside its effect records. An incarnation mismatch returns `reset`, and the cold-start policy (from the beginning or from the head) is stated explicitly, never implied. | `wrkq_ledger_cursors`, `last_projected_seq` | the injector's in-memory cursors (`policy/controller.ts:100-108`), the T-07643 and T-07620 pitfalls | 2 |
+| C4 | **Idempotency keys** (G7): a unique `(scope, key)` with an optional `request_hash`. A replay answers from the stored result, and a hash mismatch refuses. Retention is declared: forever, as HRC does, or a window. | `runs`, `steer_contributions`, `inputs` (`broker-migrations-format2.ts:136-165`) | `input_attempts`, `delivery_request_idempotency` | 2 |
+| C5 | **Durable timers and periodic tasks** (G10): `fire_at` rows committed with the state they belong to, with overdue rows firing once on start. Periodic tasks are registered with an interval and reported by a status op (last run, error, next due), so an agent can answer "is the sweep running?". This generalizes the ingest scheduler's poll-tick pattern. | 13 loops (`sweep-handlers.ts`, `first-turn-watch.ts`, …) | the dispatchers and jobs tick (`acp-server/src/cli.ts:1335-1583`) | 2 |
+| C7 | **Retention helpers**: chunked deletes that bound how long the write lock is held, and a freelist drain with `incremental_vacuum`. | the nightly prune (`com.praesidium.hrc-prune-deltas.plist`) | none at all | 2 |
+| C2 | **Append ledger**: dense `seq` and a per-database `incarnation`; append inside the caller's transaction; a post-commit hub that announces in seq order; `tail`, `follow`, and a bounded stream with `gap` records. **Lifted from HRC's Rust ledger after the port, not invented ahead of it.** Moving HRC's most critical table onto a new crate during the port would be two changes at once. In stage 2, HRC ports its own ledger with its exact table, triggers, FTS and partial indexes. | `event-repositories.ts:273-500`, `bounded-event-stream.ts:56-70` | `coordination_events`, `system_events` | 3 |
+| C6 | **Leased work queue**: claim with a lease, then renew, release or reap, with backoff, maximum attempts and a TTL. | `runtime_operations` | `acp-jobs` (`scheduler.ts:66-75,299-400`), the input queue, deliveries | 3 |
 
 ## 5. Track D: effects, delivery and idempotency
 
-HRC's external effects are tmux `send-keys -l`, broker spawn and kill, and file writes. None of them is idempotent at the target (`tmux.ts:636-680`). The ACP mail injector is a write-ahead intent machine: commit the intent, call the door, attach the submission, then landing, receipt, uncertain, and a retry capped at 3 strikes. Its incidents (T-09875, T-08394, T-08401, T-10233) are the cost of having no shared model.
+HRC's external effects (tmux `send-keys -l`, broker spawn and kill, file writes) are not idempotent at the target (`tmux.ts:636-680`). The mail injector is a write-ahead intent machine. Its incidents (T-09875, T-08394, T-08401, T-10233) are what it costs to have no shared model, and they span two processes because ACP owns the delivery policy while HRC owns presentation and the stop gate.
 
 | # | Work | Why | Stage |
 |---|---|---|---|
-| D1 | **Q3 finding: delivery promises.** Per effect: pane input is **at-most-once plus surfaced uncertainty** (never auto-retried after it may have been written), dispatch and steer are **at-least-once deduplicated by key** (C4), and receipts are idempotent at wrkq. Cite the incidents. This is a finding, not code. | Every later effect API depends on this. | 1 |
-| D2 | **Generalize the cardo-agent action journal for product effects** (G6). Its lifecycle (Proposed, Running, OutcomeKnown or OutcomeUncertain, DeliveryPending, Delivered, with reconcile on reopen; `cardo-agent-v1.md` §3.2–3.5) matches the injector's intents almost exactly. Needed: the journal opens on a product's connection so intent and state commit together (it has its own `action-journal.sqlite3` today), a host route with no agent caller, and a domain `reconcile` hook. | It gives the injector and HRC's `active_input_deliveries` one tested recovery model instead of two hand-written ones. | 3 |
-| D3 | **Idempotency keys on wire ops** (G7, the wire half). An op declares `idempotency: {field}` in discovery; the binding dedupes through C4; a reload-cut call (`registry_generation_moved`) is safe to resend with the same key. | HRC ops exposed on the cardo wire (dispatch or steer from a loggia pane, or a discovery-generated agent tool) must keep HRC's dedupe. | 2 |
-| D4 | **Cause on receipts** (Q6). An optional `cause` value the product supplies (an `hrcSeq`, an envelope id, an action id) is carried on the receipt and on `ingest.settled`, so "why did this node change?" is answered with one lookup. | It is the cheapest piece of the Q6 tracing story, and agents debugging the injector need it. | 2 |
+| D1 | **Q3 finding: delivery promises.** Per effect: pane input is **at-most-once with the uncertainty surfaced**, never retried automatically once it may have been written; dispatch and steer are **at-least-once, deduplicated by key** (C4); receipts are idempotent at wrkq. Cite the incidents. | Every later effect API rests on this. | 1 |
+| D2 | **Generalize the cardo-agent action journal for product effects** (G6). Its lifecycle (Proposed → Running → OutcomeKnown/OutcomeUncertain → DeliveryPending → Delivered, with reconcile on reopen; `cardo-agent-v1.md` §3.2–3.5) has the same shape as the injector's intents. It needs to open on a product's connection, so that an intent and its state commit together (today it has its own `action-journal.sqlite3`); it needs a host route with no agent caller; and it needs a domain `reconcile` hook. | The injector and HRC's `active_input_deliveries` get one tested recovery model. | 3, or 2 under (ii) |
+| D3 | **Idempotency keys on wire ops** (G7, the wire half). An op declares `idempotency: {field}` in discovery and its binding dedupes through C4, so a call cut off by `registry_generation_moved` is safe to resend under the same key. | HRC ops reached from a loggia pane or a generated agent tool must keep HRC's dedupe. | 2 |
+| D4 | **Cause on receipts** (Q6). The product supplies an optional `cause` (an `hrcSeq`, an envelope id or an action id), carried on the receipt and on `ingest.settled`. | Agents debugging delivery can then answer "why did this change?" with one lookup. | 2 |
 
-## 6. Track E: process, supervision and outside readers
+## 6. Track E: process, supervision, install and outside readers
 
 | # | Work | Why | Stage |
 |---|---|---|---|
-| E1 | **Restart contract, written down.** A kernel restart mints a new `host_incarnation`; every wire cursor goes stale; mounts resync (wire v2 §3.1). Projection documents rebuild before the wire socket accepts. Brokers are HRC's and reattach on their own clock. Pin down that order: socket accepting, then projections bootstrapping (reads answer `bootstrapping: true`), then ready. | The HRC restart doctrine (brokers reattach, measured 39/39 and 50/50) must not wait on cardo. | 1 |
-| E2 | **The G11 finding scoped to HRC.** launchd stays the supervisor, and exec-in-place is not needed because brokers live in tmux, not in the daemon's pipes. Keep the foundry host pattern for kernels a host starts. | It takes the exec-in-place spike off the critical path. | 1 |
-| E3 | **Generalized process worker** (the escape-hatch half of G5): `WorkerConfiguration` takes any executable, not only `python -m` (`cardo-execution/src/worker.rs`). | It is needed only if ACP supervises gateway-discord (discord.js, Node-only) as a cardo worker. The recommended alternative is for it to stay a standalone bun sidecar talking HTTP, which needs nothing from cardo. | 3, optional |
-| E4 | **Readers outside the daemon stay supported.** Document that a cardo-embedding product's store may be opened read-only by other processes (CLI, ACP, prune), and that cardo itself never holds a write lock on the product's file. | `hrc` CLI monitor reads, ACP's twelve direct reads (`real-launcher.ts:557…`) and the capture verifier. | 1 |
+| E1 | **Restart contract, written before the shadow projector ships.** A kernel restart mints a new `host_incarnation`, so every wire cursor goes stale and mounts resync (wire v2 §3.1). The order is: socket accepting, then projections bootstrapping (reads answer `bootstrapping: true`), then ready. Brokers reattach on their own clock. | HRC restarts on every install that touches the daemon, so mounts will see restarts routinely. Brokers reattach (39/39 and 50/50) must not wait on cardo. | 1, first |
+| E2 | **The G11 finding, scoped.** launchd stays the supervisor. Exec-in-place is **not needed while brokers stay out of process**: they are separate harness-broker processes that reattach, so the daemon holds no harness pipes. Under (ii), folding brokers in brings it back. | Takes the spike off the (i) path, and names the condition that brings it back. | 1 |
+| E3 | **Generalized process worker** (the escape-hatch half of G5): `WorkerConfiguration` accepts any executable, not only `python -m`. | Only needed if ACP supervises gateway-discord (Node-only discord.js) as a cardo worker. The recommended alternative needs nothing from cardo: keep it a standalone bun sidecar talking HTTP. | 3, optional |
+| E4 | **Readers outside the daemon stay supported.** A cardo-embedding product's store may be opened read-only by other processes, and cardo never holds a write lock on the product's file. | `hrc` CLI monitor reads, the capture verifier, the prune job. | 1 |
+| E5 | **Install, activation and fleet for a Rust daemon** (HRC-side, with a cardo pin rule). Today activation is atomic releases, install then restart, status `sourceCommit`, and `verify-hrc-runtime`. Rust changes the release artifact, release pruning, and the svc/hrcdev deploy (a single binary helps). Cargo joins hrc-runtime's verify and pre-push, and the cardo pin moves under the same discipline as foundry's. | Without this, stage 2 has no way to ship. | 2 |
+| E6 | **Process budget.** List every process the HRC port runs: today each consumer spawns its own `wrkq rpc --stdio` child (four on max3). Whether Rust HRC talks rpc, links wrkq, or uses wrkqd is wrkq's call, but the count belongs in the budget. | Lance's process-minimizing goal (§0.1). | 2 |
 
 ## 7. Track F: conformance and guards (G13)
 
-Each claim gets a class with a break mode or an installed-surface guard. Only the claims Lance would notice are included.
-
 | # | Claim | Grade | Stage |
 |---|---|---|---|
-| F1 | A Rust ingest binding resumes from its cursor after a restart and loses no fact. | ingest class extended; break mode: drop the cursor write | 1 |
-| F2 | A rebuilt projection equals the live projection. | installed guard: snapshot the live projection, restart, rebuild, diff to empty | 1 |
-| F3 | The post-commit hub never announces an uncommitted row, and never announces out of order. | cardo-store property test with a kill between commit and announce | 2 |
-| F4 | A cursor across an incarnation change resets and never skips. | cardo-store test plus ingest class | 1 |
+| F1 | A Rust ingest binding resumes from its cursor after a restart and loses no fact. | ingest class extended; break mode drops the cursor write | 1 |
+| F2 | A rebuilt projection equals the live projection. | installed guard: snapshot, restart, rebuild, diff to empty | 1 |
+| F4 | A cursor that meets an incarnation change resets, and never skips. | cardo-store test plus ingest class | 1 |
+| F6 | An `HrcProfile` passes discovery, query, replay and resources against the shadow projector. | `wire_suite.py` | 1 |
 | F5 | An idempotent op resent after `registry_generation_moved` lands once. | wire class; break mode: the proxy drops the key | 2 |
-| F6 | An HRC wire profile (`HrcProfile`) passes discovery, query, replay and resources against the shadow projector. | `wire_suite.py` | 1 |
+| F7 | **The existing TS end-to-end suites pass against the Rust daemon as a black box.** hrc-server has about 116 k lines of tests, and they are the spec. This is the stage-2 gate that matters most. | HRC-side, per slice of the Rust front (§1) | 2 |
+| F3 | The post-commit hub never announces an uncommitted row, and never announces out of order. | cardo-store property test with a kill between commit and announce | 3 (with C2) |
 
-## 8. Off the HRC path, stated so nobody builds them by accident
+## 7a. Track G: added only under decision (ii)
+
+G4 actor model (handlers, timers, state, reload and dispose) for in-process providers; the G5 in-process JS host (rquickjs, JSC or deno_core) with reload; G3 provider subscriptions; G10 timers that survive reload (with C5); Q5 the reach of a buggy plugin and how to stop it; broker tasks inside the binary and the exec-in-place upgrade (E2); aspc in-process; the injector as a reloadable provider with D2 moved to stage 2. These are the campaign's existing tasks, and they move onto the critical path.
+
+## 8. Off the HRC path under (i), stated so nobody builds them by accident
 
 | Item | Disposition |
 |---|---|
-| Q4 combined blast radius | Moot: HRC and ACP remain separate processes. The wrkq CLI is unaffected. |
-| G3 provider subscriptions, G4 actor model, G5 in-process JS host, Q5 plugin reach, Q9 subscriptions in discovery | The platform and plugin story. Not needed to port HRC or ACP; they keep their campaign tasks. |
-| G8 calls between kernels | Moot for HRC: it serves its own ops. Foundry's steer hop is foundry's question. |
-| G11 exec-in-place upgrade | Not needed (E2). |
-| G12 federation in cardo | Unsupported: HRC federation stays HRC code. A loggia mount of another node's HRC goes over an ssh-forwarded socket when that is wanted, not through federation in cardo. |
-| Durable wire journal (semantics §12) | Stays deferred. Event followers use HRC's ledger API. The ring is enough for mounts of projection documents. |
+| Q4 combined blast radius | Moot under (i): HRC and ACP stay separate processes. Under (ii) it returns, scoped to the HRC binary. |
+| G3, G4, G5 JS host, Q5, Q9 | The platform and plugin story; Track G under (ii). |
+| G8 calls between kernels | Moot: HRC serves its own ops. |
+| G12 federation in cardo | Unsupported: federation stays HRC code. A mount of another node's HRC goes over an ssh-forwarded socket. |
+| Durable wire journal (semantics §12) | Stays deferred. Event followers use HRC's ledger API. |
 | Non-file document Store (semantics §8.1) | Not needed: projections are durability `none`. |
-| Cross-document batches, transactions spanning a document and a store | Unsupported. Documents derive from the store (B6). |
+| Cross-document batches; transactions spanning a document and a store | Unsupported. Documents derive from the store (B6). |
 
-## 9. Assumptions for mable@hrc-runtime to check
+## 9. Alignment with mable@hrc-runtime (EN-32339)
 
-1. The Rust HRC keeps the `state.sqlite` schema and the HTTP API compatible through stage 2, so hrc-sdk, hcs, ACP and the outside readers don't change.
-2. Brokers, tmux leases, launchd and the restart doctrine port unchanged, and no exec-in-place is needed.
-3. `hrcSeq` plus incarnation stays the event record for ACP and federation, and the cardo ring serves only mounts of projection documents.
-4. A read-only shadow projector over the live WAL database is safe beside the TS daemon (the outside readers already do this).
-5. The first projection documents are live sessions, runtimes and seats. Transcripts and the full history stay out of documents.
-6. Whether HRC wants C2 (the shared ledger) or only C1, C3 and C7.
-7. The mail injector's intents map onto the action journal lifecycle (D2), and the injector moves with ACP, not with HRC.
-8. Federation stays HRC code (§8).
-9. Rust clients for `wrkq rpc --stdio`, harness-broker/0.2 and aspd belong to wrkq, HRC and agent-spaces respectively, not to cardo.
+Agreed: schema and HTTP compatibility through stage 2; brokers, tmux, launchd and the restart doctrine as they are today; `hrcSeq` plus incarnation as the record; a safe read-only shadow under the B7 conditions; federation stays in HRC; client ownership (wrkq, HRC and agent-spaces own the Rust clients for wrkq rpc, harness-broker/0.2 and aspd).
+
+Taken into r2:
+- reversibility needs no Rust migration until TS is retired everywhere (§1, C1);
+- the compatibility contract includes the outside readers' exact columns and the internal hook routes (§0);
+- F7 is the stage-2 gate;
+- B7's safe-open rules;
+- the wake comes from `/v1/events/follow` rather than a WAL stat (B2);
+- the projection shape is `hrc.seat` by sessionRef plus `hrc.runtime`, with no sessions document (§3);
+- the live-set rule follows T-10833 and A5 is resized;
+- C2 and F3 move to stage 3, lifted from HRC's own Rust ledger;
+- E2's condition is stated;
+- the strangler runs inside stage 2 (§1);
+- E5 install and fleet, and E6 the process budget;
+- E1 is written first.
+
+Open:
+- **the §0.1 decision (Lance);**
+- **ACP's twelve direct reads of HRC's database:** move them onto the API before stage 2, which shrinks the compatibility contract (mable recommends this; it is ACP's debt), or freeze those columns into the contract.
 
 ## 10. Order
 
-1. **Now (no code):** record the Q1 ruling; revise ecosystem contract §7 step 4 from "fed from ACP" to this shape; write D1 (Q3) and E1/E2 as findings; re-scope the campaign's tasks per §8.
-2. **Cardo stage-1 build:** A1, A2, A4, B1, B2 (WAL), B3, B4, B6, E4, F1, F2, F4, then the shadow projector (an HRC-side task) graded by F6, with A5 measured on it. One spec to Daedalus covers B1–B4 (Rust ingest); A1 and A2 are small enough for a direct build.
-3. **Cardo stage-2 build:** the `cardo-store` spec to Daedalus (C1–C5, C7, F3), plus D3, D4, B5 and B2 (hub). The HRC port starts after this.
-4. **Cardo stage-3 build:** C6, D2 and E3 if wanted. The ACP port starts after this.
+1. **Now (no code):** Lance rules §0.1. Revise ecosystem contract §7 step 4 to this shape. Write D1 (Q3), E1 and E2 as findings, E1 first. Re-scope the campaign tasks per §8 or §7a.
+2. **Cardo stage-1 build:** A1, A2, A4, B1, B2 (follow wake), B3, B4, B6, B7, E4, F1, F2, F4. Then the shadow projector (HRC-side), graded by F6, with A5 measured on it. One spec to Daedalus covers B1–B4 and B7 (Rust ingest); A1 and A2 go direct to build.
+3. **Before the HRC port:** the cardo-store spec to Daedalus (C1, C3, C4, C5, C7), plus D3, D4, B5 and E5. On the HRC side, the stage-2 strangler finding, and ACP's direct reads moved onto the API. Under (ii), Track G's specs come in here too.
+4. **Before the ACP port:** C2 lifted from HRC's Rust ledger, F3, C6, D2, and E3 if it's wanted.
