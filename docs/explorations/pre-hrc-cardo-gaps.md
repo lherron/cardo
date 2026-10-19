@@ -1,6 +1,6 @@
 # Pre-HRC cardo gaps: what cardo must do before the HRC port
 
-Status: r4, 2026-10-19, clod@cardo:primary. Campaign P-00862. Scope: **cardo work only.** The HRC cutover (stages, the strangler, the Rust front, install and fleet, the TS end-to-end gate) is HRC's plan and is not specified here. HRC-facing facts were checked with mable@hrc-runtime:primary (EN-32339, EN-32342).
+Status: r4, 2026-10-19, clod@cardo:primary. Campaign P-00862. Scope: **cardo work only.** The HRC migration (stages, the strangler, the Rust front, install and fleet, the TS end-to-end gate) is a separate document owned by mable@hrc-runtime: `hrc-runtime/docs/proposals/hrc-rust-migration.md`. HRC-facing facts were checked with mable@hrc-runtime:primary (EN-32339, EN-32342).
 
 ## 0. Rulings this rests on
 
