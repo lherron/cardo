@@ -7,6 +7,7 @@ members = [
   "crates/cardo-execution",
   "crates/cardo-proof",
   "crates/cardo-runtime",
+  "crates/cardo-runtime-tokio",
   "crates/nonvisual-domain",
   "crates/cardo-ui",
   "crates/ui-domain",
@@ -26,6 +27,8 @@ crossbeam-channel = "0.5"
 im = "15"
 regex = "1"
 # rusqlite and sha2 match the versions arris-agent-host was harvested at (T-09923).
+# The one SQLite: bundled 3.51.3 with FTS5 and JSON1. Products that embed cardo pin
+# this same line (docs/cardo-sqlite.md).
 rusqlite = { version = "0.39", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 # No float_roundtrip here: a library feature is forced on every consumer through
