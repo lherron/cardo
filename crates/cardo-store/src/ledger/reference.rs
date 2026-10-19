@@ -8,6 +8,7 @@
 //! ledger's highest seq.
 
 use super::{LedgerRow, LedgerSource, ReadBatch, SourceError, Wake, Waker};
+use crate::cursors::Cursor;
 use crate::error::{Error, Result};
 use crate::redproof::broken;
 use crate::retention::{delete_chunked, fenced_bound};
@@ -179,6 +180,15 @@ impl Ledger {
             fence_database,
             hub: None,
         })
+    }
+
+    /// The ledger's incarnation and head, read on the caller's connection and
+    /// so inside its transaction: a projector reads its state and this cursor
+    /// from one snapshot (docs/cardo-projections-v1.md §2). It writes
+    /// nothing; a ledger that was never opened is an error.
+    pub fn position(&self, conn: &Connection) -> Result<Cursor> {
+        require(conn, LEDGER)?;
+        Ok(Cursor::new(self.incarnation(conn)?, head(conn)?))
     }
 
     fn incarnation(&self, conn: &Connection) -> Result<String> {

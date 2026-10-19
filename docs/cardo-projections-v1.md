@@ -169,6 +169,17 @@ Each guard is red-proven on its own class assertion.
 | **2b** T-11418 | B4 sweeps and `live_until`; resync passes (§2.1); B6 (`ingest_only`, `reports_catch_up` and `caught_up`, `bootstrapping`, `document.bootstrapping`); F2 | 2a |
 | **2c** T-11419 | B7 `foreign::open_readonly`; E4 in the embedding guide | nothing; it can start as soon as this spec is approved |
 
+**2a as built (T-11417).** Where the build settles a detail §1–§3 leave open:
+- **Last bootstrap page.** Its answer carries `more: true` too, so the replay from `at` starts at once rather than at the next wake or interval. That replay is usually one idle call.
+- **Reset reason.** `LedgerIngest` answers `{"reset": true, "reason": "<next_step's reason>"}`. The runtime accepts that and the bare `{"reset": true}` of ingest v1's process workers, and `ingest.status` reports `last_reset_reason`: the provider's reason, `provider` when it gave none, or `config_changed` when an attach reset the binding.
+- **Overrun.** `ingest.status`'s `current_run` is `{started_at_ms, running_ms, overrun}`, and `overrun` is true once the call has outlived the runtime's call timeout.
+- **Idle advance.** `LedgerIngest::idle_every` (default the 60 s default interval) bounds it per binding config, since a worker call doesn't carry the binding's interval.
+- **Filter.** A `LedgerIngest` reads under one filter it is built with. A product that changes it changes the binding's config too, so attach resets the binding (`config_changed`); `filter_changed` can't arise from a stored ingest cursor.
+- **Wake.** `ingest::forward_wake(source, waker, (document_id, binding))` forwards the source's `Wake` on its own thread.
+- **Projector reads.** `Ledger::position(conn)` reads an S2 ledger's `{incarnation, head}` inside the caller's transaction, for a bootstrap's `at`.
+- **cardo-proof.** `serve --ledger PATH` also projects a seat model in that file (`seats.rs`): tables `proof_seats` and `proof_runtimes`, ledger `seats`, provider `proofseat`, written by `cardo-proof seats --ledger PATH put | runtime | remove | bulk …`.
+- **Ingest class extension.** It is the wire class `ingest_ledger`, which owns its host as `durable` does. `drop_cursor_write` is a `break_proxy.py` mode, like every wire break: it strips the `cardo.ingest_cursor` node from the saved file before the restarted host reopens it, which is what a host whose commits omitted the cursor leaves on disk. Under it the class fails on "resumed, not reset". The runtime-level test is `crates/cardo-proof/tests/ledger_ingest.rs`.
+
 ## 10. Deferred
 
 - HRC's projector and its `Projector` implementation (HRC stage 1).

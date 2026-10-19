@@ -13,10 +13,13 @@
 //! reference host (`agent_serve.rs`, cardo-agent v1 §3.6). `--ledger PATH`
 //! also serves an S2 ledger as a ledger source, which `cardo-proof ledger
 //! --ledger PATH append N | delete SEQ | prune SEQ` writes (`ledger.rs`,
-//! wire v2 §3.7).
+//! wire v2 §3.7). It also projects the seat model in that file through an
+//! in-process `LedgerIngest` worker, which `cardo-proof seats --ledger PATH
+//! put | runtime | remove | bulk …` writes (`seats.rs`, projections v1 §9).
 
 mod agent_serve;
 mod ledger;
+mod seats;
 mod serve;
 mod terminal;
 
@@ -74,6 +77,7 @@ fn main() {
             "--subscriptions",
         ] => serve::serve(Path::new(socket), Some(Path::new(path)), true),
         ["ledger", "--ledger", path, verb, value] => ledger::command(Path::new(path), verb, value),
+        ["seats", "--ledger", path, args @ ..] => seats::command(Path::new(path), args),
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
         _ => {
             eprintln!(
@@ -138,7 +142,7 @@ impl LifecycleParticipant for Lifecycle {
 /// worker directory is given, and the `nvingest` worker too when `ingest`.
 /// The nonvisual provider is enabled.
 fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, KernelClient) {
-    start_runtime_with(worker_dir, ingest, Default::default(), None)
+    start_runtime_with(worker_dir, ingest, Default::default(), None, None)
 }
 
 /// [`start_runtime`], declaring `sources` in discovery (wire v2 §3.7), and
@@ -148,6 +152,7 @@ fn start_runtime_with(
     ingest: bool,
     sources: cardo_runtime::ledger::LedgerSources,
     subscriptions: Option<cardo_store::subscribe::SubscriptionRegistry>,
+    seat_model: Option<&Path>,
 ) -> (RuntimeOwner, KernelClient) {
     let mut adapter =
         CoreAdapter::<NonvisualDomain>::new(|| NonvisualDomain, decode_edits, CALL_TIMEOUT)
@@ -186,6 +191,9 @@ fn start_runtime_with(
         }
     }
     adapter.ledger_sources(sources);
+    if let Some(path) = seat_model {
+        seats::register(&mut adapter, path);
+    }
     if let Some(registry) = subscriptions {
         adapter.subscriptions(registry);
     }

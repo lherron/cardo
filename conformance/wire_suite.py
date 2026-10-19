@@ -37,6 +37,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1629,13 +1630,18 @@ RESTART_CLASSES = ["restart"]
 class Host:
     """A kernel process the suite owns, on its own socket and state."""
 
-    def __init__(self, argv, log):
+    def __init__(self, argv, log, env=None):
         with open(log, "a") as stderr:
-            self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr, text=True)
+            self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)
         ready = self.process.stdout.readline()
         if '"serving"' not in ready:
             self.stop()
             raise RuntimeError(f"{argv[0]} did not print its ready line: {ready!r}")
+
+    def kill(self):
+        """SIGKILL: no shutdown runs, so only what each commit wrote survives."""
+        self.process.kill()
+        self.process.wait()
 
     def stop(self):
         self.process.terminate()
@@ -3244,6 +3250,179 @@ def ingest(run):
     check(not failed, "every ingest check holds", failed)
 
 
+# --- ingest_ledger, projections v1 §8 (the ingest class, extended) ---------------------
+
+SEATS_OP = "proofseat.project"
+SEATS_DOC = "seats"
+
+
+def _seats(binary, path, *args):
+    """The product writing the seat model from another process: one state
+    change and the ledger rows naming it, in one transaction."""
+    done = subprocess.run([binary, "seats", "--ledger", path, *map(str, args)],
+                          capture_output=True, text=True, check=True)
+    return json.loads(done.stdout)
+
+
+def _seat_model(path):
+    """The seat model as it is now, keyed as the projection keys it."""
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        seats = {("seat", s): {"seat": s, "status": st}
+                 for s, st in conn.execute("SELECT seat, status FROM proof_seats")}
+        runtimes = {("runtime", r): {"runtime": r, "seat": s, "state": st}
+                    for r, s, st in conn.execute("SELECT runtime, seat, state FROM proof_runtimes")}
+    finally:
+        conn.close()
+    return {**seats, **runtimes}
+
+
+def _projected(wire):
+    """The projection's observation nodes: (kind, key) -> (node id, payload)."""
+    nodes = wire.ok("document.inspect", {"document_id": SEATS_DOC})["result"]["nodes"]
+    return {(n["type"].split(".")[1], n["payload"][n["type"].split(".")[1]]): (n["id"], n["payload"])
+            for n in nodes if n["type"] in ("proofseat.seat", "proofseat.runtime")}
+
+
+def _seat_binding(wire):
+    bindings = wire.ok("ingest.status", {"document_id": SEATS_DOC})["result"]["bindings"]
+    return bindings[0] if bindings else None
+
+
+def _seats_caught_up(wire, ledger, claim, timeout=30):
+    """Idle with every run settled, the cursor a ledger cursor, and the
+    projection equal to the seat model."""
+    def done():
+        status = _seat_binding(wire)
+        cursor = status["cursor"] or {}
+        if status["state"] != "idle" or status["runs"]["started"] != status["runs"]["settled"]:
+            return None
+        if set(cursor) != {"incarnation", "seq"}:
+            return None
+        model = _seat_model(ledger)
+        projected = {key: payload for key, (_, payload) in _projected(wire).items()}
+        return status if projected == model else None
+    return wait_for(done, timeout, claim, lambda: {"status": _seat_binding(wire),
+                                                  "model": len(_seat_model(ledger)),
+                                                  "projected": len(_projected(wire))})
+
+
+def ingest_ledger(run):
+    """projections v1 §8, the ingest class extended to a Rust binding: an
+    in-process LedgerIngest binding (B1, S5) projects cardo-proof's seat model,
+    an S2 ledger plus state tables, end to end. Killed mid-catch-up and
+    restarted, it resumes from the cursor its commits wrote into the document,
+    not a reset, and every row's key is present after catch-up."""
+    binary = os.path.join(REPO, "target", "debug", run.p.host_binary)
+    if not os.path.exists(binary):
+        raise RuntimeError(f"no {binary}: build it before the ingest_ledger class")
+    # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
+    work = tempfile.mkdtemp(prefix="cardo-seats.", dir="/tmp")
+    host_socket = os.path.join(work, "host.sock")
+    ledger = os.path.join(work, "seats.sqlite")
+    saved = os.path.join(work, "seats.json")
+    argv = run.p.serve_argv(binary, host_socket, os.path.join(work, "state")) + ["--ledger", ledger]
+    log = os.path.join(work, "host.log")
+    # Every projector read holds 25 ms, so a catch-up of 600 rows in reads of
+    # 20 takes 30 runs and the suite can kill the host in the middle of it.
+    env = dict(os.environ, CARDO_PROOF_SEAT_PAUSE_MS="25")
+    attach = {"document_id": SEATS_DOC, "binding": "seats", "operation": SEATS_OP, "config": {},
+              "interval_ms": 60000}
+    durability = {"mode": "per_commit", "path": saved}
+    evidence = {}
+    host = wire = None
+    try:
+        with run.front(host_socket) as path:
+            host = Host(argv, log, env)
+            wire = Wire(path)
+            operations = {op["name"]: op for op in wire.ok("registry.discover")["result"]["operations"]}
+            check(operations.get(SEATS_OP, {}).get("kind") == "ingest",
+                  "discovery declares the seat projection as an ingest operation", operations.get(SEATS_OP))
+            # 1. The bootstrap pages a seeded model at call time, then the
+            #    cursor is the ledger's {incarnation, seq}.
+            _seats(binary, ledger, "bulk", "a", 120)
+            _seats(binary, ledger, "runtime", "a-00001", "r-1", "live")
+            wire.ok("document.open", {"document_id": SEATS_DOC, "durability": durability})
+            wire.ok("ingest.attach", attach)
+            status = _seats_caught_up(wire, ledger, "the bootstrap projects every seat and runtime")
+            check(status["runs"]["settled"] >= 3, "120 seats bootstrap in pages of 50: three runs at least",
+                  status["runs"])
+            incarnation = status["cursor"]["incarnation"]
+            # 2. Rows name keys and the projector re-reads them: an update, a
+            #    new runtime, and a removed seat with its runtime.
+            _seats(binary, ledger, "put", "a-00002", "idle")
+            _seats(binary, ledger, "runtime", "a-00003", "r-3", "live")
+            _seats(binary, ledger, "remove", "a-00001")
+            wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+            _seats_caught_up(wire, ledger, "rows project: an update, a new runtime and a removal")
+            projected = _projected(wire)
+            check(("seat", "a-00001") not in projected and ("runtime", "r-1") not in projected
+                  and projected[("seat", "a-00002")][1]["status"] == "idle" and ("runtime", "r-3") in projected,
+                  "the projection re-read every key the rows named", sorted(projected)[:5])
+            # 3. Killed mid-catch-up.
+            before = _seat_binding(wire)["cursor"]["seq"]
+            head = _seats(binary, ledger, "bulk", "b", 600)["head"]
+            wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+            mid = wait_for(lambda: (lambda c: c if c.get("bootstrap") is None and before < c.get("seq", 0) < head
+                                    else None)(_seat_binding(wire)["cursor"] or {}),
+                           30, "the binding is mid-catch-up", lambda: _seat_binding(wire))
+            ids = {key: node_id for key, (node_id, _) in _projected(wire).items()}
+            wire.sock.close()
+            host.kill()
+            evidence["killed_at"] = {"cursor_seq": mid["seq"], "head": head, "projected": len(ids)}
+            # Written while the host is down.
+            head = _seats(binary, ledger, "bulk", "c", 40)["head"]
+            # 4. Restarted: the document reopens from its per-commit file and
+            #    the binding resumes from the cursor in it.
+            host = Host(argv, log, env)
+            wire = Wire(path)
+            wire.ok("document.open", {"document_id": SEATS_DOC, "source": saved, "durability": durability})
+            resumed = wire.ok("ingest.attach", attach)["result"]
+            evidence["reattach"] = resumed
+            check(resumed.get("resumed") is True and resumed.get("reset") is False,
+                  "after the restart the binding resumed, not reset, from the cursor its commits wrote", resumed)
+            status = _seats_caught_up(wire, ledger, "the resumed binding catches up to the head")
+            check(status["cursor"] == {"incarnation": incarnation, "seq": head},
+                  "the resumed cursor ends at the ledger's head, in the same incarnation",
+                  {"cursor": status["cursor"], "head": head})
+            check(status["last_reset_reason"] is None, "no reset happened", status["last_reset_reason"])
+            after = {key: node_id for key, (node_id, _) in _projected(wire).items()}
+            moved = {key: (node_id, after.get(key)) for key, node_id in ids.items() if after.get(key) != node_id}
+            check(not moved, "every node projected before the kill keeps its id: resumed, not rebuilt",
+                  dict(list(moved.items())[:5]))
+            model = _seat_model(ledger)
+            check(all(("seat", f"b-{n:05}") in model for n in range(600))
+                  and all(("seat", f"c-{n:05}") in model for n in range(40)),
+                  "the model holds every appended seat", len(model))
+            evidence["caught_up"] = {"cursor": status["cursor"], "projected": len(after), "model": len(model)}
+            wire.sock.close()
+            wire = None
+    finally:
+        if wire is not None:
+            wire.sock.close()
+        if host is not None:
+            host.stop()
+        shutil.rmtree(work, ignore_errors=True)
+        if evidence and run.artifact_dir and not run.break_mode:
+            os.makedirs(run.artifact_dir, exist_ok=True)
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            with open(os.path.join(run.artifact_dir, f"ingest-ledger-{stamp}.json"), "w") as handle:
+                json.dump({"suite": "cardo wire conformance, class ingest_ledger (projections v1 §8)",
+                           "target": run.p.name, "evidence": evidence}, handle, indent=2)
+                handle.write("\n")
+
+
+# It serves its own host with a ledger, as durable does, and its break is
+# drop_cursor_write (projections v1 §8).
+DURABLE_CLASSES.append("ingest_ledger")
+V2_CLASSES.append(ingest_ledger)
+RED_CLASSES.append("ingest_ledger")
+# A red class whose break_proxy mode isn't its own name.
+RED_BREAKS = {"ingest_ledger": "drop_cursor_write"}
+# The class assertion a red class must fail on; any other red is not proof.
+RED_CLAIMS = {"ingest_ledger": "resumed, not reset"}
+
+
 # --- projection cells -----------------------------------------------------------
 
 
@@ -3394,19 +3573,20 @@ def prove_red(args, profile, workdir):
     for name in selected:
         # Beside the host socket: short, under the AF_UNIX path limit.
         listen = os.path.join(os.path.dirname(os.path.realpath(args.socket)), f"red-{name}.sock")
-        proxy = break_proxy(listen, args.socket, name, profile.write_op)
+        mode = RED_BREAKS.get(name, name)
+        proxy = break_proxy(listen, args.socket, mode, profile.write_op)
         if proxy is None:
-            print(f"HARNESS {args.target} {name}: break_proxy --mode {name} did not serve", flush=True)
+            print(f"HARNESS {args.target} {name}: break_proxy --mode {mode} did not serve", flush=True)
             return 1
         try:
             wire = Wire(listen)
             try:
                 # A class that serves its own host puts the break in front of
                 # that host instead (Run.front).
-                globals()[name](Run(wire, profile, workdir, listen, args.artifact_dir, break_mode=name))
+                globals()[name](Run(wire, profile, workdir, listen, args.artifact_dir, break_mode=mode))
                 failure, went_red = None, False
             except Red as red:
-                failure, went_red = str(red), True
+                failure, went_red = str(red), RED_CLAIMS.get(name, "") in str(red)
             except Exception:  # a crash under the break is not the class going red
                 failure, went_red = traceback.format_exc(limit=3).strip(), False
             finally:
@@ -3417,14 +3597,14 @@ def prove_red(args, profile, workdir):
             if os.path.exists(listen):
                 os.unlink(listen)
         if went_red:
-            print(f"RED   {args.target} {name} under break --mode {name} (as required)", flush=True)
+            print(f"RED   {args.target} {name} under break --mode {mode} (as required)", flush=True)
         else:
             failures += 1
-            print(f"NOT RED {args.target} {name} under --mode {name}: {failure or 'the class held'}", flush=True)
+            print(f"NOT RED {args.target} {name} under --mode {mode}: {failure or 'the class held'}", flush=True)
         os.makedirs(args.log_dir, exist_ok=True)
         with open(os.path.join(args.log_dir, f"{name}.red.log"), "w") as handle:
             handle.write(json.dumps({
-                "class": name, "break_mode": name, "went_red": went_red,
+                "class": name, "break_mode": mode, "went_red": went_red,
                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "failure": failure,
             }, indent=2) + "\n")
     print(f"{args.target}: {len(selected) - failures}/{len(selected)} went red under their break")

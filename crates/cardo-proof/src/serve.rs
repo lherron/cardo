@@ -7,7 +7,9 @@
 //! `wiresuite.terminal` probe type (`terminal.rs`, wire v2 phase 3 §1). With
 //! `--ledger PATH` it also serves that S2 ledger as a ledger source (§3.7),
 //! and with `--subscriptions` too runs cursored consumers of it, listed in
-//! discovery and `subscriptions.status` (subscriptions spec §7).
+//! discovery and `subscriptions.status` (subscriptions spec §7). `--ledger`
+//! also enables `proofseat`, which projects the seat model in that file
+//! (`seats.rs`, projections v1 §9).
 
 use crate::{
     INGEST_SOURCE, INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations,
@@ -34,13 +36,18 @@ pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool) {
     let _consumers = ledger
         .zip(registry.as_ref())
         .map(|(path, registry)| crate::ledger::subscribe(path, registry));
-    let (_owner, client) = start_runtime_with(Some(&worker_dir), true, sources.clone(), registry);
+    let (_owner, client) =
+        start_runtime_with(Some(&worker_dir), true, sources.clone(), registry, ledger);
     for declarations in [
         nvext_declarations().to_json(),
         nvingest_declarations().to_json(),
         crate::terminal::declarations(),
     ] {
         expect_ok(send(&client, None, "registry.enable", declarations));
+    }
+    if ledger.is_some() {
+        let seats = crate::seats::declarations();
+        expect_ok(send(&client, None, "registry.enable", seats));
     }
 
     // Serve.

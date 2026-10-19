@@ -21,6 +21,11 @@ Modes (the class each one breaks):
   ingest       the ingest class: eats ingest.wake (answers a plausible ok
                without forwarding it) and, on an events.subscribe connection,
                drops every ingest.settled event from the stream
+  drop_cursor_write
+               the ingest_ledger class: before forwarding a document.open
+               that names a source file, removes every cardo.ingest_cursor
+               node from that file, which is what a host whose ingest commits
+               omitted the cursor node leaves on disk (projections v1 §8)
   query        the query class: forwards query.subscribe and its reply but
                drops every diff line on that connection
   refusal_detail
@@ -74,6 +79,15 @@ class Upstream:
         return self.file.readline()
 
 
+def drop_cursors(path):
+    """--mode drop_cursor_write: the saved document without its ingest cursors."""
+    with open(path) as handle:
+        saved = json.load(handle)
+    saved["nodes"] = [node for node in saved.get("nodes", []) if node.get("type") != "cardo.ingest_cursor"]
+    with open(path, "w") as handle:
+        handle.write(json.dumps(saved, indent=2) + "\n")
+
+
 def broken(mode, write_op, upstream, text):
     try:
         request = json.loads(text)
@@ -88,6 +102,8 @@ def broken(mode, write_op, upstream, text):
     if mode == "idempotency" and isinstance(args, dict) and KEY_FIELDS.get(op) in args:
         del args[KEY_FIELDS[op]]
         text = json.dumps(dict(request, args=args))
+    if mode == "drop_cursor_write" and op == "document.open" and isinstance(args.get("source"), str):
+        drop_cursors(args["source"])
     if mode == "ingest" and op == "ingest.wake":
         return {"id": request.get("id"), "ok": True,
                 "result": {"document_id": args.get("document_id"), "binding": args.get("binding"), "state": "running"}}
@@ -257,7 +273,7 @@ def main():
     parser.add_argument("--mode", required=True, choices=[
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
-        "idempotency", "subscriptions"])
+        "idempotency", "subscriptions", "drop_cursor_write"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

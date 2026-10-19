@@ -2,6 +2,13 @@
 //! coalescing, backoff and the safety-net schedule. The owner drives it; a
 //! provider never sees it. Runs themselves are started and committed by the
 //! adapter that owns the documents ([`crate::core_adapter`]).
+//!
+//! [`LedgerIngest`] is the ledger-backed ingest provider over a
+//! [`Projector`] (docs/cardo-projections-v1.md §2).
+
+mod ledger;
+
+pub use ledger::{Applied, BootstrapPage, LedgerIngest, Projector, ProjectorError, forward_wake};
 
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{Value, json};
@@ -166,6 +173,9 @@ pub struct Binding {
     /// The last settled run: its start, its settle and its outcome.
     last: Option<(Option<u64>, u64, Settled)>,
     last_error: Option<Value>,
+    /// Why the binding was last reset: a provider's reason (projections v1
+    /// §3), `provider` when it gave none, or `config_changed` on attach.
+    last_reset_reason: Option<String>,
     generation: Option<u64>,
     source: Value,
     source_retry_at: Option<Instant>,
@@ -228,6 +238,7 @@ impl Bindings {
                 started_at_ms: None,
                 last: None,
                 last_error: None,
+                last_reset_reason: previous.and_then(|b| b.last_reset_reason),
                 generation: None,
                 source: json!({"state": "none", "restarts": 0}),
                 source_retry_at: None,
@@ -243,6 +254,13 @@ impl Bindings {
         let binding = self.bindings.get_mut(key)?;
         binding.epoch = self.epochs;
         Some(binding.epoch)
+    }
+
+    /// Record why a binding is being reset (projections v1 §3).
+    pub fn reset_reason(&mut self, key: &BindingKey, reason: &str) {
+        if let Some(binding) = self.bindings.get_mut(key) {
+            binding.last_reset_reason = Some(reason.into());
+        }
     }
 
     pub fn detach(&mut self, key: &BindingKey) -> bool {
@@ -392,12 +410,15 @@ impl Bindings {
             .collect()
     }
 
-    /// `ingest.status` for one binding (ingest spec §7).
+    /// `ingest.status` for one binding (ingest spec §7). A run in flight
+    /// longer than `timeout` is an `overrun` (projections v1 §1): an
+    /// in-process worker that can't be killed is still awaited, in view.
     pub fn status(
         &self,
         key: &BindingKey,
         provider: Option<&str>,
         cursor: Option<(&Value, u64)>,
+        timeout: Duration,
     ) -> Option<Value> {
         let binding = self.bindings.get(key)?;
         let now = Instant::now();
@@ -430,10 +451,16 @@ impl Bindings {
             "cursor_revision": cursor.map(|(_, revision)| revision),
             "runs": {"started": binding.runs_started, "settled": binding.runs_settled},
             "last_run": last_run,
-            "current_run": binding
-                .started_at_ms
-                .map(|started_at_ms| json!({"started_at_ms": started_at_ms})),
+            "current_run": binding.started_at_ms.map(|started_at_ms| {
+                let running_ms = now_ms().saturating_sub(started_at_ms);
+                json!({
+                    "started_at_ms": started_at_ms,
+                    "running_ms": running_ms,
+                    "overrun": running_ms > timeout.as_millis() as u64,
+                })
+            }),
             "last_error": binding.last_error,
+            "last_reset_reason": binding.last_reset_reason,
             "backoff_ms": binding
                 .retry_at
                 .map_or(0, |retry| retry.saturating_duration_since(now).as_millis() as u64),

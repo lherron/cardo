@@ -94,6 +94,7 @@ where
     decode_edits: Arc<dyn Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync>,
     bindings: OperationBindings<Document<D>, Context, OperationResult<D::Edit>, Refusal>,
     worker_configs: BTreeMap<String, WorkerConfiguration>,
+    in_process: BTreeMap<String, WorkerFactory>,
     workers: BTreeMap<String, WorkerInstance>,
     source_workers: BTreeMap<String, WorkerConfiguration>,
     sources: BTreeMap<crate::ingest::BindingKey, SourceBinding>,
@@ -137,9 +138,13 @@ struct SourceBinding {
     process: SourceProcess,
 }
 
+/// Makes an in-process worker (projections v1 §1, B1).
+type WorkerFactory = Arc<dyn Fn() -> Box<dyn WorkerCall> + Send + Sync>;
+
 struct WorkerInstance {
     call: Arc<Mutex<Box<dyn WorkerCall>>>,
-    abort: WorkerAbort,
+    /// `None` for an in-process worker, which no one can kill.
+    abort: Option<WorkerAbort>,
 }
 
 enum Pending<E> {
@@ -229,6 +234,7 @@ where
             bindings: OperationBindings::default(),
             workers: BTreeMap::new(),
             worker_configs: BTreeMap::new(),
+            in_process: BTreeMap::new(),
             source_workers: BTreeMap::new(),
             sources: BTreeMap::new(),
             timeout,
@@ -282,9 +288,33 @@ where
     /// Register a provider's request worker configuration. The process is
     /// created on enable and replaced when that provider reloads.
     pub fn worker(&mut self, provider: impl Into<String>, config: WorkerConfiguration) {
-        self.worker_configs.insert(provider.into(), config);
+        let provider = provider.into();
+        self.in_process.remove(&provider);
+        self.worker_configs.insert(provider, config);
+    }
+    /// Register a provider whose calls a Rust [`WorkerCall`] answers in this
+    /// process (projections v1 §1, B1), with [`worker`](Self::worker)'s
+    /// lifecycle: `factory` makes it on enable and again on reload. Calls
+    /// run off the owner thread, and a panic in one ends the process. cardo
+    /// can't kill a thread, so the worker honours the `timeout` it is passed
+    /// and answers `worker_timeout` itself; a call that overruns is awaited,
+    /// and `ingest.status` shows it running.
+    pub fn in_process_worker(
+        &mut self,
+        provider: impl Into<String>,
+        factory: impl Fn() -> Box<dyn WorkerCall> + Send + Sync + 'static,
+    ) {
+        let provider = provider.into();
+        self.worker_configs.remove(&provider);
+        self.in_process.insert(provider, Arc::new(factory));
     }
     fn start_worker(&self, provider: &str) -> Result<Option<WorkerInstance>, DispatchFailure> {
+        if let Some(factory) = self.in_process.get(provider) {
+            return Ok(Some(WorkerInstance {
+                call: Arc::new(Mutex::new(factory())),
+                abort: None,
+            }));
+        }
         let Some(config) = self.worker_configs.get(provider) else {
             return Ok(None);
         };
@@ -294,14 +324,17 @@ where
             details: error.details,
         })?;
         Ok(Some(WorkerInstance {
-            abort: worker.abort_handle(),
+            abort: Some(worker.abort_handle()),
             call: Arc::new(Mutex::new(Box::new(worker))),
         }))
     }
     fn retire_worker(worker: WorkerInstance) {
         // A call may hold the lock. Kill it now so the owner never waits for
         // the old generation, then reap on a separate thread after it exits.
-        let _ = worker.abort.kill();
+        // An in-process call can't be killed; its thread waits it out.
+        if let Some(abort) = &worker.abort {
+            let _ = abort.kill();
+        }
         thread::spawn(move || {
             worker.call.lock().expect("worker lock").shutdown();
         });
@@ -925,6 +958,7 @@ where
                         .get(&operation.name)
                         .is_none_or(|binding| binding.provider != provider)
                 }) && !self.worker_configs.contains_key(&provider)
+                    && !self.in_process.contains_key(&provider)
                 {
                     return Err(failure("worker_configuration_missing", &provider));
                 }

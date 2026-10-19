@@ -248,6 +248,7 @@ where
             Duration::from_millis(interval),
         );
         let receipt = if stored.is_some() && !resumed {
+            self.ingest.reset_reason(&key, "config_changed");
             match self.reset_commit(&key, changes) {
                 Ok(receipt) => receipt,
                 Err(error) => {
@@ -458,6 +459,7 @@ where
             key,
             provider.as_deref(),
             cursor.as_ref().map(|(value, revision)| (value, *revision)),
+            self.timeout,
         )
     }
 
@@ -622,13 +624,14 @@ where
                 };
             }
         }
-        if reply == json!({"reset": true}) {
+        if let Some(reason) = reset_reason(&reply) {
             if self.ingest.reset_again(&run.key) {
                 return error(
                     "ingest_reset_loop",
                     "the provider asked for a reset again right after one",
                 );
             }
+            self.ingest.reset_reason(&run.key, reason);
             self.ingest.bump_epoch(&run.key);
             return match self.reset_commit(&run.key, changes) {
                 Ok(receipt_id) => Settled::Reset { receipt_id },
@@ -782,6 +785,20 @@ where
             None,
         ));
         Ok(Some(receipt_id))
+    }
+}
+
+/// A reset answer, `{"reset": true}` or `{"reset": true, "reason": "…"}`
+/// (projections v1 §3), and the reason to record for it.
+fn reset_reason(reply: &Value) -> Option<&str> {
+    let answer = reply.as_object()?;
+    if answer.get("reset") != Some(&json!(true)) {
+        return None;
+    }
+    match (answer.len(), answer.get("reason")) {
+        (1, None) => Some("provider"),
+        (2, Some(Value::String(reason))) => Some(reason),
+        _ => None,
     }
 }
 
