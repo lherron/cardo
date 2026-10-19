@@ -320,7 +320,8 @@ For a target that answers promptly and dedupes on a key (P2 §4.7). A target tha
 pub trait ExternalHandler: Send {
     type Intent: Serialize + DeserializeOwned;
     /// In the transaction: Skip, or an intent with a key derived from the row (P2 §4.5).
-    fn intend(&mut self, tx: &Transaction, row: &LedgerRow) -> Result<Intend<Self::Intent>, HandlerError>;
+    /// `at` is {incarnation, seq} of the batch the row was read in, so the key can include the incarnation (§4).
+    fn intend(&mut self, tx: &Transaction, row: &LedgerRow, at: &Cursor) -> Result<Intend<Self::Intent>, HandlerError>;
     /// Outside any transaction, bounded by `deadline`.
     fn perform(&mut self, intent: &Self::Intent, deadline: Instant) -> Evidence;
     /// For an intent found in flight on replay, or by the reconciler.
