@@ -6,7 +6,12 @@ The contract it grades is docs/cardo-wire-v1.md.
 
     wire_suite.py --target cardo|cardo-ui|arris --socket PATH --workdir DIR [--class NAME]
     wire_suite.py --target foundry --fixture FILE --socket PATH --workdir DIR
+    wire_suite.py --target hrc --workdir DIR [--live-socket PATH] [--hrc-api PATH]
     wire_suite.py ... --prove-red [--log-dir DIR]
+
+hrc serves its own instance of the installed hrc-kernel over a fake HRC API
+(hrc_fake.py, built from recorded HRC responses) and grades the live kernel
+read-only in its hrc_live cell; without an installed hrc-kernel it skips.
 
 A profile's WIRE (1 or 2) says which discovery shape it speaks; the wire v2
 checks (docs/cardo-wire-v2.md) grade only where WIRE == 2. --prove-red runs
@@ -45,6 +50,8 @@ import threading
 import time
 import traceback
 import uuid
+
+import hrc_fake
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
@@ -169,6 +176,14 @@ class Profile:
 
     def serve_argv(self, binary, socket_path, state):
         return [binary, "serve", "--socket", socket_path]
+
+    def host_socket(self, work):
+        """Where a host the suite serves in `work` listens."""
+        return os.path.join(work, "host.sock")
+
+    def unavailable(self, name):
+        """Why a cell cannot run on this machine, or None."""
+        return None
 
 
 class CardoProfile(Profile):
@@ -570,6 +585,214 @@ class FoundryProfile(CardoProfile):
 
     def provider_on(self, wire):
         return wire.ok("registry.enable", self.GEN)["result"]["generation"]
+
+
+class HrcProfile(FoundryProfile):
+    """hrc-kernel: HRC's stage-1 kernel (hrc-runtime crates/hrc-kernel), the
+    installed binary, unmodified. It projects HRC's seats into one
+    ingest_only document through its hrc.project binding, so its discovery
+    declares no client write op and the client-write classes grade N/A.
+
+    The suite serves its own instance (start below) on a private runtime
+    root, with --hrc-socket on hrc_fake.py: a fake HRC API whose every object
+    is a template recorded from the live HRC API. A write changes the fake's
+    sessions and runtimes, appends one HRC event per seat it touched, and
+    wakes this profile's hrc.project binding on the class's scratch
+    document. The live kernel takes no write: the hrc_live cell grades it
+    read-only, and hrc_api_shapes holds the fake to HRC's wire shapes."""
+
+    name = "hrc"
+    format = "hrc"
+    RING = CardoProfile.RING
+    IDEMPOTENCY_KEY = True
+    read_op = "document.inspect"
+    write_op = "hrc.project"
+    # The installed binary, an absolute path, so the host classes'
+    # join(REPO, "target", "debug", host_binary) answers it unchanged.
+    host_binary = os.path.expanduser("~/.bun/install/hrc-runtime-current/bin/hrc-kernel")
+    # hrc-kernel takes no --ledger: its one ledger is the HRC API, and
+    # discovery declares no ledger source (setup checks it).
+    serves_ledger = False
+    LIVE = os.path.expanduser("~/praesidium/var/run/hrc/hrc-kernel.sock")
+    LIVE_API = os.path.expanduser("~/praesidium/var/run/hrc/hrc.sock")
+    # A metric is an hrc.runtime: the suite's id in its identity's taskId,
+    # name and n in its contextReading. A ledger is an hrc.seat with no
+    # runtime, the suite's id in its taskId. Each kind is its own agent, so
+    # a runtime's own seat is never mistaken for a ledger.
+    query_types = {"metric": "hrc.runtime", "ledger": "hrc.seat"}
+    RUNTIME_AGENT, SEAT_AGENT = "wiresuite-runtime", "wiresuite-seat"
+    attach_type = "hrc.seat"
+    CELLS = ["hrc_live", "hrc_api_shapes"]
+
+    def __init__(self, workdir, live=LIVE, live_api=LIVE_API):
+        super().__init__(workdir, None)
+        self.live, self.live_api = live, live_api
+        self.fake = self.host = self.scratch = None
+
+    # -- the suite's own instance
+
+    def host_socket(self, work):
+        return os.path.join(work, "hrc-kernel.sock")
+
+    def serve_argv(self, binary, socket_path, state):
+        return [binary, "--runtime-root", os.path.dirname(socket_path), "--hrc-socket", self.fake.path]
+
+    def start(self):
+        """The fake HRC API and an hrc-kernel on it; answers its socket."""
+        # Under /tmp: the sockets stay inside AF_UNIX's 104 bytes.
+        self.scratch = tempfile.mkdtemp(prefix="ws-hrc.", dir="/tmp")
+        self.fake = hrc_fake.FakeHrc(os.path.join(self.scratch, "hrc.sock")).start()
+        socket_path = self.host_socket(self.scratch)
+        self.host = Host(self.serve_argv(self.host_binary, socket_path, None),
+                         os.path.join(self.workdir, "hrc-kernel.log"))
+        return socket_path
+
+    def stop(self):
+        if self.host is not None:
+            self.host.stop()
+        if self.fake is not None:
+            self.fake.stop()
+        if self.scratch:
+            shutil.rmtree(self.scratch, ignore_errors=True)
+
+    def unavailable(self, name):
+        if name == "hrc_live" and not os.path.exists(self.live):
+            return f"no live hrc-kernel socket at {self.live}"
+        return None
+
+    def setup(self, wire):
+        sources = wire.ok(self.discover_op)["result"].get("sources", [])
+        check(not any(source.get("durability") == "ledger" for source in sources),
+              "hrc-kernel declares no ledger source (else the durable classes are gradable: revisit serves_ledger)",
+              sources)
+        super().setup(wire)
+
+    # -- writes, through the fake
+
+    def scope(self, agent, node_id):
+        return f"agent:{agent}:project:wiresuite:task:{node_id}"
+
+    def settle(self, wire, claim):
+        """Our binding idle, every run settled, its cursor at the fake's head."""
+        def behind():
+            binding = self.binding(wire)
+            done = (binding and binding["state"] == "idle" and binding["current_run"] is None
+                    and binding["runs"]["started"] == binding["runs"]["settled"]
+                    and (binding["cursor"] or {}).get("seq") == self.fake.head())
+            return None if done else {"binding": binding, "head": self.fake.head()}
+        deadline = time.time() + 30
+        while behind():
+            check(time.time() < deadline, f"{claim} within 30 s", behind())
+            time.sleep(0.05)
+
+    def open(self, wire, document_id):
+        if self.attached:  # one fake feeds one scratch binding at a time
+            wire.call("ingest.detach", {"document_id": self.attached, "binding": self.BINDING})
+        self.fake.clear()
+        doc = CardoProfile.open(self, wire, document_id)
+        wire.ok("ingest.attach", {"document_id": document_id, "binding": self.BINDING, "operation": self.write_op,
+                                  "config": {}, "interval_ms": 3600000})
+        self.attached = document_id
+        self.settle(wire, "the scratch binding bootstraps")
+        doc["revision"] = wire.ok("document.inspect", {"document_id": document_id})["result"]["revision"]
+        return doc
+
+    def _apply(self, edit):
+        """One edit on the fake; answers the (scope, runtime id, session) its
+        HRC event names."""
+        node_id, fake = edit["node"], self.fake
+        if edit["hrc"] == "remove":
+            for agent in (self.RUNTIME_AGENT, self.SEAT_AGENT):
+                scope = self.scope(agent, node_id)
+                session = fake.sessions.get(scope)
+                if session:
+                    fake.remove(scope)
+                    return scope, f"rt-wiresuite-{node_id}" if agent == self.RUNTIME_AGENT else None, session
+            raise RuntimeError(f"the fake holds no {node_id}")
+        if edit["hrc"] == "seat":
+            scope = self.scope(self.SEAT_AGENT, node_id)
+            return scope, None, fake.put_session(scope)
+        runtime_id = f"rt-wiresuite-{node_id}"
+        context = copy.deepcopy(fake.templates["runtime"]["contextReading"])
+        if edit["hrc"] == "runtime":
+            scope = self.scope(self.RUNTIME_AGENT, node_id)
+            context.update(turnId=edit["name"], usedTokens=edit["n"], observedAt=hrc_fake.now())
+            session = fake.put_session(scope)
+            fake.put_runtime(scope, runtime_id, context=context)
+            return scope, runtime_id, session
+        scope = self.scope(self.SEAT_AGENT, node_id)  # attach: a seat with a tmux window
+        session = fake.put_session(scope, generation=edit["generation"])
+        fake.put_runtime(scope, runtime_id, context=context,
+                         tmux={"socketPath": edit["socket"], "attachTarget": edit["target"]})
+        return scope, runtime_id, session
+
+    def binding(self, wire):
+        bindings = wire.ok("ingest.status", {"document_id": self.attached})["result"]["bindings"]
+        return next((b for b in bindings if b["binding"] == self.BINDING), None)
+
+    def write(self, run, doc, edits, args=None):
+        # The commit is read from ingest.status and the document, never from
+        # an event stream, so a class's break cannot fail the write instead
+        # of the class.
+        check(args is None, "hrc writes only through ingest; a fenced write needs a client write op", args)
+        wire = run.wire
+        revision = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
+        before = self.binding(wire)
+        for scope, runtime_id, session in [self._apply(edit) for edit in edits]:
+            self.fake.append(scope, runtime_id, session)
+        wire.ok("ingest.wake", {"document_id": doc["id"], "binding": self.BINDING})
+        self.settle(wire, "the binding ingests the written events")
+        after = self.binding(wire)
+        last = after["last_run"] or {}
+        now_at = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
+        check(after["runs"]["settled"] == before["runs"]["settled"] + 1 and last.get("result") == "committed"
+              and last.get("receipt_id") != (before["last_run"] or {}).get("receipt_id") and now_at == revision + 1,
+              "one ingest write commits exactly once",
+              {"before": revision, "after": now_at, "runs": [before["runs"], after["runs"]], "last_run": last})
+        return {"id": "ingest", "ok": True, "receipt": {"receipt_id": last["receipt_id"], "revision_after": now_at}}
+
+    def put_edit(self, node_id, node_type, value):
+        value = value if isinstance(value, dict) else {"n": value}
+        if node_type == "hrc.seat":
+            return {"hrc": "seat", "node": node_id}
+        return {"hrc": "runtime", "node": node_id, "name": value.get("name", node_id), "n": value.get("n", 1)}
+
+    def remove_edit(self, node_id):
+        return {"hrc": "remove", "node": node_id}
+
+    def value_path(self, field):
+        return {"name": "contextReading.turnId", "n": "contextReading.usedTokens"}[field]
+
+    def logical(self, row):
+        """The suite's node id for a row; None for a runtime's own seat, the
+        project row and the binding's cursor."""
+        payload = row["payload"]
+        if row["type"] == "hrc.runtime":
+            identity = payload.get("identity") or {}
+            return identity.get("taskId") if identity.get("agentId") == self.RUNTIME_AGENT else None
+        if row["type"] == "hrc.seat":
+            return payload.get("taskId") if payload.get("agentId") == self.SEAT_AGENT else None
+        return None
+
+    # resources: an hrc.seat whose runtime's tmux names the suite's window.
+    # The fence is [hostSessionId, generation, runtimeId]; a respawn is a new
+    # generation, so a new host session, as in HRC.
+
+    def attach_node(self, run, doc, node_id, socket_path, session, window):
+        self.window = {"socket": socket_path, "target": f"{session}:{window}"}
+        edit = dict(self.window, hrc="attach", node=node_id, generation=1)
+        doc["revision"] = self.write(run, doc, [edit])["receipt"]["revision_after"]
+        return self._node_id(run, doc, "hrc.seat", "sessionRef", f"{self.scope(self.SEAT_AGENT, node_id)}/lane:main")
+
+    def attach_respawn(self, run, doc, node_id):
+        seat = _nodes(run, doc)[2][node_id]["payload"]
+        edit = dict(self.window, hrc="attach", node=seat["taskId"], generation=seat["generation"] + 1)
+        doc["revision"] = self.write(run, doc, [edit])["receipt"]["revision_after"]
+
+    def plain_node(self, run, doc):
+        response = self.write(run, doc, [self.put_edit("plain-1", self.query_types["metric"], 1)])
+        doc["revision"] = response["receipt"]["revision_after"]
+        return self._node_id(run, doc, "hrc.runtime", "runtimeId", "rt-wiresuite-plain-1")
 
 
 class UiProfile(CardoProfile):
@@ -1687,7 +1910,7 @@ def restart(run):
         raise RuntimeError(f"no {binary}: build it before the restart class")
     # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
     work = tempfile.mkdtemp(prefix="cardo-restart.", dir="/tmp")
-    host_socket = os.path.join(work, "host.sock")
+    host_socket = run.p.host_socket(work)
     argv = run.p.serve_argv(binary, host_socket, os.path.join(work, "state"))
     log = os.path.join(work, "host.log")
     try:
@@ -4114,6 +4337,68 @@ def arris_load_refuses_envelope_version_unsupported(run):
           and detail.get("fix"), "the detail names found_format, found_version and a fix", detail)
 
 
+# --- hrc cells (F7) ------------------------------------------------------------------
+
+
+def _ours(discovery):
+    """Discovery without generation or the suite's own providers."""
+    result = copy.deepcopy(discovery)
+    result.pop("generation", None)
+    for family, entries in result.items():
+        if isinstance(entries, list):
+            key = "name" if family == "providers" else "provider"
+            result[family] = [e for e in entries if not (isinstance(e, dict)
+                                                         and str(e.get(key, "")).startswith("wiresuite"))]
+    return result
+
+
+def hrc_live(run):
+    """The live hrc-kernel, read-only: the envelope class against its socket,
+    and its discovery equal to the suite's instance's but for generation and
+    the suite's own providers. Nothing else touches the live kernel."""
+    wire = Wire(run.p.live)
+    try:
+        envelope(Run(wire, run.p, run.workdir, run.p.live))
+        live = wire.ok(run.p.discover_op)["result"]
+    finally:
+        wire.sock.close()
+    ours = _ours(run.wire.ok(run.p.discover_op)["result"])
+    differs = sorted(key for key in set(ours) | set(_ours(live)) if ours.get(key) != _ours(live).get(key))
+    check(not differs, "the live kernel's discovery equals the suite's instance's, generation aside",
+          {key: {"live": _ours(live).get(key), "suite": ours.get(key)} for key in differs})
+
+
+def hrc_api_shapes(run):
+    """The fake HRC API cannot drift from HRC on its own: each of the five
+    routes, as the fake serves it, has the keys HRC's does. HRC's shapes are
+    the live HRC API's when it answers, and always the recorded ones."""
+    fake, p = run.p.fake, run.p
+    # Every optional part on show: a seat with a runtime in a tmux window, a
+    # seat alone, and an event for each.
+    for node, edit in [("shape-1", {"hrc": "attach", "node": "shape-1", "generation": 1, "socket": "/tmp/none.sock",
+                                    "target": "none:main"}), ("shape-2", {"hrc": "seat", "node": "shape-2"})]:
+        fake.append(*p._apply(edit))
+    fake.STREAM_SECONDS = 2
+    try:
+        served = hrc_fake.route_shapes(hrc_fake.getter(fake.path, stream_seconds=1))
+    finally:
+        fake.STREAM_SECONDS = hrc_fake.FakeHrc.STREAM_SECONDS
+    references = {"recorded": hrc_fake.recorded()["shapes"]}
+    if os.path.exists(p.live_api):
+        references["live"] = hrc_fake.route_shapes(hrc_fake.getter(p.live_api))
+    else:
+        print(f"      {p.name} hrc_api_shapes: no live HRC API at {p.live_api}; the recorded shapes only")
+    errors = {name: hrc_fake.compare_shapes(shapes, served) for name, shapes in references.items()}
+    if run.artifact_dir:
+        os.makedirs(run.artifact_dir, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        with open(os.path.join(run.artifact_dir, f"hrc-api-shapes-{stamp}.json"), "w") as handle:
+            json.dump({"suite": "cardo wire conformance, cell hrc_api_shapes (F7)", "fake": served,
+                       "references": references, "errors": errors}, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+    check(not any(errors.values()), "every route the fake serves has HRC's keys", errors)
+
+
 # --- driver ----------------------------------------------------------------------
 
 
@@ -4203,9 +4488,11 @@ def prove_red(args, profile, workdir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry"], required=True)
+    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry", "hrc"], required=True)
     parser.add_argument("--fixture", help="foundry: the kernel's FOUNDRY_WRKP_FIXTURE file")
-    parser.add_argument("--socket", required=True)
+    parser.add_argument("--socket", help="the host's socket (hrc: the suite serves its own)")
+    parser.add_argument("--live-socket", default=HrcProfile.LIVE, help="hrc: the live kernel, graded read-only")
+    parser.add_argument("--hrc-api", default=HrcProfile.LIVE_API, help="hrc: the live HRC API, read-only GETs")
     parser.add_argument("--workdir", required=True)
     parser.add_argument("--artifact-dir", default=os.path.join(REPO, "var", "ingest-e2e"),
                         help="where the ingest class writes its <timestamp>.json")
@@ -4220,10 +4507,26 @@ def main():
         if not args.fixture:
             parser.error("--target foundry needs --fixture (the kernel's FOUNDRY_WRKP_FIXTURE)")
         profile = FoundryProfile(workdir, os.path.realpath(args.fixture))
+    elif args.target == "hrc":
+        profile = HrcProfile(workdir, args.live_socket, args.hrc_api)
+        if not os.path.exists(profile.host_binary):
+            print(f"SKIP  hrc: no installed hrc-kernel at {profile.host_binary}")
+            return 0
+        args.socket = profile.start()
+        try:
+            return (prove_red if args.prove_red else grade)(args, profile, workdir)
+        finally:
+            profile.stop()
     else:
         profile = {"cardo": CardoProfile, "cardo-ui": UiProfile, "arris": ArrisProfile}[args.target](workdir)
+    if not args.socket:
+        parser.error(f"--target {args.target} needs --socket")
     if args.prove_red:
         return prove_red(args, profile, workdir)
+    return grade(args, profile, workdir)
+
+
+def grade(args, profile, workdir):
     classes = CLASSES + (V2_CLASSES if profile.WIRE == 2 else [])
     checks = [(f.__name__, f) for f in classes] + [(name, globals()[name]) for name in profile.EXTRA + profile.CELLS]
     wire = Wire(args.socket)
@@ -4268,6 +4571,10 @@ def main():
         if name in RESTART_CLASSES and not profile.host_binary:
             na += 1
             print(f"N/A   {args.target} {name}: the suite starts no host for this target")
+            continue
+        if profile.unavailable(name):
+            na += 1
+            print(f"N/A   {args.target} {name}: {profile.unavailable(name)}")
             continue
         wire = Wire(args.socket)
         try:

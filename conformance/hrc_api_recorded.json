@@ -1,0 +1,259 @@
+{
+ "head": {
+  "head": 3054600,
+  "ledgerIncarnationId": "bf3ec47c78fb2d9b7f0855128945719c"
+ },
+ "recorded_at": "2026-10-20T14:30:13.671Z",
+ "shapes": {
+  "envelopes": {
+   "page": [
+    "head",
+    "ledgerIncarnationId",
+    "rows",
+    "scannedThrough"
+   ],
+   "refusal": [
+    "error"
+   ],
+   "refusal.error": [
+    "code",
+    "detail",
+    "message"
+   ],
+   "runtimes": [
+    "ok",
+    "runtimes"
+   ],
+   "stream.event": [
+    "event",
+    "ledgerIncarnationId",
+    "type"
+   ],
+   "stream.ready": [
+    "acceptedAfterHrcSeq",
+    "ledgerIncarnationId",
+    "replayHeadHrcSeq",
+    "type"
+   ]
+  },
+  "event": {
+   "identity": {
+    "always": [
+     "agentId",
+     "kind"
+    ],
+    "sometimes": [
+     "projectId",
+     "roleName",
+     "taskId"
+    ]
+   },
+   "keys": {
+    "always": [
+     "category",
+     "eventKind",
+     "generation",
+     "hostSessionId",
+     "hrcSeq",
+     "laneRef",
+     "payload",
+     "replayed",
+     "scopeRef",
+     "streamSeq",
+     "ts"
+    ],
+    "sometimes": [
+     "appId",
+     "appSessionKey",
+     "errorCode",
+     "evidenceOrigin",
+     "identity",
+     "originSeq",
+     "runId",
+     "runtimeId",
+     "sourceRef",
+     "transport"
+    ]
+   }
+  },
+  "runtime": {
+   "contextReading": {
+    "always": [
+     "model",
+     "observedAt",
+     "turnId",
+     "usedTokens",
+     "windowTokens"
+    ],
+    "sometimes": []
+   },
+   "identity": {
+    "always": [
+     "agentId",
+     "kind",
+     "projectId",
+     "taskId"
+    ],
+    "sometimes": []
+   },
+   "keys": {
+    "always": [
+     "generation",
+     "hostSessionId",
+     "identity",
+     "laneRef",
+     "metadata",
+     "operatorSurfaces",
+     "runtimeId",
+     "scopeRef",
+     "status"
+    ],
+    "sometimes": [
+     "contextReading",
+     "presentation",
+     "tmux"
+    ]
+   },
+   "presentation": {
+    "always": [
+     "operatorAttachable",
+     "viewerRequested"
+    ],
+    "sometimes": [
+     "viewerWindow"
+    ]
+   },
+   "tmux": {
+    "always": [
+     "attachTarget",
+     "socketPath"
+    ],
+    "sometimes": []
+   }
+  },
+  "session": {
+   "identity": {
+    "always": [
+     "agentId",
+     "kind",
+     "projectId",
+     "taskId"
+    ],
+    "sometimes": []
+   },
+   "keys": {
+    "always": [
+     "createdAt",
+     "generation",
+     "hostSessionId",
+     "identity",
+     "laneRef",
+     "scopeRef",
+     "status",
+     "updatedAt"
+    ],
+    "sometimes": [
+     "continuation",
+     "lastAppliedIntentJson",
+     "priorHostSessionId"
+    ]
+   }
+  }
+ },
+ "source": "live HRC API, read-only GETs (T-11427)",
+ "templates": {
+  "event": {
+   "category": "turn",
+   "eventKind": "turn.started",
+   "generation": 1,
+   "hostSessionId": "hsid-81ef1f78-a25f-4dac-9552-50e2ef70a3a8",
+   "hrcSeq": 3054583,
+   "identity": {
+    "agentId": "clod",
+    "kind": "project-task",
+    "projectId": "loggia",
+    "taskId": "gate3-accept"
+   },
+   "laneRef": "main",
+   "payload": {
+    "transport": "tmux"
+   },
+   "replayed": false,
+   "runtimeId": "rt-e47c65ac-d2ed-474e-99ec-db0cf66fd2c0",
+   "scopeRef": "agent:clod:project:loggia:task:gate3-accept",
+   "streamSeq": 17319662,
+   "transport": "tmux",
+   "ts": "2026-10-20T14:30:03.687Z"
+  },
+  "ready": {
+   "acceptedAfterHrcSeq": 3054597,
+   "ledgerIncarnationId": "bf3ec47c78fb2d9b7f0855128945719c",
+   "replayHeadHrcSeq": 3054601,
+   "type": "ready"
+  },
+  "refusal": {
+   "error": {
+    "code": "cursor_invalid",
+    "detail": {
+     "currentLedgerIncarnationId": "bf3ec47c78fb2d9b7f0855128945719c",
+     "expectedLedgerIncarnationId": "nope"
+    },
+    "message": "event ledger incarnation is no longer current"
+   }
+  },
+  "runtime": {
+   "contextReading": {
+    "model": {
+     "id": "gpt-6.1-sol",
+     "source": "provider-response"
+    },
+    "observedAt": "2026-10-20T13:42:24.038Z",
+    "turnId": "01a1598c-7e32-77c2-8c0d-d0e360d05081",
+    "usedTokens": 164306,
+    "windowTokens": 475000
+   },
+   "generation": 1,
+   "hostSessionId": "hsid-f1c80dca-77ae-4f85-a2d6-41e401561b73",
+   "identity": {
+    "agentId": "daedalus",
+    "kind": "project-task",
+    "projectId": "hrc-runtime",
+    "taskId": "T-11441"
+   },
+   "laneRef": "main",
+   "metadata": {
+    "appearance": {
+     "color": "#2F5FA6",
+     "terminalBg": "#122036"
+    }
+   },
+   "operatorSurfaces": [],
+   "presentation": {
+    "operatorAttachable": true,
+    "viewerRequested": true
+   },
+   "runtimeId": "rt-8472c2c7-9aaf-4465-99b0-0392ddc6f136",
+   "scopeRef": "agent:daedalus:project:hrc-runtime:task:T-11441",
+   "status": "ready",
+   "tmux": {
+    "attachTarget": "hrc-codex-app-server-rt-8472c2c7-9aaf-4465-99b0-0392ddc6f136:tui",
+    "socketPath": "/Users/lherron/praesidium/var/run/hrc/btmux/codex-app-se-rt-8472c2c7-9aaf-4465-99b0-0392d.sock"
+   }
+  },
+  "session": {
+   "createdAt": "2026-10-14T12:58:29.196Z",
+   "generation": 1,
+   "hostSessionId": "hsid-6944fb65-d64b-435d-8a89-c7876ba997d2",
+   "identity": {
+    "agentId": "stella",
+    "kind": "project-task",
+    "projectId": "hrc-ios",
+    "taskId": "primary-meteor"
+   },
+   "laneRef": "main",
+   "scopeRef": "agent:stella:project:hrc-ios:task:primary-meteor",
+   "status": "active",
+   "updatedAt": "2026-10-14T12:58:29.196Z"
+  }
+ }
+}
