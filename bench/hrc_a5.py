@@ -677,7 +677,7 @@ def scale_legs(kernel, hrc, hsids, a, out, scale):
     return res
 
 
-def catch_up(kernel, hrc, db_path, rows_wanted):
+def catch_up(kernel, hrc, db_path, rows_wanted, cap_s):
     """SIGSTOP the caught-up kernel, append a re-sequenced copy of the store's
     own history (same sparse gaps, sessions and payloads), SIGCONT the same pid
     and time the cursored catch-up to the new head."""
@@ -727,7 +727,7 @@ def catch_up(kernel, hrc, db_path, rows_wanted):
                             caught_up=b['caught_up'], err=b['last_error'], rss_mb=k['rss_mb']))
         if b['cursor']['seq'] >= head and b['caught_up']:
             break
-        if at > 3600:
+        if at > cap_s:
             break
         time.sleep(0.5)
     elapsed = time.monotonic() - t0
@@ -764,6 +764,7 @@ def main():
     p.add_argument('--memory-levels', default='10,50,100')
     p.add_argument('--legs', default='', help='comma list of scale legs to run (default: all)')
     p.add_argument('--catch-up-rows', type=int, default=1_580_000, help='0 skips catch-up')
+    p.add_argument('--catch-up-cap-s', type=float, default=3600, help='stop timing catch-up after this long')
     a = p.parse_args()
     a.query_levels = [int(x) for x in a.query_levels.split(',')]
     a.subscribe_levels = [int(x) for x in a.subscribe_levels.split(',')]
@@ -816,7 +817,7 @@ def main():
         if a.catch_up_rows:
             print('catch-up', flush=True)
             report['catch_up'] = dict(machine_before=machine_state(),
-                                      **catch_up(kernel, hrc, db_path, a.catch_up_rows))
+                                      **catch_up(kernel, hrc, db_path, a.catch_up_rows, a.catch_up_cap_s))
             report['catch_up']['machine_after'] = machine_state()
     finally:
         kernel.stop()
