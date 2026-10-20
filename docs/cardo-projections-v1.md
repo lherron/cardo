@@ -117,6 +117,8 @@ HRC's live set is "a live runtime, or activity in the last 24 h, taking the late
 
 **Only ingest writes a projection.** `document.open` takes `ingest_only: true`, which requires `rebuildable: true`. A commit to an `ingest_only` document from anything but an ingest run is refused `projection_read_only`. Foundry's rebuildable document is not `ingest_only`, because `seat.publish` writes it (embedding guide §5.2), so nothing changes for foundry. HRC's `hrc` document is `ingest_only`.
 
+**Node ids are scoped to one host incarnation.** A `durability: none` (rebuildable) document mints its node ids again when it rebuilds, so after a restart the same id can name a different node. A consumer that persists a reference across incarnations keys it on the type's declared `natural_key` and re-resolves after an incarnation change: a changed `host_incarnation` (wire v2 §3.5), or any reconnect where it did not record the incarnation the id was read in.
+
 **A mirrored fact changes through the owner's op.** An HRC op is a thin call to HRC's API, `fences_on: none` (hrc-rust-migration.md §3, stage 1b), which writes the store. The change comes back through ingest. No transaction spans a store and a document (ingest v1 §1.1).
 
 **`bootstrapping`** (restart contract R1–R3):
