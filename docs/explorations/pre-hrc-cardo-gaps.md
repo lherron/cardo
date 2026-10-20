@@ -205,4 +205,9 @@ Build campaign `cardo/pre-hrc`:
   - New, from P1: the host_incarnation fix (T-11428, K1–K4) and its loggia side (T-11429, K5).
 - **Open:** item 6 only, A5 (T-11426) and F7 (T-11427). Both wait for HRC's stage-1 shadow projector.
 
+**Status, 2026-10-20 (`main`; pre-hrc fast-forwarded at 1796e1c):** item 6, measured on HRC's stage-1 kernel (hrc-runtime T-11442).
+- **F7 done** (T-11427, 4719099). `wire_suite.py --target hrc` runs the installed hrc-kernel on a private socket over `conformance/hrc_fake.py`, a fake HRC API built from recorded real responses: 9/9 green, 13 N/A derived, and 5/5 red under break. The live kernel is graded read-only (envelope plus discovery equality). It caught HRC handing out an attach descriptor for an ended tmux window, fixed in hrc-runtime 5f7e1bc9.
+- **A5 done** (T-11426, 9cc10d1; `just bench-hrc-a5`; numbers in the task's artifact_dir). At 10× the live set: rebuild 1.41 s, commit to subscriber p50 1.1 s at 10/s, catch-up 197 rows/s. The projector's per-batch full read of HRC state dominates every figure (hrc-runtime T-11451). Cardo findings: T-11449 (per-subscriber memory scales with document size and isn't released on close; 21.5 GB at 500 subscribers at 10×) and T-11450 (a full owner queue is reported as "owner stopped").
+- **Open:** F2 on real data (T-11447). rebuild_live and bootstrapping are graded only on cardo-proof's seat ledger, not on HRC's own projector.
+
 Deferred in P-00862 (label `deferred-consolidation`): T-11385 Q5, T-11392 G3, T-11393 G4, T-11394 G5, T-11395 G6, T-11399 G10.
