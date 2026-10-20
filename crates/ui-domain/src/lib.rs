@@ -484,6 +484,10 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
             ("mount", string()),
             ("document_id", string()),
             ("id", string()),
+            // The bound row's type and natural key, so a host can re-resolve
+            // `id` after an incarnation change (projections v1 §5).
+            ("type", string()),
+            ("key", json_value()),
         ],
         &[],
     );
