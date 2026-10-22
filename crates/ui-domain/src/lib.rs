@@ -549,13 +549,15 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
         ),
         node_type(
             "tab",
-            "a tab in a slot; layout names a plugin layout, absent means a split tree",
+            "a tab in a slot; layout names a plugin layout, absent means a split tree; a project tab names its project",
             object(
                 vec![
                     ("title", string()),
                     ("layout", string()),
                     ("color", string()),
                     ("hidden", boolean()),
+                    ("kind", one_of(&["plain", "project"])),
+                    ("project", string()),
                 ],
                 &["hidden"],
             ),
