@@ -488,6 +488,9 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
             // `id` after an incarnation change (projections v1 §5).
             ("type", string()),
             ("key", json_value()),
+            // A shell leaf's working directory: where a restore reopens it
+            // (its last reported pwd). Its key is `id`.
+            ("cwd", string()),
         ],
         &[],
     );
@@ -581,10 +584,10 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
         ),
         node_type(
             "leaf",
-            "a pane: empty, a plugin island, or a resource from a mount",
+            "a pane: empty, a plugin island, a resource from a mount, or a host shell",
             object(
                 vec![
-                    ("kind", one_of(&["empty", "island", "resource"])),
+                    ("kind", one_of(&["empty", "island", "resource", "shell"])),
                     ("binding", binding),
                     ("state", json_value()),
                 ],
