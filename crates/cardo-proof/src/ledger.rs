@@ -36,7 +36,8 @@ const POISON: &str = "proof.poison";
 /// The row kind `proof.cause` performs.
 const CAUSE: &str = "proof.cause";
 
-fn connect(path: &Path) -> rusqlite::Result<Connection> {
+/// Connection policy shared by the proof ledger and seat model database.
+pub(super) fn connect(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -196,12 +197,7 @@ pub fn subscribe_cause(
     registry: &SubscriptionRegistry,
     client: KernelClient,
 ) -> CursoredHandle {
-    let spec = Cursored {
-        poll: Duration::from_millis(200),
-        backoff: Duration::from_millis(50),
-        backoff_max: Duration::from_millis(500),
-        ..Cursored::new("proof.cause")
-    };
+    let spec = quick_subscription("proof.cause");
     subscribe_external(
         Arc::new(reader(path)),
         connect(path).expect("open proof.cause's store"),
@@ -212,22 +208,27 @@ pub fn subscribe_cause(
     .expect("start proof.cause")
 }
 
-/// Starts `proof.mirror` and `proof.stall` on the ledger at `path`, listed
-/// in `registry`, and has the registry watch the ledger's cursors. Keep the
-/// handles: dropping one stops its consumer.
-pub fn subscribe(path: &Path, registry: &SubscriptionRegistry) -> Vec<CursoredHandle> {
-    let quick = |consumer: &str, must_see: bool| Cursored {
-        must_see,
+fn quick_subscription(consumer: &str) -> Cursored {
+    Cursored {
         poll: Duration::from_millis(200),
         backoff: Duration::from_millis(50),
         backoff_max: Duration::from_millis(500),
         ..Cursored::new(consumer)
-    };
+    }
+}
+
+/// Starts `proof.mirror` and `proof.stall` on the ledger at `path`, listed
+/// in `registry`, and has the registry watch the ledger's cursors. Keep the
+/// handles: dropping one stops its consumer.
+pub fn subscribe(path: &Path, registry: &SubscriptionRegistry) -> Vec<CursoredHandle> {
     let handles = vec![
         subscribe_db(
             Arc::new(reader(path)),
             connect(path).expect("open the mirror's store"),
-            quick("proof.mirror", true),
+            Cursored {
+                must_see: true,
+                ..quick_subscription("proof.mirror")
+            },
             Mirror,
             Some(registry.clone()),
         )
@@ -235,7 +236,10 @@ pub fn subscribe(path: &Path, registry: &SubscriptionRegistry) -> Vec<CursoredHa
         subscribe_db(
             Arc::new(reader(path)),
             connect(path).expect("open the stall's store"),
-            quick("proof.stall", false),
+            Cursored {
+                must_see: false,
+                ..quick_subscription("proof.stall")
+            },
             Stall,
             Some(registry.clone()),
         )

@@ -17,6 +17,7 @@
 //! attribute, so the runtime sweeps what time ends. The operation reports
 //! catch-up (§5).
 
+use crate::ledger::connect;
 use cardo_runtime::clock::{Clock, millis, parse_rfc3339};
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::ingest::{Applied, BootstrapPage, LedgerIngest, Projector, ProjectorError};
@@ -39,13 +40,6 @@ const RUNTIME: &str = "proofseat.runtime";
 const BATCH: usize = 20;
 /// Seats per bootstrap page.
 const PAGE: usize = 50;
-
-fn connect(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open(path)?;
-    conn.busy_timeout(Duration::from_secs(5))?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    Ok(conn)
-}
 
 /// Opens `path` with cardo-store's schema, the seat tables and the ledger.
 fn open(path: &Path) -> Connection {
@@ -395,24 +389,23 @@ pub fn command(path: &Path, args: &[&str]) {
                 .expect("runtimes")
                 .collect::<rusqlite::Result<_>>()
                 .expect("runtimes");
-            let mut rows: Vec<i64> = runtimes
-                .iter()
-                .map(|id| append("runtime.changed", &[("seat", name), ("runtime", id)]))
-                .collect();
-            rows.push(append("seat.changed", &[("seat", name)]));
-            rows
+            for id in &runtimes {
+                append("runtime.changed", &[("seat", name), ("runtime", id)]);
+            }
+            append("seat.changed", &[("seat", name)]);
+            runtimes.len() + 1
         }
         ["delete", seq] => {
             let deleted = ledger
                 .delete(&tx, seq.parse().expect("a seq"))
                 .expect("delete");
-            vec![0; usize::from(deleted)]
+            usize::from(deleted)
         }
         ["compact", seq] => {
             let compacted = ledger
                 .compact(&tx, seq.parse().expect("a seq"), &json!({}))
                 .expect("compact");
-            vec![0; usize::from(compacted)]
+            usize::from(compacted)
         }
         ["runtime", name, id, state] => {
             tx.execute(
@@ -421,10 +414,8 @@ pub fn command(path: &Path, args: &[&str]) {
                 params![id, name, state],
             )
             .expect("put runtime");
-            vec![append(
-                "runtime.changed",
-                &[("seat", name), ("runtime", id)],
-            )]
+            append("runtime.changed", &[("seat", name), ("runtime", id)]);
+            1
         }
         ["remove", name] => {
             let runtimes: Vec<String> = tx
@@ -438,31 +429,29 @@ pub fn command(path: &Path, args: &[&str]) {
                 .expect("remove runtimes");
             tx.execute("DELETE FROM proof_seats WHERE seat = ?1", params![name])
                 .expect("remove seat");
-            let mut rows: Vec<i64> = runtimes
-                .iter()
-                .map(|id| append("runtime.changed", &[("seat", name), ("runtime", id)]))
-                .collect();
-            rows.push(append("seat.removed", &[("seat", name)]));
-            rows
+            for id in &runtimes {
+                append("runtime.changed", &[("seat", name), ("runtime", id)]);
+            }
+            append("seat.removed", &[("seat", name)]);
+            runtimes.len() + 1
         }
         ["bulk", prefix, count] => {
             let count: usize = count.parse().expect("a count");
-            (0..count)
-                .map(|n| {
-                    let name = format!("{prefix}-{n:05}");
-                    tx.execute(
-                        "INSERT INTO proof_seats (seat, status) VALUES (?1, 'live')
+            for n in 0..count {
+                let name = format!("{prefix}-{n:05}");
+                tx.execute(
+                    "INSERT INTO proof_seats (seat, status) VALUES (?1, 'live')
                          ON CONFLICT (seat) DO UPDATE SET status = excluded.status",
-                        params![name],
-                    )
-                    .expect("put seat");
-                    append("seat.changed", &[("seat", &name)])
-                })
-                .collect()
+                    params![name],
+                )
+                .expect("put seat");
+                append("seat.changed", &[("seat", &name)]);
+            }
+            count
         }
         other => panic!("unknown seats command {other:?}"),
     };
     let head = ledger.position(&tx).expect("position").seq;
     tx.commit().expect("commit");
-    println!("{}", json!({"rows": rows.len(), "head": head}));
+    println!("{}", json!({"rows": rows, "head": head}));
 }
