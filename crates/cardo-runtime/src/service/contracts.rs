@@ -1,0 +1,535 @@
+//! Public service data contracts and adapter/executor/lifecycle interfaces.
+//! Re-exported by the service so callers use a single stable module path.
+
+use super::{ReplyWaiter, Subscription, dispatch_failure};
+use crate::keys::IdempotencyKey;
+use crossbeam_channel::Sender;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use uuid::Uuid;
+
+pub type ClientId = Uuid;
+pub type CommandId = Uuid;
+pub type WorkId = Uuid;
+pub type ServiceSeq = u64;
+pub type RegistryGeneration = u64;
+pub type ParticipantGeneration = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientRole {
+    Gui,
+    Codex,
+    Tui,
+    External,
+    Owner,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Availability {
+    Running,
+    Closing,
+    Unavailable,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloseReason {
+    Graceful,
+    OwnerLost,
+    Forced,
+}
+
+/// The default event ring bound (wire v2 §3.1).
+pub const DEFAULT_RING_EVENTS: usize = 4096;
+pub const DEFAULT_RING_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeConfig {
+    pub command_capacity: usize,
+    pub subscription_capacity: usize,
+    pub terminal_tombstone_capacity: NonZeroUsize,
+    pub control_poll_millis: u64,
+    /// The event ring bound (wire v2 §3.1): the most event lines kept,
+    /// and the most serialised bytes across them.
+    pub ring_events: usize,
+    pub ring_bytes: usize,
+}
+/// One retained event line: its cursor and the serialised
+/// `{"event": …}` line exactly as a live subscriber receives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RingLine {
+    pub cursor: ServiceSeq,
+    pub line: Arc<str>,
+}
+/// The answer to [`super::KernelClient::resume`].
+pub enum Resumed {
+    /// Every retained line after the cursor, then a live subscription
+    /// taken atomically with that read: no line is missed or repeated.
+    Replay {
+        lines: Vec<RingLine>,
+        subscription: Subscription,
+    },
+    /// The cursor is older than the ring retains, or newer than the
+    /// newest seq; nothing was subscribed.
+    Lagged {
+        after: ServiceSeq,
+        oldest: ServiceSeq,
+        newest: ServiceSeq,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmissionRefusal {
+    pub code: String,
+    pub message: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DispatchFailure {
+    pub code: String,
+    pub message: String,
+    pub details: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PersistenceIntent {
+    Save { destination: String },
+    SaveAs { destination: String },
+    Copy { destination: String },
+    Load { source: String },
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KernelCommand {
+    pub operation: String,
+    pub arguments: Value,
+    pub persistence: Option<PersistenceIntent>,
+    /// Why, in the product's words (wire v2 §12): an opaque JSON object
+    /// every receipt the command produces carries.
+    #[serde(default)]
+    pub cause: Option<Value>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetFence {
+    pub document_id: Option<String>,
+    pub session_token: Option<String>,
+    pub expected_revision: Option<u64>,
+    pub host_incarnation: u64,
+    /// A node-scoped fence's read predicates (semantics §4.1). When
+    /// present, `expected_revision` is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<Vec<cardo_core::ReadPredicate>>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CommandRequest {
+    Unguarded(KernelCommand),
+    Guarded {
+        fence: TargetFence,
+        command: KernelCommand,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelRequest {
+    pub target_command_id: CommandId,
+    #[serde(skip)]
+    pub(super) preempted: bool,
+}
+impl CancelRequest {
+    pub fn new(target_command_id: CommandId) -> Self {
+        Self {
+            target_command_id,
+            preempted: false,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    Command(CommandRequest),
+    Cancel(CancelRequest),
+    ActorReset,
+    Shutdown(ShutdownRequest),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CommandOutcome {
+    Succeeded { value: Value },
+    Refused { failure: DispatchFailure },
+    Uncertain { failure: DispatchFailure },
+    Unavailable { failure: DispatchFailure },
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ExecutionCancel {
+    Requested,
+    Unsupported,
+    Failed { failure: ExecutorFailure },
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CancelOutcome {
+    Suppressed {
+        command_id: CommandId,
+        execution: ExecutionCancel,
+    },
+    AlreadyTerminal {
+        command_id: CommandId,
+        terminal_seq: ServiceSeq,
+    },
+    UnknownOrExpired {
+        command_id: CommandId,
+    },
+    Refused {
+        command_id: CommandId,
+        failure: DispatchFailure,
+    },
+    Uncertain {
+        failure: DispatchFailure,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LifecycleOutcome {
+    Reset(ActorResetReport),
+    Shutdown(ShutdownReport),
+    Refused { failure: DispatchFailure },
+    Uncertain { failure: DispatchFailure },
+    Unavailable { failure: DispatchFailure },
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RequestOutcome {
+    Command(CommandOutcome),
+    Cancel(CancelOutcome),
+    Lifecycle(LifecycleOutcome),
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CorrelatedReply {
+    pub client_id: ClientId,
+    pub command_id: CommandId,
+    pub admitted_seq: ServiceSeq,
+    pub terminal_seq: ServiceSeq,
+    pub outcome: RequestOutcome,
+}
+
+pub struct SubmissionReceipt {
+    pub command_id: CommandId,
+    pub reply: ReplyWaiter,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DocumentReadback {
+    pub document_id: String,
+    pub session_token: String,
+    pub revision: u64,
+    pub authored: Result<Value, DispatchFailure>,
+    pub current: bool,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersistenceReadback {
+    pub active_destination: Option<String>,
+    pub saved_authored: Option<Value>,
+    pub saved_revision: Option<u64>,
+    pub current_authored: Result<Value, DispatchFailure>,
+    pub dirty: bool,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobReadback {
+    pub job_id: String,
+    pub document_id: String,
+    pub session_token: String,
+    pub revision: u64,
+    pub epoch: u64,
+    pub state: String,
+    pub current: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChangeKind {
+    DocumentReplaced,
+    AuthoredCommitted,
+    PersistenceChanged,
+    RegistryChanged,
+    JobChanged,
+    CurrentnessChanged,
+    AvailabilityChanged,
+    ActorReset,
+    DocumentOpened,
+    DocumentClosed,
+    Receipt,
+    ResultSettled,
+    /// An ingest run settled (ingest spec §7); `detail` carries
+    /// `{document_id, binding, result, receipt_id?, edits, cursor_changed, error?}`.
+    IngestSettled,
+    /// A binding's source process restarted or broke protocol (ingest
+    /// spec §5, §7). Reserved for the source supervisor.
+    IngestSource,
+    /// A rebuildable document's `bootstrapping` flag changed
+    /// (projections v1 §5, R3); `detail` carries `{document_id,
+    /// bootstrapping}`.
+    DocumentBootstrapping,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdapterChange {
+    pub kind: ChangeKind,
+    pub document: Option<DocumentReadback>,
+    pub persistence: Option<PersistenceReadback>,
+    pub registry_generation: Option<RegistryGeneration>,
+    pub job: Option<JobReadback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
+    /// The document a change without a readback concerns: a
+    /// `result.settled`'s command's document (wire v2 §3.6 L1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServiceChange {
+    pub seq: ServiceSeq,
+    pub cause: Option<CommandId>,
+    pub host_incarnation: u64,
+    pub change: AdapterChange,
+}
+/// A change's wire event body (wire v1 §9): the dotted kind, `cursor`,
+/// `cause`, `host_incarnation` and the `document_id` it concerns. `None`
+/// when the change does not serialise.
+pub fn event_body(change: &ServiceChange) -> Option<Value> {
+    let mut body = serde_json::to_value(&change.change).ok()?;
+    let map = body.as_object_mut()?;
+    let kind = map
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .enumerate()
+        .fold(String::new(), |mut name, (index, character)| {
+            if index > 0 && character.is_uppercase() {
+                name.push('.');
+            }
+            name.extend(character.to_lowercase());
+            name
+        });
+    map.insert("kind".into(), json!(kind));
+    map.insert("cursor".into(), json!(change.seq));
+    map.insert("cause".into(), json!(change.cause));
+    map.insert("host_incarnation".into(), json!(change.host_incarnation));
+    if let Some(id) = change
+        .change
+        .document
+        .as_ref()
+        .map(|document| &document.document_id)
+    {
+        map.insert("document_id".into(), json!(id));
+    } else if let Some(id) = change
+        .change
+        .detail
+        .as_ref()
+        .and_then(|detail| detail.get("document_id"))
+    {
+        map.insert("document_id".into(), id.clone());
+    }
+    Some(body)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdapterSnapshot {
+    pub documents: BTreeMap<String, DocumentReadback>,
+    pub persistence: Option<PersistenceReadback>,
+    pub registry_generation: RegistryGeneration,
+    pub jobs: Vec<JobReadback>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServiceSnapshot {
+    pub cursor: ServiceSeq,
+    pub host_incarnation: u64,
+    pub availability: Availability,
+    pub documents: BTreeMap<String, DocumentReadback>,
+    pub persistence: Option<PersistenceReadback>,
+    pub registry_generation: RegistryGeneration,
+    pub jobs: Vec<JobReadback>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkRequest {
+    pub work_id: WorkId,
+    pub command_id: CommandId,
+    pub kind: String,
+    pub input: Value,
+    pub fence: Option<TargetFence>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkCompletion {
+    pub work_id: WorkId,
+    pub command_id: CommandId,
+    pub result: Result<Value, DispatchFailure>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutorFailure {
+    pub code: String,
+    pub message: String,
+}
+pub trait WorkExecutor: Send + Sync + 'static {
+    fn start(
+        &self,
+        work: WorkRequest,
+        completion: Sender<WorkCompletion>,
+    ) -> Result<(), ExecutorFailure>;
+    fn cancel(&self, work_id: WorkId) -> Result<ExecutionCancel, ExecutorFailure>;
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AdapterDisposition {
+    Complete(CommandOutcome),
+    Pending(WorkRequest),
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ShutdownPersistence {
+    NotSaved,
+    Saved { destination: String, revision: u64 },
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdapterDispatchReport {
+    pub disposition: AdapterDisposition,
+    pub changes: Vec<AdapterChange>,
+    pub shutdown_persistence: Option<ShutdownPersistence>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdapterPollReport {
+    pub changes: Vec<AdapterChange>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AdapterCancelDisposition {
+    Suppressed,
+    AlreadyTerminal { outcome: CommandOutcome },
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdapterCancelReport {
+    pub disposition: AdapterCancelDisposition,
+    pub changes: Vec<AdapterChange>,
+}
+pub trait DispatchAdapter: Send + 'static {
+    /// Called once with the owner's configuration, before any dispatch.
+    fn configure(&mut self, _config: &RuntimeConfig) {}
+    /// The key `command` carries when its operation declares idempotency
+    /// (wire v2 §10, I3); the owner claims it before dispatch.
+    fn idempotency(&self, _command: &KernelCommand) -> Option<IdempotencyKey> {
+        None
+    }
+    fn cancelled_command_outcome(&self) -> CommandOutcome {
+        CommandOutcome::Unavailable {
+            failure: dispatch_failure("cancelled", "work was suppressed by cancellation"),
+        }
+    }
+    fn start_work(
+        &mut self,
+        work: WorkRequest,
+        completion: Sender<WorkCompletion>,
+        executor: &dyn WorkExecutor,
+    ) -> Result<(), ExecutorFailure> {
+        executor.start(work, completion)
+    }
+    /// Optional out-of-band interruption for a blocking worker call.
+    fn interrupt_handle(&self) -> Option<Arc<dyn Fn(CommandId) -> bool + Send + Sync>> {
+        None
+    }
+    /// The owner's count of live-class subscribers, whenever it changes
+    /// (docs/cardo-subscriptions-v1.md §7).
+    fn live_subscribers(&mut self, _count: usize) {}
+    fn apply_shutdown_policy(
+        &mut self,
+        command_id: CommandId,
+        policy: ShutdownPolicy,
+    ) -> Result<AdapterDispatchReport, DispatchFailure>;
+    fn dispatch(
+        &mut self,
+        command_id: CommandId,
+        command: KernelCommand,
+    ) -> Result<AdapterDispatchReport, DispatchFailure>;
+    fn dispatch_guarded(
+        &mut self,
+        command_id: CommandId,
+        fence: TargetFence,
+        command: KernelCommand,
+    ) -> Result<AdapterDispatchReport, DispatchFailure>;
+    fn complete_work(
+        &mut self,
+        completion: WorkCompletion,
+    ) -> Result<AdapterDispatchReport, DispatchFailure>;
+    fn cancel_work(&mut self, work_id: WorkId) -> Result<AdapterCancelReport, DispatchFailure>;
+    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure>;
+    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure>;
+    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure>;
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifecycleRequest {
+    ResetActor,
+    Stop { reason: CloseReason },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifecyclePhase {
+    Reset,
+    Stop,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LifecycleFailure {
+    pub phase: LifecyclePhase,
+    pub code: String,
+    pub message: String,
+    pub uncertain: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActorResetReport {
+    pub retired_generation: ParticipantGeneration,
+    pub active_generation: ParticipantGeneration,
+    pub settled: Vec<CommandId>,
+    pub cancelled: Vec<CommandId>,
+    pub uncertain: Vec<CommandId>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParticipantStopped {
+    pub retired_generation: ParticipantGeneration,
+    pub settled: Vec<CommandId>,
+    pub cancelled: Vec<CommandId>,
+    pub uncertain: Vec<CommandId>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifecycleCompletion {
+    Reset(ActorResetReport),
+    Stopped(ParticipantStopped),
+}
+pub trait LifecycleParticipant: Send + 'static {
+    fn request(
+        &mut self,
+        request: LifecycleRequest,
+        completion: Sender<Result<LifecycleCompletion, LifecycleFailure>>,
+    ) -> Result<(), LifecycleFailure>;
+    fn join(self: Box<Self>) -> Result<(), LifecycleFailure>;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Observation {
+    Change(ServiceChange),
+    Lagged {
+        after: ServiceSeq,
+        newest: ServiceSeq,
+    },
+    Closed {
+        reason: CloseReason,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShutdownPolicy {
+    RequireClean,
+    SaveTo(String),
+    Discard,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShutdownRequest {
+    pub policy: ShutdownPolicy,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShutdownReport {
+    pub settled: Vec<CommandId>,
+    pub cancelled: Vec<CommandId>,
+    pub uncertain: Vec<CommandId>,
+    pub saved: bool,
+    pub resident_stopped: bool,
+    pub adapter_stopped: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerFailure {
+    pub message: String,
+}
+
+/// The exit status of a process whose runtime owner panicked: Rust's
+/// own status for a panic that unwinds out of `main`.
+pub const OWNER_PANIC_EXIT: i32 = 101;
