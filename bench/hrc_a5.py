@@ -249,7 +249,9 @@ def clear_seed(db_path):
 
 def seed_titles(hrc, hsids):
     for h in hsids:
-        hrc.request('POST', f'/v1/sessions/{h}/title', body=dict(title='a5-0'))
+        hrc.request('PATCH', '/v1/sessions/metadata',
+                    body=dict(scopeRef=hrc.get(f'/v1/sessions/by-host/{h}')['scopeRef'],
+                              laneRef='main', set=dict(title='a5-0')))
 
 
 # ---------------------------------------------------------------- kernel reads
@@ -421,10 +423,11 @@ def titles_in(v):
 
 class Committer:
     """Retitles through the dev daemon at a fixed rate; each retitle appends
-    one hrc_events row (session.retitled) and wakes the kernel's stream."""
+    one hrc_events row (session.metadata.changed) and wakes the kernel's stream."""
 
     def __init__(self, hrc, hsids):
         self.hrc, self.hsids = hrc, hsids
+        self.scopes = {h: hrc.get(f'/v1/sessions/by-host/{h}')['scopeRef'] for h in hsids}
         self.k = 1_000_000 * int(time.time() % 1000)  # strictly above earlier runs' counters
         self.sent = []  # (hsid, k, monotonic)
 
@@ -452,7 +455,9 @@ class Committer:
                 s = time.monotonic()
                 with lock:
                     self.sent.append((h, k, s))
-                self.hrc.request('POST', f'/v1/sessions/{h}/title', body=dict(title=f'a5-{k}'))
+                self.hrc.request('PATCH', '/v1/sessions/metadata',
+                                 body=dict(scopeRef=self.scopes[h],
+                                           laneRef='main', set=dict(title=f'a5-{k}')))
                 post_lat.append(time.monotonic() - s)
         threads = [threading.Thread(target=worker) for _ in range(workers)]
         for t in threads:
