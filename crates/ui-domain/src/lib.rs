@@ -481,6 +481,8 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
     let binding = object(
         vec![
             ("pane", string()),
+            // Optional identity for one instance of an island pane.
+            ("instance", string()),
             ("mount", string()),
             ("document_id", string()),
             ("id", string()),
@@ -734,4 +736,22 @@ pub fn bindings()
             Ok(OperationResult::write(json!({}), edits))
         }),
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn island_instance_is_admitted_but_unknown_binding_fields_are_refused() {
+        let leaf = node_types()
+            .into_iter()
+            .find(|node| node.name == "leaf")
+            .unwrap();
+        let mut payload = json!({"kind": "island", "state": {}, "binding": {"pane": "probe:show", "instance": "i-12345678"}});
+        assert_eq!(leaf.payload.check(&payload, "leaf"), Ok(()));
+        payload["binding"]["undeclared"] = json!("refuse");
+        let violations = leaf.payload.check(&payload, "leaf").unwrap_err();
+        assert!(violations.iter().any(|v| v.rule == "unknown_field"));
+    }
 }
