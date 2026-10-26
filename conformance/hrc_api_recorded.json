@@ -24,6 +24,11 @@
     "ok",
     "runtimes"
    ],
+   "seats": [
+    "events",
+    "runtimes",
+    "sessions"
+   ],
    "stream.event": [
     "event",
     "ledgerIncarnationId",
@@ -34,6 +39,20 @@
     "ledgerIncarnationId",
     "replayHeadHrcSeq",
     "type"
+   ],
+   "tail": [
+    "events",
+    "headHrcSeq",
+    "ledgerIncarnationId",
+    "truncated"
+   ],
+   "tail.refusal": [
+    "error"
+   ],
+   "tail.refusal.error": [
+    "code",
+    "detail",
+    "message"
    ]
   },
   "event": {
@@ -160,7 +179,7 @@
    }
   }
  },
- "source": "live HRC API, read-only GETs (T-11427)",
+ "source": "live HRC API, read-only GETs (T-11427); seats/read and tail (T-11836)",
  "templates": {
   "event": {
    "category": "turn",
@@ -240,6 +259,11 @@
     "socketPath": "/Users/lherron/praesidium/var/run/hrc/btmux/codex-app-se-rt-8472c2c7-9aaf-4465-99b0-0392d.sock"
    }
   },
+  "seats": {
+   "events": [],
+   "runtimes": [],
+   "sessions": []
+  },
   "session": {
    "createdAt": "2026-10-14T12:58:29.196Z",
    "generation": 1,
@@ -254,6 +278,12 @@
    "scopeRef": "agent:stella:project:hrc-ios:task:primary-meteor",
    "status": "active",
    "updatedAt": "2026-10-14T12:58:29.196Z"
+  },
+  "tail": {
+   "events": [],
+   "headHrcSeq": 3181261,
+   "ledgerIncarnationId": "bf3ec47c78fb2d9b7f0855128945719c",
+   "truncated": false
   }
  }
 }

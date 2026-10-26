@@ -4677,7 +4677,7 @@ def hrc_live(run):
 
 
 def hrc_api_shapes(run):
-    """The fake HRC API cannot drift from HRC on its own: each of the five
+    """The fake HRC API cannot drift from HRC on its own: each of the seven
     routes, as the fake serves it, has the keys HRC's does. HRC's shapes are
     the live HRC API's when it answers, and always the recorded ones."""
     fake, p = run.p.fake, run.p

@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 """A fake HRC API for the wire suite's hrc target (T-11427, F7): stdlib only.
 
-hrc-kernel reads HRC through five GET routes and nothing else (hrc-domain
-api.rs READ_SET). The suite serves its own hrc-kernel with --hrc-socket
-pointed here, so the classes can write rows: a write changes this fake's
-sessions and runtimes and appends one HRC event per touched session, the way
-HRC itself would, and the kernel's hrc.project binding ingests it.
+hrc-kernel reads HRC through six GET routes and one side-effect-free POST,
+and nothing else (hrc-domain api.rs READ_SET). The suite serves its own
+hrc-kernel with --hrc-socket pointed here, so the classes can write rows: a
+write changes this fake's sessions and runtimes and appends one HRC event per
+touched session, the way HRC itself would, and the kernel's hrc.project
+binding ingests it.
 
 Nothing here is a hand-written wire shape. `record` reads the raw responses
-of the five routes taken from a live HRC and keeps, per route, its key
+of the seven routes taken from a live HRC and keeps, per route, its key
 shapes and one verbatim template object; the fake builds every object it
 serves from those templates, and `shape_errors` checks a response against
-the recorded (or a fresh live) shape.
+the recorded (or a fresh live) shape. A route or method it doesn't serve
+answers a JSON error naming both, so read-set drift names its route.
 
     hrc_fake.py record RAW_DIR OUT_JSON
 
 RAW_DIR holds page-head.json, page-tail.json, page-wrong-incarnation.json,
-sessions.json, presentation-runtimes.json, latest-by-session.json and
-bounded-stream.raw, as `curl --unix-socket <hrc.sock>` saved them.
+sessions.json, presentation-runtimes.json, latest-by-session.json,
+bounded-stream.raw, seats-read.json, seats-read-empty.json, tail-turn.json,
+tail-before.json, tail-complete.json, tail-context.json and
+tail-wrong-incarnation.json, as `curl --unix-socket <hrc.sock>` saved them.
 """
 
 import copy
@@ -36,7 +40,8 @@ import uuid
 
 RECORDED = os.path.join(os.path.dirname(os.path.realpath(__file__)), "hrc_api_recorded.json")
 ROUTES = ["/v1/events/page", "/v1/events/bounded-stream", "/v1/events/latest-by-session",
-          "/v1/presentation/runtimes", "/v1/sessions"]
+          "/v1/events/tail", "/v1/presentation/runtimes", "/v1/sessions"]
+SEATS = "/v1/presentation/seats/read"  # the read set's one POST
 # The nested objects whose keys are part of a route's shape.
 NESTED = {"session": ["identity"], "runtime": ["identity", "tmux", "presentation", "contextReading"],
           "event": ["identity"]}
@@ -85,8 +90,9 @@ def shape_errors(kind, shape, items):
 
 
 def route_shapes(get):
-    """The shapes of the five routes as `get(route, query)` answers them:
-    {envelopes: {route: keys}, session, runtime, event, stream}."""
+    """The shapes of the seven routes as `get(route, query[, body])` answers
+    them, with hrc-kernel's own queries: {envelopes: {route: keys}, session,
+    runtime, event}."""
     head = get("/v1/events/page", {"afterSeq": 0, "limit": 1})
     page = get("/v1/events/page", {"afterSeq": max(head["head"] - 50, 0), "limit": 50})
     wrong = get("/v1/events/page", {"afterSeq": 0, "limit": 1, "ledgerIncarnationId": "wiresuite-not-current"})
@@ -96,14 +102,30 @@ def route_shapes(get):
     latest = get("/v1/events/latest-by-session", {})
     stream = get("/v1/events/bounded-stream", {"follow": "true", "ledgerIncarnationId": head["ledgerIncarnationId"],
                                                "afterSeq": max(head["head"] - 2, 0)})
-    events = page["rows"] + latest + [line["event"] for line in stream if line.get("type") == "event"]
+    seats = get(SEATS, {}, {"sessionRefs": sorted({f"{s['scopeRef']}/lane:{s['laneRef']}" for s in sessions[:20]}),
+                            "runtimeIds": sorted({r["runtimeId"] for r in runtimes["runtimes"][:20]})})
+    seat = {"hostSessionId": latest[0]["hostSessionId"], "generation": latest[0]["generation"], "limit": 10}
+    turn = get("/v1/events/tail", dict(seat, category="turn"))
+    before = get("/v1/events/tail", dict(seat, category="turn", ledgerIncarnationId=turn["ledgerIncarnationId"],
+                                         beforeHrcSeq=min([e["hrcSeq"] for e in turn["events"]] or [1])))
+    context = get("/v1/events/tail", seat)
+    tail_wrong = get("/v1/events/tail", dict(seat, ledgerIncarnationId="wiresuite-not-current", beforeHrcSeq=1))
+    return _shapes(page, wrong, sessions, runtimes, latest, stream, seats, [turn, before, context], tail_wrong)
+
+
+def _shapes(page, wrong, sessions, runtimes, latest, stream, seats, tails, tail_wrong):
+    """The route shapes from one read of each route, live or raw."""
+    events = (page["rows"] + latest + [line["event"] for line in stream if line.get("type") == "event"]
+              + seats["events"] + [e for tail in tails for e in tail["events"]])
     return {
         "envelopes": {"page": sorted(page), "runtimes": sorted(runtimes), "refusal": sorted(wrong),
                       "refusal.error": sorted(wrong.get("error", {})),
                       "stream.ready": sorted(next(line for line in stream if line.get("type") == "ready")),
-                      "stream.event": sorted(next((line for line in stream if line.get("type") == "event"), {}))},
-        "session": shape_of("session", sessions),
-        "runtime": shape_of("runtime", runtimes["runtimes"]),
+                      "stream.event": sorted(next((line for line in stream if line.get("type") == "event"), {})),
+                      "seats": sorted(seats), "tail": sorted(set().union(*map(set, tails))),
+                      "tail.refusal": sorted(tail_wrong), "tail.refusal.error": sorted(tail_wrong.get("error", {}))},
+        "session": shape_of("session", sessions + seats["sessions"]),
+        "runtime": shape_of("runtime", runtimes["runtimes"] + seats["runtimes"]),
         "event": shape_of("event", events),
     }
 
@@ -146,12 +168,16 @@ class _UnixConnection(http.client.HTTPConnection):
 
 
 def getter(socket_path, stream_seconds=3):
-    """get(route, query) against an HRC API on `socket_path`: the JSON body,
-    an error body as-is, or a bounded stream's lines read for a few seconds."""
-    def get(route, query):
+    """get(route, query[, body]) against an HRC API on `socket_path`: the
+    JSON body, an error body as-is, or a bounded stream's lines read for a
+    few seconds. A body is POSTed as JSON."""
+    def get(route, query, body=None):
         connection = _UnixConnection(socket_path)
         try:
-            connection.request("GET", f"{route}?{urllib.parse.urlencode(query)}")
+            if body is None:
+                connection.request("GET", f"{route}?{urllib.parse.urlencode(query)}")
+            else:
+                connection.request("POST", route, json.dumps(body), {"Content-Type": "application/json"})
             response = connection.getresponse()
             if route != "/v1/events/bounded-stream":
                 return json.loads(response.read())
@@ -188,16 +214,10 @@ def record(raw_dir, out):
     sessions, runtimes, latest = load("sessions.json"), load("presentation-runtimes.json"), load("latest-by-session.json")
     with open(os.path.join(raw_dir, "bounded-stream.raw")) as handle:
         stream = [json.loads(line) for line in handle.read().splitlines() if line.startswith("{")]
-    events = page["rows"] + latest + [line["event"] for line in stream if line.get("type") == "event"]
-    shapes = {
-        "envelopes": {"page": sorted(page), "runtimes": sorted(runtimes), "refusal": sorted(wrong),
-                      "refusal.error": sorted(wrong["error"]),
-                      "stream.ready": sorted(next(line for line in stream if line.get("type") == "ready")),
-                      "stream.event": sorted(next(line for line in stream if line.get("type") == "event"))},
-        "session": shape_of("session", sessions),
-        "runtime": shape_of("runtime", runtimes["runtimes"]),
-        "event": shape_of("event", events),
-    }
+    seats, seats_empty = load("seats-read.json"), load("seats-read-empty.json")
+    tails = [load(f"tail-{name}.json") for name in ("turn", "before", "complete", "context")]
+    tail_wrong = load("tail-wrong-incarnation.json")
+    shapes = _shapes(page, wrong, sessions, runtimes, latest, stream, seats, tails, tail_wrong)
     # Templates: one verbatim object each. The session with only the keys HRC
     # always serves (no launch intent or continuation to carry along), the
     # runtime with every optional part, and the smallest runtime event.
@@ -207,11 +227,13 @@ def record(raw_dir, out):
     event = min((e for e in page["rows"] if e.get("runtimeId") and "evidenceOrigin" not in e),
                 key=lambda e: len(json.dumps(e)))
     recorded = {
-        "recorded_at": stream_time(stream) or now(), "source": "live HRC API, read-only GETs (T-11427)",
+        "recorded_at": stream_time(stream) or now(),
+        "source": "live HRC API, read-only GETs (T-11427); seats/read and tail (T-11836)",
         "head": {"ledgerIncarnationId": head["ledgerIncarnationId"], "head": head["head"]},
         "shapes": shapes,
         "templates": {"session": session, "runtime": runtime, "event": event, "refusal": wrong,
-                      "ready": next(line for line in stream if line.get("type") == "ready")},
+                      "ready": next(line for line in stream if line.get("type") == "ready"),
+                      "seats": seats_empty, "tail": dict(tails[2], events=[])},
     }
     with open(out, "w") as handle:
         json.dump(recorded, handle, indent=1, sort_keys=True)
@@ -328,13 +350,26 @@ class FakeHrc:
 
     # -- HRC's side
 
-    def page(self, query):
+    def refusal(self, code, message, detail):
+        refusal = copy.deepcopy(self.templates["refusal"])
+        refusal["error"].update(code=code, message=message, detail=detail)
+        return refusal
+
+    def fenced(self, query):
+        """HRC's cursor_invalid refusal when the query names another ledger
+        incarnation; None when it names none or this one."""
         expected = query.get("ledgerIncarnationId")
         if expected and expected != self.incarnation:
-            refusal = copy.deepcopy(self.templates["refusal"])
+            refusal = copy.deepcopy(self.templates["refusal"])  # HRC's own cursor_invalid
             refusal["error"]["detail"] = {"expectedLedgerIncarnationId": expected,
                                           "currentLedgerIncarnationId": self.incarnation}
             return 409, refusal
+        return None
+
+    def page(self, query):
+        fenced = self.fenced(query)
+        if fenced:
+            return fenced
         after, limit = int(query.get("afterSeq", 0)), int(query.get("limit", 100))
         with self.lock:
             head = self.events[-1]["hrcSeq"] if self.events else 0
@@ -364,6 +399,52 @@ class FakeHrc:
     def runtimes_list(self, _query):
         with self.lock:
             return 200, {"ok": True, "runtimes": copy.deepcopy(list(self.runtimes.values()))}
+
+    def tail(self, query):
+        """The newest `limit` events matching the query's session, generation
+        and category, before beforeHrcSeq, ascending; `truncated` when older
+        matching events remain."""
+        fenced = self.fenced(query)
+        if fenced:
+            return fenced
+        limit, before = int(query["limit"]), int(query.get("beforeHrcSeq", 0)) or None
+        with self.lock:
+            matching = [e for e in self.events
+                        if all(str(e.get(field)) == query[field] for field in ("hostSessionId", "generation", "category")
+                               if field in query) and (before is None or e["hrcSeq"] < before)]
+            tail = copy.deepcopy(self.templates["tail"])
+            tail.update(events=copy.deepcopy(matching[-limit:]), ledgerIncarnationId=self.incarnation,
+                        headHrcSeq=self.events[-1]["hrcSeq"] if self.events else 0, truncated=len(matching) > limit)
+            return 200, tail
+
+    def seats_read(self, body):
+        """HRC's keyed seat read: for each sessionRef, and each named
+        runtime's seat, the seat's session, its runtimes and the session's
+        latest event."""
+        refs, runtime_ids = (body or {}).get("sessionRefs"), (body or {}).get("runtimeIds")
+        if not (isinstance(refs, list) and isinstance(runtime_ids, list)
+                and all(isinstance(k, str) and k for k in refs + runtime_ids)):
+            return 400, self.refusal("malformed_request", "sessionRefs and runtimeIds must be arrays of nonempty strings",
+                                     {})
+        with self.lock:
+            keys = {tuple(ref.split("/lane:", 1)) for ref in refs}
+            keys |= {(self.runtimes[r]["scopeRef"], self.runtimes[r]["laneRef"]) for r in runtime_ids if r in self.runtimes}
+            seats = copy.deepcopy(self.templates["seats"])
+            for scope, lane in sorted(keys):
+                session = self.sessions.get(scope)
+                if session and session["laneRef"] == lane:
+                    seats["sessions"].append(session)
+                    seats["events"] += [e for e in self.events if e["hostSessionId"] == session["hostSessionId"]
+                                        and e["generation"] == session["generation"]][-1:]
+                seats["runtimes"] += [r for r in self.runtimes.values() if (r["scopeRef"], r["laneRef"]) == (scope, lane)]
+            return 200, copy.deepcopy(seats)
+
+    def unserved(self, method, route):
+        """A route or method outside what the fake serves: a JSON error that
+        names both, so a read-set change says which route it needs."""
+        served = route in ROUTES + [SEATS]
+        return (405 if served else 404), self.refusal(
+            "hrc_fake_unserved", f"the fake HRC API does not serve {method} {route}", {"method": method, "route": route})
 
     def stream(self, query, write):
         """bounded-stream: the ready line, then each event after afterSeq as
@@ -406,11 +487,31 @@ class FakeHrc:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def __getattr__(self, name):
+                # Every method but GET and POST: BaseHTTPRequestHandler's
+                # 501 page would name neither the method nor the route.
+                if name.startswith("do_"):
+                    return lambda: self.answer(*fake.unserved(self.command, urllib.parse.urlsplit(self.path).path))
+                raise AttributeError(name)
+
+            def do_POST(self):
+                route = urllib.parse.urlsplit(self.path).path
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if route != SEATS:
+                    self.answer(*fake.unserved("POST", route))
+                    return
+                try:
+                    body = json.loads(body)
+                except ValueError:
+                    body = None
+                self.answer(*fake.seats_read(body))
+
             def do_GET(self):
                 url = urllib.parse.urlsplit(self.path)
                 query = dict(urllib.parse.parse_qsl(url.query))
                 routes = {"/v1/events/page": fake.page, "/v1/sessions": fake.sessions_list,
-                          "/v1/events/latest-by-session": fake.latest, "/v1/presentation/runtimes": fake.runtimes_list}
+                          "/v1/events/latest-by-session": fake.latest, "/v1/events/tail": fake.tail,
+                          "/v1/presentation/runtimes": fake.runtimes_list}
                 if url.path in routes:
                     self.answer(*routes[url.path](query))
                 elif url.path == "/v1/events/bounded-stream":
@@ -430,7 +531,7 @@ class FakeHrc:
                         pass
                     self.close_connection = True
                 else:
-                    self.answer(404, {"error": {"code": "not_found", "message": url.path}})
+                    self.answer(*fake.unserved("GET", url.path))
 
         if os.path.exists(self.path):
             os.unlink(self.path)
