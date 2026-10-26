@@ -181,6 +181,9 @@ class Profile:
     # The durable class (wire v2 §3.7) serves its host with `--ledger PATH`
     # and writes that ledger with `<host_binary> ledger`; False grades N/A.
     serves_ledger = False
+    # The suite holds target/debug/<host_binary>-redproof (the justfile's
+    # conformance recipe builds it), so a class can serve it under a host break.
+    redproof_host = False
 
     def serve_argv(self, binary, socket_path, state):
         return [binary, "serve", "--socket", socket_path]
@@ -409,6 +412,7 @@ class CardoProfile(Profile):
     EXTRA = ["ingest"]
     host_binary = "cardo-proof"
     serves_ledger = True
+    redproof_host = True
 
 
 class FoundryProfile(CardoProfile):
@@ -421,6 +425,7 @@ class FoundryProfile(CardoProfile):
 
     name = "foundry"
     format = "foundry"
+    redproof_host = False
     # foundry pins cardo at fb54685, before wire v2 §3.6's lanes; drop this
     # override when the pin moves past them.
     RING = {"events": 4096, "bytes": 33554432}
@@ -1025,6 +1030,7 @@ class UiProfile(CardoProfile):
     PROVIDER = "ui"
     host_binary = "cardo-ui"
     serves_ledger = False
+    redproof_host = False
 
     def serve_argv(self, binary, socket_path, state):
         return [binary, "serve", "--socket", socket_path, "--state", state]
@@ -4401,6 +4407,110 @@ RED_LEGS = {
 }
 
 
+# --- perf (wire v2 §14) ------------------------------------------------------------
+
+PERF_INSPECTS = 5
+# The classes whose red proof serves the target's own redproof build, so they
+# prove red only where the suite has one (Profile.redproof_host).
+REDPROOF_HOST_CLASSES = ["perf"]
+
+
+def _perf(path, claim):
+    """One perf.snapshot on a fresh connection, which then closes."""
+    wire = Wire(path)
+    try:
+        result = wire.ok("perf.snapshot")["result"]
+    finally:
+        wire.sock.close()
+    check(isinstance(result, dict) and {"taken_at_ms", "uptime_ms", "process", "spans", "ticks"} <= set(result)
+          and isinstance(result["process"], dict) and isinstance(result["spans"], dict),
+          f"{claim} is {{taken_at_ms, uptime_ms, process, spans, ticks}}",
+          sorted(result) if isinstance(result, dict) else result)
+    for name, span in result["spans"].items():
+        check(set(span) == {"count", "total_us", "max_us"} and span["max_us"] <= span["total_us"],
+              f"{claim}: span {name} is {{count, total_us, max_us}} with max_us <= total_us", span)
+    return result
+
+
+def _perf_leg(run, path):
+    """Snapshot A on R1; S subscribed to the class's document; one write and
+    PERF_INSPECTS inspects on W; snapshot B on a fresh R2. Answers (A, B).
+    W writes first and inspects after S has the write's event, then makes one
+    more call: each span lands after its reply line is written, so a later
+    reply on the same connection is what puts the last inspect's span in B."""
+    w = Run(Wire(path), run.p, run.workdir, path)
+    stream = None
+    try:
+        doc = w.doc("perf")
+        a = _perf(path, "snapshot A")
+        stream = Stream(path, {"documents": [doc["id"]], "kinds": ["receipt"]})
+        check(stream.response.get("ok") is True, "S subscribes to the class's document", stream.response)
+        w.commit(doc, "perf-1")
+        wait_for(lambda: stream.of("receipt"), 15, "S receives the write's event", lambda: stream.events[-3:])
+        for _ in range(PERF_INSPECTS):
+            w.wire.ok("document.inspect", {"document_id": doc["id"]})
+        w.wire.ok(run.p.discover_op)
+        b = _perf(path, "snapshot B")
+        return a, b
+    finally:
+        if stream is not None:
+            stream.close()
+        w.wire.sock.close()
+
+
+def perf(run):
+    """wire v2 §14: a kernel's perf.snapshot counts every promised span
+    process-wide (a fresh connection reads what the others did), never
+    resets, and is discovered as a read with no document."""
+    p = run.p
+    operation = _named(_discover(run)["operations"]).get("perf.snapshot")
+    check(operation is not None and (operation.get("fences_on"), operation.get("effect")) == (NONE, READ)
+          and not (operation.get("input") or {}).get("fields"),
+          "registry.discover lists perf.snapshot as a read with no document and no input fields", operation)
+    if run.break_mode not in HOST_BREAKS:
+        a, b = _perf_leg(run, run.socket_path)
+    else:
+        binary = os.path.join(REPO, "target", "debug", p.host_binary + "-redproof")
+        if not os.path.exists(binary):
+            raise RuntimeError(f"no {binary}: build it before proving perf red")
+        # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
+        work = tempfile.mkdtemp(prefix="cardo-perf.", dir="/tmp")
+        host_socket = os.path.join(work, "host.sock")
+        env = dict(os.environ, CARDO_RUNTIME_BREAK=run.break_mode, CARDO_PROOF_BREAK=run.break_mode)
+        host = None
+        try:
+            host = Host(p.serve_argv(binary, host_socket, os.path.join(work, "state")),
+                        os.path.join(work, "host.log"), env)
+            with run.front(host_socket) as path:
+                a, b = _perf_leg(run, path)
+        finally:
+            if host is not None:
+                host.stop()
+            shutil.rmtree(work, ignore_errors=True)
+
+    def count(snapshot, name):
+        return snapshot["spans"].get(name, {}).get("count", 0)  # a span missing counts as 0
+
+    def grew(name, by, claim):
+        check(count(b, name) >= count(a, name) + by, claim,
+              {"span": name, "a": a["spans"].get(name), "b": b["spans"].get(name), "at_least": by})
+
+    grew("op.document.inspect", PERF_INSPECTS, "inspect calls are counted")
+    grew("commit", 1, "the write's commit is counted")
+    grew("subscription.deliver", 1, "the write's delivery to S is counted")
+    grew("op.perf.snapshot", 1, "snapshot A is counted")
+    check(b["process"].get("cpu_ms", -1) >= a["process"].get("cpu_ms", 0) >= 0,
+          "process.cpu_ms never falls", {"a": a["process"], "b": b["process"]})
+    check(b["uptime_ms"] > a["uptime_ms"], "uptime_ms grows", {"a": a["uptime_ms"], "b": b["uptime_ms"]})
+
+
+V2_CLASSES.append(perf)
+RED_CLASSES.append("perf")
+HOST_BREAKS.add("no_span")
+RED_BREAKS["perf"] = "no_span"
+RED_CLAIMS["perf"] = "inspect calls are counted"
+
+
 # --- projection cells -----------------------------------------------------------
 
 
@@ -4743,6 +4853,8 @@ def prove_red(args, profile, workdir):
             selected = [name for name in selected if name not in RESTART_CLASSES]
         if not (profile.host_binary and profile.serves_ledger):
             selected = [name for name in selected if name not in DURABLE_CLASSES]
+        if not profile.redproof_host:
+            selected = [name for name in selected if name not in REDPROOF_HOST_CLASSES]
         if profile.WIRE == 2 and not idempotent_ops(Run(wire, profile, workdir)):
             selected = [name for name in selected if name not in IDEMPOTENCY_CLASSES]
         # A class the profile declares unavailable grades N/A, so it has

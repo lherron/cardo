@@ -654,7 +654,8 @@ where
         let key = key.clone();
         // The binding stays running until this answer arrives, so a panic
         // here ends the process rather than wedge the binding.
-        std::thread::spawn(move || {
+        let run = std::thread::Builder::new().name("cardo-ingest-run".into());
+        run.spawn(move || {
             let reply = fatal_on_panic("an ingest run", || {
                 worker
                     .lock()
@@ -674,7 +675,8 @@ where
                 reports,
                 reply,
             });
-        });
+        })
+        .expect("spawn an ingest run thread");
     }
 
     fn settle_run(&mut self, key: &BindingKey, settled: Settled, changes: &mut Vec<AdapterChange>) {
@@ -901,7 +903,7 @@ where
                     return Ok(None);
                 }
                 stage.extension_checks_passed();
-                document.commit(stage, &context).map(Some)
+                crate::perf::span("commit", || document.commit(stage, &context)).map(Some)
             });
         match outcome {
             Ok(Some(receipt)) => {
@@ -1062,7 +1064,8 @@ where
                 &context,
             )
             .map_err(refused)?;
-        let receipt = document.commit(stage, &context).map_err(refused)?;
+        let receipt =
+            crate::perf::span("commit", || document.commit(stage, &context)).map_err(refused)?;
         let receipt_id = receipt.receipt_id.clone();
         changes.push(Self::change(
             ChangeKind::Receipt,

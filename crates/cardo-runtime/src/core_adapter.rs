@@ -357,9 +357,12 @@ where
         if let Some(abort) = &worker.abort {
             let _ = abort.kill();
         }
-        thread::spawn(move || {
-            worker.call.lock().expect("worker lock").shutdown();
-        });
+        thread::Builder::new()
+            .name("cardo-worker-retire".into())
+            .spawn(move || {
+                worker.call.lock().expect("worker lock").shutdown();
+            })
+            .expect("spawn a worker retire thread");
     }
     /// Product-supplied process environment used by declared source entries.
     pub fn source_worker(&mut self, provider: impl Into<String>, config: WorkerConfiguration) {
@@ -635,12 +638,9 @@ where
         }
         stage.extension_checks_passed();
         let context = self.context();
-        let receipt = self
-            .documents
-            .get_mut(id)
-            .expect("checked document")
-            .commit(stage, &context)
-            .map_err(refused)?;
+        let document = self.documents.get_mut(id).expect("checked document");
+        let receipt =
+            crate::perf::span("commit", || document.commit(stage, &context)).map_err(refused)?;
         let receipt_value = json!(receipt);
         let change = Self::change(
             ChangeKind::Receipt,
@@ -803,11 +803,11 @@ where
                 }
                 stage.extension_checks_passed();
                 let context = self.context();
-                let receipt = self
+                let document = self
                     .documents
                     .get_mut(&document_id)
-                    .expect("checked document")
-                    .commit(stage, &context)
+                    .expect("checked document");
+                let receipt = crate::perf::span("commit", || document.commit(stage, &context))
                     .map_err(refused)?;
                 let receipt_value = json!(receipt);
                 let change = Self::change(
@@ -1371,7 +1371,8 @@ where
         let timeout = self.timeout;
         // Its command waits on this thread's completion, so a panic here
         // ends the process rather than leave the command pending forever.
-        thread::spawn(move || {
+        let call = thread::Builder::new().name("cardo-worker-call".into());
+        call.spawn(move || {
             fatal_on_panic("a worker call", || {
                 let mut worker = worker.lock().expect("worker lock");
                 let cancelled = Arc::new(AtomicBool::new(false));
@@ -1395,7 +1396,8 @@ where
                     result,
                 });
             })
-        });
+        })
+        .expect("spawn a worker call thread");
         Ok(())
     }
     fn interrupt_handle(&self) -> Option<Arc<dyn Fn(CommandId) -> bool + Send + Sync>> {

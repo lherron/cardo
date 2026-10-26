@@ -13,6 +13,8 @@
 //! committed also carries its receipt, taken from the event stream: the
 //! runtime publishes a command's changes before its settled event and reply.
 //! `document.inspect` and `resync` read the adapter's generic readback.
+//! `perf.snapshot` answers the process's meter ([`crate::perf`], wire v2
+//! §14), and every request is an `op.<operation>` span on it.
 //!
 //! `document.query` and `query.subscribe` (`docs/cardo-wire-v2.md` §2) are
 //! served here from an owner snapshot, not as registry operations: rows are
@@ -21,6 +23,7 @@
 //! and close.
 
 use crate::ledger::{self, LedgerSources};
+use crate::perf;
 use crate::query::{self, Filter};
 use crate::service::*;
 use cardo_core::Fence;
@@ -32,7 +35,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Receipts and settled commands, keyed by the command that caused them.
 #[derive(Default)]
@@ -170,15 +173,18 @@ impl WireServer {
             let Ok(handle) = stream.try_clone() else {
                 continue;
             };
-            let thread = std::thread::spawn(move || {
-                let closer = stream.try_clone();
-                connection(stream, &client, &events, current.as_deref(), &ledger);
-                // `open` still holds a clone, so the client would see no EOF
-                // until the next accept pruned it.
-                if let Ok(closer) = closer {
-                    let _ = closer.shutdown(Shutdown::Both);
-                }
-            });
+            let thread = std::thread::Builder::new()
+                .name("cardo-wire-connection".into())
+                .spawn(move || {
+                    let closer = stream.try_clone();
+                    connection(stream, &client, &events, current.as_deref(), &ledger);
+                    // `open` still holds a clone, so the client would see no EOF
+                    // until the next accept pruned it.
+                    if let Ok(closer) = closer {
+                        let _ = closer.shutdown(Shutdown::Both);
+                    }
+                })
+                .expect("spawn a wire connection thread");
             open.push((handle, thread));
         }
         for (stream, _) in &open {
@@ -208,7 +214,8 @@ fn watch(client: &KernelClient) -> io::Result<Events> {
         .map_err(|refusal| io::Error::other(refusal.message))?;
     let events: Events = Arc::default();
     let sink = events.clone();
-    std::thread::spawn(move || {
+    let watcher = std::thread::Builder::new().name("cardo-wire-receipts".into());
+    watcher.spawn(move || {
         while let Some(observation) = subscription.recv() {
             let Observation::Change(change) = observation else {
                 continue;
@@ -229,7 +236,7 @@ fn watch(client: &KernelClient) -> io::Result<Events> {
                 _ => {}
             }
         }
-    });
+    })?;
     Ok(events)
 }
 
@@ -247,6 +254,7 @@ fn connection(
     let mut writer = stream;
     let mut first = true;
     while let Some(line) = read_line(&mut reader) {
+        let started = Instant::now();
         let Ok(line) = String::from_utf8(line) else {
             first = false;
             let answer = error(Value::Null, "malformed_request", "the line is not UTF-8");
@@ -263,13 +271,17 @@ fn connection(
         if first && subscribe == Some("events.subscribe") && ledger::named(&line).is_some() {
             match ledger::admit(ledger, &line, client.host_incarnation()) {
                 Ok((reply, admitted)) => {
-                    if write_line(&mut writer, &reply).is_ok() {
+                    let sent = write_line(&mut writer, &reply);
+                    op_span(subscribe, started);
+                    if sent.is_ok() {
                         ledger::stream(&mut reader, writer, admitted);
                     }
                     return;
                 }
                 Err(answer) => {
-                    if write_line(&mut writer, &answer).is_err() {
+                    let sent = write_line(&mut writer, &answer);
+                    op_span(subscribe, started);
+                    if sent.is_err() {
                         return;
                     }
                     first = reusable(&answer);
@@ -292,13 +304,16 @@ fn connection(
                         sent = sent
                             .and_then(|()| writer.write_all(format!("{}\n", line.line).as_bytes()));
                     }
+                    op_span(subscribe, started);
                     if sent.is_ok() {
                         subscribed(&mut reader, writer, subscription, render);
                     }
                     return;
                 }
                 Err(answer) => {
-                    if write_line(&mut writer, &answer).is_err() {
+                    let sent = write_line(&mut writer, &answer);
+                    op_span(subscribe, started);
+                    if sent.is_err() {
                         return;
                     }
                     first = reusable(&answer);
@@ -307,10 +322,20 @@ fn connection(
             }
         }
         first = false;
-        let (answer, detach) = answer(client, events, current, &line);
-        if write_line(&mut writer, &answer).is_err() || detach {
+        let (answer, detach, operation) = answer(client, events, current, &line);
+        let sent = write_line(&mut writer, &answer);
+        op_span(operation.as_deref(), started);
+        if sent.is_err() || detach {
             break;
         }
+    }
+}
+
+/// One `op.<operation>` span, from the parsed request to its written reply
+/// line; a request that names no op has none.
+fn op_span(operation: Option<&str>, started: Instant) {
+    if let Some(operation) = operation {
+        perf::record(&format!("op.{operation}"), started.elapsed());
     }
 }
 
@@ -637,34 +662,40 @@ fn subscribed(
     let stopped = Arc::new(AtomicBool::new(false));
     let event_writer = writer.clone();
     let event_stopped = stopped.clone();
-    let event_thread = std::thread::spawn(move || {
-        while !event_stopped.load(Ordering::Relaxed) {
-            let observation = match subscription.recv_timeout(Duration::from_millis(100)) {
-                Ok(observation) => observation,
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
-                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
-            };
-            let (lines, lag) = match observation {
-                Observation::Change(change) => (render(&change), false),
-                // `after` is the last cursor delivered: resume from it.
-                Observation::Lagged { after, .. } => (
-                    vec![json!({"event": {"kind": "lag", "after": after}})],
-                    true,
-                ),
-                Observation::Closed { .. } => break,
-            };
-            let mut socket = lock(&event_writer);
-            if lines
-                .iter()
-                .any(|line| write_line(&mut socket, line).is_err())
-                || lag
-            {
-                let _ = socket.shutdown(Shutdown::Both);
-                break;
+    let event_thread = std::thread::Builder::new()
+        .name("cardo-wire-subscriber".into())
+        .spawn(move || {
+            while !event_stopped.load(Ordering::Relaxed) {
+                let observation = match subscription.recv_timeout(Duration::from_millis(100)) {
+                    Ok(observation) => observation,
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                };
+                let delivering = Instant::now();
+                let (lines, lag) = match observation {
+                    Observation::Change(change) => (render(&change), false),
+                    // `after` is the last cursor delivered: resume from it.
+                    Observation::Lagged { after, .. } => (
+                        vec![json!({"event": {"kind": "lag", "after": after}})],
+                        true,
+                    ),
+                    Observation::Closed { .. } => break,
+                };
+                let mut socket = lock(&event_writer);
+                let failed = lines
+                    .iter()
+                    .any(|line| write_line(&mut socket, line).is_err());
+                if !lines.is_empty() {
+                    perf::record("subscription.deliver", delivering.elapsed());
+                }
+                if failed || lag {
+                    let _ = socket.shutdown(Shutdown::Both);
+                    break;
+                }
             }
-        }
-        event_stopped.store(true, Ordering::Relaxed);
-    });
+            event_stopped.store(true, Ordering::Relaxed);
+        })
+        .expect("spawn a subscriber thread");
     refuse_while_subscribed(reader, &writer);
     stopped.store(true, Ordering::Relaxed);
     let _ = event_thread.join();
@@ -701,18 +732,21 @@ fn error(id: Value, code: &str, message: &str) -> Value {
     json!({"id": id, "ok": false, "error": {"code": code, "message": message, "details": {}}})
 }
 
+/// A request line's reply, whether it detaches the connection, and the op
+/// it named.
 fn answer(
     client: &KernelClient,
     events: &Events,
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
     line: &str,
-) -> (Value, bool) {
+) -> (Value, bool, Option<String>) {
     let request: Map<String, Value> = match serde_json::from_str(line) {
         Ok(Value::Object(request)) => request,
         _ => {
             return (
                 error(Value::Null, "malformed_request", "not a JSON object"),
                 false,
+                None,
             );
         }
     };
@@ -723,7 +757,7 @@ fn answer(
     {
         let message =
             format!("unknown request field {key:?}; a request has id, op, args and cause");
-        return (error(id, "malformed_request", &message), false);
+        return (error(id, "malformed_request", &message), false, None);
     }
     // The product's reason, carried on the receipt (wire v2 §12).
     let cause = match request.get("cause") {
@@ -737,6 +771,7 @@ fn answer(
                     "a request's cause is a JSON object",
                 ),
                 false,
+                None,
             );
         }
     };
@@ -744,9 +779,25 @@ fn answer(
         return (
             error(id, "malformed_request", "the request names no op"),
             false,
+            None,
         );
     };
-    let mut arguments = request.get("args").cloned().unwrap_or_else(|| json!({}));
+    let arguments = request.get("args").cloned().unwrap_or_else(|| json!({}));
+    let (line, detach) = dispatch(client, events, current, id, operation, arguments, cause);
+    (line, detach, Some(operation.to_owned()))
+}
+
+/// Answers one well-formed request: a pre-dispatch verb here, anything else
+/// as a kernel command.
+fn dispatch(
+    client: &KernelClient,
+    events: &Events,
+    current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
+    id: Value,
+    operation: &str,
+    mut arguments: Value,
+    cause: Option<Value>,
+) -> (Value, bool) {
     match operation {
         "events.subscribe" | "query.subscribe" => {
             return (
@@ -767,6 +818,7 @@ fn answer(
         }
         "document.inspect" => return (inspect(client, id, &arguments), false),
         "document.query" => return (document_query(client, id, &arguments), false),
+        "perf.snapshot" => return (perf_snapshot(id, &arguments), false),
         _ => {}
     }
     let fence = match fence(client, &mut arguments) {
@@ -909,6 +961,14 @@ pub fn resync(client: &KernelClient, id: Value, arguments: &Value) -> Value {
         }
         Err(failure) => error(id, &failure.code, &failure.message),
     }
+}
+
+/// The process's profile (wire v2 §14): unfenced, needing no document.
+fn perf_snapshot(id: Value, arguments: &Value) -> Value {
+    if arguments.as_object().is_none_or(|args| !args.is_empty()) {
+        return error(id, "invalid_argument", "perf.snapshot takes no arguments");
+    }
+    json!({"id": id, "ok": true, "result": perf::snapshot()})
 }
 
 /// One page of a document's rows, read at one owner snapshot.

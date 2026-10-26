@@ -10,6 +10,7 @@ mod keys;
 pub mod lane;
 pub mod ledger;
 pub mod operation;
+pub mod perf;
 mod query;
 mod redproof;
 pub mod wire;

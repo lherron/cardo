@@ -113,6 +113,7 @@ dependencies = [
  "cardo-execution",
  "cardo-store",
  "crossbeam-channel",
+ "libc",
  "serde",
  "serde_json",
  "uuid",

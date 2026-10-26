@@ -562,6 +562,24 @@ fn built_ins() -> Vec<BuiltIn> {
             ),
         ),
         op(
+            "perf.snapshot",
+            None,
+            Read,
+            "this process's profile: CPU, peak RSS, per-thread CPU and every span, cumulative \
+             since the process started; diff two snapshots for a window",
+            object(&[], &[]),
+            object(
+                &[
+                    ("taken_at_ms", count()),
+                    ("uptime_ms", count()),
+                    ("process", any()),
+                    ("spans", any()),
+                    ("ticks", any()),
+                ],
+                &["taken_at_ms", "uptime_ms", "process", "spans", "ticks"],
+            ),
+        ),
+        op(
             "events.subscribe",
             None,
             Read,

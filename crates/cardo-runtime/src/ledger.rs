@@ -18,7 +18,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The kernel's own stream (§3.1–§3.6), the default `source`.
 pub const KERNEL: &str = "kernel";
@@ -307,12 +307,15 @@ pub(crate) fn stream(reader: &mut BufReader<UnixStream>, stream: UnixStream, adm
     let stopped = Arc::new(AtomicBool::new(false));
     let pump = {
         let (writer, stopped) = (writer.clone(), stopped.clone());
-        std::thread::spawn(move || {
-            pump(&writer, &stopped, admitted);
-            stopped.store(true, Ordering::Relaxed);
-            let socket = writer.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = socket.shutdown(Shutdown::Both);
-        })
+        let thread = std::thread::Builder::new().name("cardo-ledger-pump".into());
+        thread
+            .spawn(move || {
+                pump(&writer, &stopped, admitted);
+                stopped.store(true, Ordering::Relaxed);
+                let socket = writer.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = socket.shutdown(Shutdown::Both);
+            })
+            .expect("spawn a ledger pump thread")
     };
     crate::wire::refuse_while_subscribed(reader, &writer);
     stopped.store(true, Ordering::Relaxed);
@@ -356,6 +359,7 @@ fn pump(writer: &Mutex<UnixStream>, stopped: &AtomicBool, admitted: Admitted) {
                 }
             },
         };
+        let delivering = Instant::now();
         let ended = if batch.incarnation != incarnation {
             Some(
                 json!({"event": {"kind": "lag", "source": name, "after": cursor,
@@ -387,7 +391,11 @@ fn pump(writer: &Mutex<UnixStream>, stopped: &AtomicBool, admitted: Admitted) {
             lines.push(json!({"event": {"kind": "caught_up", "source": name,
                 "incarnation": incarnation, "cursor": cursor}}));
         }
-        if write_lines(writer, &lines).is_err() {
+        let written = write_lines(writer, &lines);
+        if !lines.is_empty() {
+            crate::perf::record("subscription.deliver", delivering.elapsed());
+        }
+        if written.is_err() {
             return;
         }
         if empty {
