@@ -599,3 +599,48 @@ Two classes in `wire_suite.py` serve their own host, `cardo-proof serve --ledger
 - `bootstrapping` (B6). `document.query` reads `true` from the open and during a slow bootstrap, an `ingest_only` document refuses a domain upsert `projection_read_only`, the events are `{true}` at the open and then one `{false}`, a re-attached binding resumes behind a backlog and samples its target, and with a writer that outpaces ingest the flag clears once the cursor reaches the target. A second binding's attach emits `{true}` at once.
 
 Breaks. `rebuild_live` has one per leg, each red on its own leg's claim: `skip_sweep` (no live-set removes; "F2 main leg"), `no_resync` (`break_proxy.py` strips `resync_every_ms` from `ingest.attach`; "F2 deleted-unread leg") and `snapshot_pages` (every page from the first page's snapshot; "F2 interleaving leg"). `bootstrapping`'s is `more_means_caught_up` (the flag clears on `more: false`), red on "the flag clears once the cursor reaches the catch-up target". `skip_sweep`, `snapshot_pages` and `more_means_caught_up` are host breaks: the class serves `target/debug/cardo-proof-redproof`, built with cardo-proof's `redproof` feature, with `CARDO_RUNTIME_BREAK` and `CARDO_PROOF_BREAK` naming the mode, and `break_proxy.py` forwards unchanged. `--prove-red` writes `<class>.<mode>.red.log` for a class with several breaks.
+
+## 14. Amendment: `perf.snapshot`, a kernel's own profile — T-11934
+
+Status: amendment r1, 2026-10-26, mable (T-11934), for review by Daedalus.
+
+Any agent that can reach a kernel's socket can read where that kernel's time goes. Loggia already serves a host verb under the same name (ecosystem contract §3.3, loggia `PerfMeter.swift`) that profiles the host process. This section is the kernel's verb. Both share the top-level shape below, so one agent recipe reads either. Loggia moves its host-only readings under `host` when it aligns.
+
+**Request.** `{"op": "perf.snapshot", "args": {}}`. It is unfenced, needs no document, and is never a kernel command: `wire.rs` answers it before dispatch, as it answers `resync` and `document.inspect`. Discovery lists it as a read operation with no document and no input fields.
+
+**Result.**
+
+```
+{
+  "taken_at_ms": <ms since the epoch>,
+  "uptime_ms":   <ms since the process started>,
+  "process": {
+    "cpu_ms":     <user + system CPU of the whole process>,
+    "max_rss_kb": <peak resident set>,
+    "threads":    {"<thread name>": {"cpu_ms": n}}      // optional
+  },
+  "spans": {"<name>": {"count": n, "total_us": n, "max_us": n}},
+  "ticks": {"<name>": n},
+  "host":  { ... }                                       // optional; hosts only
+}
+```
+
+**Every counter is cumulative since the process started.** There is no reset. An agent takes two snapshots and diffs them to get a window. Several agents can read one kernel, and a reset from one would silently corrupt another's window. `max_us` is the worst value since start, and it is the one field a diff cannot window.
+
+**`process.threads`** is optional. When present, it holds the CPU of each *live* thread, keyed by thread name, with threads of the same name summed and unnamed threads under `"unnamed"`. A thread that exits takes its CPU with it, so a diff of `threads` can drop. `process.cpu_ms` stays authoritative for the total. cardo-runtime fills it on macOS (`task_threads` + `thread_info`) and Linux (`/proc/self/task`). It omits the field on any other platform.
+
+**Kernel spans.** cardo-runtime records these for every kernel:
+- `op.<operation>`: one per wire request, from the parsed request to the written reply line, pre-dispatch verbs included (`op.perf.snapshot` too);
+- `commit`: the owner applying one command to a document;
+- `subscription.deliver`: building and writing one diff or event batch to one subscriber.
+
+Kernels record no `ticks` of their own in this amendment. The key is in the shape so hosts and later spans share it. A kernel omits `host`.
+
+**Class `perf`** (in `wire_suite.py`), run against every target: snapshot A, then N `document.inspect` calls, then snapshot B. B's `op.document.inspect.count` ≥ A's + N, B's `process.cpu_ms` ≥ A's, B's `uptime_ms` > A's, every span has `count ≥ 1` and `max_us ≤ total_us`, and `registry.discover` lists `perf.snapshot`. The break is `no_span` (`op.*` spans are never recorded), red on "inspect calls are counted".
+
+**Explicitly unsupported.**
+- Reset, and windows kept per connection.
+- Sampling profilers, stacks, flame graphs.
+- History, rates and percentiles. An agent computes them from diffs.
+- CPU of a provider's worker process. It is a separate process with its own pid.
+- Grading span *values*. The class checks presence and monotonicity only.
