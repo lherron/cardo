@@ -54,6 +54,12 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent"
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent-red" \
         --prove-red --log-dir "{{red_logs}}"
+    # aspd's raspd kernel (agent-spaces T-11835): the system aspd namespace's
+    # selected release's raspd on a private socket over a fake Bun aspd;
+    # skips, saying why, where that release carries no raspd.
+    python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs"
+    python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs-red" \
+        --prove-red --log-dir "{{wire_red_logs}}/aspd"
     # HRC's stage-1 kernel (F7): the installed hrc-kernel on a private socket
     # over a fake HRC API; skips, saying why, where none is installed.
     python3 conformance/wire_suite.py --target hrc --workdir "$work/hrc-docs"

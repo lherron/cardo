@@ -7,11 +7,14 @@ The contract it grades is docs/cardo-wire-v1.md.
     wire_suite.py --target cardo|cardo-ui|arris --socket PATH --workdir DIR [--class NAME]
     wire_suite.py --target foundry --fixture FILE --socket PATH --workdir DIR
     wire_suite.py --target hrc --workdir DIR [--live-socket PATH] [--hrc-api PATH]
+    wire_suite.py --target aspd --workdir DIR [--aspd-release DIR]
     wire_suite.py ... --prove-red [--log-dir DIR]
 
 hrc serves its own instance of the installed hrc-kernel over a fake HRC API
 (hrc_fake.py, built from recorded HRC responses) and grades the live kernel
 read-only in its hrc_live cell; without an installed hrc-kernel it skips.
+aspd likewise serves raspd (agent-spaces' aspd front door) from an ASP release
+over a fake Bun aspd (aspd_fake.py); without a release carrying raspd it skips.
 
 A profile's WIRE (1 or 2) says which discovery shape it speaks; the wire v2
 checks (docs/cardo-wire-v2.md) grade only where WIRE == 2. --prove-red runs
@@ -27,7 +30,11 @@ non-cardo command op with effect write and fences_on document) reports
 fence, revision, atomicity and persistence as N/A (wire v2 §0 ruling,
 T-10998), counted apart from green and red; likewise node_verbs where it
 declares no edits: generic type, and resources where it declares no
-attachable type (phase 3). The arris profile is the
+attachable type (phase 3). One declared exception stands beside it: the
+aspd profile's query and replay, which need the suite's own rows, and raspd's
+document holds only what raspd observed (AspdProfile names the reason, and
+its aspd_projection cell grades those reads over raspd's rows; agent-spaces
+T-11835, by the campaign owner's ruling). The arris profile is the
 one home of the arris projection table: its code map, load-receipt keys,
 revision offset and cells are enumerated here and nowhere else.
 
@@ -51,6 +58,7 @@ import time
 import traceback
 import uuid
 
+import aspd_fake
 import hrc_fake
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -587,7 +595,58 @@ class FoundryProfile(CardoProfile):
         return wire.ok("registry.enable", self.GEN)["result"]["generation"]
 
 
-class HrcProfile(FoundryProfile):
+class ServedProductProfile(FoundryProfile):
+    """A product kernel the suite serves itself: its installed binary on a
+    private scratch root, in front of a fake of the product's upstream. The
+    product's document is ingest-only, so the client-write classes grade N/A,
+    and it declares no ledger source (setup checks it), so the durable family
+    does too. A subclass names the binary, the fake and the argv."""
+
+    serves_ledger = False
+    # The scratch prefix under /tmp and the host's log name in the workdir.
+    SCRATCH = "ws-product."
+    LOG = "kernel.log"
+
+    def __init__(self, workdir):
+        super().__init__(workdir, None)
+        self.fake = self.host = self.scratch = None
+
+    def make_fake(self, scratch):
+        """Start and answer the fake upstream, in `scratch`."""
+        raise NotImplementedError
+
+    def start(self):
+        """The fake upstream and the kernel on it; answers its socket."""
+        # Under /tmp: the sockets stay inside AF_UNIX's 104 bytes.
+        self.scratch = tempfile.mkdtemp(prefix=self.SCRATCH, dir="/tmp")
+        self.fake = self.make_fake(self.scratch)
+        socket_path = self.host_socket(self.scratch)
+        self.host = Host(self.serve_argv(self.host_binary, socket_path, None),
+                         os.path.join(self.workdir, self.LOG))
+        return socket_path
+
+    def stop(self):
+        if self.host is not None:
+            self.host.stop()
+        if self.fake is not None:
+            self.fake.stop()
+        if self.scratch:
+            shutil.rmtree(self.scratch, ignore_errors=True)
+
+    def setup(self, wire):
+        sources = wire.ok(self.discover_op)["result"].get("sources", [])
+        check(not any(source.get("durability") == "ledger" for source in sources),
+              f"{os.path.basename(self.host_binary)} declares no ledger source "
+              "(else the durable classes are gradable: revisit serves_ledger)",
+              sources)
+        super().setup(wire)
+
+    def binding(self, wire):
+        bindings = wire.ok("ingest.status", {"document_id": self.attached})["result"]["bindings"]
+        return next((b for b in bindings if b["binding"] == self.BINDING), None)
+
+
+class HrcProfile(ServedProductProfile):
     """hrc-kernel: HRC's stage-1 kernel (hrc-runtime crates/hrc-kernel), the
     installed binary, unmodified. It projects HRC's seats into one
     ingest_only document through its hrc.project binding, so its discovery
@@ -611,8 +670,9 @@ class HrcProfile(FoundryProfile):
     # join(REPO, "target", "debug", host_binary) answers it unchanged.
     host_binary = os.path.expanduser("~/.bun/install/hrc-runtime-current/bin/hrc-kernel")
     # hrc-kernel takes no --ledger: its one ledger is the HRC API, and
-    # discovery declares no ledger source (setup checks it).
-    serves_ledger = False
+    # discovery declares no ledger source (the base's setup checks it).
+    SCRATCH = "ws-hrc."
+    LOG = "hrc-kernel.log"
     LIVE = os.path.expanduser("~/praesidium/var/run/hrc/hrc-kernel.sock")
     LIVE_API = os.path.expanduser("~/praesidium/var/run/hrc/hrc.sock")
     # A metric is an hrc.runtime: the suite's id in its identity's taskId,
@@ -625,9 +685,8 @@ class HrcProfile(FoundryProfile):
     CELLS = ["hrc_live", "hrc_api_shapes"]
 
     def __init__(self, workdir, live=LIVE, live_api=LIVE_API):
-        super().__init__(workdir, None)
+        super().__init__(workdir)
         self.live, self.live_api = live, live_api
-        self.fake = self.host = self.scratch = None
 
     # -- the suite's own instance
 
@@ -637,35 +696,13 @@ class HrcProfile(FoundryProfile):
     def serve_argv(self, binary, socket_path, state):
         return [binary, "--runtime-root", os.path.dirname(socket_path), "--hrc-socket", self.fake.path]
 
-    def start(self):
-        """The fake HRC API and an hrc-kernel on it; answers its socket."""
-        # Under /tmp: the sockets stay inside AF_UNIX's 104 bytes.
-        self.scratch = tempfile.mkdtemp(prefix="ws-hrc.", dir="/tmp")
-        self.fake = hrc_fake.FakeHrc(os.path.join(self.scratch, "hrc.sock")).start()
-        socket_path = self.host_socket(self.scratch)
-        self.host = Host(self.serve_argv(self.host_binary, socket_path, None),
-                         os.path.join(self.workdir, "hrc-kernel.log"))
-        return socket_path
-
-    def stop(self):
-        if self.host is not None:
-            self.host.stop()
-        if self.fake is not None:
-            self.fake.stop()
-        if self.scratch:
-            shutil.rmtree(self.scratch, ignore_errors=True)
+    def make_fake(self, scratch):
+        return hrc_fake.FakeHrc(os.path.join(scratch, "hrc.sock")).start()
 
     def unavailable(self, name):
         if name == "hrc_live" and not os.path.exists(self.live):
             return f"no live hrc-kernel socket at {self.live}"
         return None
-
-    def setup(self, wire):
-        sources = wire.ok(self.discover_op)["result"].get("sources", [])
-        check(not any(source.get("durability") == "ledger" for source in sources),
-              "hrc-kernel declares no ledger source (else the durable classes are gradable: revisit serves_ledger)",
-              sources)
-        super().setup(wire)
 
     # -- writes, through the fake
 
@@ -725,10 +762,6 @@ class HrcProfile(FoundryProfile):
         fake.put_runtime(scope, runtime_id, context=context,
                          tmux={"socketPath": edit["socket"], "attachTarget": edit["target"]})
         return scope, runtime_id, session
-
-    def binding(self, wire):
-        bindings = wire.ok("ingest.status", {"document_id": self.attached})["result"]["bindings"]
-        return next((b for b in bindings if b["binding"] == self.BINDING), None)
 
     def write(self, run, doc, edits, args=None):
         # The commit is read from ingest.status and the document, never from
@@ -793,6 +826,143 @@ class HrcProfile(FoundryProfile):
         response = self.write(run, doc, [self.put_edit("plain-1", self.query_types["metric"], 1)])
         doc["revision"] = response["receipt"]["revision_after"]
         return self._node_id(run, doc, "hrc.runtime", "runtimeId", "rt-wiresuite-plain-1")
+
+
+class AspdProfile(ServedProductProfile):
+    """raspd: aspd's Rust front door (agent-spaces crates/raspd, T-11835),
+    from an ASP release, unmodified. Its embedded kernel projects raspd's own
+    service state (serving release, Bun upstream health, per-op native,
+    relayed and upstream_failed counts, recent compiles) into an ingest-only
+    document through its aspd.observe operation.
+
+    The suite serves its own raspd on a private root in front of aspd_fake.py,
+    a fake Bun aspd. The only way to change what raspd observes is aspc
+    traffic, so a write is one aspc request into raspd's aspc socket, then a
+    wake of this profile's binding on the class's scratch document: one
+    observation change, one commit. That carries the restart class, which
+    needs commits and not particular rows. query and replay need the suite's
+    own rows (named, valued, deleted), which aspc traffic cannot write; they
+    are N/A here, and the aspd_projection cell grades the same reads (query,
+    where, order, subscribe diffs, resume) over the rows raspd produces."""
+
+    name = "aspd"
+    format = "aspd"
+    RING = CardoProfile.RING
+    IDEMPOTENCY_KEY = True
+    read_op = "document.inspect"
+    write_op = "aspd.observe"
+    SCRATCH = "ws-aspd."
+    LOG = "raspd.log"
+    CELLS = ["aspd_projection"]
+    NO_SUITE_ROWS = ("aspd's rows are raspd's own observations; aspc traffic cannot write, "
+                     "value or delete the suite's rows (aspd_projection grades these reads)")
+    # The system aspd namespace's selected release, when the --aspd-release
+    # flag names none.
+    ACTIVE = os.path.expanduser("~/praesidium/var/aspd/service/active.json")
+
+    def __init__(self, workdir, release):
+        super().__init__(workdir)
+        self.release = release
+        # The release's launcher, an absolute path, so the host classes'
+        # join(REPO, "target", "debug", host_binary) answers it unchanged.
+        self.host_binary = os.path.join(release, "raspd") if release else None
+
+    @classmethod
+    def installed_release(cls):
+        try:
+            with open(cls.ACTIVE) as handle:
+                return json.load(handle)["releasePath"]
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def make_fake(self, scratch):
+        # raspd's usage metrics stay in the scratch, for this host and the
+        # restart class's own (they inherit this environment).
+        os.environ["ASP_USAGE_METRICS_VAR_ROOT"] = os.path.join(scratch, "var")
+        return aspd_fake.FakeAspd(os.path.join(scratch, "bun.sock")).start()
+
+    def host_socket(self, work):
+        return os.path.join(work, "raspd-kernel.sock")
+
+    def aspc_socket(self, kernel_socket):
+        """raspd's aspc socket beside its kernel socket (under --prove-red,
+        beside the break proxy, which sits in the same directory)."""
+        return os.path.join(os.path.dirname(kernel_socket), "aspd.sock")
+
+    def serve_argv(self, binary, socket_path, state):
+        work = os.path.dirname(socket_path)
+        return [binary, "serve", "--socket", self.aspc_socket(socket_path), "--upstream", self.fake.path,
+                "--kernel-socket", socket_path, "--log", os.path.join(work, "raspd-requests.log")]
+
+    def unavailable(self, name):
+        if name in ("query", "replay"):
+            return self.NO_SUITE_ROWS
+        return None
+
+    def aspc(self, kernel_socket, method, params=None):
+        """One aspc request to the raspd beside `kernel_socket`; answers its reply."""
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.settimeout(30)
+        conn.connect(self.aspc_socket(kernel_socket))
+        try:
+            request = {"jsonrpc": "2.0", "id": 1, "client": "wiresuite/1", "method": method, "params": params or {}}
+            conn.sendall((json.dumps(request) + "\n").encode())
+            reply = conn.makefile("r").readline()
+        finally:
+            conn.close()
+        check(reply, f"raspd answers {method}", None)
+        return json.loads(reply)
+
+    def settle(self, wire, claim, runs=None):
+        """Our binding idle with every run settled (and at least `runs`)."""
+        def behind():
+            binding = self.binding(wire)
+            done = (binding and binding["state"] == "idle" and binding["current_run"] is None
+                    and binding["runs"]["started"] == binding["runs"]["settled"]
+                    and (runs is None or binding["runs"]["settled"] >= runs))
+            return None if done else {"binding": binding}
+        deadline = time.time() + 30
+        while behind():
+            check(time.time() < deadline, f"{claim} within 30 s", behind())
+            time.sleep(0.05)
+
+    def open(self, wire, document_id):
+        if self.attached:  # one scratch binding at a time
+            wire.call("ingest.detach", {"document_id": self.attached, "binding": self.BINDING})
+        doc = CardoProfile.open(self, wire, document_id)
+        wire.ok("ingest.attach", {"document_id": document_id, "binding": self.BINDING, "operation": self.write_op,
+                                  "config": {}, "interval_ms": 3600000})
+        self.attached = document_id
+        self.settle(wire, "the scratch binding bootstraps", runs=1)
+        doc["revision"] = wire.ok("document.inspect", {"document_id": document_id})["result"]["revision"]
+        return doc
+
+    def write(self, run, doc, edits, args=None):
+        # Read from ingest.status and the document, as for hrc.
+        check(args is None, "aspd writes only through ingest; a fenced write needs a client write op", args)
+        wire = run.wire
+        revision = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
+        before = self.binding(wire)
+        for _ in edits:
+            self.aspc(run.socket_path, "health")
+        wire.ok("ingest.wake", {"document_id": doc["id"], "binding": self.BINDING})
+        self.settle(wire, "the binding ingests the request", runs=before["runs"]["settled"] + 1)
+        after = self.binding(wire)
+        last = after["last_run"] or {}
+        now_at = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
+        check(after["runs"]["settled"] == before["runs"]["settled"] + 1 and last.get("result") == "committed"
+              and now_at == revision + 1, "one aspc request commits exactly once",
+              {"before": revision, "after": now_at, "runs": [before["runs"], after["runs"]], "last_run": last})
+        return {"id": "ingest", "ok": True, "receipt": {"receipt_id": last["receipt_id"], "revision_after": now_at}}
+
+    def new_edit(self, node_id):
+        return {"aspd": "health", "node": node_id}
+
+    def put_edit(self, node_id, node_type, value):
+        return {"aspd": "health", "node": node_id}
+
+    def remove_edit(self, node_id):
+        raise NotImplementedError(self.NO_SUITE_ROWS)
 
 
 class UiProfile(CardoProfile):
@@ -4337,6 +4507,144 @@ def arris_load_refuses_envelope_version_unsupported(run):
           and detail.get("fix"), "the detail names found_format, found_version and a fix", detail)
 
 
+# --- aspd cell (agent-spaces T-11835) ----------------------------------------------
+
+
+def _aspd_rows(run, node_type, where=None):
+    args = {"document_id": "aspd", "type": node_type}
+    if where:
+        args["where"] = where
+    return run.wire.ok("document.query", args)["result"]["rows"]
+
+
+def _aspd_op(run, op):
+    rows = _aspd_rows(run, "aspd.op", {"op": op})
+    return rows[0]["payload"] if rows else {"op": op, "native": 0, "relayed": 0, "upstreamFailed": 0}
+
+
+def aspd_projection(run):
+    """raspd's own document over the rows raspd produces, driven only by aspc
+    traffic into the suite's raspd and its fake Bun: the serving release;
+    native, relayed and upstream_failed counts per op; compile rows named by
+    the plans Bun answered; one commit per drained batch; document.query
+    where and order; a query.subscribe diff; events.subscribe resume over
+    those commits; and the upstream-health transition when Bun goes away
+    and comes back."""
+    p, wire, kernel = run.p, run.wire, run.socket_path
+    with open(os.path.join(p.release, "release.json")) as handle:
+        release = json.load(handle)
+
+    # 1. The serving release, and the raspd that answers version.
+    service = wait_for(lambda: _aspd_rows(run, "aspd.service"), 10, "the aspd document carries its service row")
+    service = service[0]["payload"]
+    check(service["releaseId"] == release["releaseId"] and service["sourceCommit"] == release["sourceCommit"]
+          and service["role"] == "front", "the service row names the serving release", service)
+    front = p.aspc(kernel, "version")["result"]["frontDoor"]
+    check(front["name"] == "raspd" and front["sourceCommit"] == service["raspdSourceCommit"],
+          "the service row names the raspd that answers version", [front, service])
+
+    # 2. Native vs relayed, per op.
+    ops = ["aspc.hello", "health", "aspc.resolveRuntimeDeclaration", "aspc.compileHarnessInvocation"]
+    base = {op: _aspd_op(run, op) for op in ops}
+    hello = {"clientInfo": {"name": "wiresuite"}, "protocolVersions": ["aspc/0.1"]}
+    for _ in range(2):
+        check(p.aspc(kernel, "aspc.hello", hello)["result"]["protocolVersion"] == "aspc/0.1", "hello answers", None)
+    for _ in range(3):
+        p.aspc(kernel, "health")
+    check(p.aspc(kernel, "aspc.resolveRuntimeDeclaration")["result"] == {"ok": True}, "resolve is relayed", None)
+    compiles = [f"wiresuite-{uuid.uuid4().hex[:8]}-{n}" for n in range(2)]
+    for compile_id in compiles:
+        reply = p.aspc(kernel, "aspc.compileHarnessInvocation", {"compileRequest": {"identity": {"runtimeId": compile_id}}})
+        check(reply["result"]["plan"]["compileId"] == compile_id, "the compile is relayed", reply)
+    delta = {"aspc.hello": ("native", 2), "health": ("native", 3), "aspc.resolveRuntimeDeclaration": ("relayed", 1),
+             "aspc.compileHarnessInvocation": ("relayed", 2)}
+
+    def counted():
+        now = {op: _aspd_op(run, op) for op in ops}
+        return now if all(now[op][field] == base[op][field] + n and now[op]["upstreamFailed"] == base[op]["upstreamFailed"]
+                          for op, (field, n) in delta.items()) else None
+    wait_for(counted, 10, "each op counts what raspd served natively and what Bun answered",
+             lambda: {op: _aspd_op(run, op) for op in ops})
+
+    # 3. Compile rows, named by the plans Bun answered.
+    for compile_id in compiles:
+        rows = _aspd_rows(run, "aspd.compile", {"compileId": compile_id})
+        check(len(rows) == 1 and rows[0]["payload"]["planHash"] == f"sha256:{compile_id}"
+              and rows[0]["payload"]["recipe"] == "fake-recipe" and rows[0]["payload"]["outcome"] == "ok"
+              and rows[0]["payload"]["servedBy"] == "bun", "a compile row carries its plan's id, hash and recipe", rows)
+
+    # 4. Order on a numeric path.
+    ordered = wire.ok("document.query", {"document_id": "aspd", "type": "aspd.op",
+                                         "order": [{"field": "native", "dir": "desc"}]})["result"]["rows"]
+    natives = [row["payload"]["native"] for row in ordered]
+    check(len(natives) >= len(ops) and natives == sorted(natives, reverse=True),
+          "order desc on native orders numerically", natives)
+
+    # 5. query.subscribe: a health request yields a diff upserting its row.
+    stream = Stream(kernel, {"document_id": "aspd", "type": "aspd.op", "where": {"op": "health"}},
+                    op="query.subscribe")
+    try:
+        check(stream.response.get("ok") is True, "query.subscribe succeeds", stream.response)
+        before = stream.response["result"]["rows"][0]["payload"]["native"]
+        p.aspc(kernel, "health")
+        diff = wait_for(lambda: stream.diffs() and stream.diffs()[0], 10, "a health request yields a diff",
+                        lambda: stream.events)
+        check([row["payload"]["native"] for row in diff.get("upsert", [])] == [before + 1] and diff.get("remove") == [],
+              "the diff upserts the health row, one more native", diff)
+    finally:
+        stream.close()
+
+    # 6. events.subscribe resumes the receipts after a cursor.
+    cursor = wire.ok("resync")["result"]["cursor"]
+    for n in range(3):
+        target = _aspd_op(run, "health")["native"] + 1
+        p.aspc(kernel, "health")
+        wait_for(lambda: _aspd_op(run, "health")["native"] == target, 10, f"health request {n} commits")
+    resumed = Stream(kernel, {"after": cursor, "documents": ["aspd"], "kinds": ["receipt"]})
+    try:
+        check(resumed.response.get("ok") is True and resumed.response["result"].get("replayed", 0) >= 3,
+              "events.subscribe {after} replays the receipts since", resumed.response)
+        receipts = wait_for(lambda: len(resumed.of("receipt")) >= 3 and resumed.of("receipt"), 5,
+                            "the replayed receipts arrive", lambda: resumed.events)
+        revisions = [event["detail"]["revision_after"] for _, event in receipts]
+        check(revisions == sorted(set(revisions)), "replayed receipts are in commit order", revisions)
+    finally:
+        resumed.close()
+
+    # 7. A batch answered before the wake commits once.
+    doc = run.doc("projection")
+    before = p.binding(wire)["runs"]["settled"]
+    for _ in range(4):
+        p.aspc(kernel, "health")
+    p.aspc(kernel, "aspc.compileHarnessInvocation", {"compileRequest": {"identity": {"runtimeId": compiles[0] + "-b"}}})
+    wire.ok("ingest.wake", {"document_id": doc["id"], "binding": p.BINDING})
+    p.settle(wire, "the batch is ingested", runs=before + 1)
+    revision = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
+    check(revision == doc["revision"] + 1 and p.binding(wire)["runs"]["settled"] == before + 1,
+          "a drained batch of five requests commits exactly once", {"before": doc["revision"], "after": revision})
+
+    # 8. Bun goes away and comes back.
+    up = _aspd_rows(run, "aspd.upstream")[0]["payload"]
+    failed = _aspd_op(run, "aspc.resolveRuntimeDeclaration")["upstreamFailed"]
+    p.fake.stop()
+    try:
+        refused = p.aspc(kernel, "aspc.resolveRuntimeDeclaration")
+        check(refused.get("error", {}).get("data", {}).get("reason") == "upstream_unavailable",
+              "with Bun gone, a forwarded request is refused upstream_unavailable", refused)
+        wait_for(lambda: (lambda u: u["state"] == "unavailable" and u["failures"] == up["failures"] + 1)(
+            _aspd_rows(run, "aspd.upstream")[0]["payload"]), 10, "the upstream row turns unavailable",
+            lambda: _aspd_rows(run, "aspd.upstream"))
+        check(_aspd_op(run, "aspc.resolveRuntimeDeclaration")["upstreamFailed"] == failed + 1,
+              "the op counts the upstream failure", _aspd_op(run, "aspc.resolveRuntimeDeclaration"))
+        check(p.aspc(kernel, "health")["result"]["degraded"] == ["upstream_unavailable"],
+              "health names the unavailable upstream", None)
+    finally:
+        p.fake.start()
+    check(p.aspc(kernel, "aspc.resolveRuntimeDeclaration")["result"] == {"ok": True}, "Bun answers again", None)
+    wait_for(lambda: _aspd_rows(run, "aspd.upstream")[0]["payload"]["state"] == "healthy", 10,
+             "the upstream row turns healthy again", lambda: _aspd_rows(run, "aspd.upstream"))
+
+
 # --- hrc cells (F7) ------------------------------------------------------------------
 
 
@@ -4437,6 +4745,9 @@ def prove_red(args, profile, workdir):
             selected = [name for name in selected if name not in DURABLE_CLASSES]
         if profile.WIRE == 2 and not idempotent_ops(Run(wire, profile, workdir)):
             selected = [name for name in selected if name not in IDEMPOTENCY_CLASSES]
+        # A class the profile declares unavailable grades N/A, so it has
+        # nothing to prove red either.
+        selected = [name for name in selected if not profile.unavailable(name)]
     finally:
         wire.sock.close()
     # Each (class, break, claim): one per break, several for a class with legs.
@@ -4488,11 +4799,13 @@ def prove_red(args, profile, workdir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry", "hrc"], required=True)
+    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry", "hrc", "aspd"], required=True)
     parser.add_argument("--fixture", help="foundry: the kernel's FOUNDRY_WRKP_FIXTURE file")
     parser.add_argument("--socket", help="the host's socket (hrc: the suite serves its own)")
     parser.add_argument("--live-socket", default=HrcProfile.LIVE, help="hrc: the live kernel, graded read-only")
     parser.add_argument("--hrc-api", default=HrcProfile.LIVE_API, help="hrc: the live HRC API, read-only GETs")
+    parser.add_argument("--aspd-release", help="aspd: the ASP release whose raspd the suite serves "
+                                               "(default: the system aspd namespace's selected release)")
     parser.add_argument("--workdir", required=True)
     parser.add_argument("--artifact-dir", default=os.path.join(REPO, "var", "ingest-e2e"),
                         help="where the ingest class writes its <timestamp>.json")
@@ -4507,6 +4820,17 @@ def main():
         if not args.fixture:
             parser.error("--target foundry needs --fixture (the kernel's FOUNDRY_WRKP_FIXTURE)")
         profile = FoundryProfile(workdir, os.path.realpath(args.fixture))
+    elif args.target == "aspd":
+        release = args.aspd_release or AspdProfile.installed_release()
+        profile = AspdProfile(workdir, os.path.realpath(release) if release else None)
+        if not profile.host_binary or not os.path.exists(profile.host_binary):
+            print(f"SKIP  aspd: no raspd in the release {release}")
+            return 0
+        args.socket = profile.start()
+        try:
+            return (prove_red if args.prove_red else grade)(args, profile, workdir)
+        finally:
+            profile.stop()
     elif args.target == "hrc":
         profile = HrcProfile(workdir, args.live_socket, args.hrc_api)
         if not os.path.exists(profile.host_binary):
