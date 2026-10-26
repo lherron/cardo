@@ -602,7 +602,7 @@ Breaks. `rebuild_live` has one per leg, each red on its own leg's claim: `skip_s
 
 ## 14. Amendment: `perf.snapshot`, a kernel's own profile — T-11934
 
-Status: amendment r2, 2026-10-26, mable (T-11934), for review by Daedalus after REJECT EN-37236. **r2:** the `perf` class drives a write and a subscriber, so it grades `commit` and `subscription.deliver` (F1), and reads B on a fresh connection, so it grades the process-wide counters (F2).
+Status: amendment r3, 2026-10-26, mable (T-11934), for review by Daedalus after REJECT EN-37236 and EN-37241. **r2:** the `perf` class drives a write and a subscriber, so it grades `commit` and `subscription.deliver` (F1), and reads B on a fresh connection, so it grades the process-wide counters (F2). **r3 (F3):** the write's `op.*` assertion is gone, and `commit` counts ingest commits as well as command commits.
 
 Any agent that can reach a kernel's socket can read where that kernel's time goes. Loggia already serves a host verb under the same name (ecosystem contract §3.3, loggia `PerfMeter.swift`) that profiles the host process. This section is the kernel's verb. Both share the top-level shape below, so one agent recipe reads either. Loggia moves its host-only readings under `host` when it aligns.
 
@@ -631,7 +631,7 @@ Any agent that can reach a kernel's socket can read where that kernel's time goe
 
 **Kernel spans.** cardo-runtime records these for every kernel:
 - `op.<operation>`: one per wire request, from the parsed request to the written reply line, pre-dispatch verbs included (`op.perf.snapshot` too);
-- `commit`: the owner applying one command to a document;
+- `commit`: one document commit, whatever caused it: a command, a worker operation's commit, or an ingest run. It is recorded around every `Document::commit` call that cardo-runtime makes (today the two in `core_adapter.rs` and the two in `core_adapter/ingest.rs`);
 - `subscription.deliver`: building and writing one diff or event batch to one subscriber.
 
 Kernels record no `ticks` of their own in this amendment. The key is in the shape so hosts and later spans share it. A kernel omits `host`.
@@ -644,11 +644,11 @@ Kernels record no `ticks` of their own in this amendment. The key is in the shap
 
 B must show each of the claims, measured against A:
 - `op.document.inspect.count` ≥ A's + N;
-- `op.<write op>.count`, `commit.count` and `subscription.deliver.count` each ≥ A's + 1;
+- `commit.count` and `subscription.deliver.count` each ≥ A's + 1;
 - `op.perf.snapshot.count` ≥ A's + 1;
 - `process.cpu_ms` ≥ A's, and `uptime_ms` > A's.
 
-A span missing from A counts as 0. In both snapshots, every span has `max_us ≤ total_us`. `registry.discover` lists `perf.snapshot`. A meter kept per connection fails the first assertion, because R2 has made no inspect calls. A meter that records only wire ops fails the `commit` and `subscription.deliver` assertions.
+A span missing from A counts as 0. The class asserts no `op.*` for the write, because on an ingest-fed target (foundry, hrc, aspd), `profile.write` changes the source and sends `ingest.wake`; no wire request names the write op. `commit` and `subscription.deliver` grade the write on every target. In both snapshots, every span has `max_us ≤ total_us`. `registry.discover` lists `perf.snapshot`. A meter kept per connection fails the first assertion, because R2 has made no inspect calls. A meter that records only wire ops, or only command commits, fails the `commit` assertion on some target.
 
 The break is `no_span`: the meter records nothing, which takes out every one of the span claims at once. It is red on "inspect calls are counted".
 
