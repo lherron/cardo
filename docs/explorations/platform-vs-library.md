@@ -86,12 +86,17 @@ Each row is duplicated today and is a bounded cardo library item. None changes t
 | **Conformance profiles out of cardo** | `conformance/hrc_fake.py`, `aspd_fake.py`, `ServedProductProfile` live in cardo | the suite takes a profile plugin path; each product owns its fake in its own repo |
 | **Private-repo fetch** | agent-spaces `privateGitFetchEnv` (7af59c91); every release node needs cargo + ssh | either make cardo public or publish the crates to a registry the release nodes trust |
 
-## 5. Decisions for Lance
+## 5. Decisions
 
-1. **Platform-as-process: no.** Confirm or overrule §0.2.
-2. **Fold hrc-kernel into rusthrc under N4.** If yes, it needs a spec on the migration thread (`daedalus@hrc-runtime:<task>`): crate-edge amendment, read-connection rule, panic policy, memory bound, Loggia restart behaviour, retirement of `hrc-kernel` binary and the T-12019 install gate. Owner mable@hrc-runtime.
+**RULED (Lance, 2026-10-29):**
+
+1. **Platform-as-process: no.** §0.2 stands.
+2. **Fold hrc-kernel into rusthrc.** hrc-runtime T-12067 (`rust-native-parity/fold-hrc-kernel-into-rusthrc`) carries the ten items the spec settles; owner mable@hrc-runtime, review `daedalus@hrc-runtime:T-12067`. N4 (T-11872) completed with the API-fed kernel still separate, so the fold is its successor, not an amendment.
+
+**Open, for Lance:**
+
 3. **Fund the embedding kit** (§4) as a cardo campaign, or pick the rows that matter. The first two rows pay back immediately in arris and in the fold itself.
-4. **Rev policy**: one collective rev or status quo.
+4. **Rev policy**: one collective rev or status quo. A fact for this: K1–K4 (minted `host_incarnation`, 6d69518, 2026-10-19) postdate foundry's and arris's runtime pins (both 2026-10-15), so the restart defect of `restart-contract.md` §1.2, a mount silently missing a rebuild after a kernel restart, is live in both today.
 
 ## 6. Explicitly not recommended
 
