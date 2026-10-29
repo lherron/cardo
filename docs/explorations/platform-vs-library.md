@@ -93,10 +93,8 @@ Each row is duplicated today and is a bounded cardo library item. None changes t
 1. **Platform-as-process: no.** §0.2 stands.
 2. **Fold hrc-kernel into rusthrc.** hrc-runtime T-12067 (`rust-native-parity/fold-hrc-kernel-into-rusthrc`) carries the ten items the spec settles; owner mable@hrc-runtime, review `daedalus@hrc-runtime:T-12067`. N4 (T-11872) completed with the API-fed kernel still separate, so the fold is its successor, not an amendment.
 
-**Open, for Lance:**
-
-3. **Fund the embedding kit** (§4) as a cardo campaign, or pick the rows that matter. The first two rows pay back immediately in arris and in the fold itself.
-4. **Rev policy**: one collective rev or status quo. A fact for this: K1–K4 (minted `host_incarnation`, 6d69518, 2026-10-19) postdate foundry's and arris's runtime pins (both 2026-10-15), so the restart defect of `restart-contract.md` §1.2, a mount silently missing a rebuild after a kernel restart, is live in both today.
+3. **Embedding kit, rows 1 and 2 funded.** Campaign `cardo/embedding-kit`: T-12068 `cardo-host` crate (clod@cardo:T-12068), T-12069 per-connection owner routing, spec to daedalus then build (cody@cardo:T-12069). Rows 3–6 ride along or wait.
+4. **One collective cardo rev**, bumped per wire phase or notable fix, not by calendar. First bump campaign follows the kit landing: foundry, arris, seraxis and agent-spaces move to one rev, adopt `cardo-host` and delete their copies, and arris unifies its agent pin and retires `pin/arris-8c3eaa6-T-10256`; hrc-runtime bumps inside T-12067. One bump, two payoffs. The fact that forced the ruling: K1–K4 (minted `host_incarnation`, 6d69518, 2026-10-19) postdate foundry's and arris's runtime pins (both 2026-10-15), so the restart defect of `restart-contract.md` §1.2, a mount silently missing a rebuild after a kernel restart, is live in both today.
 
 ## 6. Explicitly not recommended
 
