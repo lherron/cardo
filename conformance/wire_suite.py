@@ -179,6 +179,10 @@ class Profile:
         """The suite's node id for a row; None for a target's bookkeeping row."""
         return row["id"]
 
+    # The query class's refusal of a fence on document.query. cardo's fence is
+    # `args.target`, refused invalid_target; a profile whose fence rides as
+    # flat arguments names the code its unknown keys draw instead.
+    QUERY_FENCE_REFUSAL = "invalid_target"
     # The restart class (wire v2 §3.5) starts and restarts its own host from
     # target/debug/<host_binary>; a target the suite cannot start grades N/A.
     host_binary = None
@@ -1373,6 +1377,9 @@ class ArrisProfile(Profile):
     stale_codes = ["revision_conflict", "session_mismatch"]
     # arris projects cardo's discovery unchanged, so the ring is cardo's shape.
     RING = CardoProfile.RING
+    # arris's flat fence (session_token, expected_revision) is unknown
+    # arguments to cardo's document.query, which names the key (query.rs:79).
+    QUERY_FENCE_REFUSAL = "invalid_argument"
     # Arris declares no keyed operation; the idempotency class grades N/A.
     IDEMPOTENCY_KEY = False
     idempotent_op = None
@@ -2107,7 +2114,7 @@ def query(run):
         print(f"N/A   {p.name} query check 3: no client write op or node_scoped fence declared")
 
     # 6. Refusals.
-    wire.refused("document.query", p.fenced(doc, {"document_id": doc["id"]}), "invalid_target",
+    wire.refused("document.query", p.fenced(doc, {"document_id": doc["id"]}), p.QUERY_FENCE_REFUSAL,
                  "a fence on document.query")
     bad = Wire(run.socket_path)
     try:
