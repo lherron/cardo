@@ -4,7 +4,7 @@ r"""A5 performance budget for cardo on HRC's stage-1 kernel (T-11426).
 Measured, never gated (docs/explorations/pre-hrc-cardo-gaps.md §3, A5). Runs
 only against an isolated HRC dev env built over a sanitized store copy
 (prepare-a5-copy.py, then `scripts/dev-env.sh up` in hrc-runtime); it refuses
-any root outside /tmp and any socket under ~/praesidium/var. The dev daemon
+any root outside /tmp or ~/praesidium/var/scratch/cardo/T-11449. The dev daemon
 must already be up. This driver owns the dev kernel process: it starts it,
 restarts it for rebuilds and SIGSTOPs/SIGCONTs it for forced catch-up.
 
@@ -156,10 +156,13 @@ class Kernel:
 
     def start(self):
         self.starts += 1
-        env = dict(os.environ, HRC_RUNTIME_DIR=str(self.run_dir))
+        env = dict(os.environ, HRC_RUNTIME_DIR=str(self.run_dir),
+                   HRC_STATE_DIR=str(self.run_dir.parent / 'state'))
         log = open(self.log_dir / f'kernel-{self.starts}.stderr.log', 'w')
         t0 = time.monotonic()
-        self.proc = subprocess.Popen([self.binary, '--runtime-root', str(self.run_dir)], env=env,
+        self.proc = subprocess.Popen([self.binary, '--runtime-root', str(self.run_dir),
+                                      '--ledger-path', str(self.run_dir.parent / 'state/state.sqlite'),
+                                      '--hrc-socket', str(self.run_dir / 'hrc.sock')], env=env,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True)
         ready = json.loads(self.proc.stdout.readline())
         serving = time.monotonic() - t0
@@ -582,9 +585,10 @@ def subscribe_fanout(kernel, hrc, hsids, levels, commits=20, rate=2):
     return out
 
 
-def subscriber_memory(kernel, levels):
+def subscriber_memory(kernel, levels, cycles=1):
     """Kernel RSS against idle subscriber count, per subscription kind, on a
-    fresh kernel; then after every subscriber has closed."""
+    fresh kernel per kind. Repeat open/close on the same process to distinguish
+    allocator high-water from growth on every subscription cycle."""
     out = {}
     for op, args in [('events.subscribe', dict(documents=['hrc'], kinds=['receipt'])),
                      ('query.subscribe', dict(document_id='hrc', type='hrc.seat'))]:
@@ -595,22 +599,28 @@ def subscriber_memory(kernel, levels):
         w.close()
         time.sleep(1)
         rows = [dict(subscribers=0, rss_mb=kernel.rss_cpu()['rss_mb'])]
-        subs = []
-        for n in levels:
-            t = time.monotonic()
-            while len(subs) < n:
-                s = Wire(kernel.socket)
-                s.call(op, args)
-                subs.append(s)
-            took = time.monotonic() - t
-            time.sleep(1)
-            rows.append(dict(subscribers=n, rss_mb=kernel.rss_cpu()['rss_mb'], subscribe_s=round(took, 3)))
-        for s in subs:
-            s.close()
-        time.sleep(2)
-        rows.append(dict(subscribers='closed', rss_mb=kernel.rss_cpu()['rss_mb']))
-        top = rows[-2]
-        out[op] = dict(rows=rows, mb_per_subscriber=round((top['rss_mb'] - rows[0]['rss_mb']) / top['subscribers'], 2))
+        for cycle in range(1, cycles + 1):
+            subs = []
+            try:
+                for n in levels:
+                    t = time.monotonic()
+                    while len(subs) < n:
+                        sub = Wire(kernel.socket)
+                        subs.append(sub)
+                        sub.call(op, args)
+                    took = time.monotonic() - t
+                    time.sleep(1)
+                    rows.append(dict(cycle=cycle, subscribers=n, rss_mb=kernel.rss_cpu()['rss_mb'],
+                                     subscribe_s=round(took, 3)))
+            finally:
+                for sub in subs:
+                    sub.close()
+            time.sleep(2)
+            rows.append(dict(cycle=cycle, subscribers='closed', rss_mb=kernel.rss_cpu()['rss_mb']))
+        first_peak = rows[len(levels)]
+        out[op] = dict(rows=rows, cycles=cycles,
+                       mb_per_subscriber=round((first_peak['rss_mb'] - rows[0]['rss_mb']) /
+                                               first_peak['subscribers'], 2))
     return out
 
 
@@ -660,7 +670,7 @@ def scale_legs(kernel, hrc, hsids, a, out, scale):
         ('subscribe_fanout', lambda: subscribe_fanout(kernel, hrc, hsids, a.subscribe_levels)),
         ('commit_10_per_s_sustained', lambda: commit_leg(kernel, hrc, hsids, 10, a.sustained_seconds)),
         ('commit_50_per_s_burst', lambda: commit_leg(kernel, hrc, hsids, 50, a.burst_seconds)),
-        ('subscriber_memory', lambda: subscriber_memory(kernel, a.memory_levels)),
+        ('subscriber_memory', lambda: subscriber_memory(kernel, a.memory_levels, a.memory_cycles)),
         ('profile_ingest', lambda: profile_ingest(kernel, hrc, hsids, out, f'x{scale}')),
     ]
     for name, leg in legs:
@@ -767,6 +777,8 @@ def main():
     p.add_argument('--sustained-seconds', type=float, default=60)
     p.add_argument('--burst-seconds', type=float, default=10)
     p.add_argument('--memory-levels', default='10,50,100')
+    p.add_argument('--memory-cycles', type=int, default=1,
+                   help='repeat open/close on the same kernel per kind (use --memory-levels 100 --memory-cycles 2)')
     p.add_argument('--legs', default='', help='comma list of scale legs to run (default: all)')
     p.add_argument('--catch-up-rows', type=int, default=1_580_000, help='0 skips catch-up')
     p.add_argument('--catch-up-cap-s', type=float, default=3600, help='stop timing catch-up after this long')
@@ -774,11 +786,16 @@ def main():
     a.query_levels = [int(x) for x in a.query_levels.split(',')]
     a.subscribe_levels = [int(x) for x in a.subscribe_levels.split(',')]
     a.memory_levels = [int(x) for x in a.memory_levels.split(',')]
+    if a.memory_cycles < 1:
+        p.error('--memory-cycles must be positive')
+    if not a.memory_levels or any(n <= 0 for n in a.memory_levels) or a.memory_levels != sorted(set(a.memory_levels)):
+        p.error('--memory-levels must be positive, strictly increasing counts')
     a.legs = set(filter(None, a.legs.split(',')))
     root = pathlib.Path(a.root).resolve()
     live = (pathlib.Path.home() / 'praesidium/var').resolve()
-    assert pathlib.Path('/tmp').resolve() in root.parents, 'the dev root must live under /tmp'
-    assert live not in root.parents, 'refusing a root under the live var tree'
+    scratch = live / 'scratch/cardo/T-11449'
+    assert pathlib.Path('/tmp').resolve() in root.parents or scratch in root.parents, (
+        'the dev root must live under /tmp or ~/praesidium/var/scratch/cardo/T-11449')
     proof = json.loads((root / 'copy-proof.json').read_text())
     assert all(proof['counts'][t] == 0 for t in ['runtimes', 'runs', 'broker_invocations',
                                                   'runtime_operations', 'participant_registrations']), proof
@@ -792,7 +809,8 @@ def main():
     report = dict(task='T-11426', item='A5', measured_not_gated=True, started=now_iso(), machine=machine_info(),
                   machine_start=machine_state(), root=str(root), copy_proof=proof['counts'],
                   hrc_head=dict(incarnation=head['ledgerIncarnationId'], head=head['head']),
-                  kernel_binary=a.kernel, kernel_inputs=(pathlib.Path(a.kernel).parent / 'hrc-kernel.inputs').read_text().strip(),
+                  kernel_binary=a.kernel, kernel_inputs=((pathlib.Path(a.kernel).parent / 'hrc-kernel.inputs').read_text().strip()
+                                 if (pathlib.Path(a.kernel).parent / 'hrc-kernel.inputs').exists() else None),
                   live_set=dict(seats=LIVE_SEATS, runtimes=LIVE_RUNTIMES, projects=LIVE_PROJECTS), scales={})
     kernel = Kernel(a.kernel, run_dir, out)
     seeded, hsids = 0, []
