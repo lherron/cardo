@@ -1401,6 +1401,11 @@ def envelope(run):
 def discovery(run):
     if run.p.WIRE == 2:  # first, so its break shows the v2 checks going red
         _discovery_v2(run)
+    if run.p.name in ("cardo", "cardo-ui"):
+        rows = run.wire.ok("registry.discover")["result"]["operations"]
+        inspect_rows = [row for row in rows if row["name"] == "document.inspect"]
+        check(len(inspect_rows) == 1 and inspect_rows[0]["provider"] == "cardo",
+              "reference discovery keeps wire-served inspect", inspect_rows)
     entries = run.p.discovered(run.wire)
     names = [name for name, _ in entries]
     check(all(isinstance(name, str) and name for name in names), "every discovered operation has a name", names)
@@ -4890,6 +4895,20 @@ def routing(run):
                         runs.append((r, p.open(w, "same-document")))
                     ra, da = runs[0]
                     rb, db = runs[1]
+                    for w, provider in [(a, "cardo"), (b, "nvext")]:
+                        rows = w.ok("registry.discover")["result"]["operations"]
+                        rows = [row for row in rows if row["name"] == "document.inspect"]
+                        check(len(rows) == 1 and rows[0]["provider"] == provider,
+                              "routing inspect discovery: selected owner provider", rows)
+                    builtin = a.ok("document.inspect", {"document_id": "same-document"})["result"]
+                    check(all(key in builtin for key in ("document_id", "session", "revision", "registry_generation", "nodes")),
+                          "routing inspect fallback: cardo shape", builtin)
+                    # The worker fixture returns an empty batch; use a separate
+                    # document so its receipt cannot move the isolation fence.
+                    rb.p.open(b, "inspect-probe")
+                    product = b.ok("document.inspect", {"document_id": "inspect-probe", "target": "current", "probe": {"dialect": [1, True]}})["result"]
+                    check(product == {"owner": "b", "arguments": {"probe": {"dialect": [1, True]}}},
+                          "routing owner inspect: declared shape and arguments", product)
                     sa = Stream(path, {"kinds": ["receipt"]}, owner="a")
                     sb = Stream(path, {"kinds": ["receipt"]}, owner="b")
                     stack.callback(sa.close)
@@ -4904,7 +4923,7 @@ def routing(run):
                     check(after_a["cursor"] == baseline_a["cursor"] and after_b["cursor"] > baseline_b["cursor"],
                           "routing isolation: only b cursor advances", [baseline_a, baseline_b, after_a, after_b])
                     check(seen[0]["cursor"] <= after_b["cursor"], "b event cursor belongs to b resync", seen)
-                    check("only-b" not in ra.state(da)[2] and "only-b" in rb.state(db)[2],
+                    check("only-b" not in ra.state(da)[2] and "only-b" in {node["id"] for node in after_b["documents"][db["id"]]["nodes"]},
                           "routing isolation: identical document ids remain owner local")
                     b.refused("owner.select", {"name": "missing"}, "owner_unknown", "unknown owner")
                     check(b.ok("resync")["result"]["host_incarnation"] == before_b["host_incarnation"],
@@ -4994,6 +5013,8 @@ def routing(run):
 V2_CLASSES.append(routing)
 RED_CLASSES.append("routing")
 RED_CLAIMS["routing"] = "routing owner retirement:"
+RED_LEGS["routing"] = [("routing", "routing owner retirement:"),
+                       ("owner_inspect", "routing owner inspect:")]
 
 
 def prove_red(args, profile, workdir):

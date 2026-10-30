@@ -1413,6 +1413,36 @@ fn dispatch(
     mut arguments: Value,
     cause: Option<Value>,
 ) -> (Value, bool) {
+    // Only document.inspect may use an owner's declared dialect. Read the
+    // owner's discovery each time so provider enable/reload/disable applies.
+    let owner_inspect = if operation == "document.inspect" {
+        let (catalog, _) = dispatch(
+            client,
+            events,
+            None,
+            Value::Null,
+            "registry.discover",
+            json!({}),
+            None,
+        );
+        if catalog["ok"] != true {
+            let mut failure = catalog;
+            failure["id"] = id;
+            return (failure, false);
+        }
+        catalog["result"]["operations"]
+            .as_array()
+            .is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["name"] == "document.inspect"
+                        && row["provider"]
+                            .as_str()
+                            .is_some_and(|provider| provider != "cardo")
+                })
+            })
+    } else {
+        false
+    };
     match operation {
         "events.subscribe" | "query.subscribe" => {
             return (
@@ -1431,16 +1461,21 @@ fn dispatch(
                 true,
             );
         }
-        "document.inspect" => return (inspect(client, id, &arguments), false),
+        "document.inspect" if !owner_inspect => return (inspect(client, id, &arguments), false),
         "document.query" => return (document_query(client, id, &arguments), false),
         "perf.snapshot" => return (perf_snapshot(id, &arguments), false),
         _ => {}
     }
-    let fence = match fence(client, &mut arguments) {
+    let fence = match if owner_inspect {
+        Ok(None)
+    } else {
+        fence(client, &mut arguments)
+    } {
         Ok(fence) => fence,
         Err((code, message)) => return (error(id, code, &message), false),
     };
-    if fence.is_none()
+    if !owner_inspect
+        && fence.is_none()
         && let Some(document_id) = current.and_then(|current| current(operation))
         && let Some(map) = arguments.as_object_mut()
     {

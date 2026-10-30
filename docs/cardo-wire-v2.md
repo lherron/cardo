@@ -26,6 +26,14 @@ Each class is a function of the same name in `conformance/wire_suite.py` and run
 
 ## 1. `discovery` (widened) — T-10987
 
+**RULED (T-12147, owner dialect):** when an owner's discovery declares
+`document.inspect` under a provider other than `cardo`, the wire dispatches
+that operation to the selected owner with its arguments untouched. Discovery
+lists one `document.inspect` row under that provider, using its declaration.
+Without such a declaration the wire's built-in inspect remains the fallback.
+This exception applies only to `document.inspect`; every other built-in stays
+wire-owned, and host-operation collisions still refuse `duplicate_operation`.
+
 ### 1.1 Result shape
 
 `registry.discover` still takes `{}` and no fence (`invalid_input` otherwise). Its result becomes one object:

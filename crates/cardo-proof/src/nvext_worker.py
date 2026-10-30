@@ -20,6 +20,11 @@ for line in sys.stdin:
     args = request["args"]
     if op == "worker.activate":
         result = {"activated": []}
+    elif op == "document.inspect":
+        snapshot = args["snapshot"]
+        result = {"fence": {"kind": "whole_document", **snapshot["fence"]},
+                  "generation": snapshot["generation"], "edits": [],
+                  "value": {"owner": "b", "arguments": args["arguments"]}}
     elif op == "nvext.stamp":
         arguments = args["arguments"]
         snapshot = args["snapshot"]

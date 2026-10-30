@@ -224,6 +224,19 @@ pub fn serve_routed(socket: &Path, default: bool) {
     );
     enable(&ca);
     enable(&cb);
+    // Owner b deliberately speaks its own inspect dialect; owner a keeps
+    // the wire fallback. Both still use the same generic owner runtime.
+    let mut declarations = nvext_declarations().to_json();
+    declarations["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "name": "document.inspect", "kind": "command", "effect": "read",
+            "input": {"kind": "object", "fields": {"probe": {"kind": "json"}}},
+            "output": {"kind": "object", "fields": {
+                "owner": {"kind": "string"}, "arguments": {"kind": "json"}}}
+        }));
+    expect_ok(send(&cb, None, "registry.reload", declarations));
     let _owners = (a, b);
     let handle = std::sync::Arc::new(std::sync::Mutex::new(None));
     let server = wire::bind_routed(

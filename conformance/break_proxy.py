@@ -111,6 +111,10 @@ def broken(mode, write_op, upstream, text):
             response["id"] = "0"
         return response
     op, args = request.get("op"), request.get("args") or {}
+    if mode == "owner_inspect" and op == "document.inspect":
+        return {"id": request.get("id"), "ok": True, "result": {
+            "document_id": args.get("document_id"), "session": "wire",
+            "revision": 0, "registry_generation": 1, "nodes": []}}
     if mode == "routing" and op == "routed.retire":
         return {"id": request.get("id"), "ok": True, "result": {"retired": args.get("name")}}
     if mode == "cause" and "cause" in request:
@@ -293,7 +297,7 @@ def serve_client(client, args):
         if args.mode == "restart":
             line = forgetful(line)
         if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions", "cause",
-                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing")
+                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect")
                 and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
@@ -312,7 +316,7 @@ def main():
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
-        "snapshot_pages", "more_means_caught_up", "no_span", "routing"])
+        "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):
