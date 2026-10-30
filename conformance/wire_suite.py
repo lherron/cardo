@@ -5067,6 +5067,17 @@ def main():
         if not os.path.exists(profile.host_binary):
             print(f"SKIP  hrc: no installed hrc-kernel at {profile.host_binary}")
             return 0
+        # Since hrc-runtime f99c8878 (2026-10-26) hrc-kernel projects from
+        # HRC's native SQLite ledger, not from the HTTP API this profile's
+        # hrc_fake.py mutates, so no write this fixture makes reaches the
+        # kernel and every write-driven class times out at settle (hrc-runtime
+        # T-12137, EN-38708: cursor.seq 0 against fake head 3, 5/9 red). The
+        # fold of hrc-kernel into rusthrc (hrc-runtime T-12067, landing L2c
+        # T-12141) replaces this fixture with a scratch rusthrc on a scratch
+        # state root; until that lands the target is not gradeable and says so.
+        print("SKIP  hrc: hrc-kernel projects from HRC's native ledger (hrc-runtime f99c8878); "
+              "hrc_fake.py no longer feeds it. Fixture replaced by the fold (hrc-runtime T-12067 / T-12141).")
+        return 0
         args.socket = profile.start()
         try:
             return (prove_red if args.prove_red else grade)(args, profile, workdir)
