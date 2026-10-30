@@ -61,7 +61,7 @@ Modes (the class each one breaks):
                its host's redproof build with the break named in
                CARDO_RUNTIME_BREAK and CARDO_PROOF_BREAK (projections v1 §8;
                no_span: wire v2 §14)
-  routing      swallows owner.select, leaving the connection on its default
+  routing      swallows routed.retire, leaving the selected owner alive
   cause        a kernel without D2: strips cause from every request envelope,
                reply receipt and receipt result, and from every receipt and
                ingest.settled event's detail (wire v2 §12)
@@ -111,8 +111,8 @@ def broken(mode, write_op, upstream, text):
             response["id"] = "0"
         return response
     op, args = request.get("op"), request.get("args") or {}
-    if mode == "routing" and op == "owner.select":
-        return {"id": request.get("id"), "ok": True, "result": {"name": args.get("name")}}
+    if mode == "routing" and op == "routed.retire":
+        return {"id": request.get("id"), "ok": True, "result": {"retired": args.get("name")}}
     if mode == "cause" and "cause" in request:
         del request["cause"]
         text = json.dumps(request)
@@ -273,16 +273,6 @@ def subscribed(client, reader, upstream, first, mode):
     upstream.file.write(first)
     upstream.file.flush()
     for line in reader:
-        if mode == "routing":
-            try:
-                request = json.loads(line)
-            except ValueError:
-                request = {}
-            if isinstance(request, dict) and request.get("op") == "owner.select":
-                reply = {"id": request.get("id"), "ok": True,
-                         "result": {"name": (request.get("args") or {}).get("name")}}
-                client.sendall((json.dumps(reply) + "\n").encode())
-                continue
         # A refused subscribe leaves the connection free to subscribe again.
         upstream.file.write(forgetful(line) if mode == "restart" else line)
         upstream.file.flush()

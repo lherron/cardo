@@ -22,7 +22,7 @@
 
 use cardo_runtime::service::*;
 use cardo_runtime::wire::WireServer;
-use crossbeam_channel::{RecvTimeoutError, Sender};
+use crossbeam_channel::Sender;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
@@ -32,7 +32,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The exit code for "another instance holds the socket" (foundry's).
 pub const EXIT_LOCKED: i32 = 75;
@@ -250,6 +250,19 @@ extern "C" fn signalled(signal: libc::c_int) {
 }
 
 impl Shutdown {
+    /// Arms every trigger and returns the first reason. This needs neither
+    /// a wire server nor an owner, so GUI hosts can compose their own teardown.
+    pub fn wait(triggers: Vec<Shutdown>) -> String {
+        let (fire, fired) = crossbeam_channel::unbounded();
+        for trigger in triggers {
+            (trigger.arm)(fire.clone());
+        }
+        drop(fire);
+        fired
+            .recv()
+            .unwrap_or_else(|_| "every trigger ended".into())
+    }
+
     /// SIGTERM or SIGINT. The handlers are installed when this is called, so
     /// call it before the ready line: a supervisor may signal as soon as it
     /// reads it, and a signal before [`run`] is held until `run` arms.
@@ -320,33 +333,26 @@ pub fn run(
     triggers: Vec<Shutdown>,
     watchdog: Duration,
 ) -> Result<(), String> {
-    let (fire, fired) = crossbeam_channel::unbounded();
     let stop = server.stop_handle();
-    let wire_ended = fire.clone();
+    let (wire_ended, ended) = crossbeam_channel::bounded(1);
     let wire = spawn("cardo-host-wire", move || {
         let result = server.run();
         let _ = wire_ended.send("the wire ended".into());
         result
     });
-    for trigger in triggers {
-        (trigger.arm)(fire.clone());
-    }
-    drop(fire);
-    let reason = fired
-        .recv()
-        .unwrap_or_else(|_| "every trigger ended".into());
-    eprintln!("{}: stopping: {reason}", program());
-
-    let (done, finished) = crossbeam_channel::bounded::<()>(0);
-    spawn("cardo-host-watchdog", move || {
-        if finished.recv_timeout(watchdog) == Err(RecvTimeoutError::Timeout) {
-            eprintln!(
-                "{}: teardown after {reason} exceeded {watchdog:?}; exiting",
-                program()
-            );
-            std::process::exit(1);
-        }
+    let mut triggers = triggers;
+    triggers.push(Shutdown {
+        arm: Box::new(move |fire| {
+            spawn("cardo-host-wire-end", move || {
+                if let Ok(reason) = ended.recv() {
+                    let _ = fire.send(reason);
+                }
+            });
+        }),
     });
+    let reason = Shutdown::wait(triggers);
+    eprintln!("{}: stopping: {reason}", program());
+    let guard = self::watchdog(reason, watchdog);
     stop.stop();
     let served = wire
         .join()
@@ -354,9 +360,40 @@ pub fn run(
     let owned = owner
         .join()
         .map_err(|failure| format!("owner shutdown: {}", failure.message));
-    drop(done);
+    drop(guard);
     served.map_err(|error| format!("serve socket: {error}"))?;
     owned.map(drop)
+}
+
+/// A teardown deadline. Dropping it in time disarms the watchdog.
+/// A guard dropped after its deadline still causes exit 1.
+pub struct WatchdogGuard {
+    done: Sender<Instant>,
+}
+
+impl Drop for WatchdogGuard {
+    fn drop(&mut self) {
+        let _ = self.done.send(Instant::now());
+    }
+}
+
+/// Exits 1 naming `reason` if teardown has not finished within `duration`.
+/// Keep the returned guard alive until all teardown work is complete.
+pub fn watchdog(reason: impl Into<String>, duration: Duration) -> WatchdogGuard {
+    let reason = reason.into();
+    let deadline = Instant::now() + duration;
+    let (done, finished) = crossbeam_channel::bounded(1);
+    spawn("cardo-host-watchdog", move || {
+        if matches!(finished.recv_deadline(deadline), Ok(dropped) if dropped < deadline) {
+            return;
+        }
+        eprintln!(
+            "{}: teardown after {reason} exceeded {duration:?}; exiting",
+            program()
+        );
+        std::process::exit(1);
+    });
+    WatchdogGuard { done }
 }
 
 fn spawn<T: Send + 'static>(

@@ -26,14 +26,15 @@ use crate::ledger::{self, LedgerSources};
 use crate::perf;
 use crate::query::{self, Filter};
 use crate::service::*;
-use cardo_core::Fence;
+use cardo_core::{Fence, OperationDeclaration};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -64,22 +65,55 @@ pub struct WireServer {
 pub struct OwnerInfo {
     pub name: String,
     pub started: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attached: Option<Vec<String>>,
 }
+
+/// Opaque connection identity, unique within a routed server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConnectionId(u64);
+
+/// A router refusal, including host-supplied recovery details.
+pub type Refusal = DispatchFailure;
 
 /// Product-owned inventory and lazy owner selection (wire v2 §15).
 /// Names must keep referring to the same retained owner while served.
 pub trait OwnerRouter: Send + Sync {
-    /// Lists addresses without requiring their owners to start.
+    /// Lists addresses and optional host-owned presence labels without starting owners.
     fn list(&self) -> Vec<OwnerInfo>;
-    /// Resolves or starts an owner; unknown names refuse `owner_unknown`.
-    fn select(&self, name: &str) -> Result<KernelClient, AdmissionRefusal>;
-    /// The owner used before explicit selection, if any.
+    /// Resolves or starts an owner and attaches this connection's optional label.
+    /// Unknown names refuse `owner_unknown`; refusal details pass through unchanged.
+    fn select(
+        &self,
+        name: &str,
+        client: Option<&str>,
+        conn: ConnectionId,
+    ) -> Result<KernelClient, Refusal>;
+    /// Releases any attachment. May be called repeatedly, including before selection.
+    fn release(&self, _conn: ConnectionId) {}
+    /// Owner used before explicit selection, unless it has retired.
     fn default(&self) -> Option<String>;
-    /// The selected owner's equivalent of [`WireServer::with_current`].
+    /// Provider identity used for host operations in discovery.
+    fn provider_name(&self) -> &str {
+        "host"
+    }
+    /// Unfenced operations available even without an owner selection.
+    fn host_operations(&self) -> Vec<OperationDeclaration> {
+        Vec::new()
+    }
+    /// Answers a declared host operation for this connection.
+    fn host_op(&self, _conn: ConnectionId, name: &str, _args: &Value) -> Result<Value, Refusal> {
+        Err(refusal("unknown_operation", name, json!({})))
+    }
+    /// Recovery details for `owner_required`, or `{}` when absent.
+    fn selection_required(&self) -> Option<Value> {
+        None
+    }
+    /// Selected owner's equivalent of [`WireServer::with_current`].
     fn current(&self, _name: &str) -> Option<Current> {
         None
     }
-    /// The selected owner's equivalent of [`WireServer::with_ledger_sources`].
+    /// Selected owner's equivalent of [`WireServer::with_ledger_sources`].
     fn ledger_sources(&self, _name: &str) -> LedgerSources {
         LedgerSources::default()
     }
@@ -93,94 +127,310 @@ struct Endpoint {
     ledger: LedgerSources,
 }
 
+#[derive(Default)]
+struct Selection {
+    name: Option<String>,
+    retired: Option<String>,
+}
+
 struct Routes {
     router: Box<dyn OwnerRouter>,
-    // One receipt watcher per retained owner, not one per selection.
+    operations: Vec<OperationDeclaration>,
     events: Mutex<BTreeMap<String, Events>>,
+    retired: Mutex<BTreeSet<String>>,
+    connections: Mutex<BTreeMap<ConnectionId, Selection>>,
+    next: AtomicU64,
+}
+
+/// Host-only control of routed owners. Retirement never affects other owners.
+#[derive(Clone)]
+pub struct RoutedHandle {
+    routes: Arc<Routes>,
+}
+
+impl RoutedHandle {
+    /// Removes an owner, clears its selections and ends their subscriptions.
+    /// A retirement racing an in-flight select is explicitly unsupported.
+    pub fn retire(&self, name: &str) {
+        lock(&self.routes.retired).insert(name.into());
+        let mut connections = lock(&self.routes.connections);
+        for (conn, selection) in connections.iter_mut() {
+            if selection.name.as_deref() == Some(name) {
+                selection.name = None;
+                selection.retired = Some(name.into());
+                self.routes.router.release(*conn);
+            }
+        }
+    }
+}
+
+struct Attachment<'a> {
+    routes: &'a Routes,
+    conn: ConnectionId,
+}
+impl Drop for Attachment<'_> {
+    fn drop(&mut self) {
+        lock(&self.routes.connections).remove(&self.conn);
+        self.routes.router.release(self.conn);
+    }
+}
+
+fn refusal(code: &str, message: &str, details: Value) -> Refusal {
+    Refusal {
+        code: code.into(),
+        message: message.into(),
+        details,
+    }
+}
+
+fn refused(id: Value, failure: Refusal) -> Value {
+    json!({"id": id, "ok": false, "error": failure})
 }
 
 impl Routes {
-    fn select(&self, name: &str) -> Result<Endpoint, AdmissionRefusal> {
-        let client = self.router.select(name)?;
-        let mut watchers = lock(&self.events);
-        let events = match watchers.get(name) {
-            Some(events) => events.clone(),
-            None => {
-                let events = watch(&client).map_err(|failure| AdmissionRefusal {
-                    code: "owner_unavailable".into(),
-                    message: failure.to_string(),
-                })?;
-                watchers.insert(name.to_owned(), events.clone());
-                events
-            }
-        };
-        Ok(Endpoint {
-            client,
-            events,
-            current: self.router.current(name),
-            ledger: self.router.ledger_sources(name),
-        })
+    fn default(&self) -> Option<String> {
+        self.router
+            .default()
+            .filter(|name| !lock(&self.retired).contains(name))
     }
 
-    fn request(&self, line: &str) -> Option<(Value, Option<Endpoint>)> {
+    fn retired(&self, conn: ConnectionId) -> Option<String> {
+        lock(&self.connections)
+            .get(&conn)
+            .and_then(|s| s.retired.clone())
+    }
+
+    fn select(
+        &self,
+        name: &str,
+        client: Option<&str>,
+        conn: ConnectionId,
+    ) -> Result<Endpoint, Refusal> {
+        if lock(&self.retired).contains(name) {
+            return Err(refusal(
+                "owner_retired",
+                "owner retired",
+                json!({"name": name}),
+            ));
+        }
+        self.router.release(conn);
+        let selected = (|| {
+            let client = self.router.select(name, client, conn)?;
+            let mut watchers = lock(&self.events);
+            let events = match watchers.get(name) {
+                Some(events) => events.clone(),
+                None => {
+                    let events = watch(&client).map_err(|failure| {
+                        refusal("owner_unavailable", &failure.to_string(), json!({}))
+                    })?;
+                    watchers.insert(name.to_owned(), events.clone());
+                    events
+                }
+            };
+            let endpoint = Endpoint {
+                client,
+                events,
+                current: self.router.current(name),
+                ledger: self.router.ledger_sources(name),
+            };
+            self.catalog(Some(&endpoint))?;
+            Ok(endpoint)
+        })();
+        match selected {
+            Ok(endpoint) => {
+                lock(&self.connections).insert(
+                    conn,
+                    Selection {
+                        name: Some(name.into()),
+                        retired: None,
+                    },
+                );
+                Ok(endpoint)
+            }
+            Err(failure) => {
+                self.router.release(conn);
+                Err(failure)
+            }
+        }
+    }
+
+    fn catalog(&self, endpoint: Option<&Endpoint>) -> Result<Value, Refusal> {
+        let mut catalog = if let Some(endpoint) = endpoint {
+            let (reply, _) = dispatch(
+                &endpoint.client,
+                &endpoint.events,
+                None,
+                Value::Null,
+                "registry.discover",
+                json!({}),
+                None,
+            );
+            if reply["ok"] != true {
+                return Err(
+                    serde_json::from_value(reply["error"].clone()).unwrap_or_else(|_| {
+                        refusal("owner_unavailable", "discovery unavailable", json!({}))
+                    }),
+                );
+            }
+            reply["result"].clone()
+        } else {
+            crate::core_adapter::discovery::project(
+                &cardo_core::RegistrySnapshot::default(),
+                crate::core_adapter::discovery::RingBound {
+                    events: DEFAULT_RING_EVENTS,
+                    bytes: DEFAULT_RING_BYTES,
+                },
+            )
+        };
+        let operations = catalog["operations"]
+            .as_array_mut()
+            .expect("discovery operations");
+        for declaration in &self.operations {
+            if operations.iter().any(|op| op["name"] == declaration.name) {
+                return Err(refusal(
+                    "duplicate_operation",
+                    &declaration.name,
+                    json!({"name": declaration.name}),
+                ));
+            }
+            operations.push(crate::core_adapter::discovery::operation(
+                self.router.provider_name(),
+                declaration,
+            ));
+        }
+        operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        if !self.operations.is_empty() {
+            catalog["providers"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name": self.router.provider_name(), "version": "1"}));
+        }
+        catalog["providers"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        Ok(catalog)
+    }
+
+    fn request(
+        &self,
+        line: &str,
+        conn: ConnectionId,
+        endpoint: Option<&Endpoint>,
+    ) -> Option<(Value, Option<Endpoint>)> {
         let request: Value = serde_json::from_str(line).ok()?;
         let op = request.get("op")?.as_str()?;
-        if !matches!(op, "owner.list" | "owner.select") {
+        let host = self.operations.iter().any(|d| d.name == op);
+        if !host && !matches!(op, "owner.list" | "owner.select" | "registry.discover") {
             return None;
         }
-        let (id, args) = match parse_request(line) {
-            Ok((id, _, args, _)) => (id, args),
+        let (id, _, args, _) = match parse_request(line) {
+            Ok(request) => request,
             Err(reply) => return Some((reply, None)),
         };
-        let invalid = || {
-            Some((
-                error(
-                    id.clone(),
-                    "invalid_argument",
-                    "expected owner.list {} or owner.select {name}",
-                ),
+        let fail = |code, message| Some((error(id.clone(), code, message), None));
+        let Some(object) = args.as_object() else {
+            return fail("invalid_argument", "args must be an object");
+        };
+        if object.contains_key("target") {
+            return fail("invalid_argument", "router operations take no fence");
+        }
+        if host {
+            let result = self
+                .catalog(endpoint)
+                .and_then(|_| self.router.host_op(conn, op, &args));
+            return Some((
+                match result {
+                    Ok(value) => json!({"id": id, "ok": true, "result": value}),
+                    Err(failure) => refused(id, failure),
+                },
                 None,
-            ))
-        };
-        let Some(args) = args.as_object() else {
-            return invalid();
-        };
-        if op == "owner.list" {
-            if !args.is_empty() {
-                return invalid();
+            ));
+        }
+        if op == "registry.discover" {
+            if !object.is_empty() {
+                return fail("invalid_argument", "discovery takes no arguments or fence");
             }
             return Some((
-                json!({"id": id, "ok": true, "result": {
-                    "owners": self.router.list(), "default": self.router.default()
-                }}),
+                match self.catalog(endpoint) {
+                    Ok(value) => json!({"id": id, "ok": true, "result": value}),
+                    Err(failure) => refused(id, failure),
+                },
+                None,
+            ));
+        }
+        if op == "owner.list" {
+            if !object.is_empty() {
+                return fail("invalid_argument", "owner.list takes no arguments");
+            }
+            let retired = lock(&self.retired);
+            let owners: Vec<_> = self
+                .router
+                .list()
+                .into_iter()
+                .filter(|o| !retired.contains(&o.name))
+                .collect();
+            let default = self.router.default().filter(|name| !retired.contains(name));
+            return Some((
+                json!({"id": id, "ok": true, "result": {"owners": owners, "default": default}}),
                 None,
             ));
         }
         let Some(name) = args.get("name").and_then(Value::as_str) else {
-            return invalid();
+            return fail("invalid_argument", "name is required");
         };
-        if args.len() != 1 {
-            return invalid();
+        if object
+            .keys()
+            .any(|key| !matches!(key.as_str(), "name" | "client"))
+        {
+            return fail("invalid_argument", "expected owner.select {name, client?}");
         }
-        Some(match self.select(name) {
+        let label = match object.get("client") {
+            Some(Value::String(label)) if label.chars().count() <= 32 => Some(label.as_str()),
+            None => None,
+            _ => {
+                return fail(
+                    "invalid_input",
+                    "client must be text of at most 32 characters",
+                );
+            }
+        };
+        Some(match self.select(name, label, conn) {
             Ok(endpoint) => (
                 json!({"id": id, "ok": true, "result": {"name": name}}),
                 Some(endpoint),
             ),
-            Err(failure) => (error(id, &failure.code, &failure.message), None),
+            Err(failure) => (refused(id, failure), None),
         })
     }
 }
 
-/// Binds one socket to a product's independent, optionally lazy owners.
-/// The caller retains the owners; routing never merges their state.
+/// Binds one socket to independent owners. Built-in/host duplicates fail
+/// before the socket is replaced; lazy owner collisions fail on selection.
 pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Result<WireServer> {
+    let operations = router.host_operations();
+    let mut names: BTreeSet<_> = crate::core_adapter::discovery::built_in_names()
+        .into_iter()
+        .collect();
+    names.extend(["owner.list", "owner.select"].map(str::to_owned));
+    for op in &operations {
+        if !names.insert(op.name.clone()) {
+            return Err(io::Error::other(format!(
+                "duplicate_operation: {}",
+                op.name
+            )));
+        }
+    }
     socket_server(
         None,
         None,
         Some(Arc::new(Routes {
             router: Box::new(router),
+            operations,
             events: Mutex::new(BTreeMap::new()),
+            retired: Mutex::new(BTreeSet::new()),
+            connections: Mutex::new(BTreeMap::new()),
+            next: AtomicU64::new(1),
         })),
         socket,
     )
@@ -248,6 +498,13 @@ fn socket_server(
 }
 
 impl WireServer {
+    /// Host-only owner retirement control, available on routed servers.
+    pub fn routed_handle(&self) -> Option<RoutedHandle> {
+        self.routed.as_ref().map(|routes| RoutedHandle {
+            routes: routes.clone(),
+        })
+    }
+
     /// Sets a single-owner [`bind`] server's `"current"` map. Routed servers
     /// use [`OwnerRouter::current`] instead. A request that names no
     /// `args.target`, and whose op `current` maps to `Some(document_id)`, is
@@ -393,6 +650,12 @@ fn connection(stream: UnixStream, mut endpoint: Option<Endpoint>, routed: Option
     let Ok(reader) = stream.try_clone() else {
         return;
     };
+    let attachment = routed.map(|routes| {
+        let conn = ConnectionId(routes.next.fetch_add(1, Ordering::Relaxed));
+        lock(&routes.connections).insert(conn, Selection::default());
+        Attachment { routes, conn }
+    });
+    let context = attachment.as_ref().map(|a| (a.routes, a.conn));
     let mut reader = BufReader::new(reader);
     let mut writer = stream;
     let mut first = true;
@@ -409,11 +672,42 @@ fn connection(stream: UnixStream, mut endpoint: Option<Endpoint>, routed: Option
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(routes) = routed {
-            if let Some((reply, selected)) = routes.request(&line) {
+        if let Some((routes, conn)) = context {
+            let retired = routes.retired(conn);
+            if retired.is_some() {
+                endpoint = None;
+                first = true;
+            }
+            // With a default, discovery retains the ordinary owner's catalog.
+            let discover = serde_json::from_str::<Value>(&line)
+                .ok()
+                .is_some_and(|v| v["op"] == "registry.discover");
+            if discover
+                && endpoint.is_none()
+                && retired.is_none()
+                && let Some(name) = routes.default()
+            {
+                match routes.select(&name, None, conn) {
+                    Ok(selected) => endpoint = Some(selected),
+                    Err(failure) => {
+                        let id = serde_json::from_str::<Value>(&line)
+                            .ok()
+                            .map(|v| v["id"].clone())
+                            .unwrap_or(Value::Null);
+                        if write_line(&mut writer, &refused(id, failure)).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+            }
+            if let Some((reply, selected)) = routes.request(&line, conn, endpoint.as_ref()) {
                 if let Some(selected) = selected {
                     endpoint = Some(selected);
                     first = true;
+                }
+                if discover && endpoint.is_some() {
+                    first = false;
                 }
                 let sent = write_line(&mut writer, &reply);
                 let op = serde_json::from_str::<Value>(&line).ok();
@@ -424,16 +718,40 @@ fn connection(stream: UnixStream, mut endpoint: Option<Endpoint>, routed: Option
                 continue;
             }
             if endpoint.is_none() {
-                let selected = routes.router.default().map(|name| routes.select(&name));
+                // Parse before owner admission, preserving malformed envelopes.
+                let selected = if retired.is_none() {
+                    routes
+                        .default()
+                        .map(|name| routes.select(&name, None, conn))
+                } else {
+                    None
+                };
                 match selected {
                     Some(Ok(selected)) => endpoint = Some(selected),
                     other => {
-                        // Parse before owner admission, preserving malformed-envelope errors.
                         let reply = match parse_request(&line) {
                             Err(reply) => reply,
-                            Ok((id, _, _, _)) => match other {
-                                Some(Err(failure)) => error(id, &failure.code, &failure.message),
-                                _ => error(id, "owner_required", "select an owner first"),
+                            Ok((id, _, _, _)) => match (retired, other) {
+                                (Some(name), _) => refused(
+                                    id,
+                                    refusal(
+                                        "owner_retired",
+                                        "owner retired",
+                                        json!({"name": name}),
+                                    ),
+                                ),
+                                (_, Some(Err(failure))) => refused(id, failure),
+                                _ => refused(
+                                    id,
+                                    refusal(
+                                        "owner_required",
+                                        "select an owner first",
+                                        routes
+                                            .router
+                                            .selection_required()
+                                            .unwrap_or_else(|| json!({})),
+                                    ),
+                                ),
                             },
                         };
                         if write_line(&mut writer, &reply).is_err() {
@@ -468,10 +786,10 @@ fn connection(stream: UnixStream, mut endpoint: Option<Endpoint>, routed: Option
                             &mut reader,
                             stream,
                             admitted,
-                            |reader, writer| subscribed_requests(reader, writer, routed),
+                            |reader, writer| subscribed_requests(reader, writer, context),
                         );
                         if let Some((selected, reply)) = rebound {
-                            endpoint = Some(selected);
+                            endpoint = selected;
                             first = true;
                             if finish_rebind(&mut writer, &reply).is_err() {
                                 return;
@@ -513,9 +831,9 @@ fn connection(stream: UnixStream, mut endpoint: Option<Endpoint>, routed: Option
                             return;
                         };
                         if let Some((selected, reply)) =
-                            subscribed(&mut reader, stream, subscription, render, routed)
+                            subscribed(&mut reader, stream, subscription, render, context)
                         {
-                            endpoint = Some(selected);
+                            endpoint = selected;
                             first = true;
                             if finish_rebind(&mut writer, &reply).is_err() {
                                 return;
@@ -872,8 +1190,8 @@ fn subscribed(
     stream: UnixStream,
     mut subscription: Subscription,
     mut render: Render,
-    routed: Option<&Routes>,
-) -> Option<(Endpoint, Value)> {
+    routed: Option<(&Routes, ConnectionId)>,
+) -> Option<(Option<Endpoint>, Value)> {
     let writer = Arc::new(Mutex::new(stream));
     let stopped = Arc::new(AtomicBool::new(false));
     let event_writer = writer.clone();
@@ -920,27 +1238,90 @@ fn subscribed(
 
 fn finish_rebind(writer: &mut UnixStream, reply: &Value) -> io::Result<()> {
     write_line(writer, &json!({"event": {"kind": "closed"}}))?;
-    write_line(writer, reply)
+    if !reply.is_null() {
+        write_line(writer, reply)?;
+    }
+    Ok(())
+}
+
+// Read partial requests without preventing host retirement. Unlike a timed
+// read_until, this retains every byte while waiting for the next socket wake.
+fn routed_line(
+    reader: &mut BufReader<UnixStream>,
+    routes: &Routes,
+    conn: ConnectionId,
+) -> Result<Option<Vec<u8>>, ()> {
+    let mut line = Vec::new();
+    loop {
+        if routes.retired(conn).is_some() {
+            return Err(());
+        }
+        if reader.buffer().is_empty() {
+            let mut fd = libc::pollfd {
+                fd: reader.get_ref().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one live socket descriptor; poll never changes it.
+            let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+            if ready == 0 {
+                continue;
+            }
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Ok(None);
+            }
+        }
+        let available = match reader.fill_buf() {
+            Ok([]) => return Ok(None),
+            Ok(bytes) => bytes,
+            Err(_) => return Ok(None),
+        };
+        let end = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map(|n| n + 1);
+        let count = end.unwrap_or(available.len());
+        line.extend_from_slice(&available[..count]);
+        reader.consume(count);
+        if end.is_some() {
+            return Ok(Some(line));
+        }
+    }
 }
 
 fn subscribed_requests(
     reader: &mut BufReader<UnixStream>,
     writer: &Mutex<UnixStream>,
-    routed: Option<&Routes>,
-) -> Option<(Endpoint, Value)> {
-    while let Some(line) = read_line(reader) {
+    routed: Option<(&Routes, ConnectionId)>,
+) -> Option<(Option<Endpoint>, Value)> {
+    loop {
+        let line = if let Some((routes, conn)) = routed {
+            match routed_line(reader, routes, conn) {
+                Err(()) => return Some((None, Value::Null)),
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+            }
+        } else {
+            let Some(line) = read_line(reader) else {
+                break;
+            };
+            line
+        };
         let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(routes) = routed
+        if let Some((routes, conn)) = routed
             && serde_json::from_str::<Value>(&line)
                 .ok()
-                .is_some_and(|v| v["op"] == "owner.select")
-            && let Some((reply, selected)) = routes.request(&line)
+                .is_some_and(|v| matches!(v["op"].as_str(), Some("owner.select" | "owner.list")))
+            && let Some((reply, selected)) = routes.request(&line, conn, None)
         {
             if let Some(selected) = selected {
-                return Some((selected, reply));
+                return Some((Some(selected), reply));
             }
             if write_line(&mut lock(writer), &reply).is_err() {
                 break;

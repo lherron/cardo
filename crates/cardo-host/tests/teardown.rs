@@ -46,6 +46,19 @@ fn child() {
     let (mode, socket) = spec.split_once(':').unwrap();
     let socket = Path::new(socket);
     let triggers = vec![Shutdown::on_signal()];
+    if mode.starts_with("standalone") {
+        let _listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        ready_line(socket, json!({}));
+        let reason = Shutdown::wait(triggers);
+        let guard = cardo_host::watchdog(reason, WATCHDOG);
+        if mode == "standalone-stuck" {
+            std::thread::sleep(WATCHDOG * 3);
+        }
+        drop(guard);
+        // Remain alive past the deadline to prove drop disarms the timer.
+        std::thread::sleep(WATCHDOG * 2);
+        std::process::exit(0);
+    }
     let lifecycle: Box<dyn LifecycleParticipant> = match mode {
         "stuck" => Box::new(Stuck),
         _ => Box::new(Idle),
@@ -134,6 +147,20 @@ fn a_stuck_owner_trips_the_watchdog() {
     let socket = scratch("stuck");
     let (code, stderr, elapsed) = serve_and_terminate("stuck", &socket);
     assert_eq!(code, 1, "the watchdog exits 1: {stderr}");
+    assert!(
+        stderr.contains("teardown after SIGTERM exceeded"),
+        "{stderr}"
+    );
+    assert!(elapsed >= WATCHDOG.as_secs_f64(), "{elapsed}s");
+}
+
+#[test]
+fn standalone_wait_and_watchdog_need_no_wire_or_owner() {
+    let (code, stderr, _) = serve_and_terminate("standalone-clean", &scratch("standalone-clean"));
+    assert_eq!(code, 0, "dropping the guard disarms it: {stderr}");
+    let (code, stderr, elapsed) =
+        serve_and_terminate("standalone-stuck", &scratch("standalone-stuck"));
+    assert_eq!(code, 1, "standalone watchdog exits 1: {stderr}");
     assert!(
         stderr.contains("teardown after SIGTERM exceeded"),
         "{stderr}"

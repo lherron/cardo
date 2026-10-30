@@ -98,6 +98,8 @@ fn enable(client: &cardo_runtime::service::KernelClient) {
 struct ProofRouter {
     clients: [cardo_runtime::service::KernelClient; 2],
     default: bool,
+    attached: std::sync::Mutex<std::collections::BTreeMap<wire::ConnectionId, (String, String)>>,
+    handle: std::sync::Arc<std::sync::Mutex<Option<wire::RoutedHandle>>>,
 }
 
 impl wire::OwnerRouter for ProofRouter {
@@ -107,6 +109,17 @@ impl wire::OwnerRouter for ProofRouter {
             .map(|name| wire::OwnerInfo {
                 name: name.into(),
                 started: true,
+                attached: {
+                    let labels: Vec<_> = self
+                        .attached
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .filter(|(owner, _)| owner == name)
+                        .map(|(_, label)| label.clone())
+                        .collect();
+                    (!labels.is_empty()).then_some(labels)
+                },
             })
             .collect()
     }
@@ -114,16 +127,76 @@ impl wire::OwnerRouter for ProofRouter {
     fn select(
         &self,
         name: &str,
-    ) -> Result<cardo_runtime::service::KernelClient, cardo_runtime::service::AdmissionRefusal>
-    {
-        match name {
-            "a" => Ok(self.clients[0].clone()),
-            "b" => Ok(self.clients[1].clone()),
-            _ => Err(cardo_runtime::service::AdmissionRefusal {
-                code: "owner_unknown".into(),
-                message: format!("unknown owner {name}"),
-            }),
+        label: Option<&str>,
+        conn: wire::ConnectionId,
+    ) -> Result<cardo_runtime::service::KernelClient, wire::Refusal> {
+        let client = match name {
+            "a" => self.clients[0].clone(),
+            "b" => self.clients[1].clone(),
+            _ => {
+                return Err(wire::Refusal {
+                    code: "owner_unknown".into(),
+                    message: format!("unknown owner {name}"),
+                    details: json!({"name": name, "fix": "owner.list"}),
+                });
+            }
+        };
+        if let Some(label) = label {
+            self.attached
+                .lock()
+                .unwrap()
+                .insert(conn, (name.into(), label.into()));
         }
+        Ok(client)
+    }
+
+    fn release(&self, conn: wire::ConnectionId) {
+        self.attached.lock().unwrap().remove(&conn);
+    }
+
+    fn selection_required(&self) -> Option<serde_json::Value> {
+        Some(json!({"owners": ["a", "b"], "fix": "owner.select"}))
+    }
+
+    fn provider_name(&self) -> &str {
+        "routed"
+    }
+
+    fn host_operations(&self) -> Vec<cardo_core::OperationDeclaration> {
+        ["routed.inventory", "routed.retire"]
+            .into_iter()
+            .map(|name| {
+                let input = if name == "routed.retire" {
+                    json!({"kind": "object", "fields": {"name": {"kind": "string"}}, "required": ["name"]})
+                } else {
+                    json!({"kind": "object", "fields": {}})
+                };
+                serde_json::from_value(json!({"name": name, "input": input,
+                    "output": {"kind": "json"}, "fences": "none",
+                    "effect": if name == "routed.inventory" { "read" } else { "write" }})).unwrap()
+            })
+            .collect()
+    }
+
+    fn host_op(
+        &self,
+        _conn: wire::ConnectionId,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, wire::Refusal> {
+        if name == "routed.inventory" {
+            return Ok(json!({"owners": self.list()}));
+        }
+        let name = args
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| wire::Refusal {
+                code: "invalid_input".into(),
+                message: "name is required".into(),
+                details: json!({}),
+            })?;
+        self.handle.lock().unwrap().as_ref().unwrap().retire(name);
+        Ok(json!({"retired": name}))
     }
 
     fn default(&self) -> Option<String> {
@@ -152,14 +225,18 @@ pub fn serve_routed(socket: &Path, default: bool) {
     enable(&ca);
     enable(&cb);
     let _owners = (a, b);
+    let handle = std::sync::Arc::new(std::sync::Mutex::new(None));
     let server = wire::bind_routed(
         ProofRouter {
             clients: [ca, cb],
             default,
+            attached: Default::default(),
+            handle: handle.clone(),
         },
         socket,
     )
     .expect("bind routed socket");
+    *handle.lock().unwrap() = server.routed_handle();
     println!(
         "{}",
         json!({"status": "serving", "socket": socket, "pid": std::process::id()})

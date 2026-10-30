@@ -2,8 +2,8 @@
 //! registry snapshot, the runtime's built-in operations and the ring bound.
 
 use cardo_core::{
-    EditKindDeclaration, ErrorDeclaration, OperationEffect, OperationFences, ProviderDeclarations,
-    RegistrySnapshot, Schema,
+    EditKindDeclaration, ErrorDeclaration, OperationDeclaration, OperationEffect, OperationFences,
+    ProviderDeclarations, RegistrySnapshot, Schema,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -668,6 +668,24 @@ fn entry<T: Serialize>(provider: &str, declaration: &T, extra: Value) -> Value {
     value
 }
 
+/// All reserved built-in names, including optional capabilities.
+pub(crate) fn built_in_names() -> Vec<String> {
+    built_ins()
+        .into_iter()
+        .map(|op| op.name.to_owned())
+        .collect()
+}
+
+/// One provider operation in the wire discovery shape, including defaults.
+pub(crate) fn operation(provider: &str, d: &OperationDeclaration) -> Value {
+    json!({
+        "name": d.name, "provider": provider, "kind": tag(d.kind),
+        "fences_on": tag(d.fences), "effect": tag(d.effect), "description": d.description,
+        "input": d.input, "output": d.output, "idempotency": d.idempotency,
+        "reports_catch_up": d.reports_catch_up,
+    })
+}
+
 /// The built-in a kernel gains with its first attachable type (phase 3 §1).
 pub(super) const RESOURCE_ATTACH: &str = "resource.attach";
 
@@ -705,15 +723,12 @@ pub(super) fn project_with(
             })
         })
         .collect();
-    operations.extend(snapshot.operations().iter().map(|(name, item)| {
-        let d = &item.declaration;
-        json!({
-            "name": name, "provider": item.provider, "kind": tag(d.kind),
-            "fences_on": tag(d.fences), "effect": tag(d.effect), "description": d.description,
-            "input": d.input, "output": d.output, "idempotency": d.idempotency,
-            "reports_catch_up": d.reports_catch_up,
-        })
-    }));
+    operations.extend(
+        snapshot
+            .operations()
+            .values()
+            .map(|item| operation(&item.provider, &item.declaration)),
+    );
     operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let node_types: Vec<Value> = snapshot
         .node_types()

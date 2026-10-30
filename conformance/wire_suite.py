@@ -4929,6 +4929,48 @@ def routing(run):
                     event = json.loads(rw.file.readline())
                     check(event.get("event", {}).get("detail", {}).get("revision_after") == db["revision"],
                           "new subscription observes selected owner after rebind", event)
+
+                    # r2's four product claims. Host operations never select
+                    # an owner, even on the fixture with a default.
+                    host_wire = wire()
+                    host_result = host_wire.call("routed.inventory")
+                    catalog = host_wire.ok("registry.discover")["result"]
+                    check(host_result.get("ok") is True and any(
+                        op["name"] == "routed.inventory" and op["provider"] == "routed"
+                        for op in catalog["operations"]),
+                        "routing host operations: answer and discover before selection", [host_result, catalog])
+                    labelled = wire()
+                    labelled.ok("owner.select", {"name": "b", "client": "presence-r2"})
+                    attached = host_wire.ok("owner.list")["result"]["owners"]
+                    labelled.file.close()
+                    labelled.sock.close()
+                    deadline = time.time() + 3
+                    while True:
+                        released = host_wire.ok("owner.list")["result"]["owners"]
+                        if not any("presence-r2" in row.get("attached", []) for row in released) or time.time() >= deadline:
+                            break
+                        time.sleep(0.02)
+                    check(any(row["name"] == "b" and "presence-r2" in row.get("attached", []) for row in attached)
+                          and not any("presence-r2" in row.get("attached", []) for row in released),
+                          "routing selection metadata: label attached then released on disconnect", [attached, released])
+                    refused = host_wire.call("owner.select", {"name": "missing"})
+                    # owner_required is checked on the no-default fixture below.
+                    selection_details = refused.get("error", {}).get("details")
+                    retiring = Stream(path, {"kinds": ["receipt"]}, read=False, owner="b")
+                    stack.callback(retiring.close)
+                    retiring.wire.sock.settimeout(3)
+                    host_wire.ok("routed.retire", {"name": "b"})
+                    try:
+                        closed = json.loads(retiring.wire.file.readline())
+                    except (OSError, ValueError):
+                        closed = None
+                    retired = b.call("resync")
+                    other = a.call("resync")
+                    check(closed == {"event": {"kind": "closed"}} and
+                          retired.get("error", {}).get("code") == "owner_retired" and
+                          retired.get("error", {}).get("details") == {"name": "b"} and other.get("ok") is True,
+                          "routing owner retirement: closes subscription, refuses retired owner, preserves other owner",
+                          [closed, retired, other])
         finally:
             host.stop()
         host = Host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
@@ -4936,7 +4978,10 @@ def routing(run):
             w = Wire(upstream)
             try:
                 check(w.ok("owner.list")["result"]["default"] is None, "no-default inventory")
-                w.refused("resync", {}, "owner_required", "selection required")
+                required = w.refused("resync", {}, "owner_required", "selection required")
+                check(selection_details == {"name": "missing", "fix": "owner.list"} and
+                      required.get("details") == {"owners": ["a", "b"], "fix": "owner.select"},
+                      "routing refusal details: selection and owner_required preserve router details", [selection_details, required])
                 w.ok("owner.select", {"name": "b"})
                 w.ok("resync")
             finally:
@@ -4948,7 +4993,7 @@ def routing(run):
 
 V2_CLASSES.append(routing)
 RED_CLASSES.append("routing")
-RED_CLAIMS["routing"] = "routing isolation:"
+RED_CLAIMS["routing"] = "routing owner retirement:"
 
 
 def prove_red(args, profile, workdir):
