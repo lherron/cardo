@@ -5099,9 +5099,13 @@ def break_proxy(listen, upstream, mode, write_op):
 def routing(run):
     """Two owners, one socket; selection is the only address."""
     binary = os.path.join(REPO, "target", "debug", "cardo-proof")
+    env = None
+    if run.break_mode == "retired_watcher":
+        binary += "-redproof"
+        env = dict(os.environ, CARDO_RUNTIME_BREAK="retired_watcher")
     with tempfile.TemporaryDirectory(prefix="cr-route-", dir="/tmp") as work:
         upstream = os.path.join(work, "host.sock")
-        host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
+        host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"), env)
         try:
             with run.front(upstream) as path:
                 with contextlib.ExitStack() as stack:
@@ -5229,6 +5233,21 @@ def routing(run):
                           retired.get("error", {}).get("details") == {"name": "b"} and other.get("ok") is True,
                           "routing owner retirement: closes subscription, refuses retired owner, preserves other owner",
                           [closed, retired, other])
+                    host_wire.ok("routed.revive", {"name": "b"})
+                    names = [row["name"] for row in host_wire.ok("owner.list")["result"]["owners"]]
+                    check("b" in names, "routing owner reuse: replacement is listed", names)
+                    still_retired = b.call("resync")
+                    check(still_retired.get("error", {}).get("code") == "owner_retired",
+                          "routing owner reuse: old connection stays retired", still_retired)
+                    b.ok("owner.select", {"name": "b"})
+                    replacement = b.ok("resync")["result"]
+                    check(replacement["host_incarnation"] != before_b["host_incarnation"],
+                          "routing owner reuse: fresh owner incarnation", replacement)
+                    new_doc = rb.p.open(b, "replacement")
+                    response = rb.p.write(rb, new_doc, [rb.p.new_edit("new-owner")])
+                    check(response.get("ok") is True and
+                          response.get("receipt", {}).get("revision_after") == new_doc["revision"] + 1,
+                          "routing owner reuse: replacement commit carries its receipt", response)
         finally:
             host.stop()
         host = Host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
@@ -5253,7 +5272,9 @@ V2_CLASSES.append(routing)
 RED_CLASSES.append("routing")
 RED_CLAIMS["routing"] = "routing owner retirement:"
 RED_LEGS["routing"] = [("routing", "routing owner retirement:"),
-                       ("owner_inspect", "routing owner inspect:")]
+                       ("owner_inspect", "routing owner inspect:"),
+                       ("retired_watcher", "routing owner reuse: replacement commit carries its receipt")]
+HOST_BREAKS.add("retired_watcher")
 
 
 def prove_red(args, profile, workdir):

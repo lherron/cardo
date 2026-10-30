@@ -153,6 +153,9 @@ impl RoutedHandle {
     /// A retirement racing an in-flight select is explicitly unsupported.
     pub fn retire(&self, name: &str) {
         lock(&self.routes.retired).insert(name.into());
+        if !crate::redproof::broken("retired_watcher") {
+            lock(&self.routes.events).remove(name);
+        }
         let mut connections = lock(&self.routes.connections);
         for (conn, selection) in connections.iter_mut() {
             if selection.name.as_deref() == Some(name) {
@@ -188,7 +191,16 @@ fn refused(id: Value, failure: Refusal) -> Value {
 }
 
 impl Routes {
+    // Re-listing a retired name announces a new owner. Per-connection
+    // retirement belongs to the old selection and survives this refresh.
+    fn inventory(&self) -> Vec<OwnerInfo> {
+        let owners = self.router.list();
+        lock(&self.retired).retain(|name| !owners.iter().any(|owner| &owner.name == name));
+        owners
+    }
+
     fn default(&self) -> Option<String> {
+        self.inventory();
         self.router
             .default()
             .filter(|name| !lock(&self.retired).contains(name))
@@ -206,6 +218,7 @@ impl Routes {
         client: Option<&str>,
         conn: ConnectionId,
     ) -> Result<Endpoint, Refusal> {
+        self.inventory();
         if lock(&self.retired).contains(name) {
             return Err(refusal(
                 "owner_retired",
@@ -363,13 +376,8 @@ impl Routes {
             if !object.is_empty() {
                 return fail("invalid_argument", "owner.list takes no arguments");
             }
+            let owners = self.inventory();
             let retired = lock(&self.retired);
-            let owners: Vec<_> = self
-                .router
-                .list()
-                .into_iter()
-                .filter(|o| !retired.contains(&o.name))
-                .collect();
             let default = self.router.default().filter(|name| !retired.contains(name));
             return Some((
                 json!({"id": id, "ok": true, "result": {"owners": owners, "default": default}}),

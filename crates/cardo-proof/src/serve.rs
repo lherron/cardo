@@ -96,7 +96,16 @@ fn enable(client: &cardo_runtime::service::KernelClient) {
 }
 
 struct ProofRouter {
-    clients: [cardo_runtime::service::KernelClient; 2],
+    owners: std::sync::Mutex<
+        std::collections::BTreeMap<
+            String,
+            (
+                cardo_runtime::service::RuntimeOwner,
+                cardo_runtime::service::KernelClient,
+            ),
+        >,
+    >,
+    worker_dir: std::path::PathBuf,
     default: bool,
     attached: std::sync::Mutex<std::collections::BTreeMap<wire::ConnectionId, (String, String)>>,
     handle: std::sync::Arc<std::sync::Mutex<Option<wire::RoutedHandle>>>,
@@ -104,10 +113,15 @@ struct ProofRouter {
 
 impl wire::OwnerRouter for ProofRouter {
     fn list(&self) -> Vec<wire::OwnerInfo> {
-        ["a", "b"]
+        self.owners
+            .lock()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
             .into_iter()
             .map(|name| wire::OwnerInfo {
-                name: name.into(),
+                name: name.clone(),
                 started: true,
                 attached: {
                     let labels: Vec<_> = self
@@ -115,7 +129,7 @@ impl wire::OwnerRouter for ProofRouter {
                         .lock()
                         .unwrap()
                         .values()
-                        .filter(|(owner, _)| owner == name)
+                        .filter(|(owner, _)| owner == &name)
                         .map(|(_, label)| label.clone())
                         .collect();
                     (!labels.is_empty()).then_some(labels)
@@ -130,17 +144,17 @@ impl wire::OwnerRouter for ProofRouter {
         label: Option<&str>,
         conn: wire::ConnectionId,
     ) -> Result<cardo_runtime::service::KernelClient, wire::Refusal> {
-        let client = match name {
-            "a" => self.clients[0].clone(),
-            "b" => self.clients[1].clone(),
-            _ => {
-                return Err(wire::Refusal {
-                    code: "owner_unknown".into(),
-                    message: format!("unknown owner {name}"),
-                    details: json!({"name": name, "fix": "owner.list"}),
-                });
-            }
-        };
+        let client = self
+            .owners
+            .lock()
+            .unwrap()
+            .get(name)
+            .map(|(_, client)| client.clone())
+            .ok_or_else(|| wire::Refusal {
+                code: "owner_unknown".into(),
+                message: format!("unknown owner {name}"),
+                details: json!({"name": name, "fix": "owner.list"}),
+            })?;
         if let Some(label) = label {
             self.attached
                 .lock()
@@ -163,10 +177,10 @@ impl wire::OwnerRouter for ProofRouter {
     }
 
     fn host_operations(&self) -> Vec<cardo_core::OperationDeclaration> {
-        ["routed.inventory", "routed.retire"]
+        ["routed.inventory", "routed.retire", "routed.revive"]
             .into_iter()
             .map(|name| {
-                let input = if name == "routed.retire" {
+                let input = if name != "routed.inventory" {
                     json!({"kind": "object", "fields": {"name": {"kind": "string"}}, "required": ["name"]})
                 } else {
                     json!({"kind": "object", "fields": {}})
@@ -187,6 +201,7 @@ impl wire::OwnerRouter for ProofRouter {
         if name == "routed.inventory" {
             return Ok(json!({"owners": self.list()}));
         }
+        let revive = name == "routed.revive";
         let name = args
             .get("name")
             .and_then(serde_json::Value::as_str)
@@ -195,7 +210,27 @@ impl wire::OwnerRouter for ProofRouter {
                 message: "name is required".into(),
                 details: json!({}),
             })?;
+        if revive {
+            let (owner, client) = start_runtime_with(
+                Some(&self.worker_dir),
+                true,
+                Default::default(),
+                None,
+                None,
+                cardo_runtime::clock::system(),
+            );
+            enable(&client);
+            self.owners
+                .lock()
+                .unwrap()
+                .insert(name.into(), (owner, client));
+            return Ok(json!({"revived": name}));
+        }
+        let removed = self.owners.lock().unwrap().remove(name);
         self.handle.lock().unwrap().as_ref().unwrap().retire(name);
+        if let Some((owner, _)) = removed {
+            owner.join().expect("retired fixture owner stops");
+        }
         Ok(json!({"retired": name}))
     }
 
@@ -237,11 +272,14 @@ pub fn serve_routed(socket: &Path, default: bool) {
                 "owner": {"kind": "string"}, "arguments": {"kind": "json"}}}
         }));
     expect_ok(send(&cb, None, "registry.reload", declarations));
-    let _owners = (a, b);
     let handle = std::sync::Arc::new(std::sync::Mutex::new(None));
     let server = wire::bind_routed(
         ProofRouter {
-            clients: [ca, cb],
+            owners: std::sync::Mutex::new(std::collections::BTreeMap::from([
+                ("a".into(), (a, ca)),
+                ("b".into(), (b, cb)),
+            ])),
+            worker_dir,
             default,
             attached: Default::default(),
             handle: handle.clone(),
