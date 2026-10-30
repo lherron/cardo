@@ -1,0 +1,113 @@
+id: cardo.wire-v2-owner-routing
+kind: contract
+status: active
+owner: cardo
+title: Wire v2 per-connection owner routing
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-10-29
+task: T-12069
+task_slug: multi-owner-wire-router
+
+approved_source:
+  base_revision: 1ae53ef10386a76ccba451d09d31aa06fc72d816
+  draft: r1
+  source_state: Working-tree amendment reviewed before implementation.
+  contract: docs/cardo-wire-v2.md
+  normative_sections: "15"
+  submission: EN-38600
+
+scope: >-
+  Approves bind_routed, its connection-local owner selection and the routing
+  conformance class. This is a design ruling, not an implementation grade.
+  Arris adoption and Loggia owner-selection support are separate work.
+
+boundaries:
+  - >-
+    OwnerRouter supplies list, select and an optional default. Names are
+    stable unique addresses within the router. Selection may lazily start
+    an owner; the host keeps selected owners alive. Each connection binds
+    to one owner. Existing bind and its configuration retain their behavior.
+  - >-
+    owner.list and owner.select are unfenced router built-ins, never owner
+    commands. They use the normal envelope and refuse unknown arguments
+    or a target fence with invalid_argument. Inventory reports name and
+    started plus the default name or null. Successful selection returns
+    the selected name; unknown names refuse owner_unknown.
+  - >-
+    Failed selection preserves the previous binding and subscriptions.
+    Every successful selection, including the same name, rebinds. Once
+    accepted, no further old-selection event is emitted. A subscribed
+    connection receives {event: {kind: closed}} before the selection
+    reply; this terminates only its old stream. The socket remains open
+    and becomes an ordinary unsubscribed connection to the selected owner.
+    Other requests while subscribed retain connection_subscribed refusals.
+  - >-
+    Unselected connections use the default owner, preserving ordinary wire
+    behavior without selection. Without a default, well-formed operations
+    other than the two router operations refuse owner_required until
+    selection succeeds. Malformed envelopes retain malformed_request.
+    Router operations do not consume the first-request subscription slot;
+    rebinding admits a new subscription. Ordinary owner requests retain
+    the existing first-request rule.
+  - >-
+    Discovery, resync, subscriptions, queries, operations, fences and receipt
+    tracking use the selected owner. Its ring, cursors and host_incarnation
+    remain its own. Per-name current maps and ledger sources have empty
+    defaults and never fall back to socket-wide configuration. No cursor
+    translation or cross-owner aggregation is introduced.
+  - >-
+    Merged rings or cursors, cross-owner fences or references, routing by
+    document_id inside arguments and multiple owners per connection remain
+    explicitly unsupported. This contract adds no gates for those cases.
+
+required_tests:
+  source: docs/cardo-wire-v2.md section 15 amendment r1
+  routing: >-
+    Preserve the isolated two-owner cardo-proof routed fixture, with names
+    a and b and default a, plus its no-default mode. Existing classes run
+    unmodified against the default. Selected-owner commits and event
+    delivery are isolated; resync reports each owner's cursor and distinct
+    incarnation, and a commit advances only its owner's cursor. Unknown
+    selection refuses owner_unknown. No-default admission refuses
+    owner_required until selection. Exercise request and subscribed
+    rebinding, old-stream termination before the reply and a new-owner
+    subscription afterward. Targets without this fixture report N/A.
+  red_proof: >-
+    Preserve the routing break that swallows owner.select and answers
+    plausible success. The isolation assertion must fail rather than
+    setup. Preserve a repeatable red-log artifact. Its expected frequency
+    is every routing-class run under this break: both selections remain
+    on the default owner.
+  gates: >-
+    The requester runs just check and just conformance, including routing,
+    existing classes against the routed default, and the routing red proof.
+
+verification:
+  method: Source and specification reading; record re-read.
+  gates_run: []
+  implementation_grade: Not assessed by this ruling.
+  evidence:
+    - docs/cardo-wire-v2.md section 15 r1, working tree at base_revision
+    - docs/cardo-wire-v1.md section 9
+    - architecture/contracts/cardo-ecosystem-v1.yaml
+    - architecture/contracts/cardo-wire-v2-ring-lanes.yaml
+    - architecture/contracts/cardo-wire-v2-ledger-replay.yaml
+    - architecture/contracts/cardo-wire-v2-idempotency.yaml
+    - architecture/contracts/cardo-wire-v2-perf-snapshot.yaml
+    - crates/cardo-runtime/src/wire.rs lines 89-136, 211-332, 649-728
+    - crates/cardo-runtime/src/ledger.rs lines 302-323
+    - crates/cardo-runtime/src/service/mod.rs lines 296-338
+    - conformance/wire_suite.py
+    - conformance/break_proxy.py
+    - Arris codex-prototype/crates/arris-agent-arris/src/kernel_socket.rs lines 41-55, 205-291, 373-433
+    - Arris gui/app/crates/arris-gui-shell/src/board/mod.rs lines 338-380
+    - EN-38600
+
+law_disposition: >-
+  Creates cardo.wire-v2-owner-routing as the approved producer contract
+  for section 15. Adds routed owner selection and its stream-termination
+  transition while preserving existing owner-local ring, ledger, fence,
+  idempotency and process-diagnostic contracts. No accepted risk is created
+  or retired. This record does not adopt repository-wide record governance
+  or claim that any implementation gate has passed.
