@@ -60,8 +60,9 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs"
     python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs-red" \
         --prove-red --log-dir "{{wire_red_logs}}/aspd"
-    # HRC's stage-1 kernel (F7): the installed hrc-kernel on a private socket
-    # over a fake HRC API; skips, saying why, where none is installed.
+    # HRC's kernel, folded into rusthrc (hrc-runtime T-12067): the installed
+    # rusthrc as a scratch daemon under hrc-runtime's kernel_fold.py --serve;
+    # skips, saying why, where none is installed or it predates the fold.
     python3 conformance/wire_suite.py --target hrc --workdir "$work/hrc-docs"
     python3 conformance/wire_suite.py --target hrc --workdir "$work/hrc-docs-red" \
         --prove-red --log-dir "{{wire_red_logs}}/hrc"
