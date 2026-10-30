@@ -29,9 +29,9 @@ use crate::service::*;
 use cardo_core::{Fence, OperationDeclaration};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -555,8 +555,11 @@ impl WireServer {
     /// error is returned. On a stop, every open connection is shut down and
     /// its thread joined before `run` returns.
     pub fn run(self) -> io::Result<()> {
-        let mut open: Vec<(UnixStream, std::thread::JoinHandle<()>)> = Vec::new();
-        for stream in self.listener.incoming() {
+        // Each live connection's socket, by accept order; the connection
+        // removes its own entry when it ends.
+        let open: Arc<Mutex<BTreeMap<u64, Socket>>> = Arc::default();
+        let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
+        for (accepted, stream) in (0u64..).zip(self.listener.incoming()) {
             if self.stop.requested.load(Ordering::SeqCst) {
                 break;
             }
@@ -583,31 +586,86 @@ impl WireServer {
                     ledger: self.ledger.clone(),
                 });
             let routed = self.routed.clone();
-            open.retain(|(_, thread)| !thread.is_finished());
-            let Ok(handle) = stream.try_clone() else {
-                continue;
+            threads.retain(|thread| !thread.is_finished());
+            let socket = Socket::new(stream);
+            lock(&open).insert(accepted, socket.clone());
+            let ended = Ended {
+                open: open.clone(),
+                accepted,
             };
             let thread = std::thread::Builder::new()
                 .name("cardo-wire-connection".into())
                 .spawn(move || {
-                    let closer = stream.try_clone();
-                    connection(stream, endpoint, routed.as_deref());
-                    // `open` still holds a clone, so the client would see no EOF
-                    // until the next accept pruned it.
-                    if let Ok(closer) = closer {
-                        let _ = closer.shutdown(Shutdown::Both);
-                    }
+                    let _ended = ended;
+                    connection(socket, endpoint, routed.as_deref());
                 })
                 .expect("spawn a wire connection thread");
-            open.push((handle, thread));
+            threads.push(thread);
         }
-        for (stream, _) in &open {
-            let _ = stream.shutdown(Shutdown::Both);
+        for socket in lock(&open).values() {
+            let _ = socket.shutdown(Shutdown::Both);
         }
-        for (_, thread) in open {
+        for thread in threads {
             let _ = thread.join();
         }
         Ok(())
+    }
+}
+
+/// One accepted connection's socket. Its reader, writer, subscriber and the
+/// server's stop all share this one descriptor: a clone is a reference, not
+/// a `dup`, so a connection costs the process exactly one fd.
+#[derive(Clone)]
+pub(crate) struct Socket(Arc<UnixStream>);
+
+impl Socket {
+    fn new(stream: UnixStream) -> Socket {
+        Socket(Arc::new(stream))
+    }
+}
+
+impl std::ops::Deref for Socket {
+    type Target = UnixStream;
+    fn deref(&self) -> &UnixStream {
+        &self.0
+    }
+}
+
+impl Read for Socket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
+impl AsRawFd for Socket {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+/// Ends a connection however its thread leaves `connection`, a panic
+/// included: takes its socket out of the server's `open` set and shuts it
+/// down, so the client sees EOF now and the descriptor closes with the
+/// thread's last reference rather than at the server's next accept.
+struct Ended {
+    open: Arc<Mutex<BTreeMap<u64, Socket>>>,
+    accepted: u64,
+}
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        if let Some(socket) = lock(&self.open).remove(&self.accepted) {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
     }
 }
 
@@ -654,17 +712,14 @@ fn watch(client: &KernelClient) -> io::Result<Events> {
     Ok(events)
 }
 
-fn connection(stream: UnixStream, mut endpoint: Option<Endpoint>, routed: Option<&Routes>) {
-    let Ok(reader) = stream.try_clone() else {
-        return;
-    };
+fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Routes>) {
     let attachment = routed.map(|routes| {
         let conn = ConnectionId(routes.next.fetch_add(1, Ordering::Relaxed));
         lock(&routes.connections).insert(conn, Selection::default());
         Attachment { routes, conn }
     });
     let context = attachment.as_ref().map(|a| (a.routes, a.conn));
-    let mut reader = BufReader::new(reader);
+    let mut reader = BufReader::new(stream.clone());
     let mut writer = stream;
     let mut first = true;
     while let Some(line) = read_line(&mut reader) {
@@ -800,12 +855,9 @@ fn connection(stream: UnixStream, mut endpoint: Option<Endpoint>, routed: Option
                     let sent = write_line(&mut writer, &reply);
                     op_span(subscribe, started);
                     if sent.is_ok() {
-                        let Ok(stream) = writer.try_clone() else {
-                            return;
-                        };
                         let rebound = ledger::stream_until(
                             &mut reader,
-                            stream,
+                            writer.clone(),
                             admitted,
                             |reader, writer| subscribed_requests(reader, writer, context),
                         );
@@ -847,20 +899,16 @@ fn connection(stream: UnixStream, mut endpoint: Option<Endpoint>, routed: Option
                             .and_then(|()| writer.write_all(format!("{}\n", line.line).as_bytes()));
                     }
                     op_span(subscribe, started);
-                    if sent.is_ok() {
-                        let Ok(stream) = writer.try_clone() else {
+                    if sent.is_ok()
+                        && let Some((selected, reply)) =
+                            subscribed(&mut reader, writer.clone(), subscription, render, context)
+                    {
+                        endpoint = selected;
+                        first = true;
+                        if finish_rebind(&mut writer, &reply).is_err() {
                             return;
-                        };
-                        if let Some((selected, reply)) =
-                            subscribed(&mut reader, stream, subscription, render, context)
-                        {
-                            endpoint = selected;
-                            first = true;
-                            if finish_rebind(&mut writer, &reply).is_err() {
-                                return;
-                            }
-                            continue;
                         }
+                        continue;
                     }
                     return;
                 }
@@ -905,7 +953,7 @@ fn reusable(answer: &Value) -> bool {
 
 /// The next line's bytes, or `None` at EOF or on a failed read. The bytes
 /// are not decoded here, so a line that is not UTF-8 can still be answered.
-fn read_line(reader: &mut BufReader<UnixStream>) -> Option<Vec<u8>> {
+fn read_line(reader: &mut BufReader<impl Read>) -> Option<Vec<u8>> {
     let mut line = Vec::new();
     match reader.read_until(b'\n', &mut line) {
         Ok(0) | Err(_) => None,
@@ -913,7 +961,7 @@ fn read_line(reader: &mut BufReader<UnixStream>) -> Option<Vec<u8>> {
     }
 }
 
-fn write_line(writer: &mut UnixStream, value: &Value) -> std::io::Result<()> {
+fn write_line(writer: &mut Socket, value: &Value) -> std::io::Result<()> {
     writer.write_all(format!("{value}\n").as_bytes())
 }
 
@@ -923,8 +971,9 @@ pub fn serve_subscription(
     client: &KernelClient,
     line: &str,
     reader: &mut BufReader<UnixStream>,
-    mut writer: UnixStream,
+    writer: UnixStream,
 ) -> Result<(), Value> {
+    let mut writer = Socket::new(writer);
     let accepted = if subscribe_op(line) == Some("query.subscribe") {
         query_subscribe_request(client, line)
     } else {
@@ -1207,8 +1256,8 @@ fn query_render(
 }
 
 fn subscribed(
-    reader: &mut BufReader<UnixStream>,
-    stream: UnixStream,
+    reader: &mut BufReader<impl Read + AsRawFd>,
+    stream: Socket,
     mut subscription: Subscription,
     mut render: Render,
     routed: Option<(&Routes, ConnectionId)>,
@@ -1257,7 +1306,7 @@ fn subscribed(
     rebound
 }
 
-fn finish_rebind(writer: &mut UnixStream, reply: &Value) -> io::Result<()> {
+fn finish_rebind(writer: &mut Socket, reply: &Value) -> io::Result<()> {
     write_line(writer, &json!({"event": {"kind": "closed"}}))?;
     if !reply.is_null() {
         write_line(writer, reply)?;
@@ -1268,7 +1317,7 @@ fn finish_rebind(writer: &mut UnixStream, reply: &Value) -> io::Result<()> {
 // Read partial requests without preventing host retirement. Unlike a timed
 // read_until, this retains every byte while waiting for the next socket wake.
 fn routed_line(
-    reader: &mut BufReader<UnixStream>,
+    reader: &mut BufReader<impl Read + AsRawFd>,
     routes: &Routes,
     conn: ConnectionId,
 ) -> Result<Option<Vec<u8>>, ()> {
@@ -1314,8 +1363,8 @@ fn routed_line(
 }
 
 fn subscribed_requests(
-    reader: &mut BufReader<UnixStream>,
-    writer: &Mutex<UnixStream>,
+    reader: &mut BufReader<impl Read + AsRawFd>,
+    writer: &Mutex<Socket>,
     routed: Option<(&Routes, ConnectionId)>,
 ) -> Option<(Option<Endpoint>, Value)> {
     loop {

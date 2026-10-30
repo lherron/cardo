@@ -10,12 +10,12 @@
 //! `cardo-subscriptions-v1.md` §5.4). The ring is never consulted for a
 //! ledger source, and the owner thread never reads one.
 
+use crate::wire::Socket;
 use cardo_store::ledger::{LedgerRow, LedgerSource, ReadBatch, SourceError};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, Write};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -302,11 +302,11 @@ fn row_line(name: &str, incarnation: &str, row: &LedgerRow) -> Value {
 /// Streams an admitted subscription until the client leaves, the socket is
 /// shut down, or the cursor stops being valid (R5). The connection's other
 /// lines are answered `connection_subscribed`, as on the kernel's stream.
-pub(crate) fn stream_until<T>(
-    reader: &mut BufReader<UnixStream>,
-    stream: UnixStream,
+pub(crate) fn stream_until<R, T>(
+    reader: &mut BufReader<R>,
+    stream: Socket,
     admitted: Admitted,
-    requests: impl FnOnce(&mut BufReader<UnixStream>, &Mutex<UnixStream>) -> T,
+    requests: impl FnOnce(&mut BufReader<R>, &Mutex<Socket>) -> T,
 ) -> T {
     let writer = Arc::new(Mutex::new(stream));
     let stopped = Arc::new(AtomicBool::new(false));
@@ -329,7 +329,7 @@ pub(crate) fn stream_until<T>(
     result
 }
 
-fn write_lines(writer: &Mutex<UnixStream>, lines: &[Value]) -> io::Result<()> {
+fn write_lines(writer: &Mutex<Socket>, lines: &[Value]) -> io::Result<()> {
     let mut socket = writer.lock().unwrap_or_else(PoisonError::into_inner);
     for line in lines {
         socket.write_all(format!("{line}\n").as_bytes())?;
@@ -337,7 +337,7 @@ fn write_lines(writer: &Mutex<UnixStream>, lines: &[Value]) -> io::Result<()> {
     Ok(())
 }
 
-fn pump(writer: &Mutex<UnixStream>, stopped: &AtomicBool, admitted: Admitted) {
+fn pump(writer: &Mutex<Socket>, stopped: &AtomicBool, admitted: Admitted) {
     let Admitted {
         name,
         source,
