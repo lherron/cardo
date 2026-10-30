@@ -4658,7 +4658,18 @@ def aspd_projection(run):
 
     # 2. Native vs relayed, per op.
     ops = ["aspc.hello", "health", "aspc.resolveRuntimeDeclaration", "aspc.compileHarnessInvocation"]
-    base = {op: _aspd_op(run, op) for op in ops}
+
+    # raspd's own document picks up aspc traffic on its wake poll (250 ms),
+    # so a request an earlier cell sent (perf's `health`) may land after this
+    # cell starts. Take the baseline only once the counts hold still for
+    # longer than that poll; otherwise the delta below is off by that request.
+    def settled_counts():
+        first = {op: _aspd_op(run, op) for op in ops}
+        time.sleep(0.4)
+        second = {op: _aspd_op(run, op) for op in ops}
+        return second if second == first else None
+    base = wait_for(settled_counts, 10, "the aspd op counts hold still before the baseline read",
+                    lambda: {op: _aspd_op(run, op) for op in ops})
     hello = {"clientInfo": {"name": "wiresuite"}, "protocolVersions": ["aspc/0.1"]}
     for _ in range(2):
         check(p.aspc(kernel, "aspc.hello", hello)["result"]["protocolVersion"] == "aspc/0.1", "hello answers", None)
