@@ -426,11 +426,9 @@ class FoundryProfile(CardoProfile):
     name = "foundry"
     format = "foundry"
     redproof_host = False
-    # foundry pins cardo at fb54685, before wire v2 §3.6's lanes; drop this
-    # override when the pin moves past them.
-    RING = {"events": 4096, "bytes": 33554432}
-    # The same pin predates wire v2 §10's per-operation `idempotency` key.
-    IDEMPOTENCY_KEY = False
+    # foundry moved to the collective rev (12bd05d, T-12070), so it reports
+    # the per-document ring and the per-operation `idempotency` key like
+    # cardo-proof; it declares no keyed operation of its own.
     idempotent_op = None
     host_binary = None
     read_op = "situation.read"
