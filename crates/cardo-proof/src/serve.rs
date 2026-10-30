@@ -12,6 +12,8 @@
 //! also enables `proofseat`, which projects the seat model in that file
 //! (`seats.rs`, projections v1 §9). `--clock FILE` fixes the runtime's
 //! clock at the time in FILE, which a test moves (projections v1 §4).
+//! The process shape is `cardo-host`'s: one serve per socket (a second exits
+//! 75), and SIGTERM stops the wire, then the owner, and removes the socket.
 
 use crate::{
     INGEST_SOURCE, INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations,
@@ -21,8 +23,17 @@ use cardo_runtime::wire;
 use cardo_store::subscribe::SubscriptionRegistry;
 use serde_json::json;
 use std::path::Path;
+use std::time::Duration;
+
+/// The bound on teardown after SIGTERM, as arris uses.
+const SHUTDOWN_WATCHDOG: Duration = Duration::from_secs(10);
 
 pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: Option<&Path>) {
+    let _lock = cardo_host::SingleInstance::acquire(socket).unwrap_or_else(|error| {
+        eprintln!("cardo-proof: {error}");
+        std::process::exit(error.exit_code());
+    });
+    let triggers = vec![cardo_host::Shutdown::on_signal()];
     // Setup: the worker module sits beside the socket, so removing the
     // socket's directory removes everything the serve wrote.
     let worker_dir = socket.with_extension("worker");
@@ -38,7 +49,7 @@ pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: O
     let _consumers = ledger
         .zip(registry.as_ref())
         .map(|(path, registry)| crate::ledger::subscribe(path, registry));
-    let (_owner, client) = start_runtime_with(
+    let (owner, client) = start_runtime_with(
         Some(&worker_dir),
         true,
         sources.clone(),
@@ -68,9 +79,9 @@ pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: O
     let server = wire::bind(client, socket)
         .expect("bind socket")
         .with_ledger_sources(sources);
-    println!(
-        "{}",
-        json!({"status": "serving", "socket": socket, "pid": std::process::id()})
-    );
-    server.run().expect("serve socket");
+    cardo_host::ready_line(socket, json!({}));
+    if let Err(error) = cardo_host::run(server, owner, triggers, SHUTDOWN_WATCHDOG) {
+        eprintln!("cardo-proof: {error}");
+        std::process::exit(1);
+    }
 }

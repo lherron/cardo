@@ -33,14 +33,13 @@ use cardo_core::{
     OperationDeclaration, OperationKind, ProviderDeclarations,
 };
 use cardo_execution::worker::WorkerConfiguration;
+use cardo_host::{HostDefault, Idle, NoWork};
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::service::*;
-use crossbeam_channel::Sender;
 use nonvisual_domain::{NonvisualDomain, bindings, contribution, decode_edits};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -110,49 +109,6 @@ fn default_out() -> PathBuf {
 }
 
 // --- runtime composition ---------------------------------------------------
-
-struct NoWork;
-impl WorkExecutor for NoWork {
-    fn start(&self, _: WorkRequest, _: Sender<WorkCompletion>) -> Result<(), ExecutorFailure> {
-        Err(ExecutorFailure {
-            code: "unexpected_work".into(),
-            message: "the proof runs no async work".into(),
-        })
-    }
-    fn cancel(&self, _: WorkId) -> Result<ExecutionCancel, ExecutorFailure> {
-        Ok(ExecutionCancel::Unsupported)
-    }
-}
-
-struct Lifecycle;
-impl LifecycleParticipant for Lifecycle {
-    fn request(
-        &mut self,
-        request: LifecycleRequest,
-        completion: Sender<Result<LifecycleCompletion, LifecycleFailure>>,
-    ) -> Result<(), LifecycleFailure> {
-        let result = match request {
-            LifecycleRequest::Stop { .. } => LifecycleCompletion::Stopped(ParticipantStopped {
-                retired_generation: 1,
-                settled: vec![],
-                cancelled: vec![],
-                uncertain: vec![],
-            }),
-            LifecycleRequest::ResetActor => LifecycleCompletion::Reset(ActorResetReport {
-                retired_generation: 1,
-                active_generation: 2,
-                settled: vec![],
-                cancelled: vec![],
-                uncertain: vec![],
-            }),
-        };
-        let _ = completion.send(Ok(result));
-        Ok(())
-    }
-    fn join(self: Box<Self>) -> Result<(), LifecycleFailure> {
-        Ok(())
-    }
-}
 
 /// The nonvisual domain on a runtime owner, with the `nvext` worker when a
 /// worker directory is given, and the `nvingest` worker too when `ingest`.
@@ -225,15 +181,8 @@ fn start_runtime_with(
     let owner = RuntimeOwner::start(
         adapter,
         Arc::new(NoWork),
-        Box::new(Lifecycle),
-        RuntimeConfig {
-            command_capacity: 64,
-            subscription_capacity: 4096,
-            terminal_tombstone_capacity: NonZeroUsize::new(64).unwrap(),
-            control_poll_millis: 1,
-            ring_events: DEFAULT_RING_EVENTS,
-            ring_bytes: DEFAULT_RING_BYTES,
-        },
+        Box::new(Idle),
+        RuntimeConfig::host_default(),
     );
     let client = owner.client(ClientRole::Tui);
     expect_ok(send(

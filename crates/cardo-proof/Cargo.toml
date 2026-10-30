@@ -21,6 +21,7 @@ cardo-agent = { path = "../cardo-agent" }
 cardo-agent-contracts.workspace = true
 cardo-core = { path = "../cardo-core" }
 cardo-execution = { path = "../cardo-execution" }
+cardo-host = { path = "../cardo-host" }
 cardo-runtime = { path = "../cardo-runtime" }
 cardo-store = { path = "../cardo-store" }
 crossbeam-channel.workspace = true

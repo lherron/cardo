@@ -5,6 +5,7 @@ members = [
   "crates/cardo-agent-contracts",
   "crates/cardo-core",
   "crates/cardo-execution",
+  "crates/cardo-host",
   "crates/cardo-proof",
   "crates/cardo-runtime",
   "crates/cardo-store",
