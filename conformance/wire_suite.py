@@ -1112,6 +1112,9 @@ class ArrisProfile(Profile):
     edit_kinds = []  # Arris's edit vocabulary is on discovery.geometry_contract.
     stale_codes = ["revision_conflict", "session_mismatch"]
     RING = {"events": 4096, "bytes": 33554432}
+    # Arris declares no keyed operation; the idempotency class grades N/A.
+    IDEMPOTENCY_KEY = False
+    idempotent_op = None
     query_types = {"metric": "arris.text", "ledger": "arris.group"}
 
     def query_fence(self, doc):
