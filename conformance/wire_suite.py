@@ -1111,7 +1111,8 @@ class ArrisProfile(Profile):
     read_op = "document.inspect"
     edit_kinds = []  # Arris's edit vocabulary is on discovery.geometry_contract.
     stale_codes = ["revision_conflict", "session_mismatch"]
-    RING = {"events": 4096, "bytes": 33554432}
+    # arris projects cardo's discovery unchanged, so the ring is cardo's shape.
+    RING = CardoProfile.RING
     # Arris declares no keyed operation; the idempotency class grades N/A.
     IDEMPOTENCY_KEY = False
     idempotent_op = None
