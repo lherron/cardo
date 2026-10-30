@@ -709,6 +709,19 @@ fn connection(stream: UnixStream, mut endpoint: Option<Endpoint>, routed: Option
                     }
                 }
             }
+            // A detach names only this connection, so it needs no owner: a
+            // control connection that only ever used host ops closes with
+            // `detached`, never `owner_required`, and never selects a default.
+            if endpoint.is_none()
+                && let Ok((id, op, _, _)) = parse_request(&line)
+                && op == "session.shutdown"
+            {
+                let _ = write_line(
+                    &mut writer,
+                    &json!({"id": id, "ok": true, "result": {"detached": true}}),
+                );
+                return;
+            }
             if let Some((reply, selected)) = routes.request(&line, conn, endpoint.as_ref()) {
                 if let Some(selected) = selected {
                     endpoint = Some(selected);

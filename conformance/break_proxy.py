@@ -64,6 +64,9 @@ Modes (the class each one breaks):
   retired_watcher
                host break: retains a retired owner's cached receipt watcher
   routing      swallows routed.retire, leaving the selected owner alive
+  unowned_detach
+               refuses session.shutdown owner_required on an unselected routed
+               connection, as a wire that routes the detach to an owner would
   cause        a kernel without D2: strips cause from every request envelope,
                reply receipt and receipt result, and from every receipt and
                ingest.settled event's detail (wire v2 §12)
@@ -119,6 +122,9 @@ def broken(mode, write_op, upstream, text):
             "revision": 0, "registry_generation": 1, "nodes": []}}
     if mode == "routing" and op == "routed.retire":
         return {"id": request.get("id"), "ok": True, "result": {"retired": args.get("name")}}
+    if mode == "unowned_detach" and op == "session.shutdown":
+        return {"id": request.get("id"), "ok": False, "error": {
+            "code": "owner_required", "message": "select an owner first", "details": {}}}
     if mode == "cause" and "cause" in request:
         del request["cause"]
         text = json.dumps(request)
@@ -299,7 +305,7 @@ def serve_client(client, args):
         if args.mode == "restart":
             line = forgetful(line)
         if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions", "cause",
-                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "retired_watcher")
+                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "retired_watcher", "unowned_detach")
                 and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
@@ -318,7 +324,7 @@ def main():
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
-        "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "retired_watcher"])
+        "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "retired_watcher", "unowned_detach"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

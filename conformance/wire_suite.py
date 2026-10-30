@@ -5271,6 +5271,19 @@ def routing(run):
             finally:
                 w.file.close()
                 w.sock.close()
+            # A detach needs no owner (T-12145 gap 5): a control connection
+            # that never selected closes with `detached`, not owner_required,
+            # and the server ends the connection.
+            with run.front(upstream) as path:
+                control = Wire(path)
+                try:
+                    detached = control.call("session.shutdown", {})
+                    check(detached.get("ok") is True and detached.get("result") == {"detached": True},
+                          "routing detach: session.shutdown needs no owner", detached)
+                    check(control.file.readline() == "", "routing detach: the server closes the detached connection", None)
+                finally:
+                    control.file.close()
+                    control.sock.close()
         finally:
             host.stop()
 
@@ -5280,7 +5293,8 @@ RED_CLASSES.append("routing")
 RED_CLAIMS["routing"] = "routing owner retirement:"
 RED_LEGS["routing"] = [("routing", "routing owner retirement:"),
                        ("owner_inspect", "routing owner inspect:"),
-                       ("retired_watcher", "routing owner reuse: replacement commit carries its receipt")]
+                       ("retired_watcher", "routing owner reuse: replacement commit carries its receipt"),
+                       ("unowned_detach", "routing detach: session.shutdown needs no owner")]
 HOST_BREAKS.add("retired_watcher")
 
 
