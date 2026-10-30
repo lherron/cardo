@@ -302,7 +302,12 @@ fn row_line(name: &str, incarnation: &str, row: &LedgerRow) -> Value {
 /// Streams an admitted subscription until the client leaves, the socket is
 /// shut down, or the cursor stops being valid (R5). The connection's other
 /// lines are answered `connection_subscribed`, as on the kernel's stream.
-pub(crate) fn stream(reader: &mut BufReader<UnixStream>, stream: UnixStream, admitted: Admitted) {
+pub(crate) fn stream_until<T>(
+    reader: &mut BufReader<UnixStream>,
+    stream: UnixStream,
+    admitted: Admitted,
+    requests: impl FnOnce(&mut BufReader<UnixStream>, &Mutex<UnixStream>) -> T,
+) -> T {
     let writer = Arc::new(Mutex::new(stream));
     let stopped = Arc::new(AtomicBool::new(false));
     let pump = {
@@ -311,15 +316,17 @@ pub(crate) fn stream(reader: &mut BufReader<UnixStream>, stream: UnixStream, adm
         thread
             .spawn(move || {
                 pump(&writer, &stopped, admitted);
-                stopped.store(true, Ordering::Relaxed);
-                let socket = writer.lock().unwrap_or_else(PoisonError::into_inner);
-                let _ = socket.shutdown(Shutdown::Both);
+                if !stopped.swap(true, Ordering::Relaxed) {
+                    let socket = writer.lock().unwrap_or_else(PoisonError::into_inner);
+                    let _ = socket.shutdown(Shutdown::Both);
+                }
             })
             .expect("spawn a ledger pump thread")
     };
-    crate::wire::refuse_while_subscribed(reader, &writer);
+    let result = requests(reader, &writer);
     stopped.store(true, Ordering::Relaxed);
     let _ = pump.join();
+    result
 }
 
 fn write_lines(writer: &Mutex<UnixStream>, lines: &[Value]) -> io::Result<()> {

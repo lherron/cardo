@@ -49,13 +49,141 @@ type Events = Arc<(Mutex<Caused>, Condvar)>;
 /// A bound wire socket, ready to accept connections. Dropping it removes
 /// the socket file.
 pub struct WireServer {
-    client: KernelClient,
-    events: Events,
+    client: Option<KernelClient>,
+    events: Option<Events>,
+    routed: Option<Arc<Routes>>,
     listener: UnixListener,
     socket: PathBuf,
     current: Option<Current>,
     ledger: LedgerSources,
     stop: Arc<Stopping>,
+}
+
+/// One stable address in a routed socket's inventory.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct OwnerInfo {
+    pub name: String,
+    pub started: bool,
+}
+
+/// Product-owned inventory and lazy owner selection (wire v2 §15).
+/// Names must keep referring to the same retained owner while served.
+pub trait OwnerRouter: Send + Sync {
+    /// Lists addresses without requiring their owners to start.
+    fn list(&self) -> Vec<OwnerInfo>;
+    /// Resolves or starts an owner; unknown names refuse `owner_unknown`.
+    fn select(&self, name: &str) -> Result<KernelClient, AdmissionRefusal>;
+    /// The owner used before explicit selection, if any.
+    fn default(&self) -> Option<String>;
+    /// The selected owner's equivalent of [`WireServer::with_current`].
+    fn current(&self, _name: &str) -> Option<Current> {
+        None
+    }
+    /// The selected owner's equivalent of [`WireServer::with_ledger_sources`].
+    fn ledger_sources(&self, _name: &str) -> LedgerSources {
+        LedgerSources::default()
+    }
+}
+
+#[derive(Clone)]
+struct Endpoint {
+    client: KernelClient,
+    events: Events,
+    current: Option<Current>,
+    ledger: LedgerSources,
+}
+
+struct Routes {
+    router: Box<dyn OwnerRouter>,
+    // One receipt watcher per retained owner, not one per selection.
+    events: Mutex<BTreeMap<String, Events>>,
+}
+
+impl Routes {
+    fn select(&self, name: &str) -> Result<Endpoint, AdmissionRefusal> {
+        let client = self.router.select(name)?;
+        let mut watchers = lock(&self.events);
+        let events = match watchers.get(name) {
+            Some(events) => events.clone(),
+            None => {
+                let events = watch(&client).map_err(|failure| AdmissionRefusal {
+                    code: "owner_unavailable".into(),
+                    message: failure.to_string(),
+                })?;
+                watchers.insert(name.to_owned(), events.clone());
+                events
+            }
+        };
+        Ok(Endpoint {
+            client,
+            events,
+            current: self.router.current(name),
+            ledger: self.router.ledger_sources(name),
+        })
+    }
+
+    fn request(&self, line: &str) -> Option<(Value, Option<Endpoint>)> {
+        let request: Value = serde_json::from_str(line).ok()?;
+        let op = request.get("op")?.as_str()?;
+        if !matches!(op, "owner.list" | "owner.select") {
+            return None;
+        }
+        let (id, args) = match parse_request(line) {
+            Ok((id, _, args, _)) => (id, args),
+            Err(reply) => return Some((reply, None)),
+        };
+        let invalid = || {
+            Some((
+                error(
+                    id.clone(),
+                    "invalid_argument",
+                    "expected owner.list {} or owner.select {name}",
+                ),
+                None,
+            ))
+        };
+        let Some(args) = args.as_object() else {
+            return invalid();
+        };
+        if op == "owner.list" {
+            if !args.is_empty() {
+                return invalid();
+            }
+            return Some((
+                json!({"id": id, "ok": true, "result": {
+                    "owners": self.router.list(), "default": self.router.default()
+                }}),
+                None,
+            ));
+        }
+        let Some(name) = args.get("name").and_then(Value::as_str) else {
+            return invalid();
+        };
+        if args.len() != 1 {
+            return invalid();
+        }
+        Some(match self.select(name) {
+            Ok(endpoint) => (
+                json!({"id": id, "ok": true, "result": {"name": name}}),
+                Some(endpoint),
+            ),
+            Err(failure) => (error(id, &failure.code, &failure.message), None),
+        })
+    }
+}
+
+/// Binds one socket to a product's independent, optionally lazy owners.
+/// The caller retains the owners; routing never merges their state.
+pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Result<WireServer> {
+    socket_server(
+        None,
+        None,
+        Some(Arc::new(Routes {
+            router: Box::new(router),
+            events: Mutex::new(BTreeMap::new()),
+        })),
+        socket,
+    )
 }
 
 /// Ends a [`WireServer::run`] from another thread. Cloneable; stopping twice
@@ -84,13 +212,22 @@ impl WireStop {
 }
 
 /// The product's map from an op to the document it runs on at `"current"`.
-type Current = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub type Current = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Subscribes the receipt watcher, replaces a stale socket at `socket` and
 /// binds it. `client` is an already-composed owner client; the caller keeps
 /// its `RuntimeOwner` alive for as long as it serves.
 pub fn bind(client: KernelClient, socket: &Path) -> io::Result<WireServer> {
     let events = watch(&client)?;
+    socket_server(Some(client), Some(events), None, socket)
+}
+
+fn socket_server(
+    client: Option<KernelClient>,
+    events: Option<Events>,
+    routed: Option<Arc<Routes>>,
+    socket: &Path,
+) -> io::Result<WireServer> {
     if socket.exists() {
         std::fs::remove_file(socket)?;
     }
@@ -98,6 +235,7 @@ pub fn bind(client: KernelClient, socket: &Path) -> io::Result<WireServer> {
     Ok(WireServer {
         client,
         events,
+        routed,
         listener,
         socket: socket.to_path_buf(),
         current: None,
@@ -110,7 +248,8 @@ pub fn bind(client: KernelClient, socket: &Path) -> io::Result<WireServer> {
 }
 
 impl WireServer {
-    /// Sets the product's `"current"` map. A request that names no
+    /// Sets a single-owner [`bind`] server's `"current"` map. Routed servers
+    /// use [`OwnerRouter::current`] instead. A request that names no
     /// `args.target`, and whose op `current` maps to `Some(document_id)`, is
     /// submitted in-process with `document_id` and `target: "current"`. A
     /// client-sent `"current"` is still refused `fence_required`, and a
@@ -129,6 +268,8 @@ impl WireServer {
         self
     }
 
+    /// Sets a single-owner [`bind`] server's ledger sources. Routed servers
+    /// use [`OwnerRouter::ledger_sources`] instead.
     /// Serves `sources` on `events.subscribe {source}` (wire v2 §3.7). Hand
     /// the same value to the adapter so discovery declares them.
     pub fn with_ledger_sources(mut self, sources: LedgerSources) -> Self {
@@ -166,9 +307,17 @@ impl WireServer {
                 }
                 Err(failure) => return Err(failure),
             };
-            let (client, events) = (self.client.clone(), self.events.clone());
-            let current = self.current.clone();
-            let ledger = self.ledger.clone();
+            let endpoint = self
+                .client
+                .clone()
+                .zip(self.events.clone())
+                .map(|(client, events)| Endpoint {
+                    client,
+                    events,
+                    current: self.current.clone(),
+                    ledger: self.ledger.clone(),
+                });
+            let routed = self.routed.clone();
             open.retain(|(_, thread)| !thread.is_finished());
             let Ok(handle) = stream.try_clone() else {
                 continue;
@@ -177,7 +326,7 @@ impl WireServer {
                 .name("cardo-wire-connection".into())
                 .spawn(move || {
                     let closer = stream.try_clone();
-                    connection(stream, &client, &events, current.as_deref(), &ledger);
+                    connection(stream, endpoint, routed.as_deref());
                     // `open` still holds a clone, so the client would see no EOF
                     // until the next accept pruned it.
                     if let Ok(closer) = closer {
@@ -240,13 +389,7 @@ fn watch(client: &KernelClient) -> io::Result<Events> {
     Ok(events)
 }
 
-fn connection(
-    stream: UnixStream,
-    client: &KernelClient,
-    events: &Events,
-    current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
-    ledger: &LedgerSources,
-) {
+fn connection(stream: UnixStream, mut endpoint: Option<Endpoint>, routed: Option<&Routes>) {
     let Ok(reader) = stream.try_clone() else {
         return;
     };
@@ -266,6 +409,50 @@ fn connection(
         if line.trim().is_empty() {
             continue;
         }
+        if let Some(routes) = routed {
+            if let Some((reply, selected)) = routes.request(&line) {
+                if let Some(selected) = selected {
+                    endpoint = Some(selected);
+                    first = true;
+                }
+                let sent = write_line(&mut writer, &reply);
+                let op = serde_json::from_str::<Value>(&line).ok();
+                op_span(op.as_ref().and_then(|value| value["op"].as_str()), started);
+                if sent.is_err() {
+                    return;
+                }
+                continue;
+            }
+            if endpoint.is_none() {
+                let selected = routes.router.default().map(|name| routes.select(&name));
+                match selected {
+                    Some(Ok(selected)) => endpoint = Some(selected),
+                    other => {
+                        // Parse before owner admission, preserving malformed-envelope errors.
+                        let reply = match parse_request(&line) {
+                            Err(reply) => reply,
+                            Ok((id, _, _, _)) => match other {
+                                Some(Err(failure)) => error(id, &failure.code, &failure.message),
+                                _ => error(id, "owner_required", "select an owner first"),
+                            },
+                        };
+                        if write_line(&mut writer, &reply).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some(selected) = endpoint.as_ref() else {
+            return;
+        };
+        let (client, events, current, ledger) = (
+            &selected.client,
+            &selected.events,
+            selected.current.as_deref(),
+            &selected.ledger,
+        );
         let subscribe = subscribe_op(&line);
         // A ledger source streams from its ledger, not the ring (§3.7).
         if first && subscribe == Some("events.subscribe") && ledger::named(&line).is_some() {
@@ -274,7 +461,23 @@ fn connection(
                     let sent = write_line(&mut writer, &reply);
                     op_span(subscribe, started);
                     if sent.is_ok() {
-                        ledger::stream(&mut reader, writer, admitted);
+                        let Ok(stream) = writer.try_clone() else {
+                            return;
+                        };
+                        let rebound = ledger::stream_until(
+                            &mut reader,
+                            stream,
+                            admitted,
+                            |reader, writer| subscribed_requests(reader, writer, routed),
+                        );
+                        if let Some((selected, reply)) = rebound {
+                            endpoint = Some(selected);
+                            first = true;
+                            if finish_rebind(&mut writer, &reply).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
                     }
                     return;
                 }
@@ -306,7 +509,19 @@ fn connection(
                     }
                     op_span(subscribe, started);
                     if sent.is_ok() {
-                        subscribed(&mut reader, writer, subscription, render);
+                        let Ok(stream) = writer.try_clone() else {
+                            return;
+                        };
+                        if let Some((selected, reply)) =
+                            subscribed(&mut reader, stream, subscription, render, routed)
+                        {
+                            endpoint = Some(selected);
+                            first = true;
+                            if finish_rebind(&mut writer, &reply).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
                     }
                     return;
                 }
@@ -382,7 +597,7 @@ pub fn serve_subscription(
         sent = sent.and_then(|()| writer.write_all(format!("{}\n", line.line).as_bytes()));
     }
     if sent.is_ok() {
-        subscribed(reader, writer, subscription, render);
+        subscribed(reader, writer, subscription, render, None);
     }
     Ok(())
 }
@@ -657,7 +872,8 @@ fn subscribed(
     stream: UnixStream,
     mut subscription: Subscription,
     mut render: Render,
-) {
+    routed: Option<&Routes>,
+) -> Option<(Endpoint, Value)> {
     let writer = Arc::new(Mutex::new(stream));
     let stopped = Arc::new(AtomicBool::new(false));
     let event_writer = writer.clone();
@@ -696,20 +912,39 @@ fn subscribed(
             event_stopped.store(true, Ordering::Relaxed);
         })
         .expect("spawn a subscriber thread");
-    refuse_while_subscribed(reader, &writer);
+    let rebound = subscribed_requests(reader, &writer, routed);
     stopped.store(true, Ordering::Relaxed);
     let _ = event_thread.join();
+    rebound
 }
 
-/// Answers every later line on a subscribed connection
-/// `connection_subscribed`, until EOF or a failed write.
-pub(crate) fn refuse_while_subscribed(
+fn finish_rebind(writer: &mut UnixStream, reply: &Value) -> io::Result<()> {
+    write_line(writer, &json!({"event": {"kind": "closed"}}))?;
+    write_line(writer, reply)
+}
+
+fn subscribed_requests(
     reader: &mut BufReader<UnixStream>,
     writer: &Mutex<UnixStream>,
-) {
+    routed: Option<&Routes>,
+) -> Option<(Endpoint, Value)> {
     while let Some(line) = read_line(reader) {
         let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(routes) = routed
+            && serde_json::from_str::<Value>(&line)
+                .ok()
+                .is_some_and(|v| v["op"] == "owner.select")
+            && let Some((reply, selected)) = routes.request(&line)
+        {
+            if let Some(selected) = selected {
+                return Some((selected, reply));
+            }
+            if write_line(&mut lock(writer), &reply).is_err() {
+                break;
+            }
             continue;
         }
         let id = serde_json::from_str::<Value>(&line)
@@ -726,6 +961,7 @@ pub(crate) fn refuse_while_subscribed(
             break;
         }
     }
+    None
 }
 
 fn error(id: Value, code: &str, message: &str) -> Value {
@@ -740,14 +976,21 @@ fn answer(
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
     line: &str,
 ) -> (Value, bool, Option<String>) {
+    let (id, operation, arguments, cause) = match parse_request(line) {
+        Ok(request) => request,
+        Err(reply) => return (reply, false, None),
+    };
+    let (line, detach) = dispatch(client, events, current, id, &operation, arguments, cause);
+    (line, detach, Some(operation.to_owned()))
+}
+
+type ParsedRequest = (Value, String, Value, Option<Value>);
+
+fn parse_request(line: &str) -> Result<ParsedRequest, Value> {
     let request: Map<String, Value> = match serde_json::from_str(line) {
         Ok(Value::Object(request)) => request,
         _ => {
-            return (
-                error(Value::Null, "malformed_request", "not a JSON object"),
-                false,
-                None,
-            );
+            return Err(error(Value::Null, "malformed_request", "not a JSON object"));
         }
     };
     let id = request.get("id").cloned().unwrap_or(Value::Null);
@@ -757,34 +1000,25 @@ fn answer(
     {
         let message =
             format!("unknown request field {key:?}; a request has id, op, args and cause");
-        return (error(id, "malformed_request", &message), false, None);
+        return Err(error(id, "malformed_request", &message));
     }
     // The product's reason, carried on the receipt (wire v2 §12).
     let cause = match request.get("cause") {
         None => None,
         Some(cause @ Value::Object(_)) => Some(cause.clone()),
         Some(_) => {
-            return (
-                error(
-                    id,
-                    "malformed_request",
-                    "a request's cause is a JSON object",
-                ),
-                false,
-                None,
-            );
+            return Err(error(
+                id,
+                "malformed_request",
+                "a request's cause is a JSON object",
+            ));
         }
     };
     let Some(operation) = request.get("op").and_then(Value::as_str) else {
-        return (
-            error(id, "malformed_request", "the request names no op"),
-            false,
-            None,
-        );
+        return Err(error(id, "malformed_request", "the request names no op"));
     };
     let arguments = request.get("args").cloned().unwrap_or_else(|| json!({}));
-    let (line, detach) = dispatch(client, events, current, id, operation, arguments, cause);
-    (line, detach, Some(operation.to_owned()))
+    Ok((id, operation.to_owned(), arguments, cause))
 }
 
 /// Answers one well-formed request: a pre-dispatch verb here, anything else

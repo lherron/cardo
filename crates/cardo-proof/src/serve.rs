@@ -34,15 +34,7 @@ pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: O
         std::process::exit(error.exit_code());
     });
     let triggers = vec![cardo_host::Shutdown::on_signal()];
-    // Setup: the worker module sits beside the socket, so removing the
-    // socket's directory removes everything the serve wrote.
-    let worker_dir = socket.with_extension("worker");
-    std::fs::create_dir_all(&worker_dir).expect("create worker dir");
-    std::fs::write(worker_dir.join("nvext_worker.py"), WORKER).expect("write worker");
-    std::fs::write(worker_dir.join("nvingest_worker.py"), INGEST_WORKER)
-        .expect("write ingest worker");
-    std::fs::write(worker_dir.join("nvingest_source.py"), INGEST_SOURCE)
-        .expect("write ingest source");
+    let worker_dir = workers(socket);
     let sources = ledger.map(crate::ledger::sources).unwrap_or_default();
     let registry = subscriptions.then(SubscriptionRegistry::new);
     // Held while the socket serves: dropping a handle stops its consumer.
@@ -63,13 +55,7 @@ pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: O
     let _cause = ledger
         .zip(registry.as_ref())
         .map(|(path, registry)| crate::ledger::subscribe_cause(path, registry, client.clone()));
-    for declarations in [
-        nvext_declarations().to_json(),
-        nvingest_declarations().to_json(),
-        crate::terminal::declarations(),
-    ] {
-        expect_ok(send(&client, None, "registry.enable", declarations));
-    }
+    enable(&client);
     if ledger.is_some() {
         let seats = crate::seats::declarations();
         expect_ok(send(&client, None, "registry.enable", seats));
@@ -84,4 +70,99 @@ pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: O
         eprintln!("cardo-proof: {error}");
         std::process::exit(1);
     }
+}
+
+fn workers(socket: &Path) -> std::path::PathBuf {
+    // Setup: the worker module sits beside the socket, so removing the
+    // socket's directory removes everything the serve wrote.
+    let worker_dir = socket.with_extension("worker");
+    std::fs::create_dir_all(&worker_dir).expect("create worker dir");
+    std::fs::write(worker_dir.join("nvext_worker.py"), WORKER).expect("write worker");
+    std::fs::write(worker_dir.join("nvingest_worker.py"), INGEST_WORKER)
+        .expect("write ingest worker");
+    std::fs::write(worker_dir.join("nvingest_source.py"), INGEST_SOURCE)
+        .expect("write ingest source");
+    worker_dir
+}
+
+fn enable(client: &cardo_runtime::service::KernelClient) {
+    for declarations in [
+        nvext_declarations().to_json(),
+        nvingest_declarations().to_json(),
+        crate::terminal::declarations(),
+    ] {
+        expect_ok(send(client, None, "registry.enable", declarations));
+    }
+}
+
+struct ProofRouter {
+    clients: [cardo_runtime::service::KernelClient; 2],
+    default: bool,
+}
+
+impl wire::OwnerRouter for ProofRouter {
+    fn list(&self) -> Vec<wire::OwnerInfo> {
+        ["a", "b"]
+            .into_iter()
+            .map(|name| wire::OwnerInfo {
+                name: name.into(),
+                started: true,
+            })
+            .collect()
+    }
+
+    fn select(
+        &self,
+        name: &str,
+    ) -> Result<cardo_runtime::service::KernelClient, cardo_runtime::service::AdmissionRefusal>
+    {
+        match name {
+            "a" => Ok(self.clients[0].clone()),
+            "b" => Ok(self.clients[1].clone()),
+            _ => Err(cardo_runtime::service::AdmissionRefusal {
+                code: "owner_unknown".into(),
+                message: format!("unknown owner {name}"),
+            }),
+        }
+    }
+
+    fn default(&self) -> Option<String> {
+        self.default.then(|| "a".into())
+    }
+}
+
+pub fn serve_routed(socket: &Path, default: bool) {
+    let worker_dir = workers(socket);
+    let (a, ca) = start_runtime_with(
+        Some(&worker_dir),
+        true,
+        Default::default(),
+        None,
+        None,
+        cardo_runtime::clock::system(),
+    );
+    let (b, cb) = start_runtime_with(
+        Some(&worker_dir),
+        true,
+        Default::default(),
+        None,
+        None,
+        cardo_runtime::clock::system(),
+    );
+    enable(&ca);
+    enable(&cb);
+    let _owners = (a, b);
+    let server = wire::bind_routed(
+        ProofRouter {
+            clients: [ca, cb],
+            default,
+        },
+        socket,
+    )
+    .expect("bind routed socket");
+    println!(
+        "{}",
+        json!({"status": "serving", "socket": socket, "pid": std::process::id()})
+    );
+    server.run().expect("serve routed socket");
 }

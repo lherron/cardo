@@ -3155,8 +3155,10 @@ class Stream:
     """An events.subscribe connection. A thread drains it, stamping each line
     with its arrival time, unless it is opened stopped."""
 
-    def __init__(self, path, args=None, read=True, op="events.subscribe"):
+    def __init__(self, path, args=None, read=True, op="events.subscribe", owner=None):
         self.wire = Wire(path)
+        if owner is not None:
+            self.wire.ok("owner.select", {"name": owner})
         self.response = self.wire.call(op, args or {})
         self.wire.sock.settimeout(None)
         self.events, self.closed = [], False
@@ -4834,11 +4836,115 @@ def break_proxy(listen, upstream, mode, write_op):
     return None
 
 
+# --- owner routing (wire v2 §15) ---------------------------------------------------
+
+
+def routing(run):
+    """Two owners, one socket; selection is the only address."""
+    binary = os.path.join(REPO, "target", "debug", "cardo-proof")
+    with tempfile.TemporaryDirectory(prefix="cr-route-", dir="/tmp") as work:
+        upstream = os.path.join(work, "host.sock")
+        host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
+        try:
+            with run.front(upstream) as path:
+                with contextlib.ExitStack() as stack:
+                    def wire(owner=None):
+                        w = Wire(path)
+                        stack.callback(w.file.close)
+                        stack.callback(w.sock.close)
+                        if owner:
+                            w.ok("owner.select", {"name": owner})
+                        return w
+                    a, b = wire("a"), wire("b")
+                    # Grade the isolation claim before any unknown-name or
+                    # rebinding check: the swallow-select break dies here.
+                    before_a = a.ok("resync")["result"]
+                    before_b = b.ok("resync")["result"]
+                    check(before_a["host_incarnation"] != before_b["host_incarnation"],
+                          "routing isolation: selected owners have distinct incarnations", [before_a, before_b])
+                    inventory = wire().ok("owner.list")["result"]
+                    check(inventory == {"owners": [{"name": "a", "started": True},
+                                                   {"name": "b", "started": True}], "default": "a"},
+                          "owner.list reports inventory and default", inventory)
+                    check(wire().ok("resync")["result"]["host_incarnation"] == before_a["host_incarnation"],
+                          "unselected connections use default a")
+                    runs = []
+                    for name, w in [("a", a), ("b", b)]:
+                        docs = os.path.join(work, name)
+                        os.makedirs(docs)
+                        p = CardoProfile(docs)
+                        r = Run(w, p, docs, path)
+                        runs.append((r, p.open(w, "same-document")))
+                    ra, da = runs[0]
+                    rb, db = runs[1]
+                    sa = Stream(path, {"kinds": ["receipt"]}, owner="a")
+                    sb = Stream(path, {"kinds": ["receipt"]}, owner="b")
+                    stack.callback(sa.close)
+                    stack.callback(sb.close)
+                    baseline_a = a.ok("resync")["result"]
+                    baseline_b = b.ok("resync")["result"]
+                    rb.commit(db, "only-b")
+                    seen = _receipts(sb, 1, "routing isolation: b subscriber sees b commit")
+                    time.sleep(0.2)
+                    check(not sa.of("receipt"), "routing isolation: a never receives b commit", sa.events)
+                    after_a, after_b = a.ok("resync")["result"], b.ok("resync")["result"]
+                    check(after_a["cursor"] == baseline_a["cursor"] and after_b["cursor"] > baseline_b["cursor"],
+                          "routing isolation: only b cursor advances", [baseline_a, baseline_b, after_a, after_b])
+                    check(seen[0]["cursor"] <= after_b["cursor"], "b event cursor belongs to b resync", seen)
+                    check("only-b" not in ra.state(da)[2] and "only-b" in rb.state(db)[2],
+                          "routing isolation: identical document ids remain owner local")
+                    b.refused("owner.select", {"name": "missing"}, "owner_unknown", "unknown owner")
+                    check(b.ok("resync")["result"]["host_incarnation"] == before_b["host_incarnation"],
+                          "failed selection retains binding")
+                    b.ok("owner.select", {"name": "a"})
+                    check(b.ok("resync")["result"]["host_incarnation"] == before_a["host_incarnation"],
+                          "request connection rebinds")
+                    b.ok("owner.select", {"name": "b"})
+                    # No concurrent reader: inspect the old terminator, reply,
+                    # and new subscription in exact wire order.
+                    rebinding = Stream(path, {"kinds": ["receipt"]}, read=False, owner="a")
+                    stack.callback(rebinding.close)
+                    rw = rebinding.wire
+                    rw.sock.settimeout(5)
+                    rw.refused("owner.select", {"name": "missing"}, "owner_unknown", "failed subscribed selection")
+                    closed = rw.line(json.dumps({"id": "rebind", "op": "owner.select", "args": {"name": "b"}}))
+                    check(closed == {"event": {"kind": "closed"}}, "old stream closes before select reply", closed)
+                    reply = json.loads(rw.file.readline())
+                    check(reply == {"id": "rebind", "ok": True, "result": {"name": "b"}}, "rebind answers after closure", reply)
+                    rw.ok("events.subscribe", {"kinds": ["receipt"]})
+                    rb.commit(db, "after-rebind")
+                    event = json.loads(rw.file.readline())
+                    check(event.get("event", {}).get("detail", {}).get("revision_after") == db["revision"],
+                          "new subscription observes selected owner after rebind", event)
+        finally:
+            host.stop()
+        host = Host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
+        try:
+            w = Wire(upstream)
+            try:
+                check(w.ok("owner.list")["result"]["default"] is None, "no-default inventory")
+                w.refused("resync", {}, "owner_required", "selection required")
+                w.ok("owner.select", {"name": "b"})
+                w.ok("resync")
+            finally:
+                w.file.close()
+                w.sock.close()
+        finally:
+            host.stop()
+
+
+V2_CLASSES.append(routing)
+RED_CLASSES.append("routing")
+RED_CLAIMS["routing"] = "routing isolation:"
+
+
 def prove_red(args, profile, workdir):
     """Each RED_CLASSES class behind its break must go red on a class
     assertion. A crash is not red, and a proxy that never serves is a harness
     failure, never evidence."""
     selected = [name for name in RED_CLASSES if not args.only or name in args.only]
+    if profile.name != "cardo":
+        selected = [name for name in selected if name != "routing"]
     wire = Wire(args.socket)
     try:
         if not generic_types(Run(wire, profile, workdir)):  # N/A here, so nothing to prove red
@@ -5003,6 +5109,10 @@ def grade(args, profile, workdir):
         if name in DURABLE_CLASSES and not (profile.host_binary and profile.serves_ledger):
             na += 1
             print(f"N/A   {args.target} {name}: the suite serves no ledger source for this target")
+            continue
+        if name == "routing" and profile.name != "cardo":
+            na += 1
+            print(f"N/A   {args.target} {name}: no two-owner routing fixture")
             continue
         if name in RESTART_CLASSES and not profile.host_binary:
             na += 1

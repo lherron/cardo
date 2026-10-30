@@ -65,6 +65,10 @@ fn main() {
         ["--crash-child", path] => crash_child(Path::new(path)),
         [] => run(default_out()),
         ["--out", out] => run(PathBuf::from(out)),
+        ["serve", "--socket", socket, "--routed"] => serve::serve_routed(Path::new(socket), true),
+        ["serve", "--socket", socket, "--routed", "--no-default"] => {
+            serve::serve_routed(Path::new(socket), false)
+        }
         ["serve", "--socket", socket] => serve::serve(Path::new(socket), None, false, None),
         ["serve", "--socket", socket, "--ledger", path] => {
             serve::serve(Path::new(socket), Some(Path::new(path)), false, None)
@@ -96,7 +100,7 @@ fn main() {
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
         _ => {
             eprintln!(
-                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--ledger PATH [--subscriptions | --clock FILE]] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH (append|poison|delete|prune N | register NAME | cause DOC)"
+                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--routed [--no-default]] [--ledger PATH [--subscriptions | --clock FILE]] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH (append|poison|delete|prune N | register NAME | cause DOC)"
             );
             std::process::exit(2);
         }

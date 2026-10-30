@@ -61,6 +61,7 @@ Modes (the class each one breaks):
                its host's redproof build with the break named in
                CARDO_RUNTIME_BREAK and CARDO_PROOF_BREAK (projections v1 §8;
                no_span: wire v2 §14)
+  routing      swallows owner.select, leaving the connection on its default
   cause        a kernel without D2: strips cause from every request envelope,
                reply receipt and receipt result, and from every receipt and
                ingest.settled event's detail (wire v2 §12)
@@ -110,6 +111,8 @@ def broken(mode, write_op, upstream, text):
             response["id"] = "0"
         return response
     op, args = request.get("op"), request.get("args") or {}
+    if mode == "routing" and op == "owner.select":
+        return {"id": request.get("id"), "ok": True, "result": {"name": args.get("name")}}
     if mode == "cause" and "cause" in request:
         del request["cause"]
         text = json.dumps(request)
@@ -270,6 +273,16 @@ def subscribed(client, reader, upstream, first, mode):
     upstream.file.write(first)
     upstream.file.flush()
     for line in reader:
+        if mode == "routing":
+            try:
+                request = json.loads(line)
+            except ValueError:
+                request = {}
+            if isinstance(request, dict) and request.get("op") == "owner.select":
+                reply = {"id": request.get("id"), "ok": True,
+                         "result": {"name": (request.get("args") or {}).get("name")}}
+                client.sendall((json.dumps(reply) + "\n").encode())
+                continue
         # A refused subscribe leaves the connection free to subscribe again.
         upstream.file.write(forgetful(line) if mode == "restart" else line)
         upstream.file.flush()
@@ -290,7 +303,7 @@ def serve_client(client, args):
         if args.mode == "restart":
             line = forgetful(line)
         if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions", "cause",
-                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span")
+                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing")
                 and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
@@ -309,7 +322,7 @@ def main():
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
-        "snapshot_pages", "more_means_caught_up", "no_span"])
+        "snapshot_pages", "more_means_caught_up", "no_span", "routing"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

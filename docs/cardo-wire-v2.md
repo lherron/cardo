@@ -658,3 +658,31 @@ The break is `no_span`: the meter records nothing, which takes out every one of 
 - History, rates and percentiles. An agent computes them from diffs.
 - CPU of a provider's worker process. It is a separate process with its own pid.
 - Grading span *values*. The class checks presence and monotonicity only.
+
+## 15. Owner routing — T-12069
+
+Status: amendment r1, 2026-10-29, cody; Daedalus APPROVE EN-38601 before implementation (contract record fc33286). Lift source: Arris `BoardRouter` and `board.select_frame` in `codex-prototype/crates/arris-agent-arris/src/kernel_socket.rs` (40–55, 373–419). This is connection binding to one owner, independent of domain vocabulary.
+
+**Composition.** `cardo_runtime::wire::bind_routed(router, socket)` sits beside `bind(client, socket)`. `router: impl OwnerRouter + Send + Sync + 'static` provides `list() -> Vec<OwnerInfo>`, `select(name: &str) -> Result<KernelClient, Refusal>`, and `default() -> Option<String>`. `OwnerInfo` has `name: String` and `started: bool`. Names are stable unique addresses within this router. Selection may lazily start an owner; the host keeps selected owners alive. The router also supplies the selected owner's optional `with_current` map and `with_ledger_sources` sources, through per-name hooks with empty defaults. These are owner-local, never socket-wide fallbacks. `bind` and its existing configuration methods keep their behaviour.
+
+**Router operations.** These two unfenced built-ins are served by the router, never dispatched to an owner. They accept the normal request envelope and refuse unknown arguments or a target fence with `invalid_argument`.
+
+- `owner.list {}` returns `{owners: [{name, started}, …], default: <name or null>}`. The inventory is here; discovery gains nothing.
+- `owner.select {name: <string>}` returns `{name: <string>}` and binds this connection. Unknown names refuse `owner_unknown`. A failed selection preserves the previous binding and subscriptions. Repeated successful selection, including the same name, rebinds. Once accepted, no later event from the old selection is emitted. If this connection was subscribed, its old stream ends with the existing closed signal (socket EOF for wire v2); to retain the connection for rebinding, routed selection instead emits `{event: {kind: "closed"}}` before the selection reply. That line terminates only the old subscription, not the socket. After the reply the connection is an ordinary unsubscribed wire v2 connection to the selected owner. Other requests while subscribed still refuse `connection_subscribed`.
+
+**Default and admission.** An unselected connection uses `default()`. With a default, every existing wire behaviour is unchanged: the current suite runs unmodified against a routed socket. With no default, every well-formed operation except `owner.list` and `owner.select` refuses `owner_required` until selection succeeds. Malformed envelopes still refuse `malformed_request`. Router operations do not consume the first-request slot: `owner.select b` followed by `events.subscribe` or `query.subscribe` is valid, as is a subscription after rebinding. Ordinary owner requests retain the existing first-request subscription rule.
+
+**Isolation.** After selection, `registry.discover`, `resync`, `events.subscribe`, `query.subscribe`, `document.query`, operations and fences belong exclusively to that owner, including its own ring and `host_incarnation`. Receipt tracking is per owner. No cursor is translated. A loggia mount that uses one socket as one kernel continues through the default; mounts that select owners are a separate loggia item.
+
+**Explicitly unsupported.** Merged rings or cursors across owners; cross-owner fences or references; routing by a `document_id` inside arguments (selection is the address, never the operation); more than one owner per connection. No gates for those unsupported cases are added.
+
+**Conformance class `routing`.** The fixture `cardo-proof serve --socket PATH --routed` serves two nonvisual owners named `a` and `b`, defaulting to `a`; `--no-default` omits the default. The class owns isolated fixture processes; other targets report N/A unless they provide this fixture. Assertions:
+
+1. The existing classes run unmodified against the routed fixture's default, without selection.
+2. After selecting `b`, a commit on `b` reaches this connection's `events.subscribe`, while a subscription selected on `a` sees no such commit. Each selected connection's `resync` reports its own cursor and incarnation; the incarnations differ, and a commit advances only its owner's cursor. The same document id may be used on both owners to ensure isolation follows selection.
+3. Selecting an unknown name refuses `owner_unknown`.
+4. A routed socket without a default refuses `owner_required` before selection; selection then enables ordinary requests.
+
+The class also exercises rebinding on a request connection and a subscribed connection, requiring old-stream termination before the selection reply and admitting the new owner's subscription afterward. These are supported client paths, not cross-owner fences.
+
+**Break and gates.** `break_proxy.py --mode routing` swallows `owner.select` and answers plausible success, leaving operations on the default. Assertion 2 must go red on owner isolation, not setup. `just check` and `just conformance` pass including `routing`, the existing classes pass against the default routed fixture, and `routing` is red under this break, with a repeatable red-log artifact. Daedalus APPROVE is recorded on the task before implementation. Arris adoption is separate: its frame inventory maps to `owner.list`, frame binding to `owner.select`, and per-frame lazy startup to `OwnerRouter::select`; board-specific operations remain the host's.

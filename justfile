@@ -39,7 +39,7 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     work=$(mktemp -d /tmp/cardo-wire.XXXXXX)
     socket="$work/host.sock"
     ui_socket="$work/ui.sock"
-    ./target/debug/cardo-proof serve --socket "$socket" > "$work/serve.log" 2>&1 &
+    ./target/debug/cardo-proof serve --socket "$socket" --routed > "$work/serve.log" 2>&1 &
     host=$!
     ./target/debug/cardo-ui serve --socket "$ui_socket" --state "$work/ui-state" > "$work/ui-serve.log" 2>&1 &
     ui_host=$!
