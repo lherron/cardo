@@ -1,0 +1,95 @@
+id: cardo.upsert-keyed-targets-v1
+kind: contract
+status: active
+owner: cardo
+title: Key-addressed targets in upsert
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-10-31
+task: T-12184
+task_slug: keyed-parent-upsert
+
+approved_source:
+  task_body: T-12184
+  task_etag: 5
+  draft: r1
+  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-12184/spec.md
+  submission: EN-39544
+  normative_sections: K1-K4 and Explicitly unsupported
+
+scope: >-
+  Additive amendment to docs/cardo-ingest-v1.md section 2.1 and
+  docs/cardo-core-semantics-v1.md section 2.11. Approves the submitted
+  design, not its implementation or the separate HRC adoption.
+
+boundaries:
+  - >-
+    A target {type, key} identifies a live node through the candidate's
+    natural-key index. Key declaration and field matching use the existing
+    upsert-key checks. Resolution occurs before the upsert writes its node,
+    sees prior edits in batch order, and runs again on live-state rebase.
+    An absent target refuses the batch with unknown_target, identifying
+    edits[i], the field path, and the target type and key.
+  - >-
+    Only upsert accepts keyed targets. Its optional hierarchies map names
+    parent targets or null. Creation supplies named parents and roots in
+    other hierarchies; replacement changes only named links. Null selects
+    a root. Equal links change nothing. New links carry no order, leaving
+    existing order_missing, parent admission, root and cycle checks intact.
+    Keyed placement in authored-sorted hierarchies is unsupported.
+  - >-
+    Payload and domain resolution follows declared reference positions:
+    reference values and list items, reference_or_literal.ref, and
+    port_reference.node, including declared nested positions. Ordinary
+    data is not resolved. Stored values are ids and retain existing target
+    admission, capability, port, dangling-reference and on_delete rules.
+    Idempotence compares resolved values and links.
+  - >-
+    UpsertWire, CoreEdit::Upsert and upsert discovery gain optional
+    hierarchies. Unknown hierarchies use the existing refusal. Discovery
+    declares unknown_target; node-type discovery still describes stored
+    ids. Ingest passes keyed targets and hierarchy placement through and
+    retains runtime-owned source stamping.
+  - >-
+    Put, PutById, remove_by_key, other edit kinds and node storage retain
+    their behavior. Forward targets, id stability across rebuilds,
+    provenance of resolved ids, and following a replacement target by key
+    are unsupported. Resolution stores the current id, not a persistent
+    key relationship.
+
+acceptance:
+  source: T-12184 spec r1 Gates
+  coverage: >-
+    G1-G5 cover ordered same-batch resolution and wire readback, unchanged
+    payload keys, replay without revision or subscriber diff, unknown and
+    forward targets with paths, reference cascade without per-runtime
+    removal rows, and re-link, omission and null-root behavior. Existing
+    ingest_ledger including kill mid-catch-up, conformance and workspace
+    checks remain the requester's validation obligations.
+
+verification:
+  method: Source and document reading.
+  source_revision: 445505862719c2a9a339b3caab07c45b95857d3b
+  gates_run: []
+  implementation_grade: Not assessed by this ruling.
+  evidence:
+    - crates/cardo-core/src/keys.rs:157-179
+    - crates/cardo-core/src/doms.rs:461-583
+    - crates/cardo-core/src/doms.rs:604-698
+    - crates/cardo-core/src/doms.rs:719-835
+    - crates/cardo-core/src/schema.rs:747-840
+    - crates/cardo-core/src/document.rs:622-645
+    - crates/cardo-core/src/document.rs:708-740
+    - crates/cardo-runtime/src/core_adapter/ingest.rs:800-906
+    - crates/cardo-runtime/src/core_adapter/ingest.rs:1094-1241
+    - crates/cardo-runtime/src/core_adapter/discovery.rs:119-146
+    - crates/cardo-proof/src/seats.rs:177-250
+    - crates/cardo-proof/src/seats.rs:317-338
+    - architecture/contracts/cardo-ecosystem-v1.yaml
+    - architecture/contracts/cardo-projections-v1.yaml
+
+law_disposition: >-
+  Creates cardo.upsert-keyed-targets-v1 for this additive edit contract.
+  Leaves cardo.ecosystem-v1 and cardo.projections-v1 unchanged. No accepted
+  risk is created or retired. No build, test or installed-surface result
+  is asserted.
