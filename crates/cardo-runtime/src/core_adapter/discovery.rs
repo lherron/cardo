@@ -103,6 +103,10 @@ const ERRORS: &[(&str, &str)] = &[
     ),
     ("cancelled", "the command was cancelled before it ran"),
     (
+        "unknown_target",
+        "an upsert's {type, key} target names no live node at that point in the batch",
+    ),
+    (
         "idempotency_in_flight",
         "a live command holds this idempotency key; resend after it settles",
     ),
@@ -126,11 +130,14 @@ pub(super) fn base_declarations(mut provider: ProviderDeclarations) -> ProviderD
     provider.edit_kinds = vec![
         EditKindDeclaration {
             name: "upsert".into(),
-            description: "create or update the node of a keyed type whose natural key matches"
+            description: "create or update the node of a keyed type whose natural key matches; \
+                          hierarchies places it under {type, key} parents, and a {type, key} \
+                          stands for an id where the type declares a reference"
                 .into(),
             schema: object(
                 json!({"type": {"kind": "string", "nonblank": true}, "key": {"kind": "json"},
-                       "payload": {"kind": "json"}, "domain": {"kind": "json"}}),
+                       "payload": {"kind": "json"}, "domain": {"kind": "json"},
+                       "hierarchies": {"kind": "json"}}),
                 &["type", "key", "payload"],
             ),
         },

@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use cardo_core::doms::Placements;
 use cardo_core::doms::{Candidate, Node, NodeLayer};
 use cardo_core::schema::{
     ArraySchema, EnumSchema, JsonSchema, NumberSchema, ObjectSchema, StringSchema,
@@ -66,6 +67,7 @@ pub enum NonvisualEdit {
         key: Map<String, Value>,
         payload: Value,
         domain: Value,
+        hierarchies: Placements,
     },
     RemoveByKey {
         type_name: String,
@@ -86,7 +88,7 @@ impl Domain for NonvisualDomain {
         edits: &[NonvisualEdit],
         context: &Context,
     ) -> Result<(), Refusal> {
-        for edit in edits {
+        for (index, edit) in edits.iter().enumerate() {
             match edit {
                 NonvisualEdit::Put { id, family, value } => {
                     let payload = value
@@ -102,7 +104,8 @@ impl Domain for NonvisualDomain {
                         Some(_) => {
                             candidate.replace_layer(id, NodeLayer::Payload, payload, context)?
                         }
-                        None => candidate.create(Node::new(id, family, 1, PROVIDER, payload))?,
+                        None => candidate
+                            .create(Node::new(id, family, 1, PROVIDER, payload).rooted(context))?,
                     }
                 }
                 NonvisualEdit::Remove { id } => {
@@ -114,20 +117,33 @@ impl Domain for NonvisualDomain {
                     payload,
                 } => {
                     let entry = context.registry().require_node_type(type_name)?;
-                    candidate.create(Node::new(
-                        id,
-                        type_name,
-                        entry.declaration.schema_version,
-                        entry.provider.clone(),
-                        payload.clone(),
-                    ))?;
+                    candidate.create(
+                        Node::new(
+                            id,
+                            type_name,
+                            entry.declaration.schema_version,
+                            entry.provider.clone(),
+                            payload.clone(),
+                        )
+                        .rooted(context),
+                    )?;
                 }
                 NonvisualEdit::Upsert {
                     type_name,
                     key,
                     payload,
                     domain,
-                } => candidate.upsert(type_name, key, payload.clone(), domain.clone(), context)?,
+                    hierarchies,
+                } => candidate
+                    .upsert(
+                        type_name,
+                        key,
+                        payload.clone(),
+                        domain.clone(),
+                        hierarchies,
+                        context,
+                    )
+                    .map_err(|refusal| refusal.in_edit(index))?,
                 NonvisualEdit::RemoveByKey { type_name, key } => {
                     candidate.remove_by_key(type_name, key, context)?
                 }
@@ -197,11 +213,13 @@ fn decode_edit(wire: Value, subject: &str) -> Result<NonvisualEdit, Refusal> {
                 key,
                 payload,
                 domain,
+                hierarchies,
             } => Ok(NonvisualEdit::Upsert {
                 type_name,
                 key,
                 payload,
                 domain,
+                hierarchies,
             }),
             CoreEdit::RemoveByKey { type_name, key } => {
                 Ok(NonvisualEdit::RemoveByKey { type_name, key })

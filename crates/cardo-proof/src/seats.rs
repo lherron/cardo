@@ -7,9 +7,13 @@
 //! in-process worker (B1, S5).
 //!
 //! A row names a seat, or a seat and a runtime, and the projector re-reads
-//! what it names (§2), so a removed seat appends a row for each of its
-//! runtimes too. `CARDO_PROOF_SEAT_PAUSE_MS` holds every projector read open,
-//! so the `ingest_ledger` class can kill the host mid-catch-up.
+//! what it names (§2). It writes by natural key only: a runtime's upsert
+//! names its seat as its `proofseat.lineage` parent and as its `seat_ref`
+//! domain reference (`seat` is the seat's key field), both `{type, key}`
+//! targets the kernel resolves (ingest §2.1). The reference cascades, so a
+//! removed seat appends one row and its runtimes leave with it.
+//! `CARDO_PROOF_SEAT_PAUSE_MS` holds every projector read open, so the
+//! `ingest_ledger` class can kill the host mid-catch-up.
 //!
 //! A seat may carry `live_until`, an RFC 3339 time (§4): the seat and its
 //! runtimes leave the live set then. The bootstrap reads only the live set
@@ -36,6 +40,7 @@ const PROVIDER: &str = "proofseat";
 const OPERATION: &str = "proofseat.project";
 const SEAT: &str = "proofseat.seat";
 const RUNTIME: &str = "proofseat.runtime";
+const LINEAGE: &str = "proofseat.lineage";
 /// Rows per read: small, so a catch-up takes many runs.
 const BATCH: usize = 20;
 /// Seats per bootstrap page.
@@ -69,8 +74,11 @@ pub fn declarations() -> Value {
         "provider": PROVIDER,
         "version": "1",
         "node_families": [{"name": PROVIDER, "domain_attributes": {
-            "kind": "object", "fields": {"source": text, "live_until": {"kind": "string"}},
+            "kind": "object", "fields": {"source": text, "live_until": {"kind": "string"},
+                "seat_ref": {"kind": "reference", "targets": {"types": [SEAT]},
+                         "on_delete": "cascade"}},
             "required": ["source"], "nullable": ["live_until"]}}],
+        "hierarchies": [{"name": LINEAGE}],
         "node_types": [
             {"name": SEAT, "schema_version": 1, "family": PROVIDER, "root": true,
              "validate": false, "natural_key": ["seat"], "observation": true,
@@ -79,7 +87,8 @@ pub fn declarations() -> Value {
              "payload": {"kind": "object", "required": ["seat", "status"],
                          "fields": {"seat": text, "status": text}}},
             {"name": RUNTIME, "schema_version": 1, "family": PROVIDER, "root": true,
-             "validate": false, "natural_key": ["runtime"], "observation": true,
+             "parents": {LINEAGE: {"types": [SEAT]}}, "validate": false,
+             "natural_key": ["runtime"], "observation": true,
              "live_until": "live_until",
              "description": "a seat's runtime, projected from the seat model",
              "payload": {"kind": "object", "required": ["runtime", "seat", "state"],
@@ -205,9 +214,13 @@ fn runtime(tx: &Transaction<'_>, runtime: &str) -> rusqlite::Result<Value> {
         .optional()?;
     let key = json!({"runtime": runtime});
     Ok(match state {
-        Some((seat, state, live_until)) => json!({"kind": "upsert", "type": RUNTIME, "key": key,
-                                      "payload": {"runtime": runtime, "seat": seat, "state": state},
-                                      "domain": {"live_until": live_until}}),
+        Some((seat, state, live_until)) => {
+            let parent = json!({"type": SEAT, "key": {"seat": seat}});
+            json!({"kind": "upsert", "type": RUNTIME, "key": key,
+                   "payload": {"runtime": runtime, "seat": seat, "state": state},
+                   "domain": {"live_until": live_until, "seat_ref": parent},
+                   "hierarchies": {LINEAGE: {"parent": parent}}})
+        }
         None => json!({"kind": "remove_by_key", "type": RUNTIME, "key": key}),
     })
 }
@@ -340,9 +353,9 @@ impl Projector for Seats {
 }
 
 /// `cardo-proof seats --ledger PATH (put SEAT STATUS [LIVE_UNTIL] | runtime
-/// SEAT RUNTIME STATE | remove SEAT | bulk PREFIX N | delete SEQ | compact
-/// SEQ | prune SEQ)`. Each state verb is one transaction that changes state
-/// and appends the rows naming it. `delete` is an interior delete of one row
+/// SEAT RUNTIME STATE | runtime-first SEAT RUNTIME STATE | remove SEAT | bulk
+/// PREFIX N | delete SEQ | compact SEQ | prune SEQ)`. Each state verb is one
+/// transaction that changes state and appends the rows naming it. `delete` is an interior delete of one row
 /// above the floor, `compact` empties a row's payload in place and `prune`
 /// deletes every row through SEQ. Prints one JSON line with the appended
 /// seqs' count (or the rows the ledger verb touched) and the ledger's head.
@@ -417,23 +430,35 @@ pub fn command(path: &Path, args: &[&str]) {
             append("runtime.changed", &[("seat", name), ("runtime", id)]);
             1
         }
+        // One row: the seat's runtimes leave the document through their
+        // `seat_ref` reference's on_delete: cascade, not a row each.
         ["remove", name] => {
-            let runtimes: Vec<String> = tx
-                .prepare("SELECT runtime FROM proof_runtimes WHERE seat = ?1")
-                .expect("prepare")
-                .query_map(params![name], |row| row.get(0))
-                .expect("runtimes")
-                .collect::<rusqlite::Result<_>>()
-                .expect("runtimes");
             tx.execute("DELETE FROM proof_runtimes WHERE seat = ?1", params![name])
                 .expect("remove runtimes");
             tx.execute("DELETE FROM proof_seats WHERE seat = ?1", params![name])
                 .expect("remove seat");
-            for id in &runtimes {
-                append("runtime.changed", &[("seat", name), ("runtime", id)]);
-            }
             append("seat.removed", &[("seat", name)]);
-            runtimes.len() + 1
+            1
+        }
+        // A new seat and its runtime, the row naming the runtime alone
+        // ahead of the seat's: the projector then emits the child before
+        // its parent, which upsert refuses (no forward targets).
+        ["runtime-first", name, id, state] => {
+            tx.execute(
+                "INSERT INTO proof_seats (seat, status) VALUES (?1, 'live')
+                 ON CONFLICT (seat) DO UPDATE SET status = excluded.status",
+                params![name],
+            )
+            .expect("put seat");
+            tx.execute(
+                "INSERT INTO proof_runtimes (runtime, seat, state) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (runtime) DO UPDATE SET seat = excluded.seat, state = excluded.state",
+                params![id, name, state],
+            )
+            .expect("put runtime");
+            append("runtime.changed", &[("runtime", id)]);
+            append("seat.changed", &[("seat", name)]);
+            2
         }
         ["bulk", prefix, count] => {
             let count: usize = count.parse().expect("a count");

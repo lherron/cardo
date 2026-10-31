@@ -14,6 +14,34 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// A key-addressed target (ingest §2.1, T-12184): the live node of keyed
+/// type `type_name` whose natural key equals `key`. Only `upsert` takes one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyedTarget {
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub key: Map<String, Value>,
+}
+
+impl KeyedTarget {
+    /// A value shaped exactly `{"type": string, "key": object}`.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let map = value.as_object()?;
+        match (map.len(), map.get("type"), map.get("key")) {
+            (2, Some(Value::String(type_name)), Some(Value::Object(key))) => Some(Self {
+                type_name: type_name.clone(),
+                key: key.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// An upsert's `hierarchies`: hierarchy name to its parent target, `None`
+/// for a root.
+pub type Placements = BTreeMap<String, Option<KeyedTarget>>;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Link {
@@ -88,6 +116,18 @@ impl Node {
             payload_cache: OnceLock::new(),
             derived_cache: OnceLock::new(),
         }
+    }
+    /// The node, a root in every registered hierarchy it has no link in:
+    /// doms requires each node to be linked in each one, whichever provider
+    /// declared it.
+    pub fn rooted(mut self, context: &Context) -> Self {
+        for hierarchy in context.registry().hierarchies().keys() {
+            self.hierarchies.entry(hierarchy.clone()).or_insert(Link {
+                parent: None,
+                order: None,
+            });
+        }
+        self
     }
     pub fn domain_view<T: DeserializeOwned + Send + Sync + 'static>(
         &self,
@@ -619,18 +659,100 @@ impl Candidate {
     /// Upsert by natural key (spec §2.11): replace the keyed node's payload
     /// and domain attributes and keep its id, or create it with a minted id
     /// (prefix: the type name). An identical replace changes nothing.
+    ///
+    /// Key-addressed targets (ingest §2.1, T-12184) resolve first, against
+    /// the candidate as earlier edits left it: each `placements` parent, and
+    /// each `{type, key}` at a position the type's payload or domain schema
+    /// declares a reference. The node stores the resolved ids. A named
+    /// hierarchy is re-linked (no order) unless the link is already that;
+    /// an unnamed one keeps its link.
     pub fn upsert(
         &mut self,
         type_name: &str,
         key: &Map<String, Value>,
-        payload: Value,
-        domain: Value,
+        mut payload: Value,
+        mut domain: Value,
+        placements: &Placements,
         context: &Context,
     ) -> Result<(), Refusal> {
         let found = self.find_by_key(type_name, key, context)?;
         keys::check_key_fields(type_name, key, &payload, &domain)?;
+        let mut links = Vec::with_capacity(placements.len());
+        for (hierarchy, parent) in placements {
+            context.registry().require_hierarchy(hierarchy)?;
+            let parent = match parent {
+                Some(target) => Some(self.resolve(
+                    target,
+                    &format!("hierarchies.{hierarchy}.parent"),
+                    context,
+                )?),
+                None => None,
+            };
+            links.push((
+                hierarchy,
+                Link {
+                    parent,
+                    order: None,
+                },
+            ));
+        }
+        let entry = context.registry().require_node_type(type_name)?;
+        let schemas = [
+            ("payload", Some(&entry.declaration.payload), &mut payload),
+            (
+                "domain",
+                context.registry().domain_attributes(type_name),
+                &mut domain,
+            ),
+        ];
+        for (layer, schema, value) in schemas {
+            if let Some(schema) = schema.filter(|schema| schema.may_hold_references()) {
+                schema.reference_slots_mut(value, &mut |slot, path| {
+                    let Some(target) = KeyedTarget::from_value(slot) else {
+                        return Ok(());
+                    };
+                    let path = crate::schema::render_path(layer, path);
+                    *slot = Value::String(self.resolve(&target, &path, context)?);
+                    Ok::<(), Refusal>(())
+                })?;
+            }
+        }
         let id = found.unwrap_or_else(|| self.mint(type_name));
-        self.put(&id, type_name, payload, domain, context)
+        self.put(&id, type_name, payload, domain, context)?;
+        for (hierarchy, link) in links {
+            let current = self
+                .nodes
+                .get(&id)
+                .and_then(|n| n.hierarchies.get(hierarchy));
+            if current != Some(&link) {
+                self.set_link(&id, hierarchy, link, context)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The live node a key-addressed target names (`unknown_target` if
+    /// none). `path` locates the target in its upsert edit.
+    fn resolve(
+        &mut self,
+        target: &KeyedTarget,
+        path: &str,
+        context: &Context,
+    ) -> Result<String, Refusal> {
+        self.find_by_key(&target.type_name, &target.key, context)?
+            .ok_or_else(|| {
+                let key = Value::Object(target.key.clone());
+                let message = format!("no live {} has the key {key}", target.type_name);
+                Refusal::invalid_at(
+                    "unknown_target",
+                    format!("{path}: {message}"),
+                    vec![crate::schema::Violation::new(
+                        path,
+                        "unknown_target",
+                        message,
+                    )],
+                )
+            })
     }
 
     /// Delete the node holding a natural key; nothing if none does.
@@ -685,16 +807,7 @@ impl Candidate {
             payload,
         );
         node.domain_attributes = domain;
-        for hierarchy in context.registry().hierarchies().keys() {
-            node.hierarchies.insert(
-                hierarchy.clone(),
-                Link {
-                    parent: None,
-                    order: None,
-                },
-            );
-        }
-        self.create(node)
+        self.create(node.rooted(context))
     }
 
     pub fn validate(&self, context: &Context) -> Result<(), Refusal> {

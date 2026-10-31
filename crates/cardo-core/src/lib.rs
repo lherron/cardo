@@ -137,6 +137,29 @@ impl Refusal {
             violations,
         }
     }
+
+    /// Roots an `unknown_target` refusal, whose paths are relative to the
+    /// upsert edit that holds the target, at `edits[index]` of its batch.
+    /// Any other refusal is returned as it is.
+    pub fn in_edit(self, index: usize) -> Self {
+        match self {
+            Self::InvalidCandidate {
+                rule,
+                message,
+                mut violations,
+            } if rule == "unknown_target" => {
+                for violation in &mut violations {
+                    violation.path = format!("edits[{index}].{}", violation.path);
+                }
+                Self::InvalidCandidate {
+                    rule,
+                    message: format!("edits[{index}].{message}"),
+                    violations,
+                }
+            }
+            other => other,
+        }
+    }
 }
 
 impl fmt::Display for Refusal {

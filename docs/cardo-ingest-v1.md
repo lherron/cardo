@@ -46,6 +46,24 @@ An **ingest operation** is an extension operation of a special kind. Given its *
 - Both are idempotent, so replaying a range of a source is harmless.
 - The receipt reports upserted nodes as created or touched, as usual.
 
+#### 2.1.1 Key-addressed targets in upsert (T-12184, contract `cardo.upsert-keyed-targets-v1`)
+
+A writer that writes by natural key never learns ids. `upsert` therefore lets it name a parent or a reference target by key.
+
+- **A target** is `{"type": T, "key": {field: value, ...}}`: the live node of keyed type `T` whose natural key equals `key`. Its key is checked as an upsert's key is (`natural_key_undeclared`, `natural_key_mismatch`).
+- **Placement.** `upsert` takes an optional `hierarchies: {<hierarchy>: {"parent": <target> | null}}`; `parent` is required.
+  - A created node goes under the resolved parent in each named hierarchy and is a root in the others.
+  - On an existing node, a named hierarchy is re-linked to the resolved parent, and `null` makes it a root. A hierarchy that isn't named keeps its link.
+  - A link equal to the node's current one is not a change.
+  - The new link has no `order`, so an `authored`-sorted hierarchy refuses it (`order_missing`). An unknown hierarchy refuses as any unknown declaration does. Parent admission, `root_not_allowed` and `hierarchy_cycle` are unchanged.
+- **References.** In `payload` and `domain`, wherever the node type's schema declares a node id, the value may be a target instead: a `reference` value or any item of a list reference, a `reference_or_literal`'s `{"ref": <target>}`, and a `port_reference`'s `{"node": <target>, "port": p}`, at any declared depth. The node stores the resolved id, and the usual reference rules (target admission, ports, dangling references, `on_delete`) apply to it. A target-shaped object anywhere the schema declares no reference is ordinary data and is stored as written.
+- **Resolution** happens when the upsert applies, before its node is written, through the candidate's natural-key index. It sees the batch's earlier edits, so a batch that upserts a parent and then its children commits as one. It runs again when a node-scoped batch is rebased onto live state (§2.3).
+- **`unknown_target`.** A target with no live node at that point refuses the batch. The refusal's message and its one violation name the edit and the path in it, and the message gives the type and key: `edits[1].hierarchies.proofseat.lineage.parent: no live proofseat.seat has the key {"seat":"ghost"}`. A path in `payload` reads `edits[0].payload.many[1]`. Resolution follows batch order, so a target that a later edit of the same batch creates is unknown too: a writer emits parents first.
+- **Idempotence.** The identical-replace check compares the resolved values and links, so replaying an upsert whose targets resolve to the same ids changes nothing.
+- **Not supported:** forward targets within a batch; keyed placement in `authored`-sorted hierarchies; targets in any edit kind but `upsert`; id stability across rebuilds or any record of which key an id came from. A stored reference is an id: when its target is later replaced, the normal reference rules apply, not the key. Ids are minted per document and per build.
+- Discovery declares `hierarchies` on the `upsert` edit kind and `unknown_target` in the error vocabulary. Node-type discovery still describes stored values, which are ids. Ingest passes `hierarchies` and targets through unchanged and still stamps `source` (§3.2).
+- **cardo-proof's seat model** adopts it: a `proofseat.runtime` upsert names its seat as its `proofseat.lineage` parent and as its `seat_ref` domain reference (`on_delete: cascade`). (`seat` itself is the seat type's key field, so the reference can't share that name in the family's domain.) A removed seat appends one ledger row, and its runtimes leave with it through the cascade. The `keyed_*` classes in `conformance/wire_suite.py` grade this end to end. Doms links every node in every registered hierarchy, so once `proofseat.lineage` is declared, nonvisual-domain's `put` and `create` root a new node in each registered hierarchy (`Node::rooted`), as `upsert` always has.
+
 ### 2.2 Rebuildable documents and durability `none` (builds semantics §2.12 and §8.1)
 
 - `document.open` accepts `rebuildable: true` and `durability: {"mode": "none"}`. `none` requires `rebuildable`.

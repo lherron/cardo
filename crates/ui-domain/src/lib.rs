@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+use cardo_core::doms::Placements;
 use cardo_core::doms::{Candidate, Link, Node, path_segments};
 use cardo_core::schema::{
     ArraySchema, BooleanSchema, EnumSchema, JsonSchema, NumberSchema, ObjectSchema, StringSchema,
@@ -76,6 +77,7 @@ pub enum UiEdit {
         key: Map<String, Value>,
         payload: Value,
         domain: Value,
+        hierarchies: Placements,
     },
     RemoveByKey {
         type_name: String,
@@ -113,7 +115,7 @@ impl Domain for UiDomain {
         edits: &[UiEdit],
         context: &Context,
     ) -> Result<(), Refusal> {
-        for edit in edits {
+        for (index, edit) in edits.iter().enumerate() {
             match edit {
                 UiEdit::Create {
                     id,
@@ -150,7 +152,17 @@ impl Domain for UiDomain {
                     key,
                     payload,
                     domain,
-                } => candidate.upsert(type_name, key, payload.clone(), domain.clone(), context)?,
+                    hierarchies,
+                } => candidate
+                    .upsert(
+                        type_name,
+                        key,
+                        payload.clone(),
+                        domain.clone(),
+                        hierarchies,
+                        context,
+                    )
+                    .map_err(|refusal| refusal.in_edit(index))?,
                 UiEdit::RemoveByKey { type_name, key } => {
                     candidate.remove_by_key(type_name, key, context)?
                 }
@@ -315,11 +327,13 @@ fn decode_edit(wire: Value, subject: &str) -> Result<UiEdit, Refusal> {
                 key,
                 payload,
                 domain,
+                hierarchies,
             } => Ok(UiEdit::Upsert {
                 type_name,
                 key,
                 payload,
                 domain,
+                hierarchies,
             }),
             CoreEdit::RemoveByKey { type_name, key } => Ok(UiEdit::RemoveByKey { type_name, key }),
             _ => unreachable!("decode_core_edit yields only wire kinds"),

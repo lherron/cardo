@@ -841,7 +841,117 @@ impl Schema {
     }
 }
 
+impl Schema {
+    /// Hands `slot` every place `value` holds a node id at a position this
+    /// schema declares a reference: a `reference` value or list item, a
+    /// `reference_or_literal`'s `ref`, a `port_reference`'s `node`, at any
+    /// declared depth. The mutable sibling of [`Schema::held_references`];
+    /// a slot need not hold an id yet (keyed upsert targets, T-12184).
+    pub fn reference_slots_mut<E>(
+        &self,
+        value: &mut Value,
+        slot: &mut impl FnMut(&mut Value, &[PathSegment]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.walk_slots_mut(value, &mut Vec::new(), slot)
+    }
+
+    fn walk_slots_mut<E>(
+        &self,
+        value: &mut Value,
+        path: &mut Vec<PathSegment>,
+        slot: &mut impl FnMut(&mut Value, &[PathSegment]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Self::Reference(r) => r.for_items_mut(value, path, &mut |item, path| slot(item, path)),
+            Self::ReferenceOrLiteral(r) => {
+                let Some(map) = value.as_object_mut() else {
+                    return Ok(());
+                };
+                if let Some(id) = map.get_mut("ref") {
+                    path.push(PathSegment::Key("ref".into()));
+                    let outcome = slot(id, path);
+                    path.pop();
+                    outcome
+                } else if let Some(literal) = map.get_mut("literal") {
+                    path.push(PathSegment::Key("literal".into()));
+                    let outcome = r.literal.walk_slots_mut(literal, path, slot);
+                    path.pop();
+                    outcome
+                } else {
+                    Ok(())
+                }
+            }
+            Self::PortReference(r) => {
+                r.reference
+                    .for_items_mut(value, path, &mut |item, path| match item.get_mut("node") {
+                        Some(node) => {
+                            path.push(PathSegment::Key("node".into()));
+                            let outcome = slot(node, path);
+                            path.pop();
+                            outcome
+                        }
+                        None => Ok(()),
+                    })
+            }
+            Self::Object(o) => {
+                let Some(map) = value.as_object_mut() else {
+                    return Ok(());
+                };
+                for (name, field) in &o.fields {
+                    if !field.may_hold_references() {
+                        continue;
+                    }
+                    if let Some(child) = map.get_mut(name) {
+                        path.push(PathSegment::Key(name.clone()));
+                        let outcome = field.walk_slots_mut(child, path, slot);
+                        path.pop();
+                        outcome?;
+                    }
+                }
+                Ok(())
+            }
+            Self::Array(a) => {
+                if !a.items.may_hold_references() {
+                    return Ok(());
+                }
+                let Some(items) = value.as_array_mut() else {
+                    return Ok(());
+                };
+                for (index, item) in items.iter_mut().enumerate() {
+                    path.push(PathSegment::Index(index));
+                    let outcome = a.items.walk_slots_mut(item, path, slot);
+                    path.pop();
+                    outcome?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 impl ReferenceSchema {
+    fn for_items_mut<E>(
+        &self,
+        value: &mut Value,
+        path: &mut Vec<PathSegment>,
+        item: &mut impl FnMut(&mut Value, &mut Vec<PathSegment>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match (self.cardinality, value.as_array_mut()) {
+            (Cardinality::List, Some(items)) => {
+                for (index, value) in items.iter_mut().enumerate() {
+                    path.push(PathSegment::Index(index));
+                    let outcome = item(value, path);
+                    path.pop();
+                    outcome?;
+                }
+                Ok(())
+            }
+            (Cardinality::List, None) => Ok(()),
+            (Cardinality::One, _) => item(value, path),
+        }
+    }
+
     fn declaration(&self, path: &str, out: &mut Vec<Violation>) {
         for name in self.targets.types.iter().chain(&self.targets.capabilities) {
             if name.trim().is_empty() {

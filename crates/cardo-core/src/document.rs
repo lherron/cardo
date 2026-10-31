@@ -6,13 +6,13 @@
 //! history. Every write names a `Target`; a refusal changes
 //! nothing. Receipts are returned, never persisted here.
 
-use crate::doms::{Candidate, Changes, Doms, Link, Node, NodeLayer};
+use crate::doms::{Candidate, Changes, Doms, KeyedTarget, Link, Node, NodeLayer, Placements};
 use crate::registry::{Context, INGEST_CURSOR_TYPE};
 use crate::{Fence, ReadPredicate, Refusal, Target, WholeDocumentFence};
 use im::OrdMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -91,12 +91,14 @@ pub enum CoreEdit {
         link: Link,
     },
     Delete(Vec<String>),
-    /// Upsert by natural key (spec §2.11). Wire kind `upsert`.
+    /// Upsert by natural key (spec §2.11). Wire kind `upsert`. Its
+    /// `hierarchies` place the node by key-addressed parents (ingest §2.1).
     Upsert {
         type_name: String,
         key: Map<String, Value>,
         payload: Value,
         domain: Value,
+        hierarchies: Placements,
     },
     /// Delete by natural key, or nothing. Wire kind `remove_by_key`.
     RemoveByKey {
@@ -122,6 +124,31 @@ struct UpsertWire {
     payload: Value,
     #[serde(default = "empty_object")]
     domain: Value,
+    #[serde(default)]
+    hierarchies: BTreeMap<String, PlacementWire>,
+}
+
+/// `{"parent": <target> | null}`; `parent` is required.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlacementWire {
+    parent: Value,
+}
+
+impl PlacementWire {
+    fn parent(self, hierarchy: &str) -> Result<Option<KeyedTarget>, Refusal> {
+        if self.parent.is_null() {
+            return Ok(None);
+        }
+        KeyedTarget::from_value(&self.parent)
+            .map(Some)
+            .ok_or_else(|| {
+                Refusal::invalid(
+                    "edit_rejected",
+                    format!("hierarchies.{hierarchy}.parent is {{type, key}} or null"),
+                )
+            })
+    }
 }
 
 #[derive(Deserialize)]
@@ -164,23 +191,34 @@ pub fn decode_batch<E>(
     }
 }
 
-/// Decode a wire core edit: `upsert {type, key, payload, domain?}` or
-/// `remove_by_key {type, key}`, with `kind` already removed from `body`.
-/// `None` means the kind is not a core wire kind; unknown fields refuse.
+/// Decode a wire core edit: `upsert {type, key, payload, domain?,
+/// hierarchies?}` or `remove_by_key {type, key}`, with `kind` already removed
+/// from `body`. `None` means the kind is not a core wire kind; unknown
+/// fields refuse.
 pub fn decode_core_edit(kind: &str, body: Value) -> Option<Result<CoreEdit, Refusal>> {
     let malformed = |e: serde_json::Error| Refusal::invalid("edit_rejected", e.to_string());
     Some(match kind {
-        "upsert" => serde_json::from_value(body).map_err(malformed).map(
+        "upsert" => serde_json::from_value(body).map_err(malformed).and_then(
             |UpsertWire {
                  type_name,
                  key,
                  payload,
                  domain,
-             }| CoreEdit::Upsert {
-                type_name,
-                key,
-                payload,
-                domain,
+                 hierarchies,
+             }| {
+                Ok(CoreEdit::Upsert {
+                    type_name,
+                    key,
+                    payload,
+                    domain,
+                    hierarchies: hierarchies
+                        .into_iter()
+                        .map(|(name, placement)| {
+                            let parent = placement.parent(&name)?;
+                            Ok((name, parent))
+                        })
+                        .collect::<Result<_, Refusal>>()?,
+                })
             },
         ),
         "remove_by_key" => serde_json::from_value(body)
@@ -220,7 +258,15 @@ impl CoreEdit {
                 key,
                 payload,
                 domain,
-            } => candidate.upsert(type_name, key, payload.clone(), domain.clone(), context),
+                hierarchies,
+            } => candidate.upsert(
+                type_name,
+                key,
+                payload.clone(),
+                domain.clone(),
+                hierarchies,
+                context,
+            ),
             Self::RemoveByKey { type_name, key } => {
                 candidate.remove_by_key(type_name, key, context)
             }
@@ -246,9 +292,10 @@ impl Domain for CoreDomain {
         edits: &[CoreEdit],
         context: &Context,
     ) -> Result<(), Refusal> {
-        edits
-            .iter()
-            .try_for_each(|edit| edit.apply(candidate, context))
+        edits.iter().enumerate().try_for_each(|(index, edit)| {
+            edit.apply(candidate, context)
+                .map_err(|refusal| refusal.in_edit(index))
+        })
     }
 }
 
@@ -630,8 +677,9 @@ impl<D: Domain> Document<D> {
     ) -> Result<Stage<D::Edit>, Refusal> {
         let mut candidate = self.doms.candidate();
         self.domain.apply(&mut candidate, &edits, context)?;
-        for edit in &core {
-            edit.apply(&mut candidate, context)?;
+        for (index, edit) in core.iter().enumerate() {
+            edit.apply(&mut candidate, context)
+                .map_err(|refusal| refusal.in_edit(index))?;
         }
         candidate.sync_keys(context)?;
         candidate.validate_incremental(context)?;

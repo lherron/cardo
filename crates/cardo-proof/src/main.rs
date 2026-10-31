@@ -15,7 +15,8 @@
 //! --ledger PATH append N | delete SEQ | prune SEQ` writes (`ledger.rs`,
 //! wire v2 §3.7). It also projects the seat model in that file through an
 //! in-process `LedgerIngest` worker, which `cardo-proof seats --ledger PATH
-//! put | runtime | remove | bulk …` writes (`seats.rs`, projections v1 §9).
+//! put | runtime | runtime-first | remove | bulk …` writes (`seats.rs`,
+//! projections v1 §9).
 //! `--clock FILE` reads the runtime's and the seat model's now from FILE, an
 //! RFC 3339 time a test rewrites (projections v1 §4).
 

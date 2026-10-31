@@ -852,6 +852,7 @@ fn upsert(name: &str, n: i64) -> CoreEdit {
         key: key(name),
         payload: json!({"name": name, "n": n}),
         domain: json!({}),
+        hierarchies: Default::default(),
     }
 }
 
@@ -983,6 +984,7 @@ fn natural_keys_are_unique_per_type_and_upsert_and_remove_are_idempotent() {
             key: key("a"),
             payload: json!({"name": "b"}),
             domain: json!({}),
+            hierarchies: Default::default(),
         }],
         &ctx,
     )
@@ -1163,4 +1165,281 @@ fn a_rebuildable_document_admits_only_observations_and_the_cursor() {
             .err()
             .unwrap();
     assert_eq!(rule(err), "not_rebuildable");
+}
+
+// Ingest v1 §2.1, key-addressed targets in upsert (T-12184).
+
+fn targets_registry() -> Registry {
+    let mut registry = keyed_registry();
+    registry
+        .enable(
+            serde_json::from_value(json!({
+                "provider": "kt", "version": "1",
+                "hierarchies": [{"name": "lineage"},
+                                {"name": "ranked", "ordered": true, "sort_key": "authored"}],
+                "node_types": [
+                    {"name": "host", "schema_version": 1, "root": true, "natural_key": ["name"],
+                     "parents": {"group": {}}, "ports": {"out": {"kind": "number"}},
+                     "payload": {"kind": "object", "required": ["name"],
+                                 "fields": {"name": {"kind": "string"}}}},
+                    {"name": "member", "schema_version": 1, "root": true, "natural_key": ["name"],
+                     "parents": {"group": {}, "lineage": {"types": ["host"]}, "ranked": {"types": ["host"]}},
+                     "payload": {"kind": "object", "required": ["name"], "fields": {
+                        "name": {"kind": "string"},
+                        "one": {"kind": "reference", "targets": {"types": ["host"]}, "on_delete": "cascade"},
+                        "many": {"kind": "reference", "cardinality": "list", "on_delete": "clear"},
+                        "either": {"kind": "reference_or_literal", "reference": {"on_delete": "clear"},
+                                   "literal": {"kind": "string"}},
+                        "port": {"kind": "port_reference", "reference": {"on_delete": "clear"}},
+                        "nested": {"kind": "object", "fields": {
+                            "deep": {"kind": "array", "items": {"kind": "reference", "on_delete": "clear"}}}},
+                        "data": {"kind": "json"}
+                     }}}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    registry
+}
+
+fn wire_upsert(body: Value) -> CoreEdit {
+    cardo_core::decode_core_edit("upsert", body)
+        .unwrap()
+        .unwrap()
+}
+
+fn host(name: &str) -> CoreEdit {
+    wire_upsert(json!({"type": "host", "key": {"name": name}, "payload": {"name": name}}))
+}
+
+fn to(type_name: &str, name: &str) -> Value {
+    json!({"type": type_name, "key": {"name": name}})
+}
+
+fn keyed_id(doc: &Document<CoreDomain>, type_name: &str, name: &str) -> String {
+    doc.doms()
+        .nodes()
+        .values()
+        .find(|node| node.type_name == type_name && node.payload["name"] == json!(name))
+        .map(|node| node.id.clone())
+        .unwrap()
+}
+
+fn lineage(doc: &Document<CoreDomain>, id: &str) -> Option<String> {
+    doc.doms().get(id).unwrap().hierarchies["lineage"]
+        .parent
+        .clone()
+}
+
+fn unknown_target(refusal: Refusal) -> (String, String) {
+    match refusal {
+        Refusal::InvalidCandidate {
+            rule,
+            message,
+            violations,
+        } => {
+            assert_eq!(rule, "unknown_target", "{message}");
+            assert_eq!(violations.len(), 1);
+            assert_eq!(violations[0].rule, "unknown_target");
+            (violations[0].path.clone(), message)
+        }
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn keyed_targets_resolve_at_declared_reference_positions_only() {
+    let ctx = targets_registry().context();
+    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let member = wire_upsert(json!({
+        "type": "member", "key": {"name": "m"},
+        "hierarchies": {"lineage": {"parent": to("host", "h1")}},
+        "payload": {"name": "m", "one": to("host", "h1"),
+                    "many": [to("host", "h1"), to("host", "h2")],
+                    "either": {"ref": to("host", "h2")},
+                    "port": {"node": to("host", "h1"), "port": "out"},
+                    "nested": {"deep": [to("host", "h2")]},
+                    "data": to("host", "h1")}
+    }));
+    // One batch: the hosts, then the member keyed to them.
+    let receipt = core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![host("h1"), host("h2"), member.clone()],
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(receipt.created.len(), 3);
+    let (h1, h2, m) = (
+        keyed_id(&doc, "host", "h1"),
+        keyed_id(&doc, "host", "h2"),
+        keyed_id(&doc, "member", "m"),
+    );
+    let payload = &doc.doms().get(&m).unwrap().payload;
+    assert_eq!(payload["one"], json!(h1));
+    assert_eq!(payload["many"], json!([h1, h2]));
+    assert_eq!(payload["either"], json!({"ref": h2}));
+    assert_eq!(payload["port"], json!({"node": h1, "port": "out"}));
+    assert_eq!(payload["nested"], json!({"deep": [h2]}));
+    // Ordinary data that looks like a target is stored as written.
+    assert_eq!(payload["data"], to("host", "h1"));
+    assert_eq!(lineage(&doc, &m), Some(h1.clone()));
+    // Unnamed hierarchies are roots, as for any created node.
+    assert_eq!(
+        doc.doms().get(&m).unwrap().hierarchies["group"].parent,
+        None
+    );
+    // Replaying the batch, targets and links included, changes nothing.
+    let replay = core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![host("h1"), host("h2"), member],
+        &ctx,
+    )
+    .unwrap();
+    assert!(replay.created.is_empty() && replay.touched.is_empty() && replay.deleted.is_empty());
+    // The stored ids are ordinary references: on_delete applies.
+    core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![CoreEdit::Delete(vec![h1])],
+        &ctx,
+    )
+    .unwrap();
+    assert!(doc.doms().get(&m).is_none(), "one: cascade took the member");
+}
+
+#[test]
+fn an_absent_target_refuses_unknown_target_at_its_edit_and_path() {
+    let ctx = targets_registry().context();
+    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let member = |payload: Value, hierarchies: Value| {
+        wire_upsert(json!({"type": "member", "key": {"name": "m"},
+                           "payload": payload, "hierarchies": hierarchies}))
+    };
+    let refused = |doc: &mut Document<CoreDomain>, edits| {
+        let before = doc.revision();
+        let error = core_commit(doc, &Target::Current, edits, &ctx).unwrap_err();
+        assert_eq!(doc.revision(), before);
+        unknown_target(error)
+    };
+    let (path, message) = refused(
+        &mut doc,
+        vec![
+            host("h1"),
+            member(
+                json!({"name": "m", "many": [to("host", "h1"), to("host", "gone")]}),
+                json!({}),
+            ),
+        ],
+    );
+    assert_eq!(path, "edits[1].payload.many[1]");
+    assert_eq!(
+        message,
+        r#"edits[1].payload.many[1]: no live host has the key {"name":"gone"}"#
+    );
+    let (path, _) = refused(
+        &mut doc,
+        vec![
+            host("h1"),
+            member(
+                json!({"name": "m"}),
+                json!({"lineage": {"parent": to("host", "gone")}}),
+            ),
+        ],
+    );
+    assert_eq!(path, "edits[1].hierarchies.lineage.parent");
+    // No forward targets: the parent's upsert after its child is too late.
+    let (path, _) = refused(
+        &mut doc,
+        vec![
+            member(
+                json!({"name": "m"}),
+                json!({"lineage": {"parent": to("host", "h3")}}),
+            ),
+            host("h3"),
+        ],
+    );
+    assert_eq!(path, "edits[0].hierarchies.lineage.parent");
+    // A target's key is checked as an upsert's key is.
+    let error = core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![member(
+            json!({"name": "m", "one": {"type": "host", "key": {"id": "h1"}}}),
+            json!({}),
+        )],
+        &ctx,
+    )
+    .unwrap_err();
+    assert_eq!(rule(error), "natural_key_mismatch");
+}
+
+#[test]
+fn upsert_relinks_named_hierarchies_and_keeps_the_rest() {
+    let ctx = targets_registry().context();
+    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let member = |hierarchies: Value| {
+        wire_upsert(json!({"type": "member", "key": {"name": "m"},
+                           "payload": {"name": "m"}, "hierarchies": hierarchies}))
+    };
+    let under = |name: &str| json!({"lineage": {"parent": to("host", name)}});
+    core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![host("h1"), host("h2"), member(under("h1"))],
+        &ctx,
+    )
+    .unwrap();
+    let (h2, m) = (keyed_id(&doc, "host", "h2"), keyed_id(&doc, "member", "m"));
+    // Re-upserted under h2: moved, same id.
+    let moved = core_commit(&mut doc, &Target::Current, vec![member(under("h2"))], &ctx).unwrap();
+    assert_eq!(moved.touched.iter().collect::<Vec<_>>(), [&m]);
+    assert_eq!(lineage(&doc, &m), Some(h2.clone()));
+    // Omitting hierarchies leaves the link alone, and changes nothing.
+    let kept = core_commit(&mut doc, &Target::Current, vec![member(json!({}))], &ctx).unwrap();
+    assert!(kept.touched.is_empty());
+    assert_eq!(lineage(&doc, &m), Some(h2));
+    // null makes it a root, where the type admits one.
+    core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![member(json!({"lineage": {"parent": null}}))],
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(lineage(&doc, &m), None);
+    // An authored-sorted hierarchy needs an order a keyed link lacks.
+    let error = core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![member(json!({"ranked": {"parent": to("host", "h1")}}))],
+        &ctx,
+    )
+    .unwrap_err();
+    assert_eq!(rule(error), "order_missing");
+    let error = core_commit(
+        &mut doc,
+        &Target::Current,
+        vec![member(json!({"nowhere": {"parent": null}}))],
+        &ctx,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        Refusal::UnknownDeclaration {
+            family: "hierarchy",
+            ..
+        }
+    ));
+    // A placement is {"parent": target | null}, nothing else.
+    for bad in [json!({"lineage": {}}), json!({"lineage": {"parent": "h1"}})] {
+        let body = json!({"type": "member", "key": {"name": "m"}, "payload": {"name": "m"},
+                          "hierarchies": bad});
+        let error = cardo_core::decode_core_edit("upsert", body)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(rule(error), "edit_rejected");
+    }
 }

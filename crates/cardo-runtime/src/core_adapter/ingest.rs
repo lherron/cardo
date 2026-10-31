@@ -1128,6 +1128,7 @@ fn decode_ingest_edits(
                     key,
                     payload,
                     domain,
+                    hierarchies,
                 } => {
                     declared(&type_name)?;
                     let mut domain = match domain {
@@ -1142,11 +1143,14 @@ fn decode_ingest_edits(
                         ));
                     }
                     domain.insert("source".into(), json!(binding));
+                    // Key-addressed targets pass through: the kernel
+                    // resolves them when the batch applies (§2.1).
                     Ok(CoreEdit::Upsert {
                         type_name,
                         key,
                         payload,
                         domain: Value::Object(domain),
+                        hierarchies,
                     })
                 }
                 CoreEdit::RemoveByKey { type_name, key } => {
@@ -1212,6 +1216,7 @@ fn expire(
                 key,
                 payload,
                 domain,
+                hierarchies,
             } = edit
             else {
                 return Ok(edit);
@@ -1235,6 +1240,7 @@ fn expire(
                     key,
                     payload,
                     domain,
+                    hierarchies,
                 }
             })
         })

@@ -173,6 +173,7 @@ Much of a situational document **mirrors** facts owned elsewhere: wrkq tasks, HR
 - An **`upsert`** edit names the type and the key values:
   - if a node with that key exists, its fields are replaced and it keeps its id;
   - otherwise the node is created, with an id from `ids.provision`.
+- An `upsert` may name a parent per hierarchy, and a reference target, by type and natural key instead of by id. The kernel resolves each one to the live node's id when the edit applies, in batch order, and refuses `unknown_target` if no live node has that key. It stores the id. Ingest v1 §2.1.1 has the rules.
 - The next `just verify` observation therefore **overwrites** the previous one.
 - `doms` holds the **current situation only**. It is never a time series or a ledger. History policy `none` is the expected setting for observation documents. Any time series a product wants lives outside cardo.
 
