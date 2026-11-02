@@ -1,5 +1,7 @@
 # Loggia first mount: what an agent does, step by step
 
+> Amendment 2026-11-02 (P-00919, T-12361; kernel record r1.9): HRC’s projection moved to the praesidium kernel, document `praesidium`, with `seat`, `runtime` and `generation` types at `~/praesidium/var/run/praesidium/kernel.sock`. Earlier HRC document and process descriptions below are historical. A5 is closed (T-11426, 9cc10d1); `bench/hrc_a5.py` is retired. Live conformance: `python3 conformance/wire_suite.py --target praesidium --workdir DIR`.
+
 Status: worked example for `cardo-ecosystem-contract-v1.md`, 2026-10-15. A simulation of consumer 1 (§7): loggia running, `cardo-proof serve` as the mounted kernel, an agent at the `loggia` CLI, a person at the window. Every step names what it needs from the contract; the gaps it found are listed at the end and were folded into the contract the same day.
 
 The nonvisual reference domain (`crates/nonvisual-domain`) has four record families, `metric`, `ledger`, `signal`, `memo`, each a root node type with payload `{value: json}` and no hints, and the edit kinds `nonvisual.put {id, family, value}`, `nonvisual.remove {id}` and `nonvisual.create`. Its operations are `nonvisual.apply_batch`, `nonvisual.inspect` and `nonvisual.summarize`.

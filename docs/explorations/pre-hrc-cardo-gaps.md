@@ -1,5 +1,7 @@
 # Pre-HRC cardo gaps: what cardo must do before the HRC port
 
+> Amendment 2026-11-02 (P-00919, T-12361; kernel record r1.9): HRC’s projection moved to the praesidium kernel, document `praesidium`, with `seat`, `runtime` and `generation` types at `~/praesidium/var/run/praesidium/kernel.sock`. Earlier HRC document and process descriptions below are historical. A5 is closed (T-11426, 9cc10d1); `bench/hrc_a5.py` is retired. Live conformance: `python3 conformance/wire_suite.py --target praesidium --workdir DIR`.
+
 Status: r6, 2026-10-19, clod@cardo:primary. Campaign P-00862. Scope: **cardo work only.** The HRC migration (stages, the strangler, the Rust front, install and fleet, the TS end-to-end gate) is a separate document owned by mable@hrc-runtime: `hrc-runtime/docs/proposals/hrc-rust-migration.md`. HRC-facing facts were checked with mable@hrc-runtime:primary (EN-32339, EN-32342). r5 made event subscriptions (G1) the first track (r4 had reduced them to a cursor table). r6 takes mable's LedgerSource and S3 findings over the live hrc_events (EN-32353): hole-tolerant semantics, batch handlers, an external-effect mode, and a retention fence.
 
 ## 0. Rulings this rests on

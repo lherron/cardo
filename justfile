@@ -102,9 +102,7 @@ redproof-store red_logs="var/cardo-store-red":
     ROWS
     exit $status
 
-# A5 performance budget on HRC's stage-1 kernel (T-11426). Measured, never
-# gated. Needs an isolated HRC dev env over a sanitized store copy (recipe in
-# bench/hrc_a5.py's docstring); the driver refuses roots outside /tmp and owns
-# the dev kernel. Writes <out>/a5-results.json.
+# Retired 2026-11-02 (T-12361): A5 completed in T-11426, 9cc10d1.
+# Kept as a diagnostic entry point; the driver prints its retirement notice.
 bench-hrc-a5 out root="/tmp/hrc-a5-T-11426" *args="":
     python3 bench/hrc_a5.py --root {{root}} --out {{out}} {{args}}

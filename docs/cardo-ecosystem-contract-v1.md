@@ -1,5 +1,7 @@
 # cardo ecosystem contract v1: kernels, hosts and the three kinds of verb
 
+> Amendment 2026-11-02 (P-00919, T-12361; kernel record r1.9): HRC’s projection moved to the praesidium kernel, document `praesidium`, with `seat`, `runtime` and `generation` types at `~/praesidium/var/run/praesidium/kernel.sock`. Earlier HRC document and process descriptions below are historical. A5 is closed (T-11426, 9cc10d1); `bench/hrc_a5.py` is retired. Live conformance: `python3 conformance/wire_suite.py --target praesidium --workdir DIR`.
+
 Status: r5.1, 2026-10-19. Author mable; r5 amendment by clod (T-11406). r5.1 APPROVED by daedalus at 21542cb (EN-32412; record architecture/contracts/cardo-ecosystem-v1.yaml, 8265e9c); r4.2 APPROVED at e2950c8 (EN-30364, fff24ce). r5 changes §7 step 4 and §10 to the library shape HRC is being ported to, and notes three additive wire items (§5); nothing else moves. Dispositions in §13. This page fixes the shared vocabulary and the split between the kernel side (cardo, wire v2) and the host side (loggia, the generic UI host built fresh from HRCMac's generic Swift in its own repo). The two build specs that follow cite it; neither restates it. Rulings by Lance on 2026-10-15 are marked **RULED**.
 
 It builds on `cardo-core-semantics-v1.md`, `cardo-wire-v1.md`, `cardo-ingest-v1.md` and `cardo-agent-v1.md`. Where it names a wire behaviour that does not exist yet, that is wire v2 work (§5). Diagram: `diagrams/ecosystem-contract.arris.json` (PNG beside it); the two thinking-draft frames that preceded this page are in `hrc-ios/diagrams/ecosystem/`.
@@ -216,3 +218,40 @@ Daedalus verifies the two build specs against this page; this page itself goes t
 **r5 → r5.1 (EN-32405, REJECT on F1).**
 
 - **F1, document identity conflated with node type.** Accepted as a factual error: r5 called `hrc.seat`, `hrc.runtime` and `hrc.project` documents, but HRC's migration (`hrc-rust-migration.md` r2.2 §3) specifies one rebuildable document, `hrc`, holding those three node types under their natural keys. A client following r5 would have addressed `<mount>:hrc.seat`. Fixed: §7 step 4 names the one document and its three types, and says a client addresses `<mount>:hrc` and selects a type with `document.query {type}`, which is the §1–§3 addressing unchanged. The same wording in `explorations/pre-hrc-cardo-gaps.md` §0, which r5 copied, is corrected with it.
+
+## Amendment 2026-11-02 — HRC projection conformance subject
+
+P-00919 step 6 / T-12361, confirmed by Rector EN-41867; kernel record r1.9.
+The `hrc` document retires. The focused `praesidium` live suite uses only
+reads and a deliberately malformed fenced `node.set` probe that must refuse
+`projection_read_only` (and cannot edit even a writable document). It starts
+no host, changes no bindings or providers, and never restarts the live kernel.
+It observes a fresh settled local ingest run, settled bootstrap status,
+`seat`/`runtime`/`generation` queries, and a naturally occurring seat diff.
+Observing `bootstrapping: false` does not prove the startup transition.
+
+The former scratch HRC subject is removed, rather than graded green by these
+weaker observations. Historical contract clauses remain unchanged:
+
+| Scratch HRC claim losing its subject | Contract clause | Remaining subject in `wire_suite.py` |
+| --- | --- | --- |
+| Provider enable/disable/reload, registry generation and stale provider handles | wire v1 discovery/generation; wire v2 §1 | `cardo` and `cardo-ui` discovery/generation |
+| Controlled seat/runtime creation and context readings, numeric ordering and paging after a deliberate commit, subscription insert/update/filter-exit and reset on document close | wire v2 §2.3 | `cardo` query; `cardo-ui` query |
+| Ring resume, forced overflow/off-ring lag and resync following controlled commits | wire v2 §3 | `cardo` replay |
+| Owned process restart, new incarnation/session and cursor disposition | wire v2 §3.5 | `cardo` restart; `aspd` restart |
+| Allocating a tmux resource, normal mode, deliberate respawn/fence-field change, ended-window refusal and reserved transport activation refusal | wire v2 phase 3 §1 and §3 | `cardo` resources |
+| Controlled commit/delivery performance counters | wire v2 §14 | `cardo` perf; `aspd` perf |
+
+Fenced attach on an existing local seat remains a live check once G1 is
+released; it does not prove deliberate respawn or ended-window behavior.
+Client-write fence/revision/atomicity/persistence, generic node edits and
+structured edit refusals were already N/A for HRC's ingest-only declarations.
+Durable-source/cause/ledger-ingest, forced rebuild/bootstrap and keyed batch
+classes use their existing `cardo-proof` fixtures; they gain no live HRC
+coverage here. Their generic `cardo` subjects remain. The old no-remove
+exception still applies: no live seat is deleted to manufacture a test.
+
+A5's question is closed: the original §3/§9 measurement record in
+`explorations/pre-hrc-cardo-gaps.md` (historically line 210) cites T-11426,
+9cc10d1. `bench/hrc_a5.py` is a dated retirement notice; the original driver
+and measured shapes remain available in git history and the task artifacts.

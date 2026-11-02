@@ -1,5 +1,7 @@
 # cardo wire v2: phase 1 (discovery, query, replay, the `ui` domain) and phase 2 (node_verbs, refusal_detail)
 
+> Amendment 2026-11-02 (P-00919, T-12361; kernel record r1.9): HRC’s projection moved to the praesidium kernel, document `praesidium`, with `seat`, `runtime` and `generation` types at `~/praesidium/var/run/praesidium/kernel.sock`. Earlier HRC document and process descriptions below are historical. A5 is closed (T-11426, 9cc10d1); `bench/hrc_a5.py` is retired. Live conformance: `python3 conformance/wire_suite.py --target praesidium --workdir DIR`.
+
 Status: r2, 2026-10-15 (phase 2 added after phase 1 landed and was graded on cardo-proof, cardo-ui and foundry). Author mable. Build spec for campaign P-00826 tasks T-10987 (`discovery`), T-10988 (`query`), T-10989 (`replay`), T-10990 (`cardo-ui`), T-11001 (`node_verbs`, §7) and T-11002 (`refusal_detail`, §8). It cites `cardo-ecosystem-contract-v1.md` (r4.2, approved; "the contract") and `cardo-wire-v1.md` ("v1") and restates neither. Where this page fixes a detail the contract left open, it says **RULED** (mable, under Lance's 2026-10-15 grant to rule spec detail inside the approved contract without a daedalus cycle). Review seat: none; the contract was the reviewed design.
 
 Everything here is additive to v1. A v1 client keeps working against a v2 kernel, with one exception named in §1.1 (the shape of `registry.discover`'s result), and the suite's profile says which shape a target speaks.

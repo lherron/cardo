@@ -8,6 +8,7 @@ The contract it grades is docs/cardo-wire-v1.md.
     wire_suite.py --target foundry --fixture FILE --socket PATH --workdir DIR
     wire_suite.py --target hrc --workdir DIR [--hrc-binary PATH] [--live-socket PATH] [--hrc-api PATH]
     wire_suite.py --target aspd --workdir DIR [--aspd-release DIR]
+    wire_suite.py --target praesidium --workdir DIR [--socket PATH]
     wire_suite.py ... --prove-red [--log-dir DIR]
 
 hrc serves a scratch rusthrc (the installed one, or --hrc-binary) under
@@ -63,6 +64,7 @@ import traceback
 import uuid
 
 import aspd_fake
+import praesidium_live
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
@@ -5648,7 +5650,7 @@ def prove_red(args, profile, workdir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry", "hrc", "aspd"], required=True)
+    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry", "hrc", "aspd", "praesidium"], required=True)
     parser.add_argument("--fixture", help="foundry: the kernel's FOUNDRY_WRKP_FIXTURE file")
     parser.add_argument("--socket", help="the host's socket (hrc: the suite serves its own)")
     parser.add_argument("--hrc-binary", default=HrcProfile.host_binary,
@@ -5667,6 +5669,10 @@ def main():
     args = parser.parse_args()
     os.makedirs(args.workdir, exist_ok=True)
     workdir = os.path.realpath(args.workdir)
+    if args.target == "praesidium":
+        if args.prove_red:
+            parser.error("the live read-only suite has no scratch mutation/break fixture")
+        return praesidium_live.grade(args, Wire, check, Red)
     if args.target == "foundry":
         if not args.fixture:
             parser.error("--target foundry needs --fixture (the kernel's FOUNDRY_WRKP_FIXTURE)")

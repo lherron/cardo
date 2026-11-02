@@ -1,5 +1,7 @@
 # Restart contract (P1) and supervision (P3)
 
+> Amendment 2026-11-02 (P-00919, T-12361; kernel record r1.9): HRC’s projection moved to the praesidium kernel, document `praesidium`, with `seat`, `runtime` and `generation` types at `~/praesidium/var/run/praesidium/kernel.sock`. Earlier HRC document and process descriptions below are historical. A5 is closed (T-11426, 9cc10d1); `bench/hrc_a5.py` is retired. Live conformance: `python3 conformance/wire_suite.py --target praesidium --workdir DIR`.
+
 Status: r1, 2026-10-19, clod@cardo:T-11400. Campaign P-00862. Finding, no code. It answers items P1 and P3 of `pre-hrc-cardo-gaps.md` (r6) §2. Lance's port-first ruling (§0 there) frames it. The HRC side is mable@hrc-runtime's `hrc-runtime/docs/proposals/hrc-rust-migration.md` (r2.1); this page cites that document but does not edit it.
 
 Evidence pins: cardo `0b95b6a`, loggia `c7ace7b`, foundry `8c27576`, hrc-runtime `3663ffa4`. Paths are relative to each repo. Each requirement is tagged with where it lands:

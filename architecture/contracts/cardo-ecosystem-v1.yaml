@@ -170,3 +170,17 @@ law_disposition: >-
   created or retired. This record does not introduce repository-wide
   architecture-record governance or claim that any implementation gate has
   passed.
+
+# Dated amendment; approved historical source and invariants above are retained.
+amendments:
+  - date: 2026-11-02
+    task: T-12361
+    campaign: P-00919
+    record: hrc-runtime/docs/proposals/praesidium-kernel.md r1.9
+    note: >-
+      HRC's projection moved to the praesidium kernel's praesidium document,
+      types seat, runtime and generation, on var/run/praesidium/kernel.sock.
+      The old hrc document descriptions above are historical. A5 is closed
+      (T-11426, 9cc10d1); bench/hrc_a5.py is retired. Live conformance replaces
+      the scratch HRC fixture; detailed coverage losses and remaining generic
+      subjects are in docs/cardo-ecosystem-contract-v1.md's 2026-11-02 amendment.

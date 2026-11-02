@@ -1,5 +1,7 @@
 # Embedding cardo in a product
 
+> Amendment 2026-11-02 (P-00919, T-12361; kernel record r1.9): HRC’s projection moved to the praesidium kernel, document `praesidium`, with `seat`, `runtime` and `generation` types at `~/praesidium/var/run/praesidium/kernel.sock`. Earlier HRC document and process descriptions below are historical. A5 is closed (T-11426, 9cc10d1); `bench/hrc_a5.py` is retired. Live conformance: `python3 conformance/wire_suite.py --target praesidium --workdir DIR`.
+
 Status: r1, 2026-10-19, clod@cardo (T-11409, item A3 of `docs/explorations/pre-hrc-cardo-gaps.md` §3). How a product links cardo as a library and runs a kernel inside its own process. Foundry's kernel (`~/praesidium/foundry`, `crates/foundry-kernel` and `crates/foundry-domain`) is the worked example; HRC is the next product to follow it. There is one embedding style, and this is it.
 
 The cursored subscription driver (S3) is build 1c and not yet at HEAD; §9.9 points at it.

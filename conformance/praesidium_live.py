@@ -1,0 +1,188 @@
+"""Read-only live projection checks (P-00919, T-12361, 2026-11-02).
+
+HRC's projection moved to praesidium (kernel record r1.9). No scratch host
+or fixture is started. The former HrcProfile's lost subjects are enumerated
+in docs/cardo-ecosystem-contract-v1.md's dated amendment. In particular,
+natural live diffs do not prove controlled mutation, deletion or restart.
+
+Lost scratch claims -> remaining suite profile/class:
+- provider activation/reload and registry generation -> cardo/cardo-ui discovery, generation;
+- controlled create/context values, numeric order, stale paging, diff filter
+  exit and close/reset -> cardo/cardo-ui query;
+- forced ring overflow/resume -> cardo replay;
+- host restart/incarnation/session -> cardo and aspd restart;
+- tmux allocation, respawn, ended window, modes and activation -> cardo resources;
+- controlled commit/delivery counters -> cardo and aspd perf.
+Client-write/generic-edit classes were already N/A on HRC. Durable source,
+forced rebuild/bootstrap and keyed ingest classes retain their cardo-proof
+fixtures; observing settled live status does not replace those transitions.
+
+"""
+
+import json
+import os
+import socket
+import time
+
+
+LIVE = os.path.expanduser("~/praesidium/var/run/praesidium/kernel.sock")
+DOCUMENT = "praesidium"
+
+
+def grade(args, Wire, check, Red):
+    """Use only reads and an intentionally malformed, fenced refusal probe.
+
+    The probe cannot edit a writable document either: it supplies none of
+    node.set's required fields. Do not call the generic suite's setup/doc
+    helpers here: they create documents and enable providers.
+    """
+    path = args.socket or LIVE
+    evidence = {"socket": path, "document": DOCUMENT, "checks": {}}
+
+    def call(op, values=None):
+        w = Wire(path)
+        try:
+            return w.ok(op, values)["result"]
+        finally:
+            w.file.close()
+            w.sock.close()
+
+    def query(typ, **extra):
+        return call("document.query", dict(document_id=DOCUMENT, type=typ, **extra))
+
+    def fence(value):
+        f = value["fence"]
+        check(f["document_id"] == DOCUMENT and isinstance(f["session"], str)
+              and isinstance(f["revision"], int), "query carries its read fence", f)
+        check(isinstance(value["cursor"], int), "query carries its stream cursor", value["cursor"])
+        return f
+
+    def discovery():
+        d = call("registry.discover")
+        types = {t["name"] for t in d["node_types"]}
+        check({"seat", "runtime", "generation"} <= types, "HRC observation types are discovered", sorted(types))
+        ops = {o["name"] for o in d["operations"]}
+        check({"document.query", "query.subscribe", "ingest.status"} <= ops,
+              "projection read operations are discovered", sorted(ops))
+        return {"types": sorted(types), "wire": d["wire"]}
+
+    def ingest_only():
+        w = Wire(path)
+        try:
+            for _ in range(10):
+                f = fence(query("seat", limit=1))
+                r = w.call("node.set", {"target": {"fence": dict(kind="whole_document", **f)},
+                                        "conformance_refusal_probe": True})
+                if r.get("error", {}).get("code") == "stale_revision":
+                    continue
+                check(r.get("ok") is False and r["error"]["code"] == "projection_read_only",
+                      "ingest-only projection refuses a non-ingest write", r)
+                return r
+            raise Red("refusal probe could not obtain a current fence in ten attempts")
+        finally:
+            w.file.close()
+            w.sock.close()
+
+    def catch_up():
+        deadline = time.monotonic() + 30
+        samples = []
+        while True:
+            status = call("ingest.status", {"document_id": DOCUMENT})
+            local = [b for b in status["bindings"] if b["binding"] == "hrc@max3"]
+            check(len(local) == 1, "max3 HRC binding exists", [b["binding"] for b in status["bindings"]])
+            b = local[0]
+            feed = (b.get("cursor") or {}).get("feed", {})
+            sample = {k: b[k] for k in ("binding", "caught_up", "runs", "last_error", "last_run")}
+            sample["feed"] = feed
+            samples.append(sample)
+            ready = (b["caught_up"] is True and b["last_error"] is None
+                     and feed.get("state") == "live" and feed.get("mode") == "events")
+            advanced = b["runs"]["settled"] > samples[0]["runs"]["settled"]
+            if ready and advanced:
+                # This proves settled status, not the bootstrap transition;
+                # that needs a host the suite is authorized to restart.
+                page = query("seat", limit=1)
+                check(page.get("bootstrapping") is False,
+                      "caught-up projection no longer reports bootstrapping", page.get("bootstrapping"))
+                return samples
+            check(time.monotonic() < deadline, "local binding settles a fresh caught-up run within 30 s", sample)
+            time.sleep(0.25)
+
+    def queries():
+        out = {}
+        for typ, key in (("seat", "scopeRef"), ("runtime", "runtimeId"), ("generation", "hostSessionId")):
+            page = query(typ, where={"node": "max3"}, fields=[key, "node"], limit=5000)
+            fence(page)
+            rows = page["rows"]
+            check(rows and page["next"] is None, f"{typ} query has a complete local live subject", len(rows))
+            check([r["id"] for r in rows] == sorted(r["id"] for r in rows), "default order is id ascending")
+            check(all(r["type"] == typ and r["payload"]["node"] == "max3"
+                      and set(r["payload"]) == {key, "node"}
+                      and {"id", "type", "revision", "payload", "domain", "links"} <= set(r)
+                      for r in rows), f"{typ} filters, fields and row envelopes hold", rows[:1])
+            identity = rows[0]["payload"][key]
+            one = query(typ, where={key: identity}, fields=[key], limit=5000)
+            check(len(one["rows"]) == 1 and one["rows"][0]["id"] == rows[0]["id"],
+                  "natural-key where selects the same row", one)
+            out[typ] = {"count": len(rows), "fence": page["fence"], "sample": rows[0]}
+        return out
+
+    def subscribe():
+        values = dict(document_id=DOCUMENT, type="seat", where={"node": "max3"},
+                      fields=["scopeRef", "node", "summaryStatus"])
+        w = Wire(path)
+        try:
+            snap = w.ok("query.subscribe", values)["result"]
+            f = fence(snap)
+            check(snap["rows"], "subscription starts with live seat rows")
+            check(all(r["type"] == "seat" and r["payload"]["node"] == "max3" for r in snap["rows"]),
+                  "subscription snapshot obeys the filter")
+            # Compare only snapshots at the same fence; concurrent ingestion
+            # legitimately moves the document between the two reads.
+            page = call("document.query", dict(values, limit=5000))
+            compared = page["fence"] == f
+            if compared:
+                check(page["rows"] == snap["rows"], "subscription snapshot equals query at the same fence")
+            w.sock.settimeout(30)
+            try:
+                line = w.file.readline()
+            except socket.timeout as exc:
+                raise Red("no natural local seat diff within 30 s; live activity is required") from exc
+            check(bool(line), "subscription stays open until a natural diff")
+            diff = json.loads(line).get("diff", {})
+            check(diff.get("cursor", -1) > snap["cursor"] and diff.get("receipt_id")
+                  and "cause" in diff and diff.get("fence", {}).get("session") == f["session"]
+                  and diff["fence"]["revision"] > f["revision"],
+                  "natural ingest diff carries a later cursor, receipt, cause and fence", diff)
+            check(diff.get("upsert") or diff.get("remove"), "natural diff changes the filtered rows", diff)
+            check(all(r["type"] == "seat" and r["payload"]["node"] == "max3"
+                      for r in diff.get("upsert", [])), "diff upserts obey the filter", diff)
+            return {"snapshot_count": len(snap["rows"]), "snapshot_fence": f,
+                    "compared_at_same_fence": compared, "diff": diff}
+        finally:
+            w.file.close()
+            w.sock.close()
+
+    checks = [("discovery", discovery), ("ingest_only", ingest_only), ("catch_up", catch_up),
+              ("query", queries), ("subscribe", subscribe)]
+    unknown = set(args.only or []) - {name for name, _ in checks}
+    check(not unknown, "requested live check exists", sorted(unknown))
+    red = ran = 0
+    try:
+        for name, fn in checks:
+            if args.only and name not in args.only:
+                continue
+            ran += 1
+            try:
+                evidence["checks"][name] = {"ok": True, "result": fn()}
+                print(f"GREEN praesidium {name}", flush=True)
+            except (Red, OSError, KeyError, ValueError) as exc:
+                red += 1
+                evidence["checks"][name] = {"ok": False, "error": str(exc)}
+                print(f"RED   praesidium {name}: {exc}", flush=True)
+    finally:
+        with open(os.path.join(args.workdir, "praesidium-live.json"), "w") as stream:
+            json.dump(evidence, stream, indent=2)
+            stream.write("\n")
+    print(f"praesidium: {ran - red}/{ran} green", flush=True)
+    return int(bool(red))

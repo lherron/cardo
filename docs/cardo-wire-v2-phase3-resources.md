@@ -1,5 +1,7 @@
 # cardo wire v2, phase 3: attachable resources
 
+> Amendment 2026-11-02 (P-00919, T-12361; kernel record r1.9): HRC’s projection moved to the praesidium kernel, document `praesidium`, with `seat`, `runtime` and `generation` types at `~/praesidium/var/run/praesidium/kernel.sock`. Earlier HRC document and process descriptions below are historical. A5 is closed (T-11426, 9cc10d1); `bench/hrc_a5.py` is retired. Live conformance: `python3 conformance/wire_suite.py --target praesidium --workdir DIR`.
+
 Status: r2, 2026-10-15, RULED by Lance (D1–D4 below). Author mable. Spec for campaign P-00826 task T-11003 (and the loggia side of T-11004, consumer 3). It cites `cardo-ecosystem-contract-v1.md` ("the contract", §1 resource, §5 phase 3, §6 Terminal/GhosttyKit, §7 order 3), `cardo-wire-v2.md` (phases 1–2, landed) and `loggia-phase1-spec.md`, and restates none. Precondition met: phases 1–2 are graded on cardo-proof (12/12), cardo-ui (11/11) and foundry (5/5 + n/a). **This page is the decision record for Lance before T-11003/T-11004 are built**; it is not dispatched until he rules on §0.
 
 ## 0. What the inventory found, and the decisions it forces
