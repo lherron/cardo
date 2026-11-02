@@ -6,16 +6,14 @@ The contract it grades is docs/cardo-wire-v1.md.
 
     wire_suite.py --target cardo|cardo-ui|arris --socket PATH --workdir DIR [--class NAME]
     wire_suite.py --target foundry --fixture FILE --socket PATH --workdir DIR
-    wire_suite.py --target hrc --workdir DIR [--hrc-binary PATH] [--live-socket PATH] [--hrc-api PATH]
     wire_suite.py --target aspd --workdir DIR [--aspd-release DIR]
     wire_suite.py --target praesidium --workdir DIR [--socket PATH]
     wire_suite.py ... --prove-red [--log-dir DIR]
 
-hrc serves a scratch rusthrc (the installed one, or --hrc-binary) under
-hrc-runtime's kernel_fold.py --serve, writes through HRC's own routes, and
-grades the live kernel read-only in its hrc_live cell; it skips, saying why,
-where no rusthrc is installed or the binary predates the kernel fold.
-aspd likewise serves raspd (agent-spaces' aspd front door) from an ASP release
+praesidium grades the installed max3 projection read-only (P-00919, T-12361),
+including attach descriptors without executing their argv. It starts no host.
+See praesidium_live.py and the dated ecosystem contract coverage amendment.
+aspd serves raspd (agent-spaces' aspd front door) from an ASP release
 over a fake Bun aspd (aspd_fake.py); without a release carrying raspd it skips.
 
 A profile's WIRE (1 or 2) says which discovery shape it speaks; the wire v2
@@ -23,7 +21,9 @@ checks (docs/cardo-wire-v2.md) grade only where WIRE == 2. --prove-red runs
 each RED_CLASSES class through break_proxy.py --mode <class> in front of the
 socket, requires it red, and writes <class>.red.log into --log-dir.
 
-Every assertion class runs against every target. A target's PROFILE (below)
+The praesidium target is a separate focused live suite, with its coverage
+limits listed in praesidium_live.py. On served targets, every assertion class
+runs against every target. A target's PROFILE (below)
 may rename operations and codes and encode the fence its own way; it never
 skips a class or loosens an assertion. The only target-specific checks are
 the named projection cells in each profile's CELLS. One exception is derived,
@@ -47,14 +47,12 @@ when every class holds and 1 when any class is red.
 import argparse
 import contextlib
 import copy
-import http.client
 import json
 import os
 import select
 import shutil
 import socket
 import sqlite3
-import struct
 import subprocess
 import sys
 import tempfile
@@ -672,431 +670,6 @@ class ServedProductProfile(FoundryProfile):
         return next((b for b in bindings if b["binding"] == self.BINDING), None)
 
 
-class UnixHTTP(http.client.HTTPConnection):
-    """HTTP over a Unix socket."""
-
-    def __init__(self, path, timeout=60):
-        super().__init__("localhost", timeout=timeout)
-        self.unix_path = path
-
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(self.timeout)
-        self.sock.connect(self.unix_path)
-
-
-def peer_pid(path):
-    """The pid serving the Unix socket at `path`; None when nothing answers."""
-    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        conn.settimeout(5)
-        conn.connect(path)
-        if sys.platform == "darwin":
-            return conn.getsockopt(0, 2)  # SOL_LOCAL, LOCAL_PEERPID
-        return struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
-    except OSError:
-        return None
-    finally:
-        conn.close()
-
-
-class HrcDaemon:
-    """One scratch rusthrc under hrc-runtime's kernel_fold.py --serve: its
-    own state root, private wrkqd, fake aspd and stub broker. The ready line
-    is cardo-host's plus HRC's (`hrcSocket`, `runtimeIntent`); stdin carries
-    the fixture's controls, one JSON line each, answered by one stdout line.
-    The kernel socket lies under the root, which kernel_fold makes itself,
-    so `link`, beside the root, names it for a caller that needs the path
-    before the daemon exists (a break proxy beside it)."""
-
-    START_S = 120
-
-    def __init__(self, argv, log, link):
-        with open(log, "a") as stderr:
-            self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
-                                            text=True)
-        self.link, self.attached = link, None  # attached: the profile's scratch binding's document here
-        # A pre-fold rusthrc never serves the kernel: no ready line in
-        # START_S, or one naming a kernel socket nothing binds.
-        ready = ""
-        if select.select([self.process.stdout], [], [], self.START_S)[0]:
-            ready = self.process.stdout.readline()
-        self.ready = json.loads(ready) if '"serving"' in ready else None
-        if self.ready is None:
-            code = self.process.poll()
-            self.folded, self.why = False, (f"kernel_fold exited {code} with no ready line (log {log})"
-                                            if code is not None else f"no ready line within {self.START_S} s")
-            return
-        self.kernel, self.api = self.ready["socket"], self.ready["hrcSocket"]
-        deadline = time.time() + 5
-        while not os.path.exists(self.kernel) and time.time() < deadline:
-            time.sleep(0.1)
-        self.folded = os.path.exists(self.kernel)
-        self.why = f"its ready line names {self.kernel}, which nothing serves"
-        if self.folded:
-            if os.path.lexists(link):
-                os.unlink(link)
-            os.symlink(self.kernel, link)
-
-    def kill(self):
-        self.process.kill()
-        self.process.wait()
-
-    def stop(self):
-        # kernel_fold tears down rusthrc, its wrkqd and aspd and the root; a
-        # kill would leave them running.
-        self.process.terminate()
-        try:
-            self.process.wait(60)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
-        if getattr(self, "link", None) and os.path.islink(self.link):
-            os.unlink(self.link)
-
-    def control(self, frame):
-        self.process.stdin.write(json.dumps(frame) + "\n")
-        self.process.stdin.flush()
-        answer = self.process.stdout.readline()
-        check(answer, f"kernel_fold answers the control {frame}", None)
-        return json.loads(answer)
-
-    def http(self, method, path, body=None):
-        conn = UnixHTTP(self.api)
-        try:
-            conn.request(method, path, json.dumps(body) if body is not None else None,
-                         {"Content-Type": "application/json"})
-            response = conn.getresponse()
-            raw = response.read()
-        finally:
-            conn.close()
-        try:
-            return response.status, json.loads(raw)
-        except ValueError:
-            return response.status, raw.decode(errors="replace")
-
-    def call(self, method, path, body=None):
-        """An HRC route that must answer 200; answers its body."""
-        status, answer = self.http(method, path, body)
-        check(status == 200, f"HRC {method} {path} answers 200", {"status": status, "body": answer, "request": body})
-        return answer
-
-    def head(self):
-        """HRC's ledger head: the hrc_seq a caught-up binding's cursor names."""
-        return self.call("GET", "/v1/events/page?afterSeq=0&limit=1")["head"]
-
-    def events(self, after):
-        return self.call("GET", f"/v1/events/page?afterSeq={after}&limit=500")["rows"]
-
-    def runtime(self, runtime_id):
-        """HRC's record of one runtime (GET /v1/runtimes lists them all)."""
-        records = [r for r in self.call("GET", "/v1/runtimes") if r.get("runtimeId") == runtime_id]
-        check(len(records) == 1, f"HRC holds one runtime {runtime_id}", records)
-        return records[0]
-
-    def op(self, name, args):
-        """One kernel op straight to the daemon, never through a break."""
-        wire = Wire(self.kernel)
-        try:
-            return wire.ok(name, args)["result"]
-        finally:
-            wire.sock.close()
-
-
-class HrcProfile(ServedProductProfile):
-    """The HRC kernel folded into rusthrc (hrc-runtime T-12067): one
-    ingest_only document projecting HRC's seats through the hrc.project
-    binding, so discovery declares no client write op and the client-write
-    classes grade N/A.
-
-    The suite serves a scratch rusthrc, the installed binary unmodified, under
-    hrc-runtime's kernel_fold.py --serve (HrcDaemon). A write is HRC's own
-    routes on that daemon, then one wake of this profile's binding on the
-    class's scratch document: one write, one commit. The scratch binding is
-    woken only by the profile (the daemon's ledger watch wakes its own `hrc`
-    binding), so the routes a write takes land as one commit however many
-    HRC events they write.
-
-    - a ledger is an hrc.seat with no runtime: POST /v1/sessions/resolve
-      creates it, and a later put changes its session metadata (one
-      session.metadata.changed);
-    - a metric is an hrc.runtime with its contextReading: seat.summon births
-      an hrcpty seat, and kernel_fold's turnContext control has the stub
-      broker report the reading (turnId the name, usedTokens n);
-    - an attachable is a tmux seat, seat.summon on a task:tmux-* scope; a
-      respawn is POST /v1/clear-context then seat.summon, a new generation
-      with a new runtime. HRC owns the tmux window, so the resources class
-      grades the descriptor against HRC's own record of it (GET /v1/runtimes).
-
-    Real HRC has no remove: a session row is never deleted, a terminated
-    runtime keeps its row, and a seat leaves the projection only by ageing out
-    of the 24 h recency window, so the delete assertions grade N/A
-    (NO_REMOVE). The live kernel takes no write: the hrc_live cell grades it
-    read-only, once rusthrc serves it."""
-
-    name = "hrc"
-    format = "hrc"
-    RING = CardoProfile.RING
-    IDEMPOTENCY_KEY = True
-    read_op = "document.inspect"
-    write_op = "hrc.project"
-    # The installed rusthrc, an absolute path, so the host classes'
-    # join(REPO, "target", "debug", host_binary) answers it unchanged.
-    host_binary = os.path.expanduser("~/praesidium/var/hrc-owner/hrc-runtime-current/bin/rusthrc")
-    FIXTURE = os.path.expanduser("~/praesidium/hrc-runtime/crates/hrc-native/e2e/kernel_fold.py")
-    SCRATCH = "ws-hrc."
-    LOG = "kernel-fold.log"
-    LIVE = os.path.expanduser("~/praesidium/var/run/hrc/hrc-kernel.sock")
-    LIVE_API = os.path.expanduser("~/praesidium/var/run/hrc/hrc.sock")
-    # A metric is an hrc.runtime (name and n in its contextReading), a ledger
-    # an hrc.seat with no runtime. A runtime's own seat is no suite node.
-    query_types = {"metric": "hrc.runtime", "ledger": "hrc.seat"}
-    attach_type = "hrc.seat"
-    CELLS = ["hrc_live"]
-    NO_REMOVE = ("HRC has no remove: a session row is never deleted, a terminated runtime keeps its row, and a seat "
-                 "leaves the projection only by ageing out of its 24 h recency window")
-
-    def __init__(self, workdir, live=LIVE, live_api=LIVE_API, binary=None):
-        super().__init__(workdir)
-        self.live, self.live_api = live, live_api
-        if binary:
-            self.host_binary = binary
-        self.daemons = {}  # the directory of a kernel socket (or a break beside it) -> its HrcDaemon
-        self.opened = self.count = 0
-        self.nodes = {}
-
-    # -- the suite's own daemons
-
-    def host_socket(self, work):
-        return os.path.join(work, "hrc-kernel.sock")
-
-    def serve_argv(self, binary, socket_path, state):
-        work = os.path.dirname(socket_path)
-        logs = os.path.join(self.workdir, "kernel-fold", os.path.basename(work))
-        os.makedirs(logs, exist_ok=True)
-        # kernel_fold's teardown runs pkill -f <root>, so the root is never a
-        # prefix of a sibling's path (the break proxy's red.sock).
-        return [sys.executable, self.FIXTURE, "--serve", "--binary", binary, "--root", os.path.join(work, "root"),
-                "--artifacts", logs]
-
-    def serve_host(self, argv, log, env=None):
-        root = argv[argv.index("--root") + 1]
-        daemon = HrcDaemon(argv, log, self.host_socket(os.path.dirname(root)))
-        if not daemon.folded:
-            daemon.stop()
-            raise RuntimeError(f"{argv[argv.index('--binary') + 1]} serves no kernel: {daemon.why}")
-        self.register(daemon)
-        return daemon
-
-    def register(self, daemon):
-        # A caller reaches the kernel through the link beside the root, the
-        # socket itself, or a break proxy beside either.
-        for path in (daemon.link, daemon.kernel):
-            self.daemons[os.path.realpath(os.path.dirname(path))] = daemon
-
-    def daemon(self, path):
-        """The daemon whose kernel `path` reaches, directly or through a break
-        proxy, which sits in the same directory."""
-        return self.daemons[os.path.realpath(os.path.dirname(os.path.realpath(path)))]
-
-    def start(self):
-        """The scratch daemon; None when the binary predates the fold."""
-        self.scratch = tempfile.mkdtemp(prefix=self.SCRATCH, dir="/tmp")
-        socket_path = self.host_socket(self.scratch)
-        argv = self.serve_argv(self.host_binary, socket_path, None)
-        self.host = HrcDaemon(argv, os.path.join(self.workdir, self.LOG), socket_path)
-        if not self.host.folded:
-            return None
-        self.register(self.host)
-        return socket_path
-
-    def unavailable(self, name):
-        if name == "hrc_live":
-            if not os.path.exists(self.live):
-                return f"no live HRC kernel socket at {self.live}"
-            kernel, daemon = peer_pid(self.live), peer_pid(self.live_api)
-            if kernel is None or kernel != daemon:
-                return (f"the live kernel socket is served by pid {kernel}, not the live rusthrc (pid {daemon}): "
-                        "this node runs the standalone hrc-kernel, and the cell grades the folded one")
-        return None
-
-    # -- writes, through HRC's own routes
-
-    def scope(self, daemon, kind, node_id):
-        """The suite node's session ref: a seat (kind ""), an hrcpty runtime
-        ("pty-") or a tmux seat ("tmux-"), unique to this document."""
-        ready = daemon.ready
-        return f"agent:{ready['agent']}:project:{ready['project']}:task:{kind}{self.tag}-{node_id}/lane:main"
-
-    def binding(self, wire):
-        attached = self.daemon(wire.path).attached
-        bindings = wire.ok("ingest.status", {"document_id": attached})["result"]["bindings"]
-        return next((b for b in bindings if b["binding"] == self.BINDING), None)
-
-    def settle(self, wire, claim):
-        """Our binding idle, every run settled, its cursor at HRC's head; and
-        the daemon's own `hrc` binding caught up, so its commit for the same
-        HRC events does not land inside the class's next reads."""
-        daemon = self.daemon(wire.path)
-
-        def behind():
-            head = daemon.head()
-            ours = self.binding(wire)
-            own = next((b for b in wire.ok("ingest.status", {"document_id": "hrc"})["result"]["bindings"]
-                        if b["binding"] == "hrc"), None)
-            done = all(b and b["state"] == "idle" and b["current_run"] is None
-                       and b["runs"]["started"] == b["runs"]["settled"] and (b["cursor"] or {}).get("seq") == head
-                       for b in (ours, own))
-            return None if done else {"binding": ours, "hrc": own, "head": head}
-        deadline = time.time() + 30
-        while behind():
-            check(time.time() < deadline, f"{claim} within 30 s", behind())
-            time.sleep(0.02)
-
-    def open(self, wire, document_id):
-        daemon = self.daemon(wire.path)
-        if daemon.attached:  # one scratch binding per daemon at a time
-            wire.call("ingest.detach", {"document_id": daemon.attached, "binding": self.BINDING})
-        # Each document names its own HRC sessions: HRC keeps every earlier
-        # class's seats, and they are no suite node here.
-        self.opened += 1
-        self.tag = f"w{os.getpid()}d{self.opened}"
-        self.nodes = {}
-        doc = CardoProfile.open(self, wire, document_id)
-        wire.ok("ingest.attach", {"document_id": document_id, "binding": self.BINDING, "operation": self.write_op,
-                                  "config": {}, "interval_ms": 3600000})
-        daemon.attached = document_id
-        self.settle(wire, "the scratch binding bootstraps")
-        doc["revision"] = wire.ok("document.inspect", {"document_id": document_id})["result"]["revision"]
-        return doc
-
-    def _quiet(self, daemon, after, landed, claim):
-        """Wait until HRC has written `landed` (a predicate on the events
-        after `after`) and nothing more for 300 ms."""
-        wait_for(lambda: landed(daemon.events(after)), 30, claim, lambda: daemon.events(after)[-5:])
-        head, since = daemon.head(), time.time()
-        while time.time() - since < 0.3:
-            time.sleep(0.05)
-            if daemon.head() != head:
-                head, since = daemon.head(), time.time()
-
-    def _summon(self, daemon, ref):
-        """seat.summon `ref`; answers its runtime id once HRC presents it."""
-        self.count += 1
-        after = daemon.head()
-        runtime_id = daemon.op("seat.summon", {"session_ref": ref, "request_id": f"{self.tag}-{self.count}"})["runtime_id"]
-        self._quiet(daemon, after, lambda events: any(
-            e["eventKind"] == "runtime.presentation" and e.get("runtimeId") == runtime_id for e in events),
-            f"HRC presents the summoned runtime {runtime_id}")
-        return runtime_id
-
-    def _apply(self, daemon, edit):
-        node_id, kind = edit["node"], edit["hrc"]
-        node = self.nodes.get(node_id)
-        if kind == "seat" and node is None:
-            ref = self.scope(daemon, "", node_id)
-            created = daemon.call("POST", "/v1/sessions/resolve", {
-                "sessionRef": ref, "create": True, "summonIntent": "explicit_local",
-                "runtimeIntent": daemon.ready["runtimeIntent"]})
-            check(created.get("created") is True, f"HRC creates the session {ref}", created)
-            self.nodes[node_id] = {"type": "hrc.seat", "ref": ref}
-        elif kind == "seat":
-            self.count += 1
-            daemon.call("PATCH", "/v1/sessions/metadata", {"scopeRef": node["ref"].rsplit("/lane:", 1)[0],
-                                                           "set": {"wiresuite.put": self.count}})
-        elif kind == "runtime":
-            if node is None:
-                ref = self.scope(daemon, "pty-", node_id)
-                node = self.nodes[node_id] = {"type": "hrc.runtime", "ref": ref,
-                                              "runtime": self._summon(daemon, ref)}
-            if "n" in edit:
-                after = daemon.head()
-                answer = daemon.control({"turnContext": {"runtimeId": node["runtime"], "turnId": edit["name"],
-                                                         "usedTokens": edit["n"]}})
-                check((answer.get("turnContext") or {}).get("ok") is True,
-                      "kernel_fold's stub broker reports the turn context", answer)
-                self._quiet(daemon, after, lambda events: any(
-                    e["eventKind"] == "runtime.context.updated" and e.get("runtimeId") == node["runtime"]
-                    for e in events), f"HRC records {node['runtime']}'s context reading")
-        elif kind == "attach":
-            ref = self.scope(daemon, "tmux-", node_id)
-            self.nodes[node_id] = {"type": "hrc.seat", "ref": ref, "runtime": self._summon(daemon, ref)}
-        else:  # respawn: a new generation, with a new runtime in it
-            host_session = daemon.runtime(node["runtime"])["hostSessionId"]
-            daemon.call("POST", "/v1/clear-context", {"hostSessionId": host_session})
-            node["runtime"] = self._summon(daemon, node["ref"])
-
-    def write(self, run, doc, edits, args=None):
-        # The commit is read from ingest.status and the document, never from
-        # an event stream, so a class's break cannot fail the write instead
-        # of the class.
-        check(args is None, "hrc writes only through ingest; a fenced write needs a client write op", args)
-        wire, daemon = run.wire, self.daemon(run.socket_path)
-        revision = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
-        before = self.binding(wire)
-        for edit in edits:
-            self._apply(daemon, edit)
-        wire.ok("ingest.wake", {"document_id": doc["id"], "binding": self.BINDING})
-        self.settle(wire, "the binding ingests the written events")
-        after = self.binding(wire)
-        last = after["last_run"] or {}
-        now_at = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
-        check(after["runs"]["settled"] == before["runs"]["settled"] + 1 and last.get("result") == "committed"
-              and last.get("receipt_id") != (before["last_run"] or {}).get("receipt_id") and now_at == revision + 1,
-              "one ingest write commits exactly once",
-              {"before": revision, "after": now_at, "runs": [before["runs"], after["runs"]], "last_run": last})
-        return {"id": "ingest", "ok": True, "receipt": {"receipt_id": last["receipt_id"], "revision_after": now_at}}
-
-    def put_edit(self, node_id, node_type, value):
-        value = value if isinstance(value, dict) else {"n": value}
-        if node_type == "hrc.seat":
-            return {"hrc": "seat", "node": node_id}
-        return {"hrc": "runtime", "node": node_id, "name": value.get("name", node_id), "n": value.get("n", 1)}
-
-    def new_edit(self, node_id):
-        return self.put_edit(node_id, self.query_types["ledger"], 1)
-
-    def remove_edit(self, node_id):
-        raise RuntimeError(self.NO_REMOVE)
-
-    def value_path(self, field):
-        return {"name": "contextReading.turnId", "n": "contextReading.usedTokens"}[field]
-
-    def logical(self, row):
-        """The suite's node id for a row; None for a runtime's own seat, the
-        project row, the binding's cursor and earlier documents' sessions."""
-        key = {"hrc.runtime": "runtimeId", "hrc.seat": "sessionRef"}.get(row["type"])
-        if key is None:
-            return None
-        field = "runtime" if row["type"] == "hrc.runtime" else "ref"
-        return next((node_id for node_id, node in self.nodes.items()
-                     if node["type"] == row["type"] and node.get(field) == row["payload"].get(key)), None)
-
-    # resources: a tmux seat HRC births. The fence is [hostSessionId,
-    # generation, runtimeId]; a respawn is a new generation, so a new host
-    # session and runtime, as in HRC.
-
-    def attach_node(self, run, doc, node_id, socket_path, session, window):
-        doc["revision"] = self.write(run, doc, [{"hrc": "attach", "node": node_id}])["receipt"]["revision_after"]
-        return self._node_id(run, doc, "hrc.seat", "sessionRef", self.nodes[node_id]["ref"])
-
-    def attach_window(self, run, doc, node_id, socket_path, session, window):
-        """HRC's own record of the seat's window: the broker's tmux
-        allocation on its current runtime."""
-        node = self.nodes[self.logical(_nodes(run, doc)[2][node_id])]
-        tmux = self.daemon(run.socket_path).runtime(node["runtime"]).get("tmuxJson") or {}
-        return tmux.get("socketPath"), f"{tmux.get('sessionName')}:{tmux.get('windowName')}"
-
-    def attach_respawn(self, run, doc, node_id):
-        logical = self.logical(_nodes(run, doc)[2][node_id])
-        doc["revision"] = self.write(run, doc, [{"hrc": "respawn", "node": logical}])["receipt"]["revision_after"]
-
-    def plain_node(self, run, doc):
-        """An hrcpty runtime's row: hrc.runtime declares no attachable."""
-        doc["revision"] = self.write(run, doc, [{"hrc": "runtime", "node": "plain-1"}])["receipt"]["revision_after"]
-        return self._node_id(run, doc, "hrc.runtime", "runtimeId", self.nodes["plain-1"]["runtime"])
-
-
 class AspdProfile(ServedProductProfile):
     """raspd: aspd's Rust front door (agent-spaces crates/raspd, T-11835),
     from an ASP release, unmodified. Its embedded kernel projects raspd's own
@@ -1207,7 +780,7 @@ class AspdProfile(ServedProductProfile):
         return doc
 
     def write(self, run, doc, edits, args=None):
-        # Read from ingest.status and the document, as for hrc.
+        # Read the commit from ingest.status and the document.
         check(args is None, "aspd writes only through ingest; a fenced write needs a client write op", args)
         wire = run.wire
         revision = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
@@ -5325,37 +4898,6 @@ def aspd_projection(run):
              "the upstream row turns healthy again", lambda: _aspd_rows(run, "aspd.upstream"))
 
 
-# --- hrc cells (F7) ------------------------------------------------------------------
-
-
-def _ours(discovery):
-    """Discovery without generation or the suite's own providers."""
-    result = copy.deepcopy(discovery)
-    result.pop("generation", None)
-    for family, entries in result.items():
-        if isinstance(entries, list):
-            key = "name" if family == "providers" else "provider"
-            result[family] = [e for e in entries if not (isinstance(e, dict)
-                                                         and str(e.get(key, "")).startswith("wiresuite"))]
-    return result
-
-
-def hrc_live(run):
-    """The live HRC kernel, read-only: the envelope class against its socket,
-    and its discovery equal to the suite's instance's but for generation and
-    the suite's own providers. Nothing else touches the live kernel."""
-    wire = Wire(run.p.live)
-    try:
-        envelope(Run(wire, run.p, run.workdir, run.p.live))
-        live = wire.ok(run.p.discover_op)["result"]
-    finally:
-        wire.sock.close()
-    ours = _ours(run.wire.ok(run.p.discover_op)["result"])
-    differs = sorted(key for key in set(ours) | set(_ours(live)) if ours.get(key) != _ours(live).get(key))
-    check(not differs, "the live kernel's discovery equals the suite's instance's, generation aside",
-          {key: {"live": _ours(live).get(key), "suite": ours.get(key)} for key in differs})
-
-
 # --- driver ----------------------------------------------------------------------
 
 
@@ -5650,13 +5192,9 @@ def prove_red(args, profile, workdir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry", "hrc", "aspd", "praesidium"], required=True)
+    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry", "aspd", "praesidium"], required=True)
     parser.add_argument("--fixture", help="foundry: the kernel's FOUNDRY_WRKP_FIXTURE file")
-    parser.add_argument("--socket", help="the host's socket (hrc: the suite serves its own)")
-    parser.add_argument("--hrc-binary", default=HrcProfile.host_binary,
-                        help="hrc: the rusthrc the suite serves (hrc-pty beside it)")
-    parser.add_argument("--live-socket", default=HrcProfile.LIVE, help="hrc: the live kernel, graded read-only")
-    parser.add_argument("--hrc-api", default=HrcProfile.LIVE_API, help="hrc: the live HRC API, read-only GETs")
+    parser.add_argument("--socket", help="the host's socket (praesidium defaults to the installed local kernel)")
     parser.add_argument("--aspd-release", help="aspd: the ASP release whose raspd the suite serves "
                                                "(default: the system aspd namespace's selected release)")
     parser.add_argument("--workdir", required=True)
@@ -5685,23 +5223,6 @@ def main():
             return 0
         args.socket = profile.start()
         try:
-            return (prove_red if args.prove_red else grade)(args, profile, workdir)
-        finally:
-            profile.stop()
-    elif args.target == "hrc":
-        profile = HrcProfile(workdir, args.live_socket, args.hrc_api, os.path.abspath(args.hrc_binary))
-        if not os.path.exists(profile.host_binary):
-            print(f"SKIP  hrc: no installed rusthrc at {profile.host_binary}")
-            return 0
-        if not os.path.exists(profile.FIXTURE):
-            print(f"SKIP  hrc: no hrc-runtime checkout with kernel_fold.py at {profile.FIXTURE}")
-            return 0
-        try:
-            args.socket = profile.start()
-            if args.socket is None:
-                print(f"SKIP  hrc: {profile.host_binary} serves no HRC kernel ({profile.host.why}): it predates the "
-                      "fold of the HRC kernel into rusthrc (hrc-runtime T-12067)")
-                return 0
             return (prove_red if args.prove_red else grade)(args, profile, workdir)
         finally:
             profile.stop()

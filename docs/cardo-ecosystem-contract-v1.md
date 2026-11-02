@@ -241,9 +241,16 @@ weaker observations. Historical contract clauses remain unchanged:
 | Owned process restart, new incarnation/session and cursor disposition | wire v2 §3.5 | `cardo` restart; `aspd` restart |
 | Allocating a tmux resource, normal mode, deliberate respawn/fence-field change, ended-window refusal and reserved transport activation refusal | wire v2 phase 3 §1 and §3 | `cardo` resources |
 | Controlled commit/delivery performance counters | wire v2 §14 | `cardo` perf; `aspd` perf |
+| Generation-fence comparison on resource attach | No generation-fence comparison exists in HRC or the kernel | The live case checks declaration/descriptor fence fields and existing fence refusals; generic `cardo` resources retains deliberate respawn coverage |
 
-Fenced attach on an existing local seat remains a live check once G1 is
-released; it does not prove deliberate respawn or ended-window behavior.
+G1 released on 2026-11-02 (Rector EN-41941, installed kernel 94e7d6f).
+`attach_descriptor_modes_and_fence_refusals` checks the three declared fence
+fields, the descriptor bindingFence, successful unfenced hrcpty descriptors
+in read-only/normal/take-control modes, and HRC-identical rejection of
+supplied fences. No generation-fence comparison exists in HRC or the kernel.
+This descriptor read does not open an attachment or execute its argv. Remote
+seats remain unsupported for local attach; tmux is stub-proven in T-12357
+only. Deliberate respawn and ended-window behavior remain generic coverage.
 Client-write fence/revision/atomicity/persistence, generic node edits and
 structured edit refusals were already N/A for HRC's ingest-only declarations.
 Durable-source/cause/ledger-ingest, forced rebuild/bootstrap and keyed batch

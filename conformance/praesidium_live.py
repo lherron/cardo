@@ -163,8 +163,77 @@ def grade(args, Wire, check, Red):
             w.file.close()
             w.sock.close()
 
+    def attach_descriptor_modes_and_fence_refusals():
+        # G1 release: Rector EN-41941, installed kernel 94e7d6f.
+        # No generation-fence comparison exists in HRC or the kernel.
+        # These are descriptor reads only: never execute the returned argv.
+        declaration = next(t for t in call("registry.discover")["node_types"] if t["name"] == "seat")
+        fields = ["hostSessionId", "generation", "runtimeId"]
+        check(declaration.get("attachable") == {"transport": "tmux-attach", "fence": fields},
+              "seat declares the three HRC fence fields", declaration.get("attachable"))
+        rows = query("seat", where={"node": "max3"}, limit=5000)["rows"]
+        candidates = [r for r in rows if r["payload"].get("hrcpty") and r["payload"].get("runtimeId")]
+        attempts = []
+        for row in candidates:
+            w = Wire(path)
+            try:
+                values = {"document_id": DOCUMENT, "id": row["id"]}
+                first = w.call("resource.attach", values)
+                if first.get("ok") is not True:
+                    attempts.append({"id": row["id"], "error": first.get("error")})
+                    check(first.get("error", {}).get("code") == "resource_unavailable",
+                          "a retained ended local seat is unavailable", first)
+                    continue
+                modes = {}
+                for mode in ("read-only", "normal", "take-control"):
+                    answer = (first if mode == "read-only" else
+                              w.ok("resource.attach", dict(values, mode=mode)))["result"]
+                    descriptor = answer["descriptor"]
+                    check(answer["transport"] == "tmux-attach" and descriptor["transport"] == "hrcpty"
+                          and descriptor["mode"] == mode and answer["revision"] >= row["revision"],
+                          "unfenced local hrcpty descriptor answers the requested mode", answer)
+                    binding = descriptor["bindingFence"]
+                    check(all(binding.get(k) == row["payload"][k] for k in fields),
+                          "descriptor bindingFence matches the observed generation and runtime", binding)
+                    check(descriptor["socket"] == row["payload"]["hrcpty"]["socketPath"],
+                          "descriptor socket belongs to the observed hrcpty seat", descriptor)
+                    argv = descriptor["argv"]
+                    check(isinstance(argv, list) and all(isinstance(a, str) for a in argv)
+                          and "attach" in argv and "--socket" in argv
+                          and argv[argv.index("--socket") + 1] == descriptor["socket"]
+                          and ("--read-only" in argv) == (mode == "read-only"),
+                          "argv preserves the socket and requested read-only mode", argv)
+                    modes[mode] = answer
+                # Exact HRC error shapes were verified by G1's installed
+                # parity run (T-12357 installed-attach.json); HRC's retired
+                # document is deliberately not a dependency of this suite.
+                refusals = []
+                for extra, expected in [
+                    ({"target": {"fence": {"kind": "node_scoped", "document_id": DOCUMENT,
+                       "session": "old-session", "reads": [{"kind": "node", "id": row["id"], "revision": 0}]}}},
+                     {"code": "invalid_target", "details": {}, "message": "resource.attach takes no fence"}),
+                    ({"fence": dict(modes["read-only"]["descriptor"]["bindingFence"],
+                                    generation=row["payload"]["generation"] - 1)},
+                     {"code": "invalid_input", "details": {},
+                      "message": "unknown field `fence`, expected `id` or `mode`"}),
+                ]:
+                    refused = w.call("resource.attach", dict(values, **extra))
+                    check(refused.get("ok") is False and refused.get("error") == expected,
+                          "supplied fence refuses with the existing HRC-identical shape", refused)
+                    refusals.append(refused)
+                return {"id": row["id"], "scope": row["payload"]["scopeRef"],
+                        "declaration": declaration["attachable"], "modes": modes, "refusals": refusals,
+                        "unavailable_candidates": attempts,
+                        "limitation": "no generation-fence comparison exists in HRC or the kernel; "
+                                      "tmux is stub-proven only in T-12357"}
+            finally:
+                w.file.close()
+                w.sock.close()
+        raise Red(f"no live local hrcpty attach subject; unavailable candidates: {attempts}")
+
     checks = [("discovery", discovery), ("ingest_only", ingest_only), ("catch_up", catch_up),
-              ("query", queries), ("subscribe", subscribe)]
+              ("query", queries), ("subscribe", subscribe),
+              ("attach_descriptor_modes_and_fence_refusals", attach_descriptor_modes_and_fence_refusals)]
     unknown = set(args.only or []) - {name for name, _ in checks}
     check(not unknown, "requested live check exists", sorted(unknown))
     red = ran = 0

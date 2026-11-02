@@ -60,12 +60,9 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs"
     python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs-red" \
         --prove-red --log-dir "{{wire_red_logs}}/aspd"
-    # HRC's kernel, folded into rusthrc (hrc-runtime T-12067): the installed
-    # rusthrc as a scratch daemon under hrc-runtime's kernel_fold.py --serve;
-    # skips, saying why, where none is installed or it predates the fold.
-    python3 conformance/wire_suite.py --target hrc --workdir "$work/hrc-docs"
-    python3 conformance/wire_suite.py --target hrc --workdir "$work/hrc-docs-red" \
-        --prove-red --log-dir "{{wire_red_logs}}/hrc"
+    # HRC's projection moved to the praesidium kernel (P-00919, T-12361).
+    # Read-only live profile; no scratch mutation or red-break fixture.
+    python3 conformance/wire_suite.py --target praesidium --workdir "$work/praesidium-docs"
 
 # Red-prove cardo-store's guards (docs/cardo-subscriptions-v1.md §10). Runs the
 # guard tests green with the `redproof` feature built in, then each break
