@@ -127,16 +127,17 @@ amendments:
         ingest.<binding>.call covers the worker call including worker mutex
         wait; .commit covers owner commit_run including staging/readback;
         .settle covers owner settlement bookkeeping. .run measures aggregate
-        monotonic start-to-settle wall time and measured worker plus owner
-        CPU. owner.readback, owner.capture and owner.fanout expose their
+        monotonic start-to-settle wall time and measured worker call plus
+        owner commit CPU. owner.readback, owner.capture and owner.fanout expose their
         respective runtime costs. Nested spans are inclusive and overlap;
         their totals are not additive across span names. These CPU values
         do not claim provider-worker-process CPU or process-wide attribution.
       - >-
         ingest.status adds cursor_bytes, the compact JSON byte length of the
         committed cursor computed only on status reads, null when absent.
-        last_run adds monotonic duration_ms and measured worker plus owner
-        cpu_ms, null when CPU measurement is unsupported. Existing status
+        last_run adds monotonic duration_ms and measured worker call plus
+        owner commit cpu_ms, null when CPU measurement is unsupported;
+        bookkeeping and unmeasured scheduling CPU are excluded. Existing status
         and wire fields, ingest events, epoch checks, cursor fencing and
         settlement semantics retain their meanings. The ownership and
         serialization boundaries of cardo.projections-v1 remain unchanged.
