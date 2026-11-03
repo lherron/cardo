@@ -104,3 +104,79 @@ law_disposition: >-
   No accepted risk is created or retired. This record neither adopts
   repository-wide record governance nor claims an implementation gate
   has passed.
+
+amendments:
+  - date: 2026-11-03
+    task: T-12424
+    task_slug: perf-meter-ingest-cpu-spans
+    decision: APPROVE
+    decided_by: daedalus
+    submission: EN-44505
+    clarification: EN-44507
+    title: Additive thread CPU and ingest run diagnostics
+    boundaries:
+      - >-
+        Extend the existing cumulative, process-wide meter with optional
+        cpu_total_us and cpu_max_us beside unchanged count, total_us and
+        max_us. CPU samples use same-thread CLOCK_THREAD_CPUTIME_ID
+        differences; completed worker measurements cross to the owner as
+        values, not as a clock interval spanning threads. Existing op.*,
+        commit and subscription.deliver boundaries remain unchanged and
+        gain same-thread CPU measurements.
+      - >-
+        ingest.<binding>.call covers the worker call including worker mutex
+        wait; .commit covers owner commit_run including staging/readback;
+        .settle covers owner settlement bookkeeping. .run measures aggregate
+        monotonic start-to-settle wall time and measured worker plus owner
+        CPU. owner.readback, owner.capture and owner.fanout expose their
+        respective runtime costs. Nested spans are inclusive and overlap;
+        their totals are not additive across span names. These CPU values
+        do not claim provider-worker-process CPU or process-wide attribution.
+      - >-
+        ingest.status adds cursor_bytes, the compact JSON byte length of the
+        committed cursor computed only on status reads, null when absent.
+        last_run adds monotonic duration_ms and measured worker plus owner
+        cpu_ms, null when CPU measurement is unsupported. Existing status
+        and wire fields, ingest events, epoch checks, cursor fencing and
+        settlement semantics retain their meanings. The ownership and
+        serialization boundaries of cardo.projections-v1 remain unchanged.
+      - >-
+        Only aggregate ingest runs emit slow-run warnings in this amendment.
+        Their existing bounded meter entries also own one limiter per span
+        name: first warning immediately, then at most one per 60 seconds,
+        with the suppressed count on the next emission. MAX_SPANS continues
+        to bound the registry. Default thresholds are 250 ms wall or 100 ms
+        measured CPU, configurable by the host through public perf config.
+        Warnings carry document, binding, span, wall_ms, cpu_ms, result and
+        edits. The default sink emits structured JSON to stderr; an optional
+        host callback runs outside the meter lock.
+      - >-
+        No sampling operation, event extension, installation or service
+        restart is approved by this amendment. Documentation updates belong
+        to wire v2 section 14 and ingest v1 section 7; the consuming kernel
+        pin and its validation remain requester-owned delivery work.
+    verification:
+      method: Source, contract, task and submitted-design reading.
+      source_revision: b69684eb3c90ad30d01d2c1089472508881caf97
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - EN-44505
+        - EN-44507
+        - T-12424
+        - crates/cardo-runtime/src/perf.rs
+        - crates/cardo-runtime/src/ingest.rs
+        - crates/cardo-runtime/src/core_adapter/ingest.rs
+        - crates/cardo-runtime/src/core_adapter.rs
+        - crates/cardo-runtime/src/service/mod.rs
+        - crates/cardo-runtime/src/wire.rs
+        - crates/cardo-runtime/src/ledger.rs
+        - architecture/contracts/cardo-projections-v1.yaml
+        - docs/cardo-wire-v2.md section 14
+        - docs/cardo-ingest-v1.md section 7
+    law_disposition: >-
+      Amends cardo.wire-v2-perf-snapshot with additive CPU, ingest and owner
+      diagnostics and bounded slow-run warnings. Preserves prior cumulative
+      counter and conformance obligations. Leaves cardo.projections-v1 and
+      cardo.ecosystem-v1 unchanged. No accepted risk is created or retired;
+      no implementation, gate or live-performance claim is made.
