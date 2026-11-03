@@ -18,7 +18,7 @@ use std::io::{self, BufReader, Write};
 use std::net::Shutdown;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The kernel's own stream (§3.1–§3.6), the default `source`.
 pub const KERNEL: &str = "kernel";
@@ -366,7 +366,7 @@ fn pump(writer: &Mutex<Socket>, stopped: &AtomicBool, admitted: Admitted) {
                 }
             },
         };
-        let delivering = Instant::now();
+        let delivering = crate::perf::Timer::start();
         let ended = if batch.incarnation != incarnation {
             Some(
                 json!({"event": {"kind": "lag", "source": name, "after": cursor,
@@ -400,7 +400,7 @@ fn pump(writer: &Mutex<Socket>, stopped: &AtomicBool, admitted: Admitted) {
         }
         let written = write_lines(writer, &lines);
         if !lines.is_empty() {
-            crate::perf::record("subscription.deliver", delivering.elapsed());
+            crate::perf::record_measurement("subscription.deliver", delivering.elapsed());
         }
         if written.is_err() {
             return;

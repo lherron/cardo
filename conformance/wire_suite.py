@@ -4559,8 +4559,11 @@ def _perf(path, claim):
           f"{claim} is {{taken_at_ms, uptime_ms, process, spans, ticks}}",
           sorted(result) if isinstance(result, dict) else result)
     for name, span in result["spans"].items():
-        check(set(span) == {"count", "total_us", "max_us"} and span["max_us"] <= span["total_us"],
-              f"{claim}: span {name} is {{count, total_us, max_us}} with max_us <= total_us", span)
+        check({"count", "total_us", "max_us"} <= set(span) and span["max_us"] <= span["total_us"],
+              f"{claim}: span {name} includes {{count, total_us, max_us}} with max_us <= total_us", span)
+        if "cpu_total_us" in span or "cpu_max_us" in span:
+            check(0 <= span.get("cpu_max_us", -1) <= span.get("cpu_total_us", -1),
+                  f"{claim}: span {name} has paired cumulative CPU fields", span)
     return result
 
 

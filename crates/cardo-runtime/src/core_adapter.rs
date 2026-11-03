@@ -415,6 +415,9 @@ where
     }
 
     fn readback(document: &Document<D>) -> DocumentReadback {
+        crate::perf::span("owner.readback", || Self::readback_inner(document))
+    }
+    fn readback_inner(document: &Document<D>) -> DocumentReadback {
         let nodes: Vec<&Node> = document
             .doms()
             .nodes()

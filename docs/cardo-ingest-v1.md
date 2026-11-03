@@ -175,6 +175,18 @@ A **source** is a long-lived watcher process, declared by the provider beside it
   - This is how a reader answers "is this situation current?" without trusting the data blindly.
 - Every settled run publishes `ingest.settled {document_id, binding, receipt_id?, edits, cursor_changed, cause?, error?}` (`cause`: wire v2 §12, from an optional `cause` in the ingest result) in order on the runtime event stream (semantics §7.3). Source restarts and protocol violations publish `ingest.source`.
 
+Profiling additions (T-12424) preserve every existing status/event field:
+`cursor_bytes` is the byte length of the committed cursor's compact UTF-8 JSON,
+computed only when status is requested; it is `null` when no cursor node is
+committed (a committed JSON `null` cursor has size 4). `last_run.duration_ms`
+is monotonic elapsed wall time from run start through settlement, including
+queue waits. `last_run.cpu_ms` sums measured worker call and owner commit CPU,
+with `null` when unavailable; it excludes external worker processes and
+unmeasured owner scheduling work. Milliseconds may be fractional. `last_run`
+remains `null` until a run settles. Per-binding call/commit/settle/run spans and
+rate-limited slow-run warnings are specified in wire v2 §14; settlement events
+are unchanged.
+
 ### 7.1 Event subscription over cardo-wire (new; lifts wire §8's deferral)
 
 Near-realtime ingest is worth little if a reader outside the kernel process has to poll. The Foundry host, which steers seats on watched changes, and the HRCMac UI both read over the wire.

@@ -38,6 +38,7 @@ pub(super) struct RunResult {
     /// The operation declares `reports_catch_up`.
     reports: bool,
     reply: Result<Value, DispatchFailure>,
+    cost: crate::perf::Measurement,
 }
 
 /// The runtime's own `cardo.ingest_cursor` type, composed into the base
@@ -656,12 +657,15 @@ where
         // here ends the process rather than wedge the binding.
         let run = std::thread::Builder::new().name("cardo-ingest-run".into());
         run.spawn(move || {
+            let timer = crate::perf::Timer::start();
             let reply = fatal_on_panic("an ingest run", || {
                 worker
                     .lock()
                     .expect("worker lock")
                     .call(&operation, input, timeout)
             });
+            let cost = timer.elapsed();
+            crate::perf::record_measurement(&format!("ingest.{}.call", key.1), cost);
             let _ = sender.send(RunResult {
                 key,
                 epoch,
@@ -674,12 +678,14 @@ where
                 kind,
                 reports,
                 reply,
+                cost,
             });
         })
         .expect("spawn an ingest run thread");
     }
 
     fn settle_run(&mut self, key: &BindingKey, settled: Settled, changes: &mut Vec<AdapterChange>) {
+        let timer = crate::perf::Timer::start();
         changes.push(Self::change(
             ChangeKind::IngestSettled,
             None,
@@ -689,6 +695,7 @@ where
         let again = self.ingest.settle(key, settled);
         self.refresh_sweep(key);
         self.update_bootstrapping(&key.0, changes);
+        crate::perf::record_measurement(&format!("ingest.{}.settle", key.1), timer.elapsed());
         if again {
             self.start_run(key, changes);
         }
@@ -735,7 +742,17 @@ where
             Some(_) => return self.ingest.dropped(&key),
             None => return,
         }
+        let worker_cpu = run.cost.cpu;
+        let timer = crate::perf::Timer::start();
         let settled = self.commit_run(run, changes);
+        let cost = timer.elapsed();
+        crate::perf::record_measurement(&format!("ingest.{}.commit", key.1), cost);
+        self.ingest.run_cpu(
+            &key,
+            worker_cpu
+                .zip(cost.cpu)
+                .map(|(worker, owner)| worker.saturating_add(owner)),
+        );
         self.settle_run(&key, settled, changes);
     }
 

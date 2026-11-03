@@ -1537,6 +1537,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         }
     }
     fn capture(&mut self, change: AdapterChange, cause: Option<CommandId>) {
+        crate::perf::span("owner.capture", || self.capture_inner(change, cause));
+    }
+    fn capture_inner(&mut self, change: AdapterChange, cause: Option<CommandId>) {
         let captured = ServiceChange {
             seq: self.next_seq(),
             cause,
@@ -1546,6 +1549,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         self.retain(&captured);
         // An overflowed subscriber is dropped at once: its receiver
         // drains what was queued, then reports one Lagged and ends.
+        let fanout = crate::perf::Timer::start();
         let subscribers = self.subscribers.len();
         self.subscribers.retain(|_, subscriber| {
             match subscriber
@@ -1565,6 +1569,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         if self.subscribers.len() != subscribers {
             self.subscribers_changed();
         }
+        crate::perf::record_measurement("owner.fanout", fanout.elapsed());
     }
     fn subscribers_changed(&mut self) {
         self.adapter.live_subscribers(self.subscribers.len());

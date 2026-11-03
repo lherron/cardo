@@ -222,6 +222,10 @@ pub struct Binding {
     runs_settled: u64,
     /// The in-flight run's start, until it settles.
     started_at_ms: Option<u64>,
+    started: Option<Instant>,
+    run_cpu: Option<Duration>,
+    last_duration: Option<Duration>,
+    last_cpu: Option<Duration>,
     /// The last settled run: its start, its settle and its outcome.
     last: Option<(Option<u64>, u64, Settled)>,
     last_error: Option<Value>,
@@ -300,6 +304,10 @@ impl Bindings {
                 runs_started: previous.as_ref().map_or(0, |b| b.runs_started),
                 runs_settled: previous.as_ref().map_or(0, |b| b.runs_settled),
                 started_at_ms: None,
+                started: None,
+                run_cpu: None,
+                last_duration: None,
+                last_cpu: None,
                 last: None,
                 last_error: None,
                 last_reset_reason: previous.and_then(|b| b.last_reset_reason),
@@ -474,6 +482,8 @@ impl Bindings {
         binding.state = RunState::Running;
         binding.runs_started += 1;
         binding.started_at_ms = Some(now_ms());
+        binding.started = Some(Instant::now());
+        binding.run_cpu = None;
         binding.generation = Some(generation);
         Some((binding.epoch, kind))
     }
@@ -495,6 +505,13 @@ impl Bindings {
         self.bindings
             .get(key)
             .is_some_and(|binding| binding.consecutive_resets > 0)
+    }
+
+    /// Supply measured worker-call plus owner-commit CPU for the active run.
+    pub fn run_cpu(&mut self, key: &BindingKey, cpu: Option<Duration>) {
+        if let Some(binding) = self.bindings.get_mut(key) {
+            binding.run_cpu = cpu;
+        }
     }
 
     /// Record a settled run. Returns true when the binding must run again
@@ -547,6 +564,25 @@ impl Bindings {
             Settled::Discarded { .. } => binding.consecutive_resets,
             _ => 0,
         };
+        let sample = crate::perf::Measurement {
+            wall: binding
+                .started
+                .take()
+                .map_or(Duration::ZERO, |at| at.elapsed()),
+            cpu: binding.run_cpu.take(),
+        };
+        binding.last_duration = Some(sample.wall);
+        binding.last_cpu = sample.cpu;
+        let name = format!("ingest.{}.run", key.1);
+        crate::perf::record_measurement(&name, sample);
+        crate::perf::warn_run(
+            &name,
+            &key.0,
+            &key.1,
+            sample,
+            settled.name(),
+            settled.edits(),
+        );
         binding.last = Some((binding.started_at_ms.take(), now_ms(), settled));
         binding.state = if again {
             RunState::Running
@@ -601,6 +637,18 @@ impl Bindings {
                 run_map.remove("binding");
                 run_map.insert("started_at_ms".into(), json!(started_at_ms));
                 run_map.insert("settled_at_ms".into(), json!(settled_at_ms));
+                run_map.insert(
+                    "duration_ms".into(),
+                    json!(
+                        binding
+                            .last_duration
+                            .map(|wall| wall.as_secs_f64() * 1000.0)
+                    ),
+                );
+                run_map.insert(
+                    "cpu_ms".into(),
+                    json!(binding.last_cpu.map(|cpu| cpu.as_secs_f64() * 1000.0)),
+                );
                 run
             });
         let mut source = binding.source.clone();
@@ -618,6 +666,7 @@ impl Bindings {
             "state": binding.state.name(),
             "cursor": cursor.map(|(value, _)| value.clone()),
             "cursor_revision": cursor.map(|(_, revision)| revision),
+            "cursor_bytes": cursor.map(|(value, _)| serde_json::to_vec(value).expect("cursor serializes").len()),
             "runs": {"started": binding.runs_started, "settled": binding.runs_settled},
             "last_run": last_run,
             "current_run": binding.started_at_ms.map(|started_at_ms| {

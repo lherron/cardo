@@ -645,6 +645,35 @@ Any agent that can reach a kernel's socket can read where that kernel's time goe
 
 **`process.threads`** is optional. When present, it holds the CPU of each *live* thread, keyed by thread name, with threads of the same name summed and unnamed threads under `"unnamed"`. A thread that exits takes its CPU with it, so a diff of `threads` can drop. `process.cpu_ms` stays authoritative for the total. cardo-runtime fills it on macOS (`task_threads` + `thread_info`) and Linux (`/proc/self/task`). It omits the field on any other platform.
 
+**Thread CPU extension (T-12424).** Span objects optionally add `cpu_total_us`
+and `cpu_max_us`, cumulative thread CPU in microseconds sampled with
+`CLOCK_THREAD_CPUTIME_ID` around the work. Existing `count`, `total_us` and
+`max_us` retain their wall-time meanings. CPU fields are omitted when no CPU
+sample is available (including callers using wall-only `perf::record`). A
+zero CPU sample is valid. Diff totals/counts for a window; neither maximum
+can be windowed. CPU excludes other threads and external worker processes.
+Nested spans overlap and must not be summed as independent costs.
+
+Ingest spans are aggregated by binding name across documents:
+`ingest.<binding>.call` measures the worker thread's call, including its worker
+mutex wait; `.commit` measures owner validation, staging, commit and associated
+readback; `.settle` measures owner settlement bookkeeping; `.run` measures
+start-to-settle wall time (including queues) and the sum of measured worker
+and owner CPU. Binding names remain subject to the same 1024-name meter cap;
+new names beyond it are ignored. `owner.readback` measures document readback
+serialization, `owner.capture` captures and retains one owner change, and
+`owner.fanout` measures its subscriber fan-out. These also expose thread CPU.
+
+Slow ingest runs emit a structured `warn` event `ingest.slow_run`, with
+`data: {document, binding, span, wall_ms, cpu_ms, result, edits, suppressed}`.
+Thresholds default to 250 ms wall or 100 ms CPU. Hosts can set both thresholds
+and a logging callback through `perf::configure_slow_runs`; the default sink
+is one JSON line on stderr. The callback runs outside meter locks. Each
+bounded `.run` entry emits at most once per 60 seconds, immediately on its
+first slow run, and carries the number suppressed since its previous warning.
+Fast runs do not consume this allowance. No extra unbounded name table or
+wire operation is introduced.
+
 **Kernel spans.** cardo-runtime records these for every kernel:
 - `op.<operation>`: one per wire request, from the parsed request to the written reply line, pre-dispatch verbs included (`op.perf.snapshot` too);
 - `commit`: one document commit, whatever caused it: a command, a worker operation's commit, or an ingest run. It is recorded around every `Document::commit` call that cardo-runtime makes (today the two in `core_adapter.rs` and the two in `core_adapter/ingest.rs`);

@@ -36,7 +36,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Receipts and settled commands, keyed by the command that caused them.
 #[derive(Default)]
@@ -723,7 +723,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
     let mut writer = stream;
     let mut first = true;
     while let Some(line) = read_line(&mut reader) {
-        let started = Instant::now();
+        let started = perf::Timer::start();
         let Ok(line) = String::from_utf8(line) else {
             first = false;
             let answer = error(Value::Null, "malformed_request", "the line is not UTF-8");
@@ -935,9 +935,9 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
 
 /// One `op.<operation>` span, from the parsed request to its written reply
 /// line; a request that names no op has none.
-fn op_span(operation: Option<&str>, started: Instant) {
+fn op_span(operation: Option<&str>, started: perf::Timer) {
     if let Some(operation) = operation {
-        perf::record(&format!("op.{operation}"), started.elapsed());
+        perf::record_measurement(&format!("op.{operation}"), started.elapsed());
     }
 }
 
@@ -1275,7 +1275,7 @@ fn subscribed(
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                 };
-                let delivering = Instant::now();
+                let delivering = perf::Timer::start();
                 let (lines, lag) = match observation {
                     Observation::Change(change) => (render(&change), false),
                     // `after` is the last cursor delivered: resume from it.
@@ -1290,7 +1290,7 @@ fn subscribed(
                     .iter()
                     .any(|line| write_line(&mut socket, line).is_err());
                 if !lines.is_empty() {
-                    perf::record("subscription.deliver", delivering.elapsed());
+                    perf::record_measurement("subscription.deliver", delivering.elapsed());
                 }
                 if failed || lag {
                     let _ = socket.shutdown(Shutdown::Both);

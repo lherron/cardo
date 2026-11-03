@@ -6,7 +6,7 @@
 use crate::redproof::broken;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
@@ -14,6 +14,10 @@ struct Span {
     count: u64,
     total_us: u64,
     max_us: u64,
+    cpu_total_us: Option<u64>,
+    cpu_max_us: Option<u64>,
+    warned_at: Option<Instant>,
+    suppressed: u64,
 }
 
 /// A client names its own ops, so `op.*` keys are bounded: past this many
@@ -26,13 +30,82 @@ static SPANS: LazyLock<Mutex<BTreeMap<String, Span>>> = LazyLock::new(Mutex::def
 /// can't say.
 static STARTED_MS: LazyLock<u64> = LazyLock::new(|| process_start_ms().unwrap_or_else(now_ms));
 
-/// Adds one `elapsed` sample to span `name`.
+/// A completed sample, safe to carry between worker and owner threads.
+#[derive(Clone, Copy, Debug)]
+pub struct Measurement {
+    pub wall: Duration,
+    pub cpu: Option<Duration>,
+}
+
+/// A same-thread clock pair. Deliberately neither Send nor Sync: finish it
+/// on the thread that started it, then hand off only the Measurement.
+pub struct Timer {
+    wall: Instant,
+    cpu: Option<Duration>,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl Default for Timer {
+    fn default() -> Self {
+        Self::start()
+    }
+}
+
+impl Timer {
+    pub fn start() -> Self {
+        Self {
+            wall: Instant::now(),
+            cpu: thread_cpu(),
+            _thread: std::marker::PhantomData,
+        }
+    }
+
+    pub fn elapsed(&self) -> Measurement {
+        Measurement {
+            wall: self.wall.elapsed(),
+            cpu: self
+                .cpu
+                .zip(thread_cpu())
+                .map(|(start, end)| end.saturating_sub(start)),
+        }
+    }
+}
+
+fn thread_cpu() -> Option<Duration> {
+    // SAFETY: clock_gettime writes only to this initialized timespec.
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } != 0 {
+        return None;
+    }
+    Some(Duration::new(
+        u64::try_from(time.tv_sec).ok()?,
+        u32::try_from(time.tv_nsec).ok()?,
+    ))
+}
+
+fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// Adds one wall-only sample, preserving the original meter API.
 pub fn record(name: &str, elapsed: Duration) {
-    // redproof no_span: the meter records nothing.
+    record_measurement(
+        name,
+        Measurement {
+            wall: elapsed,
+            cpu: None,
+        },
+    );
+}
+
+/// Adds a finished sample to the existing bounded process meter.
+pub fn record_measurement(name: &str, sample: Measurement) {
     if broken("no_span") {
         return;
     }
-    let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
     let mut spans = SPANS.lock().unwrap_or_else(PoisonError::into_inner);
     if !spans.contains_key(name) {
         if spans.len() >= MAX_SPANS {
@@ -41,17 +114,92 @@ pub fn record(name: &str, elapsed: Duration) {
         spans.insert(name.to_owned(), Span::default());
     }
     let span = spans.get_mut(name).expect("a recorded span");
-    span.count += 1;
-    span.total_us = span.total_us.saturating_add(micros);
-    span.max_us = span.max_us.max(micros);
+    span.count = span.count.saturating_add(1);
+    let wall = micros(sample.wall);
+    span.total_us = span.total_us.saturating_add(wall);
+    span.max_us = span.max_us.max(wall);
+    if let Some(cpu) = sample.cpu {
+        let cpu = micros(cpu);
+        span.cpu_total_us = Some(span.cpu_total_us.unwrap_or(0).saturating_add(cpu));
+        span.cpu_max_us = Some(span.cpu_max_us.unwrap_or(0).max(cpu));
+    }
 }
 
-/// Runs `work` as one sample of span `name`.
+/// Runs `work` as one wall and thread-CPU sample.
 pub fn span<T>(name: &str, work: impl FnOnce() -> T) -> T {
-    let started = Instant::now();
+    let started = Timer::start();
     let value = work();
-    record(name, started.elapsed());
+    record_measurement(name, started.elapsed());
     value
+}
+
+/// Hosts may route the structured line into their existing logging path.
+pub type SlowRunSink = Arc<dyn Fn(Value) + Send + Sync>;
+struct SlowRuns {
+    wall: Duration,
+    cpu: Duration,
+    sink: SlowRunSink,
+}
+static SLOW_RUNS: LazyLock<Mutex<SlowRuns>> = LazyLock::new(|| {
+    Mutex::new(SlowRuns {
+        wall: Duration::from_millis(250),
+        cpu: Duration::from_millis(100),
+        sink: Arc::new(|line| eprintln!("{line}")),
+    })
+});
+
+/// Set process-wide thresholds and optionally replace the warning sink.
+/// Existing per-name rate limits remain intact.
+pub fn configure_slow_runs(wall: Duration, cpu: Duration, sink: Option<SlowRunSink>) {
+    let mut config = SLOW_RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+    config.wall = wall;
+    config.cpu = cpu;
+    if let Some(sink) = sink {
+        config.sink = sink;
+    }
+}
+
+/// Emit at most one warning per recorded run name per 60 seconds. The
+/// limiter lives in the existing capped registry, never in a second map.
+pub fn warn_run(
+    name: &str,
+    document: &str,
+    binding: &str,
+    sample: Measurement,
+    result: &str,
+    edits: usize,
+) {
+    let sink = {
+        let config = SLOW_RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+        if sample.wall <= config.wall && sample.cpu.is_none_or(|cpu| cpu <= config.cpu) {
+            return;
+        }
+        config.sink.clone()
+    };
+    let suppressed = {
+        let mut spans = SPANS.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(span) = spans.get_mut(name) else {
+            return;
+        };
+        let now = Instant::now();
+        if span
+            .warned_at
+            .is_some_and(|at| now.duration_since(at) < Duration::from_secs(60))
+        {
+            span.suppressed = span.suppressed.saturating_add(1);
+            return;
+        }
+        span.warned_at = Some(now);
+        std::mem::take(&mut span.suppressed)
+    };
+    sink(json!({
+        "ts": crate::clock::format_rfc3339(crate::clock::millis(SystemTime::now())),
+        "level": "warn", "component": "cardo-runtime", "event": "ingest.slow_run",
+        "data": {"document": document, "binding": binding, "span": name,
+            "wall_ms": sample.wall.as_secs_f64() * 1000.0,
+            "cpu_ms": sample.cpu.map(|cpu| cpu.as_secs_f64() * 1000.0),
+            "result": result, "edits": edits, "suppressed": suppressed}
+    }));
 }
 
 /// The §14 result: process readings, every span, and no ticks of the
@@ -63,10 +211,15 @@ pub fn snapshot() -> Value {
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|(name, span)| {
-            (
-                name.clone(),
-                json!({"count": span.count, "total_us": span.total_us, "max_us": span.max_us}),
-            )
+            (name.clone(), {
+                let mut value =
+                    json!({"count": span.count, "total_us": span.total_us, "max_us": span.max_us});
+                if let (Some(total), Some(max)) = (span.cpu_total_us, span.cpu_max_us) {
+                    value["cpu_total_us"] = json!(total);
+                    value["cpu_max_us"] = json!(max);
+                }
+                value
+            })
         })
         .collect();
     let (cpu_ms, max_rss_kb) = usage();
