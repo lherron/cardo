@@ -864,3 +864,68 @@ fn parked_lane_keeps_other_document_live_and_reloads_refuse() {
     );
     owner.join().unwrap();
 }
+
+/// The caller uses the same receive path for changes and disconnected queues.
+fn selected_observation(subscription: &mut Subscription) -> Option<Observation> {
+    let deadline = crossbeam_channel::after(Duration::from_secs(5));
+    let received = crossbeam_channel::select! {
+        recv(subscription.receiver()) -> received => received,
+        recv(deadline) -> _ => panic!("subscription did not become ready"),
+    };
+    subscription.complete_recv(received)
+}
+
+#[test]
+fn select_subscription_preserves_cursor_lag_close_and_caller_deadlines() {
+    let (owner, client, _) = lane_runtime();
+    let mut subscription = client.subscribe().unwrap();
+    let (wake, wakes) = crossbeam_channel::bounded(1);
+    wake.send(()).unwrap();
+    let deadline = crossbeam_channel::at(std::time::Instant::now() + Duration::from_secs(5));
+    crossbeam_channel::select! {
+        recv(subscription.receiver()) -> _ => panic!("quiet subscription became ready"),
+        recv(wakes) -> result => result.unwrap(),
+        recv(deadline) -> _ => panic!("caller wake was missed"),
+    }
+    let deadline = crossbeam_channel::at(std::time::Instant::now());
+    crossbeam_channel::select! {
+        recv(subscription.receiver()) -> _ => panic!("quiet subscription became ready"),
+        recv(wakes) -> _ => panic!("caller wake repeated"),
+        recv(deadline) -> result => { result.unwrap(); },
+    }
+    // More commands than queue slots, with no subscription reads.
+    for _ in 0..40 {
+        value(call(
+            &client,
+            "demo.native",
+            json!({"document_id":"B", "target":"current"}),
+        ));
+    }
+    let mut changes = 0;
+    let mut lagged = 0;
+    while let Some(observation) = selected_observation(&mut subscription) {
+        match observation {
+            Observation::Change(change) => {
+                changes += 1;
+                assert_eq!(subscription.cursor(), change.seq);
+            }
+            Observation::Lagged { .. } => lagged += 1,
+            Observation::Closed { .. } => panic!("overflow must report lag"),
+        }
+    }
+    assert!(changes > 0);
+    assert_eq!(lagged, 1);
+    assert!(
+        selected_observation(&mut subscription).is_none(),
+        "lag repeats"
+    );
+    let mut kept = client.subscribe().unwrap();
+    owner.join().expect("owner stops");
+    let mut closed = 0;
+    while let Some(observation) = selected_observation(&mut kept) {
+        if matches!(observation, Observation::Closed { .. }) {
+            closed += 1;
+        }
+    }
+    assert_eq!(closed, 1);
+}
