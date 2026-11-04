@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENT_CRATES = {
     "cardo-agent-contracts": {"serde", "serde_json"},
     # The journal hashes bounded capture payloads (sha2) into sqlite (rusqlite).
-    "cardo-agent": {"cardo-agent-contracts", "rusqlite", "serde", "serde_json", "sha2", "uuid"},
+    # Crossbeam supplies selectable bounded event and worker-death channels.
+    "cardo-agent": {"cardo-agent-contracts", "crossbeam-channel", "rusqlite", "serde", "serde_json", "sha2", "uuid"},
 }
 KERNEL_CRATES = ("cardo-core", "cardo-execution", "cardo-runtime")
 
