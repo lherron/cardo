@@ -3320,18 +3320,41 @@ def stream_order(ing):
 
 
 def burst(ing):
-    doc = ing.doc("burst")
-    path = ing.file("burst", up("seed"))
-    ing.attach(doc, "burst", path, pause_ms=200)
-    before = ing.quiet(doc, "burst")["runs"]["started"]
-    ing.append(path, up("burst"))
-    for _ in range(50):
-        ing.wake(doc, "burst")
-    after = ing.quiet(doc, "burst")["runs"]["started"]
-    check(1 <= after - before <= 2, "a burst of 50 wakes during a run coalesces to one or two runs",
-          {"before": before, "after": after})
-    ing.lands(doc, ["burst"], "the burst's fact lands", timeout=1)
-    return {"runs": after - before}
+    # This private fixture's worker accepts pause_ms; widen only its test
+    # declaration, still below the host's 3 s call timeout. Keep a run in
+    # flight while fifty owner/connection handoffs contend on a loaded host.
+    declarations = copy.deepcopy(Ingest.NVINGEST)
+    declarations["operations"][0]["input"]["fields"]["pause_ms"]["maximum"] = 2000.0
+    ing.wire.ok("registry.reload", declarations)
+    try:
+        doc = ing.doc("burst")
+        path = ing.file("burst", up("seed"))
+        ing.attach(doc, "burst", path, pause_ms=2000)
+        before = ing.quiet(doc, "burst")["runs"]["started"]
+        ing.append(path, up("burst"))
+        # Send a burst, without waiting for fifty scheduling round trips. On
+        # a loaded host those round trips can outlast several runs,
+        # which tests a sustained stream rather than wake coalescing.
+        wire = Wire(ing.run.socket_path)
+        requests = [{"id": f"burst-{i}", "op": "ingest.wake",
+                     "args": {"document_id": doc, "binding": "burst"}} for i in range(50)]
+        try:
+            wire.file.writelines(json.dumps(request) + "\n" for request in requests)
+            wire.file.flush()
+            for request in requests:
+                response = json.loads(wire.file.readline())
+                check(response.get("id") == request["id"] and response.get("ok") is True,
+                      "every pipelined burst wake succeeds in order", response)
+        finally:
+            wire.file.close()
+            wire.sock.close()
+        after = ing.quiet(doc, "burst")["runs"]["started"]
+        check(1 <= after - before <= 2, "a burst of 50 wakes during a run coalesces to one or two runs",
+              {"before": before, "after": after})
+        ing.lands(doc, ["burst"], "the burst's fact lands", timeout=1)
+        return {"runs": after - before}
+    finally:
+        ing.wire.ok("registry.reload", Ingest.NVINGEST)
 
 
 def scheduler_tick(ing):
