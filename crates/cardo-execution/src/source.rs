@@ -36,6 +36,7 @@ struct Supervision {
     config: Value,
     initial_restarts: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
+    updated: Arc<dyn Fn() + Send + Sync>,
     sender: Sender<SourceEvent>,
     stopped: Arc<AtomicBool>,
     pid: Arc<AtomicU32>,
@@ -49,6 +50,27 @@ impl SourceProcess {
         initial_restarts: u64,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
+        Self::start_notifying(
+            worker,
+            entry,
+            config,
+            initial_restarts,
+            wake,
+            Arc::new(|| {}),
+        )
+    }
+
+    /// Like `start`, also notifying after each queued status update. The
+    /// callback carries no ingest hint: failures and restarts must be
+    /// observable without asking the binding to run again.
+    pub fn start_notifying(
+        worker: WorkerConfiguration,
+        entry: String,
+        config: Value,
+        initial_restarts: u64,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        updated: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
         let stopped = Arc::new(AtomicBool::new(false));
         let pid = Arc::new(AtomicU32::new(0));
         let (sender, events) = mpsc::channel();
@@ -61,6 +83,7 @@ impl SourceProcess {
                 config,
                 initial_restarts,
                 wake,
+                updated,
                 sender,
                 stopped: stop,
                 pid: live_pid,
@@ -103,6 +126,7 @@ fn supervise(
         config,
         initial_restarts,
         wake,
+        updated,
         sender,
         stopped,
         pid,
@@ -122,6 +146,7 @@ fn supervise(
                     error: Some(error),
                     violation: false,
                 });
+                updated();
                 attempts += 1;
                 wait_backoff(delay, &stopped);
                 delay = (delay * 2).min(Duration::from_secs(60));
@@ -146,6 +171,7 @@ fn supervise(
             error: None,
             violation: false,
         });
+        updated();
         wake();
         let mut stdout = BufReader::new(child.stdout.take().expect("piped source stdout"));
         let mut line = String::new();
@@ -191,6 +217,7 @@ fn supervise(
             error: Some(error),
             violation: violation.is_some(),
         });
+        updated();
         attempts += 1;
         wait_backoff(delay, &stopped);
         delay = (delay * 2).min(Duration::from_secs(60));

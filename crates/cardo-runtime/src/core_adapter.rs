@@ -701,6 +701,7 @@ where
                 && let LaneWork::Ingest(run) = parked.command
             {
                 self.ingest_holding.push((id.into(), run));
+                self.ingest.waker().notify_owner();
             }
         } else if let Some(sender) = &self.completion {
             let _ = sender.send(resume);
@@ -1325,6 +1326,15 @@ where
             events: config.ring_events,
             bytes: config.ring_bytes,
         };
+    }
+    fn set_owner_waker(&mut self, waker: OwnerWaker) {
+        self.ingest.set_owner_waker(waker);
+    }
+    fn next_deadline(&self) -> Option<std::time::Instant> {
+        self.ingest.next_deadline(
+            std::time::Instant::now(),
+            crate::clock::millis((self.clock)()),
+        )
     }
     fn live_subscribers(&mut self, count: usize) {
         self.live_subscribers = count;

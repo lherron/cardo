@@ -2562,3 +2562,5 @@ fn ordinary_pending_completion_carries_cause_before_terminal_reply() {
     );
     assert!(settled.seq < reply.terminal_seq);
 }
+
+mod owner_wake;

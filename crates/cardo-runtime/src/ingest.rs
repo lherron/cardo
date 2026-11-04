@@ -13,6 +13,7 @@ pub use ledger::{Applied, BootstrapPage, LedgerIngest, Projector, ProjectorError
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The most edits one ingest call may return; `more` asks for another run.
@@ -35,14 +36,28 @@ pub type BindingKey = (String, String);
 #[derive(Clone)]
 pub struct IngestWaker {
     sender: Sender<BindingKey>,
+    owner: Arc<Mutex<Option<crate::service::OwnerWaker>>>,
 }
 
 impl IngestWaker {
     /// False once the runtime has stopped. An unknown binding is ignored.
     pub fn wake(&self, document_id: &str, binding: &str) -> bool {
-        self.sender
+        let sent = self
+            .sender
             .send((document_id.into(), binding.into()))
-            .is_ok()
+            .is_ok();
+        if sent {
+            self.notify_owner();
+        }
+        sent
+    }
+
+    /// Status changes and run answers wake the owner without asking for
+    /// another ingest run. Shared with handles cloned before owner start.
+    pub(crate) fn notify_owner(&self) {
+        if let Some(waker) = self.owner.lock().expect("ingest owner waker").as_ref() {
+            waker.wake();
+        }
     }
 }
 
@@ -242,6 +257,7 @@ pub struct Bindings {
     bindings: BTreeMap<BindingKey, Binding>,
     epochs: u64,
     wakes: (Sender<BindingKey>, Receiver<BindingKey>),
+    owner: Arc<Mutex<Option<crate::service::OwnerWaker>>>,
 }
 
 impl Default for Bindings {
@@ -250,6 +266,7 @@ impl Default for Bindings {
             bindings: BTreeMap::new(),
             epochs: 0,
             wakes: crossbeam_channel::unbounded(),
+            owner: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -258,7 +275,15 @@ impl Bindings {
     pub fn waker(&self) -> IngestWaker {
         IngestWaker {
             sender: self.wakes.0.clone(),
+            owner: self.owner.clone(),
         }
+    }
+
+    pub(crate) fn set_owner_waker(&mut self, waker: crate::service::OwnerWaker) {
+        // Always poll once after installation: producers may have posted
+        // work before the owner existed and before they could signal it.
+        waker.wake();
+        *self.owner.lock().expect("ingest owner waker") = Some(waker);
     }
 
     /// Wakes posted through an [`IngestWaker`] since the last drain.
@@ -615,6 +640,32 @@ impl Bindings {
             .collect()
     }
 
+    /// The next deadline of the same idle bindings considered by `due`.
+    /// Backoff overrides every other schedule; running bindings have none.
+    /// Translate expiry sweeps using the adapter's wall clock, not the
+    /// process's system clock (hosts may supply a different clock).
+    pub fn next_deadline(&self, now: Instant, wall: i64) -> Option<Instant> {
+        self.bindings
+            .values()
+            .filter(|binding| binding.state == RunState::Idle)
+            .filter_map(|binding| {
+                if let Some(retry) = binding.retry_at {
+                    return Some(retry);
+                }
+                let sweep = binding.sweep_at.and_then(|at| {
+                    now.checked_add(Duration::from_millis(at.saturating_sub(wall).max(0) as u64))
+                });
+                Some(
+                    [Some(binding.next_tick), binding.resync_deadline(), sweep]
+                        .into_iter()
+                        .flatten()
+                        .min()
+                        .expect("idle binding has a safety tick"),
+                )
+            })
+            .min()
+    }
+
     /// `ingest.status` for one binding (ingest spec §7). A run in flight
     /// longer than `timeout` is an `overrun` (projections v1 §1): an
     /// in-process worker that can't be killed is still awaited, in view.
@@ -706,9 +757,12 @@ impl Binding {
     /// A pass is due and may start: its interval elapsed and, when the
     /// operation reports catch-up, the binding has caught up.
     fn resync_ready(&self, now: Instant) -> bool {
-        self.pass.is_none()
-            && self.resync_due.is_some_and(|due| due <= now)
-            && (!self.reports_catch_up || self.caught_up)
+        self.resync_deadline().is_some_and(|due| due <= now)
+    }
+
+    fn resync_deadline(&self) -> Option<Instant> {
+        self.resync_due
+            .filter(|_| self.pass.is_none() && (!self.reports_catch_up || self.caught_up))
     }
 }
 

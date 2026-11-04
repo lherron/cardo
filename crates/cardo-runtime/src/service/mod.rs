@@ -16,6 +16,18 @@ use uuid::Uuid;
 pub use crate::keys::IdempotencyKey;
 use crate::keys::{Claim, Keys};
 
+/// A coalescing hint that adapter work is ready. Publish the work before
+/// waking; a full queue already guarantees the owner will poll the adapter.
+#[derive(Clone, Debug)]
+pub struct OwnerWaker {
+    sender: Sender<()>,
+}
+impl OwnerWaker {
+    pub fn wake(&self) {
+        let _ = self.sender.try_send(());
+    }
+}
+
 /// A command's `args.document_id`, when it is a string.
 fn addressed_document(command: &KernelCommand) -> Option<String> {
     command
@@ -608,6 +620,9 @@ struct OwnerLoop<A: DispatchAdapter> {
     work_rx: Receiver<WorkCompletion>,
     lifecycle_tx: Sender<Result<LifecycleCompletion, LifecycleFailure>>,
     lifecycle_rx: Receiver<Result<LifecycleCompletion, LifecycleFailure>>,
+    wake_rx: Receiver<()>,
+    // Keep the select branch connected even when an adapter ignores its waker.
+    _wake_tx: Sender<()>,
     live: HashMap<CommandId, LiveCommand>,
     active_clients: Arc<Mutex<HashMap<CommandId, ClientId>>>,
     tombstones: VecDeque<Tombstone>,
@@ -630,7 +645,7 @@ struct OwnerLoop<A: DispatchAdapter> {
 }
 impl<A: DispatchAdapter> OwnerLoop<A> {
     fn new(
-        adapter: A,
+        mut adapter: A,
         executor: Arc<dyn WorkExecutor>,
         lifecycle: Box<dyn LifecycleParticipant>,
         config: RuntimeConfig,
@@ -640,6 +655,10 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     ) -> Self {
         let (work_tx, work_rx) = crossbeam_channel::unbounded();
         let (lifecycle_tx, lifecycle_rx) = crossbeam_channel::unbounded();
+        let (wake_tx, wake_rx) = crossbeam_channel::bounded(1);
+        adapter.set_owner_waker(OwnerWaker {
+            sender: wake_tx.clone(),
+        });
         Self {
             adapter,
             executor,
@@ -650,6 +669,8 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             work_rx,
             lifecycle_tx,
             lifecycle_rx,
+            wake_rx,
+            _wake_tx: wake_tx,
             live: HashMap::new(),
             active_clients,
             tombstones: VecDeque::new(),
@@ -709,31 +730,52 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     }
     fn run_inner(&mut self) -> Result<ShutdownReport, OwnerFailure> {
         let interval = Duration::from_millis(self.config.control_poll_millis.max(1));
-        let mut polled = std::time::Instant::now();
+        let mut polled = Instant::now();
         loop {
             self.drain_work();
             self.drain_lifecycle()?;
             if self.shutdown.is_some() {
                 return Ok(self.shutdown.take().expect("shutdown report"));
             }
-            match self.input.recv_timeout(interval) {
-                // Continuous traffic still polls the adapter once per
-                // interval, so adapter-driven work (ingest runs) cannot
-                // starve behind requests.
-                Ok(message) => {
-                    self.handle(message);
-                    if polled.elapsed() >= interval {
-                        polled = std::time::Instant::now();
-                        self.poll();
+            let deadline = self
+                .adapter
+                .next_deadline()
+                .map_or(polled + interval, |at| at.min(polled + interval));
+            let timeout = deadline.saturating_duration_since(Instant::now());
+            let mut poll = false;
+            crossbeam_channel::select! {
+                recv(self.input) -> message => match message {
+                    Ok(message) => self.handle(message),
+                    Err(_) => self.force_owner_loss()?,
+                },
+                recv(self.work_rx) -> completion => {
+                    if let Ok(completion) = completion {
+                        self.complete_work(completion);
                     }
-                }
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                    polled = std::time::Instant::now();
-                    self.poll();
-                }
-                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                    self.force_owner_loss()?
-                }
+                },
+                recv(self.lifecycle_rx) -> result => {
+                    if let Ok(result) = result {
+                        self.complete_lifecycle(result)?;
+                    }
+                },
+                recv(self.wake_rx) -> _ => poll = true,
+                default(timeout) => poll = true,
+            }
+            if self.shutdown.is_some() {
+                continue;
+            }
+            // Requests and completions must not starve adapter work or a
+            // deadline. Re-read it after handling work that may schedule one.
+            let now = Instant::now();
+            if poll
+                || now.duration_since(polled) >= interval
+                || self
+                    .adapter
+                    .next_deadline()
+                    .is_some_and(|at| at <= Instant::now())
+            {
+                self.poll();
+                polled = Instant::now();
             }
         }
     }
@@ -1279,147 +1321,157 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     }
     fn drain_work(&mut self) {
         while let Ok(completion) = self.work_rx.try_recv() {
-            let command_id = completion.command_id;
-            if !self.live.contains_key(&command_id) {
-                continue;
-            }
-            match self.adapter.complete_work(completion) {
-                Ok(report) => {
-                    self.capture_all(report.changes, Some(command_id));
-                    if self
-                        .pending_shutdown_policy
-                        .as_ref()
-                        .is_some_and(|policy| policy.command_id == command_id)
-                    {
-                        self.pending_shutdown_policy = None;
-                        match report.disposition {
-                            AdapterDisposition::Complete(outcome) => self.finish_shutdown_policy(
-                                command_id,
-                                outcome,
-                                report.shutdown_persistence,
-                            ),
-                            AdapterDisposition::Pending(_) => self.terminalize(
-                                command_id,
-                                RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain {
-                                    failure: dispatch_failure(
-                                        "shutdown_policy_pending_twice",
-                                        "shutdown policy completion remained pending",
-                                    ),
-                                }),
-                            ),
-                        }
-                        continue;
-                    }
+            self.complete_work(completion);
+        }
+    }
+    fn complete_work(&mut self, completion: WorkCompletion) {
+        let command_id = completion.command_id;
+        if !self.live.contains_key(&command_id) {
+            return;
+        }
+        match self.adapter.complete_work(completion) {
+            Ok(report) => {
+                self.capture_all(report.changes, Some(command_id));
+                if self
+                    .pending_shutdown_policy
+                    .as_ref()
+                    .is_some_and(|policy| policy.command_id == command_id)
+                {
+                    self.pending_shutdown_policy = None;
                     match report.disposition {
-                        AdapterDisposition::Complete(outcome) => {
-                            self.terminalize(command_id, RequestOutcome::Command(outcome))
+                        AdapterDisposition::Complete(outcome) => self.finish_shutdown_policy(
+                            command_id,
+                            outcome,
+                            report.shutdown_persistence,
+                        ),
+                        AdapterDisposition::Pending(_) => self.terminalize(
+                            command_id,
+                            RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain {
+                                failure: dispatch_failure(
+                                    "shutdown_policy_pending_twice",
+                                    "shutdown policy completion remained pending",
+                                ),
+                            }),
+                        ),
+                    }
+                    return;
+                }
+                match report.disposition {
+                    AdapterDisposition::Complete(outcome) => {
+                        self.terminalize(command_id, RequestOutcome::Command(outcome))
+                    }
+                    AdapterDisposition::Pending(work) => {
+                        if let Some(live) = self.live.get_mut(&command_id) {
+                            live.pending = Some(work.work_id);
                         }
-                        AdapterDisposition::Pending(work) => {
-                            if let Some(live) = self.live.get_mut(&command_id) {
-                                live.pending = Some(work.work_id);
-                            }
-                            if let Err(error) = self.adapter.start_work(
-                                work,
-                                self.work_tx.clone(),
-                                self.executor.as_ref(),
-                            ) {
-                                self.terminalize(
-                                    command_id,
-                                    RequestOutcome::Command(CommandOutcome::Unavailable {
-                                        failure: dispatch_failure(&error.code, &error.message),
-                                    }),
-                                );
-                            }
+                        if let Err(error) = self.adapter.start_work(
+                            work,
+                            self.work_tx.clone(),
+                            self.executor.as_ref(),
+                        ) {
+                            self.terminalize(
+                                command_id,
+                                RequestOutcome::Command(CommandOutcome::Unavailable {
+                                    failure: dispatch_failure(&error.code, &error.message),
+                                }),
+                            );
                         }
                     }
                 }
-                Err(failure) => {
-                    if self
-                        .pending_shutdown_policy
-                        .as_ref()
-                        .is_some_and(|policy| policy.command_id == command_id)
-                    {
-                        self.pending_shutdown_policy = None;
-                        self.terminalize(
-                            command_id,
-                            RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure }),
-                        );
-                    } else {
-                        self.terminalize(
-                            command_id,
-                            RequestOutcome::Command(CommandOutcome::Uncertain { failure }),
-                        );
-                    }
+            }
+            Err(failure) => {
+                if self
+                    .pending_shutdown_policy
+                    .as_ref()
+                    .is_some_and(|policy| policy.command_id == command_id)
+                {
+                    self.pending_shutdown_policy = None;
+                    self.terminalize(
+                        command_id,
+                        RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure }),
+                    );
+                } else {
+                    self.terminalize(
+                        command_id,
+                        RequestOutcome::Command(CommandOutcome::Uncertain { failure }),
+                    );
                 }
             }
         }
     }
     fn drain_lifecycle(&mut self) -> Result<(), OwnerFailure> {
         while let Ok(result) = self.lifecycle_rx.try_recv() {
-            let Some(pending) = self.pending_lifecycle.take() else {
-                continue;
-            };
-            match (pending.request, result) {
-                (LifecycleRequest::ResetActor, Ok(LifecycleCompletion::Reset(report))) => {
-                    self.capture(
-                        AdapterChange {
-                            kind: ChangeKind::ActorReset,
-                            document: None,
-                            detail: None,
-                            document_id: None,
-                            persistence: None,
-                            registry_generation: None,
-                            job: None,
-                        },
-                        Some(pending.command_id),
-                    );
-                    self.terminalize(
-                        pending.command_id,
-                        RequestOutcome::Lifecycle(LifecycleOutcome::Reset(report)),
-                    );
-                }
-                (LifecycleRequest::Stop { .. }, Ok(LifecycleCompletion::Stopped(stopped))) => {
-                    let changes = self.adapter.shutdown().map_err(|error| OwnerFailure {
-                        message: error.message,
-                    })?;
-                    self.capture_all(changes, Some(pending.command_id));
-                    let lifecycle = self.lifecycle.take().expect("lifecycle available");
-                    lifecycle.join().map_err(|error| OwnerFailure {
-                        message: error.message,
-                    })?;
-                    let mut settled = pending.settled;
-                    settled.extend(stopped.settled);
-                    let mut cancelled = pending.cancelled;
-                    cancelled.extend(stopped.cancelled);
-                    let report = ShutdownReport {
-                        settled,
-                        cancelled,
-                        uncertain: stopped.uncertain,
-                        saved: pending.saved,
-                        resident_stopped: true,
-                        adapter_stopped: true,
-                    };
-                    self.terminalize(
-                        pending.command_id,
-                        RequestOutcome::Lifecycle(LifecycleOutcome::Shutdown(report.clone())),
-                    );
-                    self.broadcast_closed(CloseReason::Graceful);
-                    self.shutdown = Some(report);
-                }
-                (_, Err(failure)) => self.terminalize(
+            self.complete_lifecycle(result)?;
+        }
+        Ok(())
+    }
+    fn complete_lifecycle(
+        &mut self,
+        result: Result<LifecycleCompletion, LifecycleFailure>,
+    ) -> Result<(), OwnerFailure> {
+        let Some(pending) = self.pending_lifecycle.take() else {
+            return Ok(());
+        };
+        match (pending.request, result) {
+            (LifecycleRequest::ResetActor, Ok(LifecycleCompletion::Reset(report))) => {
+                self.capture(
+                    AdapterChange {
+                        kind: ChangeKind::ActorReset,
+                        document: None,
+                        detail: None,
+                        document_id: None,
+                        persistence: None,
+                        registry_generation: None,
+                        job: None,
+                    },
+                    Some(pending.command_id),
+                );
+                self.terminalize(
                     pending.command_id,
-                    RequestOutcome::Lifecycle(lifecycle_failure(failure)),
-                ),
-                (_, Ok(_)) => self.terminalize(
-                    pending.command_id,
-                    RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain {
-                        failure: dispatch_failure(
-                            "lifecycle_protocol",
-                            "participant returned mismatched lifecycle completion",
-                        ),
-                    }),
-                ),
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Reset(report)),
+                );
             }
+            (LifecycleRequest::Stop { .. }, Ok(LifecycleCompletion::Stopped(stopped))) => {
+                let changes = self.adapter.shutdown().map_err(|error| OwnerFailure {
+                    message: error.message,
+                })?;
+                self.capture_all(changes, Some(pending.command_id));
+                let lifecycle = self.lifecycle.take().expect("lifecycle available");
+                lifecycle.join().map_err(|error| OwnerFailure {
+                    message: error.message,
+                })?;
+                let mut settled = pending.settled;
+                settled.extend(stopped.settled);
+                let mut cancelled = pending.cancelled;
+                cancelled.extend(stopped.cancelled);
+                let report = ShutdownReport {
+                    settled,
+                    cancelled,
+                    uncertain: stopped.uncertain,
+                    saved: pending.saved,
+                    resident_stopped: true,
+                    adapter_stopped: true,
+                };
+                self.terminalize(
+                    pending.command_id,
+                    RequestOutcome::Lifecycle(LifecycleOutcome::Shutdown(report.clone())),
+                );
+                self.broadcast_closed(CloseReason::Graceful);
+                self.shutdown = Some(report);
+            }
+            (_, Err(failure)) => self.terminalize(
+                pending.command_id,
+                RequestOutcome::Lifecycle(lifecycle_failure(failure)),
+            ),
+            (_, Ok(_)) => self.terminalize(
+                pending.command_id,
+                RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain {
+                    failure: dispatch_failure(
+                        "lifecycle_protocol",
+                        "participant returned mismatched lifecycle completion",
+                    ),
+                }),
+            ),
         }
         Ok(())
     }

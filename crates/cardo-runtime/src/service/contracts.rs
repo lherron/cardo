@@ -1,7 +1,7 @@
 //! Public service data contracts and adapter/executor/lifecycle interfaces.
 //! Re-exported by the service so callers use a single stable module path.
 
-use super::{ReplyWaiter, Subscription, dispatch_failure};
+use super::{OwnerWaker, ReplyWaiter, Subscription, dispatch_failure};
 use crate::keys::IdempotencyKey;
 use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
@@ -407,6 +407,14 @@ pub struct AdapterCancelReport {
 pub trait DispatchAdapter: Send + 'static {
     /// Called once with the owner's configuration, before any dispatch.
     fn configure(&mut self, _config: &RuntimeConfig) {}
+    /// Installed once before the owner loop starts. Signal after publishing
+    /// asynchronous work for `poll_changes`; wake hints may coalesce.
+    fn set_owner_waker(&mut self, _waker: OwnerWaker) {}
+    /// The next time `poll_changes` needs to run even without a wake hint.
+    /// Adapters without notifications still use the configured idle tick.
+    fn next_deadline(&self) -> Option<std::time::Instant> {
+        None
+    }
     /// The key `command` carries when its operation declares idempotency
     /// (wire v2 §10, I3); the owner claims it before dispatch.
     fn idempotency(&self, _command: &KernelCommand) -> Option<IdempotencyKey> {

@@ -484,6 +484,7 @@ where
         restarts: u64,
     ) {
         let waker = self.ingest_waker();
+        let status_waker = waker.clone();
         let key_for_wake = key.clone();
         let wake = std::sync::Arc::new(move || {
             waker.wake(&key_for_wake.0, &key_for_wake.1);
@@ -503,8 +504,13 @@ where
             key.clone(),
             SourceBinding {
                 provider,
-                process: cardo_execution::source::SourceProcess::start(
-                    worker, entry, config, restarts, wake,
+                process: cardo_execution::source::SourceProcess::start_notifying(
+                    worker,
+                    entry,
+                    config,
+                    restarts,
+                    wake,
+                    std::sync::Arc::new(move || status_waker.notify_owner()),
                 ),
             },
         );
@@ -651,6 +657,7 @@ where
             RunKind::Step => {}
         }
         let sender = self.ingest_runs.0.clone();
+        let waker = self.ingest_waker();
         let timeout = self.timeout;
         let key = key.clone();
         // The binding stays running until this answer arrives, so a panic
@@ -680,6 +687,7 @@ where
                 reply,
                 cost,
             });
+            waker.notify_owner();
         })
         .expect("spawn an ingest run thread");
     }
@@ -701,7 +709,7 @@ where
         }
     }
 
-    /// The owner's poll tick: posted wakes, the safety-net schedule, provider
+    /// The owner's notified poll: posted wakes, the safety-net schedule, provider
     /// answers, and ingest commits the lane was handed to.
     pub(super) fn poll_ingest(&mut self) -> Vec<AdapterChange> {
         let mut changes = Vec::new();
