@@ -1,10 +1,11 @@
 use crate::journal::SqliteActionStore;
 use cardo_agent_contracts::{HostEvent, HostResult, SUBSCRIBER_EVENT_CAPACITY};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use crossbeam_channel::{Receiver, Sender, TrySendError};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 struct Subscriber {
-    sender: SyncSender<HostEvent>,
+    sender: Sender<HostEvent>,
     gap: Option<(u64, u64)>,
     latest_progress: Option<HostEvent>,
 }
@@ -28,6 +29,46 @@ pub struct EventSubscription {
 }
 
 impl EventSubscription {
+    /// The bounded event queue, for a caller's crossbeam select.
+    /// Borrow rather than clone: competing receivers split the stream, and a
+    /// retained clone keeps the queue alive after this subscription is dropped.
+    /// Complete the receive result with [`Self::complete_recv`]. Progress gaps
+    /// remain ordinary `HostEvent::Gap` events; disconnection ends the stream.
+    ///
+    /// ```no_run
+    /// # use cardo_agent::EventSubscription;
+    /// # use crossbeam_channel::Receiver;
+    /// # use std::time::Instant;
+    /// fn wait(subscription: EventSubscription, wake: Receiver<()>, deadline: Instant) {
+    ///     let deadline = crossbeam_channel::at(deadline);
+    ///     loop {
+    ///         let received = crossbeam_channel::select! {
+    ///             recv(subscription.receiver()) -> received => received,
+    ///             recv(wake) -> _ => break,
+    ///             recv(deadline) -> _ => break,
+    ///         };
+    ///         let Some(_event) = subscription.complete_recv(received) else { break };
+    ///         // Observe event (including any progress Gap).
+    ///     }
+    /// }
+    /// ```
+    pub fn receiver(&self) -> &Receiver<HostEvent> {
+        &self.receiver
+    }
+
+    /// Completes a selected receive; no event follows a disconnected queue.
+    pub fn complete_recv(
+        &self,
+        received: Result<HostEvent, crossbeam_channel::RecvError>,
+    ) -> Option<HostEvent> {
+        received.ok()
+    }
+
+    /// Blocks until an event arrives or the bus drops its sender.
+    pub fn recv(&self) -> Option<HostEvent> {
+        self.complete_recv(self.receiver.recv())
+    }
+
     pub fn try_recv(&self) -> Option<HostEvent> {
         self.receiver.try_recv().ok()
     }
@@ -35,13 +76,18 @@ impl EventSubscription {
     /// Waits up to `timeout` for the next event. `Disconnected` means the bus
     /// dropped this subscriber and no event will follow.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<HostEvent, RecvTimeoutError> {
-        self.receiver.recv_timeout(timeout)
+        self.receiver
+            .recv_timeout(timeout)
+            .map_err(|error| match error {
+                crossbeam_channel::RecvTimeoutError::Timeout => RecvTimeoutError::Timeout,
+                crossbeam_channel::RecvTimeoutError::Disconnected => RecvTimeoutError::Disconnected,
+            })
     }
 }
 
 impl EventBus {
     pub fn subscribe(&mut self) -> EventSubscription {
-        let (sender, receiver) = sync_channel(SUBSCRIBER_EVENT_CAPACITY);
+        let (sender, receiver) = crossbeam_channel::bounded(SUBSCRIBER_EVENT_CAPACITY);
         self.subscribers.push(Subscriber {
             sender,
             gap: None,

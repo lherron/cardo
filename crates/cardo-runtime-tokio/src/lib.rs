@@ -41,14 +41,9 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
-use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinError, JoinHandle, spawn_blocking};
 
-/// How often an idle pump thread checks whether its stream was dropped. The
-/// runtime's queue cannot be selected on from outside, so a quiet runtime
-/// would otherwise keep a dropped subscription registered.
-const PUMP_IDLE_CHECK: Duration = Duration::from_millis(250);
 /// A pump thread only receives, matches and sends.
 const PUMP_STACK: usize = 256 * 1024;
 
@@ -201,6 +196,7 @@ pub struct SubscriptionStream {
     initial: ServiceSnapshot,
     cursor: ServiceSeq,
     receiver: mpsc::Receiver<Observation>,
+    stop: Option<crossbeam_channel::Sender<()>>,
     client: AsyncKernelClient,
 }
 
@@ -211,15 +207,17 @@ impl SubscriptionStream {
         // One slot: the runtime's own bounded queue stays the buffer that
         // decides a lag.
         let (sender, receiver) = mpsc::channel(1);
+        let (stop, stopping) = crossbeam_channel::bounded::<()>(0);
         std::thread::Builder::new()
             .name("cardo-subscription".into())
             .stack_size(PUMP_STACK)
-            .spawn(move || pump(subscription, sender))
+            .spawn(move || pump(subscription, sender, stopping))
             .expect("spawn subscription pump");
         Self {
             initial,
             cursor,
             receiver,
+            stop: Some(stop),
             client,
         }
     }
@@ -244,6 +242,14 @@ impl SubscriptionStream {
     }
 }
 
+impl Drop for SubscriptionStream {
+    fn drop(&mut self) {
+        // Unblock a full blocking_send, and wake an idle select immediately.
+        self.receiver.close();
+        self.stop.take();
+    }
+}
+
 impl Stream for SubscriptionStream {
     type Item = Observation;
 
@@ -259,20 +265,21 @@ impl Stream for SubscriptionStream {
 /// Moves one subscription's observations into its stream until either side
 /// ends. A slow consumer blocks the send, so the runtime queue behind it
 /// fills and lags exactly as it would for a synchronous reader.
-fn pump(mut subscription: Subscription, sender: mpsc::Sender<Observation>) {
+fn pump(
+    mut subscription: Subscription,
+    sender: mpsc::Sender<Observation>,
+    stopping: crossbeam_channel::Receiver<()>,
+) {
     loop {
-        match subscription.recv_timeout(PUMP_IDLE_CHECK) {
-            Ok(observation) => {
-                if sender.blocking_send(observation).is_err() {
-                    return;
-                }
-            }
-            Err(crossbeam_timeout) if crossbeam_timeout.is_timeout() => {
-                if sender.is_closed() {
-                    return;
-                }
-            }
-            Err(_) => return,
+        let received = crossbeam_channel::select_biased! {
+            recv(stopping) -> _ => return,
+            recv(subscription.receiver()) -> received => received,
+        };
+        let Some(observation) = subscription.complete_recv(received) else {
+            return;
+        };
+        if sender.blocking_send(observation).is_err() {
+            return;
         }
     }
 }

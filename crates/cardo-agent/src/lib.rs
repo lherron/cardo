@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1334,7 +1334,7 @@ struct InflightCommand {
 type InflightMap = HashMap<usize, InflightCommand>;
 
 struct WorkerSlot {
-    death: Option<Receiver<()>>,
+    death: Option<crossbeam_channel::Receiver<()>>,
     join: Option<thread::JoinHandle<()>>,
 }
 
@@ -1372,7 +1372,7 @@ fn spawn_service_worker(
     inflight: Arc<Mutex<InflightMap>>,
     worker_spawns: Arc<AtomicUsize>,
 ) -> WorkerSlot {
-    let (death_tx, death_rx) = mpsc::channel::<()>();
+    let (death_tx, death_rx) = crossbeam_channel::bounded::<()>(0);
     worker_spawns.fetch_add(1, Ordering::Relaxed);
     let join = thread::Builder::new()
         .name(format!("arris-host-worker-{id}"))
@@ -1462,63 +1462,67 @@ fn supervise_workers(
     shutting_down: Arc<AtomicBool>,
 ) {
     loop {
-        let mut live_workers = 0;
-        for (id, worker) in workers.iter_mut().enumerate() {
-            let Some(death) = worker.death.as_ref() else {
-                continue;
-            };
-            match death.try_recv() {
-                Err(TryRecvError::Empty) => live_workers += 1,
-                Err(TryRecvError::Disconnected) => {
-                    let join = worker.join.take().expect("live worker join handle");
-                    worker.death.take();
-                    match join.join() {
-                        Ok(()) if shutting_down.load(Ordering::Acquire) => {
-                            // The last client deliberately closed the sole
-                            // sender. A clean worker exit after draining is
-                            // orderly teardown, never a replacement trigger.
-                        }
-                        outcome => {
-                            // A panic is loss even if shutdown began between
-                            // dequeue and join. A clean exit while live is
-                            // unreachable because the service still owns its
-                            // sender, but is treated equally honestly should
-                            // that invariant ever fail.
-                            let detail = if outcome.is_err() {
-                                "the host worker panicked before completing its command"
-                            } else {
-                                "the host worker exited while service admission remained live"
-                            };
-                            if let Some(lost) = inflight
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner())
-                                .remove(&id)
-                            {
-                                let InflightCommand { response, permit } = lost;
-                                let _ =
-                                    response.try_send(Err(HostError::new("worker_lost", detail)));
-                                drop(permit);
-                            }
-                            if !shutting_down.load(Ordering::Acquire) {
-                                *worker = spawn_service_worker(
-                                    id,
-                                    Arc::clone(&queue),
-                                    Arc::clone(&executor),
-                                    Arc::clone(&inflight),
-                                    Arc::clone(&worker_spawns),
-                                );
-                                live_workers += 1;
-                            }
-                        }
-                    }
+        let id = {
+            let active: Vec<_> = workers
+                .iter()
+                .enumerate()
+                .filter_map(|(id, worker)| worker.death.as_ref().map(|death| (id, death)))
+                .collect();
+            if active.is_empty() {
+                return;
+            }
+            let mut select = crossbeam_channel::Select::new();
+            for (_, death) in &active {
+                select.recv(death);
+            }
+            let selected = select.select();
+            let (id, death) = active[selected.index()];
+            assert!(
+                selected.recv(death).is_err(),
+                "worker death channel carries no messages"
+            );
+            id
+        };
+        let worker = &mut workers[id];
+        let join = worker.join.take().expect("live worker join handle");
+        worker.death.take();
+        match join.join() {
+            Ok(()) if shutting_down.load(Ordering::Acquire) => {
+                // The last client deliberately closed the sole
+                // sender. A clean worker exit after draining is
+                // orderly teardown, never a replacement trigger.
+            }
+            outcome => {
+                // A panic is loss even if shutdown began between
+                // dequeue and join. A clean exit while live is
+                // unreachable because the service still owns its
+                // sender, but is treated equally honestly should
+                // that invariant ever fail.
+                let detail = if outcome.is_err() {
+                    "the host worker panicked before completing its command"
+                } else {
+                    "the host worker exited while service admission remained live"
+                };
+                if let Some(lost) = inflight
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .remove(&id)
+                {
+                    let InflightCommand { response, permit } = lost;
+                    let _ = response.try_send(Err(HostError::new("worker_lost", detail)));
+                    drop(permit);
                 }
-                Ok(()) => unreachable!("worker death channel carries no messages"),
+                if !shutting_down.load(Ordering::Acquire) {
+                    *worker = spawn_service_worker(
+                        id,
+                        Arc::clone(&queue),
+                        Arc::clone(&executor),
+                        Arc::clone(&inflight),
+                        Arc::clone(&worker_spawns),
+                    );
+                }
             }
         }
-        if live_workers == 0 {
-            return;
-        }
-        thread::sleep(Duration::from_millis(25));
     }
 }
 

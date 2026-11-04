@@ -81,29 +81,69 @@ impl Subscription {
     pub fn cursor(&self) -> ServiceSeq {
         self.cursor
     }
-    pub fn recv(&mut self) -> Option<Observation> {
-        let Ok(queued) = self.receiver.recv() else {
+    /// The bounded queue for a caller's crossbeam select.
+    ///
+    /// Pass every receive result (including disconnection) to
+    /// [`Self::complete_recv`] to update the cursor and report the final lag.
+    /// Borrow this receiver rather than cloning it: a clone can retain queued
+    /// byte permits after the subscription is dropped, and competing readers
+    /// split the stream. Do not retain received envelopes without completing
+    /// them; their byte permits remain reserved until completion or drop.
+    ///
+    /// ```no_run
+    /// # use cardo_runtime::service::{Subscription, Observation};
+    /// # use crossbeam_channel::Receiver;
+    /// # use std::time::Instant;
+    /// fn wait(mut subscription: Subscription, wake: Receiver<()>, deadline: Instant) {
+    ///     let deadline = crossbeam_channel::at(deadline);
+    ///     loop {
+    ///         let received = crossbeam_channel::select! {
+    ///             recv(subscription.receiver()) -> received => received,
+    ///             recv(wake) -> _ => break,
+    ///             recv(deadline) -> _ => break,
+    ///         };
+    ///         match subscription.complete_recv(received) {
+    ///             Some(Observation::Change(_change)) => { /* observe change */ }
+    ///             Some(Observation::Lagged { .. }) => break, // subscribe again
+    ///             Some(Observation::Closed { .. }) | None => break,
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn receiver(&self) -> &Receiver<QueuedObservation> {
+        &self.receiver
+    }
+    /// Completes a receive from [`Self::receiver`]. Queued changes arrive
+    /// before exactly one `Lagged`; subsequent disconnections return `None`.
+    /// Normal owner closure preserves the queued `Closed` observation.
+    pub fn complete_recv(
+        &mut self,
+        received: Result<QueuedObservation, crossbeam_channel::RecvError>,
+    ) -> Option<Observation> {
+        let Ok(queued) = received else {
             return self.lagged();
         };
         let observation = queued.observation;
         self.note(&observation);
         Some(observation)
     }
+    pub fn recv(&mut self) -> Option<Observation> {
+        let received = self.receiver.recv();
+        self.complete_recv(received)
+    }
     pub fn recv_timeout(
         &mut self,
         timeout: std::time::Duration,
     ) -> Result<Observation, crossbeam_channel::RecvTimeoutError> {
-        let observation = match self.receiver.recv_timeout(timeout) {
-            Ok(queued) => queued.observation,
+        let received = match self.receiver.recv_timeout(timeout) {
+            Ok(queued) => Ok(queued),
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                return self
-                    .lagged()
-                    .ok_or(crossbeam_channel::RecvTimeoutError::Disconnected);
+                Err(crossbeam_channel::RecvError)
             }
             Err(timeout) => return Err(timeout),
         };
-        self.note(&observation);
-        Ok(observation)
+        self.complete_recv(received)
+            .ok_or(crossbeam_channel::RecvTimeoutError::Disconnected)
     }
     /// A plain snapshot of the current documents and cursor. It does not
     /// re-arm a lagged subscription: that one has ended, and the caller
@@ -595,8 +635,10 @@ struct Subscriber {
     bytes: Arc<Capacity>,
     lag: LagSlot,
 }
-/// The permit is refunded on receive, failed send, or queue destruction.
-struct QueuedObservation {
+/// Opaque subscription envelope returned by [`Subscription::receiver`].
+/// Complete it with [`Subscription::complete_recv`]. Its byte permit is
+/// refunded on completion, failed send, or envelope/queue destruction.
+pub struct QueuedObservation {
     observation: Observation,
     _permit: Option<Permit>,
 }

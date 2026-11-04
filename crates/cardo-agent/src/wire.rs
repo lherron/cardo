@@ -21,9 +21,7 @@ use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 struct Hosts {
     client: HostClient,
@@ -181,24 +179,33 @@ fn subscribed(
     subscription: EventSubscription,
 ) {
     let writer = Arc::new(Mutex::new(stream));
+    let (stop, stopping) = crossbeam_channel::bounded::<()>(1);
     let stopped = Arc::new(AtomicBool::new(false));
     let event_writer = writer.clone();
     let event_stopped = stopped.clone();
-    let events = std::thread::spawn(move || {
-        while !event_stopped.load(Ordering::Relaxed) {
-            let event = match subscription.recv_timeout(Duration::from_millis(100)) {
-                Ok(event) => event,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => break,
-            };
-            let mut socket = event_writer.lock().unwrap_or_else(PoisonError::into_inner);
-            if write_line(&mut socket, &json!({"event": event})).is_err() {
-                let _ = socket.shutdown(Shutdown::Both);
-                break;
+    let events = std::thread::Builder::new()
+        .name("cardo-agent-events".into())
+        .spawn(move || {
+            loop {
+                let received = crossbeam_channel::select_biased! {
+                    recv(stopping) -> _ => break,
+                    recv(subscription.receiver()) -> received => received,
+                };
+                let Some(event) = subscription.complete_recv(received) else {
+                    break;
+                };
+                let mut socket = event_writer.lock().unwrap_or_else(PoisonError::into_inner);
+                if event_stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                if write_line(&mut socket, &json!({"event": event})).is_err() {
+                    let _ = socket.shutdown(Shutdown::Both);
+                    break;
+                }
             }
-        }
-        event_stopped.store(true, Ordering::Relaxed);
-    });
+            event_stopped.store(true, Ordering::Relaxed);
+        })
+        .expect("spawn an event subscriber thread");
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
@@ -222,7 +229,11 @@ fn subscribed(
             break;
         }
     }
-    stopped.store(true, Ordering::Relaxed);
+    {
+        let _socket = writer.lock().unwrap_or_else(PoisonError::into_inner);
+        stopped.store(true, Ordering::Release);
+        let _ = stop.try_send(());
+    }
     let _ = events.join();
 }
 

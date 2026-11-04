@@ -1192,17 +1192,20 @@ fn subscribed(
     routed: Option<(&Routes, ConnectionId)>,
 ) -> Option<(Option<Endpoint>, Value)> {
     let writer = Arc::new(Mutex::new(stream));
+    let (stop, stopping) = crossbeam_channel::bounded::<()>(1);
     let stopped = Arc::new(AtomicBool::new(false));
     let event_writer = writer.clone();
     let event_stopped = stopped.clone();
     let event_thread = std::thread::Builder::new()
         .name("cardo-wire-subscriber".into())
         .spawn(move || {
-            while !event_stopped.load(Ordering::Relaxed) {
-                let observation = match subscription.recv_timeout(Duration::from_millis(100)) {
-                    Ok(observation) => observation,
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
-                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            loop {
+                let received = crossbeam_channel::select_biased! {
+                    recv(stopping) -> _ => break,
+                    recv(subscription.receiver()) -> received => received,
+                };
+                let Some(observation) = subscription.complete_recv(received) else {
+                    break;
                 };
                 let delivering = perf::Timer::start();
                 let (lines, lag) = match observation {
@@ -1215,6 +1218,9 @@ fn subscribed(
                     Observation::Closed { .. } => break,
                 };
                 let mut socket = lock(&event_writer);
+                if event_stopped.load(Ordering::Acquire) {
+                    break;
+                }
                 let failed = lines
                     .iter()
                     .any(|line| write_line(&mut socket, line).is_err());
@@ -1230,7 +1236,11 @@ fn subscribed(
         })
         .expect("spawn a subscriber thread");
     let rebound = subscribed_requests(reader, &writer, routed);
-    stopped.store(true, Ordering::Relaxed);
+    {
+        let _socket = lock(&writer);
+        stopped.store(true, Ordering::Release);
+        let _ = stop.try_send(());
+    }
     let _ = event_thread.join();
     rebound
 }

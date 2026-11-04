@@ -55,6 +55,7 @@ name = "cardo-agent"
 version = "0.1.0"
 dependencies = [
  "cardo-agent-contracts",
+ "crossbeam-channel",
  "rusqlite",
  "serde",
  "serde_json",

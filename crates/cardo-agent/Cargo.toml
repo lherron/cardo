@@ -8,6 +8,7 @@ description = "Neutral resident-agent host foundation"
 
 [dependencies]
 cardo-agent-contracts.workspace = true
+crossbeam-channel.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
