@@ -159,7 +159,7 @@ pub(crate) fn admit(
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     if request
         .keys()
-        .any(|key| !matches!(key.as_str(), "id" | "op" | "args"))
+        .any(|key| !matches!(key.as_str(), "id" | "op" | "args" | "client" | "caller"))
     {
         return Err(refusal(
             &id,

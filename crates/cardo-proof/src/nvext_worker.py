@@ -30,7 +30,7 @@ for line in sys.stdin:
         snapshot = args["snapshot"]
         if arguments.get("marker"):
             with open(arguments["marker"] + ".tmp", "w") as marker:
-                marker.write("running")
+                json.dump({"caller": os.environ.get("PRAESIDIUM_CALLER")}, marker)
             os.replace(arguments["marker"] + ".tmp", arguments["marker"])
         if arguments.get("pause"):
             time.sleep(5)

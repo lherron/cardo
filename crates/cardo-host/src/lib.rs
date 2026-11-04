@@ -418,3 +418,7 @@ fn program() -> String {
         })
         .unwrap_or_else(|| "cardo-host".into())
 }
+
+/// Declare the host component before starting workers or other children.
+/// Commands created with `component_command` replace inherited PRAESIDIUM_CALLER.
+pub use cardo_runtime::{component_command, declare_component, resolve_caller};

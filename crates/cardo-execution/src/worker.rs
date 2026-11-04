@@ -153,7 +153,7 @@ pub struct WorkerConfiguration {
 impl WorkerConfiguration {
     /// Shared module resolution for request workers and source watchers.
     pub fn command_for(&self, module: &str) -> Command {
-        let mut command = Command::new(&self.executable);
+        let mut command = component_command(&self.executable);
         command
             .args(["-m", module])
             .env("PYTHONPATH", &self.python_path)
@@ -229,7 +229,7 @@ impl WorkerAbort {
 }
 
 pub(crate) fn kill(pid: u32) -> bool {
-    Command::new("/bin/kill")
+    component_command("/bin/kill")
         .args(["-9", &pid.to_string()])
         .status()
         .map(|status| status.success())
@@ -667,6 +667,59 @@ impl Drop for WorkerRuntime {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The nearest named component, declared before starting any children.
+static COMPONENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Declare this process's component once. Repeating the same name is harmless;
+/// a different or invalid name is an error. This never mutates the environment.
+pub fn declare_component(name: &str) -> Result<(), &'static str> {
+    if !valid_caller(name) {
+        return Err("component must match [A-Za-z0-9._:@/+-]{1,128}");
+    }
+    let declared = COMPONENT.get_or_init(|| name.to_owned());
+    if declared == name {
+        Ok(())
+    } else {
+        Err("component already declared")
+    }
+}
+
+/// Service-API caller grammar; attribution is never authentication.
+pub fn valid_caller(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:@/+-".contains(&byte))
+}
+
+/// Resolve attribution once when a client is constructed.
+pub fn resolve_caller() -> String {
+    use std::io::IsTerminal;
+    COMPONENT
+        .get()
+        .cloned()
+        .or_else(|| std::env::var("PRAESIDIUM_CALLER").ok())
+        .or_else(|| std::env::var("ASP_HANDLE").ok())
+        .unwrap_or_else(|| {
+            if std::io::stdin().is_terminal() {
+                "tty"
+            } else {
+                "unknown"
+            }
+            .into()
+        })
+}
+
+/// A command carrying this host's component hint, or ordinary inherited
+/// environment when this process has not declared a component.
+pub fn component_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    if let Some(component) = COMPONENT.get() {
+        command.env("PRAESIDIUM_CALLER", component);
+    }
+    command
 }
 
 #[cfg(test)]

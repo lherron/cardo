@@ -133,7 +133,8 @@ pub fn span<T>(name: &str, work: impl FnOnce() -> T) -> T {
     value
 }
 
-/// Hosts may route the structured line into their existing logging path.
+/// Hosts may route structured runtime lines (slow runs and wire requests)
+/// into their existing logging path.
 pub type SlowRunSink = Arc<dyn Fn(Value) + Send + Sync>;
 struct SlowRuns {
     wall: Duration,
@@ -157,6 +158,16 @@ pub fn configure_slow_runs(wall: Duration, cpu: Duration, sink: Option<SlowRunSi
     if let Some(sink) = sink {
         config.sink = sink;
     }
+}
+
+/// Emit a structured runtime line through the host's existing JSON sink.
+pub(crate) fn emit_log(line: Value) {
+    let sink = SLOW_RUNS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .sink
+        .clone();
+    sink(line);
 }
 
 /// Emit at most one warning per recorded run name per 60 seconds. The

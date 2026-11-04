@@ -14,12 +14,27 @@ python3 conformance/wire_suite.py --target arris --socket PATH --workdir DIR   #
 ## 1. Transport and envelope (class `envelope`)
 
 - The transport is a Unix socket carrying JSON Lines: one JSON object per line in each direction, one response per request, in order.
-- A request is `{"id", "op", "args"}`. `id` is any JSON value and is echoed verbatim. `args` defaults to `{}`.
+- A request is `{"id", "op", "args"}`. `id` is any JSON value and is echoed verbatim. `args` defaults to `{}`. Optional top-level `client` (`<name>/<version>`) and `caller` attribute the request, including subscriptions. They never change admission or operation semantics. Missing names log `unknown`; a present caller outside `[A-Za-z0-9._:@/+-]{1,128}` logs `invalid` and is still served.
 - A success is `{"id", "ok": true, "result"}`.
   - A command that committed may add `"receipt"` beside `result`. The operation's declared output stays in `result`, and the receipt stays outside it.
 - A refusal is `{"id", "ok": false, "error": {"code", "message", "details"}}`, with exactly those three keys. `details` is an object.
-- A line that is not a JSON object answers `malformed_request` with `id: null`, and the session continues. So does a request with a field other than `id`, `op` or `args`, and so does a request without an `op`.
+- A line that is not a JSON object answers `malformed_request` with `id: null`, and the session continues. So does a request with a field other than `id`, `op`, `args`, `client` or `caller`, and so does a request without an `op`.
 - An operation that no one declares is refused with the profile's `unknown_operation` code. It is never reported as a missing argument.
+
+Runtime requests emit `rpc.request` JSON lines through the host's configured
+runtime log sink. Admitted subscriptions emit `rpc.stream.open` and
+`rpc.stream.close` with full duration, with no per-event log. Successful
+`perf.snapshot` and `subscriptions.status` polls are sampled once per minute
+per client, caller and operation; the next line carries the intervening
+`suppressed` count. Failures always log. The independent effect listener uses
+the same shape on stderr with listener `effect` (runtime uses `operation`).
+
+Hosts declare their own caller before starting workers with
+`cardo_host::declare_component("component-name")`. Cardo's worker and source
+commands then replace inherited `PRAESIDIUM_CALLER` with that name. Other host
+child launches use `cardo_host::component_command(program)`. Undeclared hosts
+preserve the inherited environment. Client caller resolution follows component,
+`PRAESIDIUM_CALLER`, `ASP_HANDLE`, then `tty`/`unknown`.
 
 ## 2. Discovery (class `discovery`)
 

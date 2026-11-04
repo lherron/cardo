@@ -10,7 +10,6 @@ use cardo_runtime::core_adapter::resources::{Attachment, unavailable};
 use cardo_runtime::service::DispatchFailure;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::process::Command;
 
 pub const TYPE: &str = "wiresuite.terminal";
 
@@ -56,7 +55,7 @@ pub fn attach(node: &Node, mode: &str) -> Result<Attachment, DispatchFailure> {
         field(node, "session"),
         field(node, "window"),
     );
-    let windows = Command::new(&tmux)
+    let windows = cardo_host::component_command(&tmux)
         .args(["-S", socket, "list-windows", "-F", "#{window_name}", "-t"])
         .arg(format!("={session}"))
         .output()

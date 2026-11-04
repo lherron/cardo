@@ -653,9 +653,14 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
     let mut first = true;
     while let Some(line) = read_line(&mut reader) {
         let started = perf::Timer::start();
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let mut request_log = RequestLog::new(&String::from_utf8_lossy(&line));
         let Ok(line) = String::from_utf8(line) else {
             first = false;
             let answer = error(Value::Null, "malformed_request", "the line is not UTF-8");
+            request_log.reply(&answer);
             if write_line(&mut writer, &answer).is_err() {
                 break;
             }
@@ -686,7 +691,9 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                             .ok()
                             .map(|v| v["id"].clone())
                             .unwrap_or(Value::Null);
-                        if write_line(&mut writer, &refused(id, failure)).is_err() {
+                        let reply = refused(id, failure);
+                        request_log.reply(&reply);
+                        if write_line(&mut writer, &reply).is_err() {
                             return;
                         }
                         continue;
@@ -700,10 +707,9 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                 && let Ok((id, op, _, _)) = parse_request(&line)
                 && op == "session.shutdown"
             {
-                let _ = write_line(
-                    &mut writer,
-                    &json!({"id": id, "ok": true, "result": {"detached": true}}),
-                );
+                let reply = json!({"id": id, "ok": true, "result": {"detached": true}});
+                request_log.reply(&reply);
+                let _ = write_line(&mut writer, &reply);
                 return;
             }
             if let Some((reply, selected)) = routes.request(&line, conn, endpoint.as_ref()) {
@@ -714,6 +720,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                 if discover && endpoint.is_some() {
                     first = false;
                 }
+                request_log.reply(&reply);
                 let sent = write_line(&mut writer, &reply);
                 let op = serde_json::from_str::<Value>(&line).ok();
                 op_span(op.as_ref().and_then(|value| value["op"].as_str()), started);
@@ -759,6 +766,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                                 ),
                             },
                         };
+                        request_log.reply(&reply);
                         if write_line(&mut writer, &reply).is_err() {
                             return;
                         }
@@ -780,9 +788,11 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
         if first && subscribe == Some("events.subscribe") && ledger::named(&line).is_some() {
             match ledger::admit(ledger, &line, client.host_incarnation()) {
                 Ok((reply, admitted)) => {
+                    request_log.reply(&reply);
                     let sent = write_line(&mut writer, &reply);
                     op_span(subscribe, started);
                     if sent.is_ok() {
+                        request_log.open(&reply);
                         let rebound = ledger::stream_until(
                             &mut reader,
                             writer.clone(),
@@ -801,6 +811,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                     return;
                 }
                 Err(answer) => {
+                    request_log.reply(&answer);
                     let sent = write_line(&mut writer, &answer);
                     op_span(subscribe, started);
                     if sent.is_err() {
@@ -821,12 +832,16 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                 Ok((reply, subscription, render, replay)) => {
                     // Replayed lines go out before any live event: the
                     // subscription was taken with the ring read.
+                    request_log.reply(&reply);
                     let mut sent = write_line(&mut writer, &reply);
                     for line in &replay {
                         sent = sent
                             .and_then(|()| writer.write_all(format!("{}\n", line.line).as_bytes()));
                     }
                     op_span(subscribe, started);
+                    if sent.is_ok() {
+                        request_log.open(&reply);
+                    }
                     if sent.is_ok()
                         && let Some((selected, reply)) =
                             subscribed(&mut reader, writer.clone(), subscription, render, context)
@@ -841,6 +856,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                     return;
                 }
                 Err(answer) => {
+                    request_log.reply(&answer);
                     let sent = write_line(&mut writer, &answer);
                     op_span(subscribe, started);
                     if sent.is_err() {
@@ -853,6 +869,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
         }
         first = false;
         let (answer, detach, operation) = answer(client, current, &line);
+        request_log.reply(&answer);
         let sent = write_line(&mut writer, &answer);
         op_span(operation.as_deref(), started);
         if sent.is_err() || detach {
@@ -901,18 +918,22 @@ pub fn serve_subscription(
     reader: &mut BufReader<UnixStream>,
     writer: UnixStream,
 ) -> Result<(), Value> {
+    let mut request_log = RequestLog::new(line);
     let mut writer = Socket::new(writer);
     let accepted = if subscribe_op(line) == Some("query.subscribe") {
         query_subscribe_request(client, line)
     } else {
         subscribe_request(client, line)
     };
-    let (answer, subscription, render, replay) = accepted?;
+    let (answer, subscription, render, replay) =
+        accepted.inspect_err(|answer| request_log.reply(answer))?;
+    request_log.reply(&answer);
     let mut sent = write_line(&mut writer, &answer);
     for line in replay {
         sent = sent.and_then(|()| writer.write_all(format!("{}\n", line.line).as_bytes()));
     }
     if sent.is_ok() {
+        request_log.open(&answer);
         subscribed(reader, writer, subscription, render, None);
     }
     Ok(())
@@ -941,7 +962,7 @@ fn subscribe_envelope(line: &str) -> Result<(Value, Value), Value> {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     if request
         .keys()
-        .any(|key| !matches!(key.as_str(), "id" | "op" | "args"))
+        .any(|key| !matches!(key.as_str(), "id" | "op" | "args" | "client" | "caller"))
     {
         return Err(error(id, "malformed_request", "unknown request field"));
     }
@@ -1322,12 +1343,14 @@ fn subscribed_requests(
         if line.trim().is_empty() {
             continue;
         }
+        let mut request_log = RequestLog::new(&line);
         if let Some((routes, conn)) = routed
             && serde_json::from_str::<Value>(&line)
                 .ok()
                 .is_some_and(|v| matches!(v["op"].as_str(), Some("owner.select" | "owner.list")))
             && let Some((reply, selected)) = routes.request(&line, conn, None)
         {
+            request_log.reply(&reply);
             if let Some(selected) = selected {
                 return Some((Some(selected), reply));
             }
@@ -1341,12 +1364,9 @@ fn subscribed_requests(
             .and_then(|value| value.get("id").cloned())
             .unwrap_or(Value::Null);
         let mut socket = lock(writer);
-        if write_line(
-            &mut socket,
-            &error(id, "connection_subscribed", "connection is subscribed"),
-        )
-        .is_err()
-        {
+        let reply = error(id, "connection_subscribed", "connection is subscribed");
+        request_log.reply(&reply);
+        if write_line(&mut socket, &reply).is_err() {
             break;
         }
     }
@@ -1382,12 +1402,15 @@ fn parse_request(line: &str) -> Result<ParsedRequest, Value> {
         }
     };
     let id = request.get("id").cloned().unwrap_or(Value::Null);
-    if let Some(key) = request
-        .keys()
-        .find(|key| !matches!(key.as_str(), "id" | "op" | "args" | "cause"))
-    {
-        let message =
-            format!("unknown request field {key:?}; a request has id, op, args and cause");
+    if let Some(key) = request.keys().find(|key| {
+        !matches!(
+            key.as_str(),
+            "id" | "op" | "args" | "cause" | "client" | "caller"
+        )
+    }) {
+        let message = format!(
+            "unknown request field {key:?}; a request has id, op, args, cause, client and caller"
+        );
         return Err(error(id, "malformed_request", &message));
     }
     // The product's reason, carried on the receipt (wire v2 §12).
@@ -1689,4 +1712,117 @@ fn document_result(readback: &DocumentReadback, registry_generation: u64) -> Val
         }
     }
     Value::Object(document)
+}
+
+/// Successful polls whose request lines may be sampled (L3). Failures always log.
+const SAMPLED_REQUEST_OPS: &[&str] = &["perf.snapshot", "subscriptions.status"];
+struct PollSample {
+    at: std::time::Instant,
+    suppressed: u64,
+}
+static REQUEST_SAMPLES: std::sync::LazyLock<Mutex<BTreeMap<(String, String, String), PollSample>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// Scope-bound completion ensures early returns and routing refusals log too.
+struct RequestLog {
+    started: std::time::Instant,
+    op: String,
+    client: String,
+    caller: String,
+    outcome: String,
+    stream: bool,
+}
+impl RequestLog {
+    fn new(line: &str) -> Self {
+        let started = std::time::Instant::now();
+        let value = serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
+        let caller = match value.get("caller") {
+            None => "unknown",
+            Some(Value::String(name)) if cardo_execution::worker::valid_caller(name) => name,
+            Some(_) => "invalid",
+        };
+        Self {
+            started,
+            op: value["op"].as_str().unwrap_or("unknown").into(),
+            client: value["client"].as_str().unwrap_or("unknown").into(),
+            caller: caller.into(),
+            outcome: "internal_error".into(),
+            stream: false,
+        }
+    }
+    fn reply(&mut self, reply: &Value) {
+        self.outcome = if reply["ok"] == true {
+            "ok"
+        } else {
+            reply["error"]["code"].as_str().unwrap_or("internal_error")
+        }
+        .into();
+    }
+    fn open(&mut self, reply: &Value) {
+        self.reply(reply);
+        self.stream = true;
+        self.emit("rpc.stream.open", None);
+    }
+    fn emit(&self, event: &str, suppressed: Option<u64>) {
+        let level = match self.outcome.as_str() {
+            "ok" => "info",
+            "internal_error" | "internal_failure" | "owner_panicked" | "owner_unavailable"
+            | "worker_failed" | "delivery_failed" | "store_error" => "error",
+            _ => "warn",
+        };
+        let mut data = json!({"listener": "operation", "op": self.op,
+            "outcome": self.outcome, "durationMs": self.started.elapsed().as_secs_f64() * 1000.0,
+            "client": self.client, "caller": self.caller});
+        if let Some(count) = suppressed {
+            data["suppressed"] = json!(count);
+        }
+        perf::emit_log(json!({
+            "ts": crate::clock::format_rfc3339(crate::clock::millis(std::time::SystemTime::now())),
+            "level": level, "component": "rpc", "event": event, "data": data
+        }));
+    }
+}
+impl Drop for RequestLog {
+    fn drop(&mut self) {
+        if self.stream {
+            self.emit("rpc.stream.close", None);
+            return;
+        }
+        let suppressed = if self.outcome == "ok" && SAMPLED_REQUEST_OPS.contains(&self.op.as_str())
+        {
+            let mut samples = lock(&REQUEST_SAMPLES);
+            let key = (self.client.clone(), self.caller.clone(), self.op.clone());
+            let now = std::time::Instant::now();
+            if let Some(sample) = samples.get_mut(&key) {
+                if now.duration_since(sample.at) < Duration::from_secs(60) {
+                    sample.suppressed = sample.suppressed.saturating_add(1);
+                    return;
+                }
+                sample.at = now;
+                Some(std::mem::take(&mut sample.suppressed))
+            } else {
+                // Bound attribution cardinality. At capacity, mute new success
+                // keys (also allowed by L3), never failures or other operations.
+                if samples.len() >= 4096 {
+                    samples.retain(|_, sample| {
+                        now.duration_since(sample.at) < Duration::from_secs(60)
+                    });
+                    if samples.len() >= 4096 {
+                        return;
+                    }
+                }
+                samples.insert(
+                    key,
+                    PollSample {
+                        at: now,
+                        suppressed: 0,
+                    },
+                );
+                Some(0)
+            }
+        } else {
+            None
+        };
+        self.emit("rpc.request", suppressed);
+    }
 }

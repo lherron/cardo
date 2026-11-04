@@ -28,6 +28,10 @@ import threading
 import time
 import traceback
 
+from attribution import identify
+
+ATTRIBUTION = identify("cardo-effect-suite", "cardo-effect-suite")
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 WORKSPACE = "workspace:proof"
 TARGET = {"kind": "workspace", "workspace_id": WORKSPACE}
@@ -64,6 +68,12 @@ class Wire:
         self.next_id = 0
 
     def line(self, text):
+        try:
+            value = json.loads(text)
+            if isinstance(value, dict):
+                text = json.dumps({**ATTRIBUTION, **value})
+        except ValueError:
+            pass
         self.file.write(text + "\n")
         self.file.flush()
         answer = self.file.readline()

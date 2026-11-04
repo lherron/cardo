@@ -63,8 +63,11 @@ import uuid
 
 import aspd_fake
 import praesidium_live
+from attribution import identify
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+ATTRIBUTION = identify("cardo-wire-suite", "cardo-wire-suite")
 
 
 class Red(Exception):
@@ -88,6 +91,12 @@ class Wire:
         self.next_id = 0
 
     def line(self, text):
+        try:
+            value = json.loads(text)
+            if isinstance(value, dict):
+                text = json.dumps({**ATTRIBUTION, **value})
+        except ValueError:
+            pass
         self.file.write(text + "\n")
         self.file.flush()
         answer = self.file.readline()
@@ -169,7 +178,7 @@ class Profile:
         for i in range(commits):
             edit = self.put_edit("o", self.query_types["ledger"], {"name": "o"})
             args = self.fenced(dict(head, revision=head["revision"] + i), {"edits": [edit]})
-            writer.file.write(json.dumps({"id": f"o-{i}", "op": self.write_op, "args": args}) + "\n")
+            writer.file.write(json.dumps({**ATTRIBUTION, "id": f"o-{i}", "op": self.write_op, "args": args}) + "\n")
         writer.file.flush()
         reader.join()
         writer.sock.close()
@@ -747,7 +756,7 @@ class AspdProfile(ServedProductProfile):
         conn.settimeout(30)
         conn.connect(self.aspc_socket(kernel_socket))
         try:
-            request = {"jsonrpc": "2.0", "id": 1, "client": "wiresuite/1", "method": method, "params": params or {}}
+            request = {**ATTRIBUTION, "jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
             conn.sendall((json.dumps(request) + "\n").encode())
             reply = conn.makefile("r").readline()
         finally:
@@ -1707,7 +1716,7 @@ def query(run):
         expected = wire.ok("document.query", loc)["result"]
         check(snapshot["rows"] == expected["rows"] and snapshot["fence"] == expected["fence"],
               "the subscribe reply is the matching snapshot", [snapshot, expected])
-        stream.wire.file.write(json.dumps({"id": "again", "op": "resync", "args": {}}) + "\n")
+        stream.wire.file.write(json.dumps({**ATTRIBUTION, "id": "again", "op": "resync", "args": {}}) + "\n")
         stream.wire.file.flush()
         refused = wait_for(lambda: [line for _, line in stream.events if line.get("id") == "again"], 5,
                            "a second request on a subscribed connection is answered", lambda: stream.events)[0]
@@ -3250,7 +3259,7 @@ def pipelined_after_subscribe(ing):
     lines = [{"id": "p-0", "op": "events.subscribe", "args": {}}] + [
         {"id": f"p-{i}", "op": op, "args": {}} for i, op in enumerate(
             ["registry.discover", "ingest.status", "events.subscribe"], start=1)]
-    raw.sendall("".join(json.dumps(line) + "\n" for line in lines).encode())
+    raw.sendall("".join(json.dumps({**ATTRIBUTION, **line}) + "\n" for line in lines).encode())
     answers = []
     while len(answers) < 4:
         answer = json.loads(reader.readline())
@@ -3516,7 +3525,7 @@ def lag_recovery(ing, commits=3000):
     for i in range(commits):
         args = ing.run.p.fenced({"id": doc, "session": head["session"], "revision": head["revision"] + i},
                                    {"edits": [{"kind": "nonvisual.put", "id": "n", "family": "metric", "value": i}]})
-        writer.file.write(json.dumps({"id": f"l-{i}", "op": "nonvisual.apply_batch", "args": args}) + "\n")
+        writer.file.write(json.dumps({**ATTRIBUTION, "id": f"l-{i}", "op": "nonvisual.apply_batch", "args": args}) + "\n")
     writer.file.flush()
     reader.join()
     writer.sock.close()

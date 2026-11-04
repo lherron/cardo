@@ -42,7 +42,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -56,6 +56,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 const CRASH_ACKS: u64 = 25;
 
 fn main() {
+    cardo_host::declare_component("cardo-proof").expect("declare component");
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()
@@ -895,7 +896,7 @@ fn run(out: PathBuf) {
 /// mid-loop and return (the last acknowledged revision, acknowledgements).
 fn crash(path: &Path) -> (u64, u64) {
     let _ = std::fs::remove_file(path);
-    let mut child = Command::new(std::env::current_exe().expect("current exe"))
+    let mut child = cardo_host::component_command(std::env::current_exe().expect("current exe"))
         .arg("--crash-child")
         .arg(path)
         .stdout(Stdio::piped())

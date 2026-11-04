@@ -100,6 +100,7 @@ fn connection(stream: UnixStream, hosts: &Hosts) {
         if line.trim().is_empty() {
             continue;
         }
+        let mut request_log = RequestLog::new(&line);
         let answer = match envelope(&line) {
             Err(answer) => answer,
             Ok((id, op, _)) if op == "events.subscribe" && !first => error(
@@ -118,8 +119,10 @@ fn connection(stream: UnixStream, hosts: &Hosts) {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .subscribe();
-                    if write_line(&mut writer, &json!({"id": id, "ok": true, "result": {}})).is_ok()
-                    {
+                    let reply = json!({"id": id, "ok": true, "result": {}});
+                    request_log.reply(&reply);
+                    if write_line(&mut writer, &reply).is_ok() {
+                        request_log.open(&reply);
                         subscribed(reader, writer, subscription);
                     }
                     return;
@@ -130,6 +133,7 @@ fn connection(stream: UnixStream, hosts: &Hosts) {
                 Err(failure) => error(id, &failure.code, &failure.message),
             },
         };
+        request_log.reply(&answer);
         first = false;
         if write_line(&mut writer, &answer).is_err() {
             break;
@@ -147,9 +151,10 @@ fn envelope(line: &str) -> Result<(Value, String, Map<String, Value>), Value> {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     if let Some(key) = request
         .keys()
-        .find(|key| !matches!(key.as_str(), "id" | "op" | "args"))
+        .find(|key| !matches!(key.as_str(), "id" | "op" | "args" | "client" | "caller"))
     {
-        let message = format!("unknown request field {key:?}; a request has id, op and args");
+        let message =
+            format!("unknown request field {key:?}; a request has id, op, args, client and caller");
         return Err(error(id, "malformed_request", &message));
     }
     let Some(op) = request.get("op").and_then(Value::as_str) else {
@@ -215,17 +220,15 @@ fn subscribed(
         if line.trim().is_empty() {
             continue;
         }
+        let mut request_log = RequestLog::new(&line);
         let id = serde_json::from_str::<Value>(&line)
             .ok()
             .and_then(|value| value.get("id").cloned())
             .unwrap_or(Value::Null);
         let mut socket = writer.lock().unwrap_or_else(PoisonError::into_inner);
-        if write_line(
-            &mut socket,
-            &error(id, "connection_subscribed", "connection is subscribed"),
-        )
-        .is_err()
-        {
+        let reply = error(id, "connection_subscribed", "connection is subscribed");
+        request_log.reply(&reply);
+        if write_line(&mut socket, &reply).is_err() {
             break;
         }
     }
@@ -542,4 +545,110 @@ fn projection(record: &ActionRecord) -> Option<&DeliveredProjection> {
     )
     .then_some(record.delivered_projection.as_ref())
     .flatten()
+}
+
+/// Scope-bound completion ensures early returns and routing refusals log too.
+struct RequestLog {
+    started: std::time::Instant,
+    op: String,
+    client: String,
+    caller: String,
+    outcome: String,
+    stream: bool,
+}
+impl RequestLog {
+    fn new(line: &str) -> Self {
+        let started = std::time::Instant::now();
+        let value = serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
+        let caller = match value.get("caller") {
+            None => "unknown",
+            Some(Value::String(name))
+                if (1..=128).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._:@/+-".contains(&b)) =>
+            {
+                name
+            }
+            Some(_) => "invalid",
+        };
+        Self {
+            started,
+            op: value["op"].as_str().unwrap_or("unknown").into(),
+            client: value["client"].as_str().unwrap_or("unknown").into(),
+            caller: caller.into(),
+            outcome: "internal_error".into(),
+            stream: false,
+        }
+    }
+    fn reply(&mut self, reply: &Value) {
+        self.outcome = if reply["ok"] == true {
+            "ok"
+        } else {
+            reply["error"]["code"].as_str().unwrap_or("internal_error")
+        }
+        .into();
+    }
+    fn open(&mut self, reply: &Value) {
+        self.reply(reply);
+        self.stream = true;
+        self.emit("rpc.stream.open", None);
+    }
+    fn emit(&self, event: &str, suppressed: Option<u64>) {
+        let level = match self.outcome.as_str() {
+            "ok" => "info",
+            "internal_error" | "internal_failure" | "owner_panicked" | "owner_unavailable"
+            | "worker_failed" | "delivery_failed" | "store_error" => "error",
+            _ => "warn",
+        };
+        let mut data = json!({"listener": "effect", "op": self.op,
+            "outcome": self.outcome, "durationMs": self.started.elapsed().as_secs_f64() * 1000.0,
+            "client": self.client, "caller": self.caller});
+        if let Some(count) = suppressed {
+            data["suppressed"] = json!(count);
+        }
+        eprintln!(
+            "{}",
+            json!({
+                "ts": log_timestamp(),
+                "level": level, "component": "rpc", "event": event, "data": data
+            })
+        );
+    }
+}
+impl Drop for RequestLog {
+    fn drop(&mut self) {
+        self.emit(
+            if self.stream {
+                "rpc.stream.close"
+            } else {
+                "rpc.request"
+            },
+            None,
+        );
+    }
+}
+
+/// UTC formatter kept local to the effect foundation's dependency boundary.
+fn log_timestamp() -> String {
+    let millis = crate::now_ms() as i64;
+    let days = millis.div_euclid(86_400_000);
+    let ms = millis.rem_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let seconds = ms / 1000;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+        ms % 1000
+    )
 }

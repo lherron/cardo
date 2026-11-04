@@ -31,6 +31,7 @@ const CALL_TIMEOUT: Duration = Duration::from_millis(500);
 const SHUTDOWN_WATCHDOG: Duration = Duration::from_secs(10);
 
 fn main() {
+    cardo_host::declare_component("cardo-ui").expect("declare component");
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()

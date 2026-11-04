@@ -16,3 +16,6 @@ mod redproof;
 pub mod wire;
 
 pub mod service;
+
+/// Process attribution shared by host composition and worker commands.
+pub use cardo_execution::worker::{component_command, declare_component, resolve_caller};

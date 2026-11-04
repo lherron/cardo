@@ -28,6 +28,9 @@ import json
 import os
 import socket
 import threading
+from attribution import identify
+
+ATTRIBUTION = identify("cardo-effect-proxy", "cardo-effect-proxy")
 
 MODES = [
     "envelope", "direct_only", "admission_refusal", "one_use", "correlation_idempotency", "reopen_transitions",
@@ -58,7 +61,7 @@ class Upstream:
 
 
 def record_of(upstream, action_id):
-    return upstream.send(json.dumps({"id": "proxy", "op": "action.lookup",
+    return upstream.send(json.dumps({**ATTRIBUTION, "id": "proxy", "op": "action.lookup",
                                      "args": {"action_id": action_id}})).get("result", {}).get("record")
 
 
