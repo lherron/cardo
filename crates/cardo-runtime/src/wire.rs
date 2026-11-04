@@ -1618,10 +1618,10 @@ fn fence(
              node_scoped {{document_id, session, reads}}: {error}"
         ))
     })?;
-    let host_incarnation = client
-        .snapshot()
-        .map_err(|failure| ("owner_unavailable", failure.message))?
-        .host_incarnation;
+    // Constant for the owner's life (wire v2 §3.5). Reading it from the
+    // client costs nothing; a snapshot here was a Full readback of every
+    // document on each fenced write (T-12539 measurement).
+    let host_incarnation = client.host_incarnation();
     Ok(Some(match fence {
         Fence::WholeDocument(fence) => TargetFence {
             document_id: Some(fence.document_id),
