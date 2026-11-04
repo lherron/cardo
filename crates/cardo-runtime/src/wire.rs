@@ -699,7 +699,7 @@ fn watch(client: &KernelClient) -> io::Result<Events> {
                 ChangeKind::Receipt => {
                     caused
                         .receipts
-                        .insert(cause, change.change.detail.unwrap_or(Value::Null));
+                        .insert(cause, change.change.detail.clone().unwrap_or(Value::Null));
                 }
                 ChangeKind::ResultSettled => {
                     caused.settled.insert(cause);

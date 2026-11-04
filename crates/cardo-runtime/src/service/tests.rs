@@ -368,6 +368,37 @@ fn shutdown_terminalizes_each_accepted_pending_command() {
     );
 }
 #[test]
+fn subscribers_share_one_change_without_changing_its_serialization() {
+    let owner = scripted(8, 8);
+    let client = owner.client(ClientRole::External);
+    let mut subscribers: Vec<_> = (0..9).map(|_| client.subscribe().unwrap()).collect();
+    let receipt = client.request(operation("change")).unwrap();
+    let reply = receipt.reply.recv().unwrap();
+    let changes: Vec<_> = subscribers
+        .iter_mut()
+        .map(|sub| match sub.recv().unwrap() {
+            Observation::Change(change) => change,
+            other => panic!("expected change, got {other:?}"),
+        })
+        .collect();
+    let first = &changes[0];
+    for change in &changes {
+        assert!(
+            std::ptr::eq(&first.change, &change.change),
+            "fan-out deep-copied the change for a subscriber"
+        );
+        assert_eq!(change.cause, Some(reply.command_id));
+        assert_eq!(change.seq, first.seq);
+    }
+    let observation = Observation::Change(first.clone());
+    let encoded = serde_json::to_value(&observation).unwrap();
+    assert_eq!(encoded, json!({"Change": first}));
+    assert_eq!(
+        serde_json::from_value::<Observation>(encoded).unwrap(),
+        observation
+    );
+}
+#[test]
 fn an_overflowed_subscription_ends_with_one_lag_and_resubscribes() {
     let owner = scripted(8, 1);
     let client = owner.client(ClientRole::External);
@@ -902,14 +933,8 @@ fn poll_driven_changes_are_captured_without_a_command_cause() {
     let mut sub = owner.client(ClientRole::Tui).subscribe().unwrap();
     assert!(matches!(
         sub.recv(),
-        Some(Observation::Change(ServiceChange {
-            cause: None,
-            change: AdapterChange {
-                kind: ChangeKind::JobChanged,
-                ..
-            },
-            ..
-        }))
+        Some(Observation::Change(change))
+            if change.cause.is_none() && change.change.kind == ChangeKind::JobChanged
     ));
 }
 struct PolicyAdapter {
@@ -1279,7 +1304,7 @@ fn wait_subscriber_count(owner: &RuntimeOwner, expected: usize) {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
-fn drain_subscription(sub: &mut Subscription) -> (Vec<ServiceChange>, bool) {
+fn drain_subscription(sub: &mut Subscription) -> (Vec<Arc<ServiceChange>>, bool) {
     let mut changes = vec![];
     let mut closed = false;
     let start = std::time::Instant::now();

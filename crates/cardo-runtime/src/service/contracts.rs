@@ -496,7 +496,9 @@ pub trait LifecycleParticipant: Send + 'static {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Observation {
-    Change(ServiceChange),
+    /// One immutable payload shared by all live subscribers. Cloning an
+    /// observation never copies its document readback.
+    Change(Arc<ServiceChange>),
     Lagged {
         after: ServiceSeq,
         newest: ServiceSeq,

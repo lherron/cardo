@@ -1540,12 +1540,12 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         crate::perf::span("owner.capture", || self.capture_inner(change, cause));
     }
     fn capture_inner(&mut self, change: AdapterChange, cause: Option<CommandId>) {
-        let captured = ServiceChange {
+        let captured = Arc::new(ServiceChange {
             seq: self.next_seq(),
             cause,
             host_incarnation: self.incarnation,
             change,
-        };
+        });
         self.retain(&captured);
         // An overflowed subscriber is dropped at once: its receiver
         // drains what was queued, then reports one Lagged and ends.
@@ -1554,7 +1554,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         self.subscribers.retain(|_, subscriber| {
             match subscriber
                 .sender
-                .try_send(Observation::Change(captured.clone()))
+                .try_send(Observation::Change(Arc::clone(&captured)))
             {
                 Ok(()) => true,
                 Err(TrySendError::Full(_)) => {
