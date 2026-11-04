@@ -286,7 +286,7 @@ fn compare_nodes(a: &Value, b: &Value, order: &[(String, bool)]) -> Ordering {
 }
 
 impl Filter {
-    fn matches(&self, node: &Value) -> bool {
+    pub(crate) fn matches(&self, node: &Value) -> bool {
         self.type_name
             .as_ref()
             .is_none_or(|name| node.get("type").and_then(Value::as_str) == Some(name))
@@ -321,7 +321,7 @@ impl Filter {
         projected
     }
 
-    fn row(&self, node: &Value, hierarchies: Option<&[String]>) -> Value {
+    pub(crate) fn row(&self, node: &Value, hierarchies: Option<&[String]>) -> Value {
         let placed = node.get("hierarchies").and_then(Value::as_object);
         let link = |name: &str| {
             let link = placed.and_then(|placed| placed.get(name));
@@ -503,6 +503,7 @@ mod tests {
 
     fn readback(revision: u64, nodes: Vec<Value>) -> DocumentReadback {
         DocumentReadback {
+            extent: crate::service::ReadbackExtent::Full,
             document_id: "d-1".into(),
             session_token: "s-1".into(),
             revision,

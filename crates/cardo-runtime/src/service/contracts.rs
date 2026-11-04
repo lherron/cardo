@@ -217,8 +217,16 @@ pub struct SubmissionReceipt {
     pub command_id: CommandId,
     pub reply: ReplyWaiter,
 }
+/// Whether authored contains the complete document or a receipt delta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadbackExtent {
+    Full,
+    Changed,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocumentReadback {
+    pub extent: ReadbackExtent,
     pub document_id: String,
     pub session_token: String,
     pub revision: u64,
@@ -514,7 +522,9 @@ pub trait LifecycleParticipant: Send + 'static {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Observation {
     /// One immutable payload shared by all live subscribers. Cloning an
-    /// observation never copies its document readback.
+    /// observation never copies its document readback. A Receipt carries only
+    /// the surviving created/touched nodes (`extent: changed`); apply deleted
+    /// ids before changed nodes to maintain state seeded from a Full read.
     Change(Arc<ServiceChange>),
     Lagged {
         after: ServiceSeq,

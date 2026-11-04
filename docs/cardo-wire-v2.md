@@ -179,7 +179,7 @@ Break: `--mode query` forwards `query.subscribe` and its reply but drops every `
 
 ### 2.4 Implementation notes
 
-Both verbs are served in `wire.rs` (like `resync` and `document.inspect`) from an owner snapshot (`client.snapshot()`, `ServiceSnapshot.documents[*].authored` is the full node list) — not as registry operations, so they need no fence routing and are present on every kernel. `query.subscribe` holds one runtime subscription (as `watch()` does), keeps the last filtered row set per connection, and diffs it on every `Receipt`/`DocumentOpened`/`DocumentClosed` event for its document; the receipt event already carries the whole node list (`DocumentReadback.authored`), so no second read is needed and the diff is consistent with the receipt it is tagged with. The page token encodes `{fence, filter hash, offset}`. The filter helpers (`type`, `where`, `fields`, `order`) are one module shared by both verbs and unit-tested on fixed node sets, including the mixed-type ordering rule.
+Both verbs are served in `wire.rs` (like `resync` and `document.inspect`) from an owner snapshot (`client.snapshot()`, `ServiceSnapshot.documents[*].authored` is the full node list) — not as registry operations, so they need no fence routing and are present on every kernel. `query.subscribe` holds one runtime subscription (as `watch()` does), keeps the last filtered row set per connection, and diffs it on every `Receipt`/`DocumentOpened`/`DocumentClosed` event for its document; the receipt event carries the changed nodes (`DocumentReadback.extent = "changed"`, `authored.changed`) and deleted ids. It removes deleted rows, then re-evaluates only changed nodes using the same row projection and initial hierarchy list (§16), so no second read is needed and the diff is consistent with its receipt. The page token encodes `{fence, filter hash, offset}`. The filter helpers (`type`, `where`, `fields`, `order`) are one module shared by both verbs and unit-tested on fixed node sets, including the mixed-type ordering rule.
 
 ## 3. `replay` — T-10989
 
@@ -735,3 +735,43 @@ Status: amendment r2, 2026-10-29, cody; Daedalus APPROVE EN-38785 before impleme
 4. **Owner retirement:** retiring a selected owner closes its subscription and makes its connection refuse `owner_retired {name}`; another owner's connection remains usable.
 
 **Break and gates.** `break_proxy.py --mode routing` swallows the fixture retirement op and answers success without retiring. Assertion 4 must go red on the retirement claim, not setup. The fixture also removes and re-lists `b` as a fresh owner, verifies old connections stay retired until explicit selection, then commits on the replacement and requires its receipt. Receipts now travel in correlated owner replies (T-12433); the obsolete `retired_watcher` cache-retention break was removed with that cache. The replacement-owner receipt assertion remains. `just check` and `just conformance` pass, including routing and its repeatable red-log artifact. Existing classes pass against the default routed fixture, every existing `run` user builds unchanged, and Daedalus APPROVE is recorded before implementation. Arris adoption is a separate task.
+
+
+## 16. Amendment: thin receipts (D5)
+
+`DocumentReadback.extent` is `"full"` or `"changed"`.
+Full readbacks retain `authored: {"nodes": [...]}`. Changed readbacks use
+`authored: {"changed": [...]}` and omit `nodes`, so a delta cannot be mistaken
+for a complete document. On the wire, `authored` retains its existing Rust
+Result envelope (`{"Ok": ...}` or `{"Err": ...}`). Fences are unchanged.
+
+Receipt events (including worker completion, undo/redo, ingest commits and
+ingest resets) carry Changed readbacks: the whole post-commit JSON of every
+surviving node in `detail.created ∪ detail.touched`, once each, in id order.
+Apply `detail.deleted` first, then upsert `authored.changed`. This includes
+cascades, cleared references, link/order edits and expiry. A replacement may
+name the same id in deleted and created; deleted-then-changed preserves it.
+
+DocumentOpened remains Full. DocumentClosed and IngestSource carry Changed
+with an empty changed list. Snapshots, resync, document.inspect and
+Subscription::initial remain Full. Seed caches from a Full read, then patch
+on every receipt; close clears caches and open reseeds them. Reconstructing
+a document from receipts without an initial Full read is unsupported.
+
+`query.subscribe` uses deleted-then-changed and the existing node-local row
+projection. Its upsert/remove output equals a full re-filter, including
+suppression when rows do not change. Opened/Replaced reset from Full and
+Closed clears rows. Live/replay bodies remain byte-identical; ring and lag
+semantics are unchanged. There is one receipt shape, without per-subscriber
+extent selection or field-level patches.
+
+In-process consumers migrate with their pin bump: praesidium-kernel's pin
+and parent indexes seed Full and patch deleted-then-changed; foundry's
+watches/recovery cache the optional ingest cursor node, including deletion,
+and derive bootstrapping from that cache. A reset deleting the cursor means
+bootstrapping until the rebuilt cursor commits. Loggia and other wire fence
+consumers require no migration.
+
+`conformance/thin_receipts.py` records the size, exact delta, differential
+query, real-time ring/perf and reset consumer gates as JSON artifacts. The
+existing §2.2 query and §3.3 replay classes remain unchanged.

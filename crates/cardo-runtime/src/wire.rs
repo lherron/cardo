@@ -1174,9 +1174,47 @@ fn query_render(
         };
         match change.change.kind {
             ChangeKind::Receipt => {
-                let after = fresh(readback);
-                let (upsert, remove) = query::diff(&rows, &after);
-                rows = after;
+                let mut affected = BTreeSet::new();
+                if let Some(deleted) = change
+                    .change
+                    .detail
+                    .as_ref()
+                    .and_then(|receipt| receipt.get("deleted"))
+                    .and_then(Value::as_array)
+                {
+                    affected.extend(deleted.iter().filter_map(Value::as_str));
+                }
+                let changed = readback
+                    .authored
+                    .as_ref()
+                    .ok()
+                    .and_then(|authored| authored.get("changed"))
+                    .and_then(Value::as_array);
+                if let Some(changed) = changed {
+                    affected.extend(
+                        changed
+                            .iter()
+                            .filter_map(|node| node.get("id").and_then(Value::as_str)),
+                    );
+                }
+                // Save only affected rows: neither copying nor re-filtering the
+                // whole result set is needed for a node-local projection.
+                let before: BTreeMap<String, Value> = affected
+                    .iter()
+                    .filter_map(|id| rows.remove(*id).map(|row| ((*id).to_owned(), row)))
+                    .collect();
+                if let Some(changed) = changed {
+                    for node in changed.iter().filter(|node| filter.matches(node)) {
+                        if let Some(id) = node.get("id").and_then(Value::as_str) {
+                            rows.insert(id.to_owned(), filter.row(node, hierarchies.as_deref()));
+                        }
+                    }
+                }
+                let after = affected
+                    .iter()
+                    .filter_map(|id| rows.get(*id).map(|row| ((*id).to_owned(), row.clone())))
+                    .collect();
+                let (upsert, remove) = query::diff(&before, &after);
                 if upsert.is_empty() && remove.is_empty() {
                     return vec![];
                 }

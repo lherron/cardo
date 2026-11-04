@@ -415,20 +415,49 @@ where
     }
 
     fn readback(document: &Document<D>) -> DocumentReadback {
-        crate::perf::span("owner.readback", || Self::readback_inner(document))
+        crate::perf::span("owner.readback", || {
+            Self::readback_inner(document, ReadbackExtent::Full, None)
+        })
     }
-    fn readback_inner(document: &Document<D>) -> DocumentReadback {
-        let nodes: Vec<&Node> = document
-            .doms()
-            .nodes()
-            .values()
-            .map(AsRef::as_ref)
-            .collect();
+    fn readback_inner(
+        document: &Document<D>,
+        extent: ReadbackExtent,
+        detail: Option<&Value>,
+    ) -> DocumentReadback {
+        let authored = match extent {
+            ReadbackExtent::Full => {
+                let nodes: Vec<&Node> = document
+                    .doms()
+                    .nodes()
+                    .values()
+                    .map(AsRef::as_ref)
+                    .collect();
+                json!({"nodes": nodes})
+            }
+            ReadbackExtent::Changed => {
+                let ids: BTreeSet<&str> = detail
+                    .into_iter()
+                    .flat_map(|receipt| {
+                        ["created", "touched"]
+                            .into_iter()
+                            .filter_map(|key| receipt.get(key).and_then(Value::as_array))
+                            .flatten()
+                            .filter_map(Value::as_str)
+                    })
+                    .collect();
+                let changed: Vec<&Node> = ids
+                    .into_iter()
+                    .filter_map(|id| document.doms().nodes().get(id).map(AsRef::as_ref))
+                    .collect();
+                json!({"changed": changed})
+            }
+        };
         DocumentReadback {
+            extent,
             document_id: document.document_id().into(),
             session_token: document.session().into(),
             revision: document.revision(),
-            authored: Ok(json!({"nodes": nodes})),
+            authored: Ok(authored),
             current: true,
         }
     }
@@ -440,7 +469,20 @@ where
     ) -> AdapterChange {
         AdapterChange {
             kind,
-            document: document.map(Self::readback),
+            document: document.map(|document| {
+                let extent = match kind {
+                    ChangeKind::Receipt | ChangeKind::DocumentClosed | ChangeKind::IngestSource => {
+                        ReadbackExtent::Changed
+                    }
+                    _ => ReadbackExtent::Full,
+                };
+                let receipt = (kind == ChangeKind::Receipt)
+                    .then_some(detail.as_ref())
+                    .flatten();
+                crate::perf::span("owner.readback", || {
+                    Self::readback_inner(document, extent, receipt)
+                })
+            }),
             persistence: None,
             registry_generation: generation,
             job: None,
