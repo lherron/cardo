@@ -648,20 +648,18 @@ impl Bindings {
         self.bindings
             .values()
             .filter(|binding| binding.state == RunState::Idle)
-            .filter_map(|binding| {
+            .map(|binding| {
                 if let Some(retry) = binding.retry_at {
-                    return Some(retry);
+                    return retry;
                 }
                 let sweep = binding.sweep_at.and_then(|at| {
                     now.checked_add(Duration::from_millis(at.saturating_sub(wall).max(0) as u64))
                 });
-                Some(
-                    [Some(binding.next_tick), binding.resync_deadline(), sweep]
-                        .into_iter()
-                        .flatten()
-                        .min()
-                        .expect("idle binding has a safety tick"),
-                )
+                [Some(binding.next_tick), binding.resync_deadline(), sweep]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .expect("idle binding has a safety tick")
             })
             .min()
     }
