@@ -42,11 +42,16 @@ pub enum CloseReason {
 /// The default event ring bound (wire v2 §3.1).
 pub const DEFAULT_RING_EVENTS: usize = 4096;
 pub const DEFAULT_RING_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum serialized payload bytes queued by one live subscriber.
+pub const DEFAULT_SUBSCRIPTION_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeConfig {
     pub command_capacity: usize,
     pub subscription_capacity: usize,
+    /// Serialized event bytes queued per subscriber, in addition to the
+    /// event count bound. Exceeding either bound ends the live stream.
+    pub subscription_bytes: usize,
     pub terminal_tombstone_capacity: NonZeroUsize,
     pub control_poll_millis: u64,
     /// The event ring bound (wire v2 §3.1): the most event lines kept,
@@ -202,6 +207,10 @@ pub struct CorrelatedReply {
     pub admitted_seq: ServiceSeq,
     pub terminal_seq: ServiceSeq,
     pub outcome: RequestOutcome,
+    /// The last receipt committed by this command, captured before reply
+    /// publication. Independent of lossy live subscriptions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<Value>,
 }
 
 pub struct SubmissionReceipt {

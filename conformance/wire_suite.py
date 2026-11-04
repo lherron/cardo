@@ -4925,9 +4925,6 @@ def routing(run):
     """Two owners, one socket; selection is the only address."""
     binary = os.path.join(REPO, "target", "debug", "cardo-proof")
     env = None
-    if run.break_mode == "retired_watcher":
-        binary += "-redproof"
-        env = dict(os.environ, CARDO_RUNTIME_BREAK="retired_watcher")
     with tempfile.TemporaryDirectory(prefix="cr-route-", dir="/tmp") as work:
         upstream = os.path.join(work, "host.sock")
         host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"), env)
@@ -5111,9 +5108,7 @@ RED_CLASSES.append("routing")
 RED_CLAIMS["routing"] = "routing owner retirement:"
 RED_LEGS["routing"] = [("routing", "routing owner retirement:"),
                        ("owner_inspect", "routing owner inspect:"),
-                       ("retired_watcher", "routing owner reuse: replacement commit carries its receipt"),
                        ("unowned_detach", "routing detach: session.shutdown needs no owner")]
-HOST_BREAKS.add("retired_watcher")
 
 
 def prove_red(args, profile, workdir):

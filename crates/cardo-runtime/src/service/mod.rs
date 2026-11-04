@@ -46,7 +46,7 @@ type LagSlot = Arc<OnceLock<(ServiceSeq, ServiceSeq)>>;
 pub struct Subscription {
     initial: ServiceSnapshot,
     cursor: ServiceSeq,
-    receiver: Receiver<Observation>,
+    receiver: Receiver<QueuedObservation>,
     lag: LagSlot,
     lag_reported: bool,
     client: KernelClient,
@@ -56,7 +56,7 @@ impl Subscription {
     #[cfg(test)]
     pub(crate) fn try_recv_now(&mut self) -> Option<Observation> {
         let observation = match self.receiver.try_recv() {
-            Ok(observation) => observation,
+            Ok(queued) => queued.observation,
             Err(crossbeam_channel::TryRecvError::Disconnected) => return self.lagged(),
             Err(crossbeam_channel::TryRecvError::Empty) => return None,
         };
@@ -70,9 +70,10 @@ impl Subscription {
         self.cursor
     }
     pub fn recv(&mut self) -> Option<Observation> {
-        let Ok(observation) = self.receiver.recv() else {
+        let Ok(queued) = self.receiver.recv() else {
             return self.lagged();
         };
+        let observation = queued.observation;
         self.note(&observation);
         Some(observation)
     }
@@ -81,7 +82,7 @@ impl Subscription {
         timeout: std::time::Duration,
     ) -> Result<Observation, crossbeam_channel::RecvTimeoutError> {
         let observation = match self.receiver.recv_timeout(timeout) {
-            Ok(observation) => observation,
+            Ok(queued) => queued.observation,
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 return self
                     .lagged()
@@ -458,36 +459,39 @@ impl Capacity {
         }
     }
     fn acquire(self: &Arc<Self>) -> Option<Permit> {
+        self.acquire_weight(1)
+    }
+    fn acquire_weight(self: &Arc<Self>, weight: usize) -> Option<Permit> {
         let mut current = self.used.load(std::sync::atomic::Ordering::Acquire);
         loop {
-            if current >= self.limit {
+            if weight > self.limit.saturating_sub(current) {
                 return None;
             }
             match self.used.compare_exchange_weak(
                 current,
-                current + 1,
+                current + weight,
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
             ) {
-                Ok(_) => return Some(Permit(self.clone())),
+                Ok(_) => return Some(Permit(self.clone(), weight)),
                 Err(next) => current = next,
             }
         }
     }
 }
-struct Permit(Arc<Capacity>);
+struct Permit(Arc<Capacity>, usize);
 impl Drop for Permit {
     fn drop(&mut self) {
         self.0
             .used
-            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            .fetch_sub(self.1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 /// A new subscription as the owner hands it to its client.
 type SubscribeParts = (
     ServiceSnapshot,
     ServiceSeq,
-    Receiver<Observation>,
+    Receiver<QueuedObservation>,
     LagSlot,
     Uuid,
 );
@@ -561,6 +565,7 @@ struct LiveCommand {
     document: Option<String>,
     /// The idempotency key the command holds (wire v2 §10).
     key: Option<IdempotencyKey>,
+    receipt: Option<Value>,
 }
 #[derive(Clone, Copy)]
 enum LiveKind {
@@ -574,8 +579,14 @@ struct Tombstone {
     terminal: ServiceSeq,
 }
 struct Subscriber {
-    sender: Sender<Observation>,
+    sender: Sender<QueuedObservation>,
+    bytes: Arc<Capacity>,
     lag: LagSlot,
+}
+/// The permit is refunded on receive, failed send, or queue destruction.
+struct QueuedObservation {
+    observation: Observation,
+    _permit: Option<Permit>,
 }
 struct PendingLifecycle {
     command_id: CommandId,
@@ -813,6 +824,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 kind,
                 document,
                 key: None,
+                receipt: None,
             },
         );
         self.active_clients
@@ -1431,6 +1443,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             id,
             Subscriber {
                 sender,
+                bytes: Arc::new(Capacity::new(self.config.subscription_bytes)),
                 lag: lag.clone(),
             },
         );
@@ -1486,9 +1499,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     }
     /// Files the change's line in its document's lane, or the kernel
     /// lane when that document has none (wire v2 §3.6 L1, L2).
-    fn retain(&mut self, change: &ServiceChange) {
+    fn retain(&mut self, change: &ServiceChange) -> usize {
         let Some(body) = event_body(change) else {
-            return;
+            return usize::MAX;
         };
         let document = body
             .get("document_id")
@@ -1498,9 +1511,10 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             cursor: change.seq,
             line: json!({ "event": body }).to_string().into(),
         };
+        let bytes = line.line.len();
         let Some(id) = document else {
             self.kernel_lane.push(line, &self.config);
-            return;
+            return bytes;
         };
         if change.change.kind == ChangeKind::DocumentOpened {
             let floor = self.retired_through;
@@ -1511,13 +1525,14 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         }
         let Some(lane) = self.lanes.get_mut(&id) else {
             self.kernel_lane.push(line, &self.config);
-            return;
+            return bytes;
         };
         lane.push(line, &self.config);
         if change.change.kind == ChangeKind::DocumentClosed {
             self.lanes.remove(&id);
             self.retired_through = change.seq;
         }
+        bytes
     }
     fn snapshot(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
         let snapshot = self.adapter.snapshot()?;
@@ -1540,22 +1555,33 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         crate::perf::span("owner.capture", || self.capture_inner(change, cause));
     }
     fn capture_inner(&mut self, change: AdapterChange, cause: Option<CommandId>) {
+        if change.kind == ChangeKind::Receipt
+            && let Some(live) = cause.and_then(|id| self.live.get_mut(&id))
+        {
+            live.receipt = change.detail.clone();
+        }
         let captured = Arc::new(ServiceChange {
             seq: self.next_seq(),
             cause,
             host_incarnation: self.incarnation,
             change,
         });
-        self.retain(&captured);
+        let bytes = self.retain(&captured);
         // An overflowed subscriber is dropped at once: its receiver
         // drains what was queued, then reports one Lagged and ends.
         let fanout = crate::perf::Timer::start();
         let subscribers = self.subscribers.len();
         self.subscribers.retain(|_, subscriber| {
-            match subscriber
-                .sender
-                .try_send(Observation::Change(Arc::clone(&captured)))
-            {
+            let Some(permit) = subscriber.bytes.acquire_weight(bytes) else {
+                let _ = subscriber
+                    .lag
+                    .set((captured.seq.saturating_sub(1), captured.seq));
+                return false;
+            };
+            match subscriber.sender.try_send(QueuedObservation {
+                observation: Observation::Change(Arc::clone(&captured)),
+                _permit: Some(permit),
+            }) {
                 Ok(()) => true,
                 Err(TrySendError::Full(_)) => {
                     let _ = subscriber
@@ -1605,6 +1631,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 admitted_seq: live.admitted,
                 terminal_seq: terminal,
                 outcome,
+                receipt: live.receipt,
             });
             if is_command {
                 self.tombstones.push_back(Tombstone {
@@ -1620,7 +1647,10 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     }
     fn broadcast_closed(&mut self, reason: CloseReason) {
         for sub in self.subscribers.values() {
-            let _ = sub.sender.try_send(Observation::Closed { reason });
+            let _ = sub.sender.try_send(QueuedObservation {
+                observation: Observation::Closed { reason },
+                _permit: None,
+            });
         }
         self.subscribers.clear();
         self.subscribers_changed();

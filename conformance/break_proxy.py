@@ -61,8 +61,6 @@ Modes (the class each one breaks):
                its host's redproof build with the break named in
                CARDO_RUNTIME_BREAK and CARDO_PROOF_BREAK (projections v1 §8;
                no_span: wire v2 §14)
-  retired_watcher
-               host break: retains a retired owner's cached receipt watcher
   routing      swallows routed.retire, leaving the selected owner alive
   unowned_detach
                refuses session.shutdown owner_required on an unselected routed
@@ -305,7 +303,7 @@ def serve_client(client, args):
         if args.mode == "restart":
             line = forgetful(line)
         if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions", "cause",
-                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "retired_watcher", "unowned_detach")
+                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach")
                 and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
@@ -324,7 +322,7 @@ def main():
         "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
-        "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "retired_watcher", "unowned_detach"])
+        "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach"])
     parser.add_argument("--write-op", required=True)
     args = parser.parse_args()
     if os.path.exists(args.listen):

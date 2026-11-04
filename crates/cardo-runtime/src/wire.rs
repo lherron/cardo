@@ -10,7 +10,7 @@
 //! "document_id", "session", "revision"}}` or a `node_scoped` fence with
 //! `reads` in place of the revision, which becomes a guarded command.
 //! `"current"` is in-process only and is refused on the wire. A command that
-//! committed also carries its receipt, taken from the event stream: the
+//! committed also carries its receipt in its correlated owner reply: the
 //! runtime publishes a command's changes before its settled event and reply.
 //! `document.inspect` and `resync` read the adapter's generic readback.
 //! `perf.snapshot` answers the process's meter ([`crate::perf`], wire v2
@@ -35,23 +35,13 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-
-/// Receipts and settled commands, keyed by the command that caused them.
-#[derive(Default)]
-struct Caused {
-    settled: BTreeSet<CommandId>,
-    receipts: BTreeMap<CommandId, Value>,
-}
-
-type Events = Arc<(Mutex<Caused>, Condvar)>;
 
 /// A bound wire socket, ready to accept connections. Dropping it removes
 /// the socket file.
 pub struct WireServer {
     client: Option<KernelClient>,
-    events: Option<Events>,
     routed: Option<Arc<Routes>>,
     listener: UnixListener,
     socket: PathBuf,
@@ -122,7 +112,6 @@ pub trait OwnerRouter: Send + Sync {
 #[derive(Clone)]
 struct Endpoint {
     client: KernelClient,
-    events: Events,
     current: Option<Current>,
     ledger: LedgerSources,
 }
@@ -136,7 +125,6 @@ struct Selection {
 struct Routes {
     router: Box<dyn OwnerRouter>,
     operations: Vec<OperationDeclaration>,
-    events: Mutex<BTreeMap<String, Events>>,
     retired: Mutex<BTreeSet<String>>,
     connections: Mutex<BTreeMap<ConnectionId, Selection>>,
     next: AtomicU64,
@@ -153,9 +141,6 @@ impl RoutedHandle {
     /// A retirement racing an in-flight select is explicitly unsupported.
     pub fn retire(&self, name: &str) {
         lock(&self.routes.retired).insert(name.into());
-        if !crate::redproof::broken("retired_watcher") {
-            lock(&self.routes.events).remove(name);
-        }
         let mut connections = lock(&self.routes.connections);
         for (conn, selection) in connections.iter_mut() {
             if selection.name.as_deref() == Some(name) {
@@ -229,20 +214,8 @@ impl Routes {
         self.router.release(conn);
         let selected = (|| {
             let client = self.router.select(name, client, conn)?;
-            let mut watchers = lock(&self.events);
-            let events = match watchers.get(name) {
-                Some(events) => events.clone(),
-                None => {
-                    let events = watch(&client).map_err(|failure| {
-                        refusal("owner_unavailable", &failure.to_string(), json!({}))
-                    })?;
-                    watchers.insert(name.to_owned(), events.clone());
-                    events
-                }
-            };
             let endpoint = Endpoint {
                 client,
-                events,
                 current: self.router.current(name),
                 ledger: self.router.ledger_sources(name),
             };
@@ -271,7 +244,6 @@ impl Routes {
         let mut catalog = if let Some(endpoint) = endpoint {
             let (reply, _) = dispatch(
                 &endpoint.client,
-                &endpoint.events,
                 None,
                 Value::Null,
                 "registry.discover",
@@ -431,11 +403,9 @@ pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Res
     }
     socket_server(
         None,
-        None,
         Some(Arc::new(Routes {
             router: Box::new(router),
             operations,
-            events: Mutex::new(BTreeMap::new()),
             retired: Mutex::new(BTreeSet::new()),
             connections: Mutex::new(BTreeMap::new()),
             next: AtomicU64::new(1),
@@ -472,17 +442,15 @@ impl WireStop {
 /// The product's map from an op to the document it runs on at `"current"`.
 pub type Current = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// Subscribes the receipt watcher, replaces a stale socket at `socket` and
-/// binds it. `client` is an already-composed owner client; the caller keeps
-/// its `RuntimeOwner` alive for as long as it serves.
+/// Replaces a stale socket at `socket` and binds it. `client` is an
+/// already-composed owner client; the caller keeps its `RuntimeOwner`
+/// alive for as long as it serves.
 pub fn bind(client: KernelClient, socket: &Path) -> io::Result<WireServer> {
-    let events = watch(&client)?;
-    socket_server(Some(client), Some(events), None, socket)
+    socket_server(Some(client), None, socket)
 }
 
 fn socket_server(
     client: Option<KernelClient>,
-    events: Option<Events>,
     routed: Option<Arc<Routes>>,
     socket: &Path,
 ) -> io::Result<WireServer> {
@@ -492,7 +460,6 @@ fn socket_server(
     let listener = UnixListener::bind(socket)?;
     Ok(WireServer {
         client,
-        events,
         routed,
         listener,
         socket: socket.to_path_buf(),
@@ -575,16 +542,11 @@ impl WireServer {
                 }
                 Err(failure) => return Err(failure),
             };
-            let endpoint = self
-                .client
-                .clone()
-                .zip(self.events.clone())
-                .map(|(client, events)| Endpoint {
-                    client,
-                    events,
-                    current: self.current.clone(),
-                    ledger: self.ledger.clone(),
-                });
+            let endpoint = self.client.clone().map(|client| Endpoint {
+                client,
+                current: self.current.clone(),
+                ledger: self.ledger.clone(),
+            });
             let routed = self.routed.clone();
             threads.retain(|thread| !thread.is_finished());
             let socket = Socket::new(stream);
@@ -678,38 +640,6 @@ impl Drop for WireServer {
 /// A lock whose holder panicked still guards consistent data here.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn watch(client: &KernelClient) -> io::Result<Events> {
-    let mut subscription = client
-        .subscribe()
-        .map_err(|refusal| io::Error::other(refusal.message))?;
-    let events: Events = Arc::default();
-    let sink = events.clone();
-    let watcher = std::thread::Builder::new().name("cardo-wire-receipts".into());
-    watcher.spawn(move || {
-        while let Some(observation) = subscription.recv() {
-            let Observation::Change(change) = observation else {
-                continue;
-            };
-            let Some(cause) = change.cause else { continue };
-            let (guarded, ready) = &*sink;
-            let mut caused = lock(guarded);
-            match change.change.kind {
-                ChangeKind::Receipt => {
-                    caused
-                        .receipts
-                        .insert(cause, change.change.detail.clone().unwrap_or(Value::Null));
-                }
-                ChangeKind::ResultSettled => {
-                    caused.settled.insert(cause);
-                    ready.notify_all();
-                }
-                _ => {}
-            }
-        }
-    })?;
-    Ok(events)
 }
 
 fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Routes>) {
@@ -841,9 +771,8 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
         let Some(selected) = endpoint.as_ref() else {
             return;
         };
-        let (client, events, current, ledger) = (
+        let (client, current, ledger) = (
             &selected.client,
-            &selected.events,
             selected.current.as_deref(),
             &selected.ledger,
         );
@@ -924,7 +853,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
             }
         }
         first = false;
-        let (answer, detach, operation) = answer(client, events, current, &line);
+        let (answer, detach, operation) = answer(client, current, &line);
         let sent = write_line(&mut writer, &answer);
         op_span(operation.as_deref(), started);
         if sent.is_err() || detach {
@@ -1423,7 +1352,6 @@ fn error(id: Value, code: &str, message: &str) -> Value {
 /// it named.
 fn answer(
     client: &KernelClient,
-    events: &Events,
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
     line: &str,
 ) -> (Value, bool, Option<String>) {
@@ -1431,7 +1359,7 @@ fn answer(
         Ok(request) => request,
         Err(reply) => return (reply, false, None),
     };
-    let (line, detach) = dispatch(client, events, current, id, &operation, arguments, cause);
+    let (line, detach) = dispatch(client, current, id, &operation, arguments, cause);
     (line, detach, Some(operation.to_owned()))
 }
 
@@ -1476,7 +1404,6 @@ fn parse_request(line: &str) -> Result<ParsedRequest, Value> {
 /// as a kernel command.
 fn dispatch(
     client: &KernelClient,
-    events: &Events,
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
     id: Value,
     operation: &str,
@@ -1488,7 +1415,6 @@ fn dispatch(
     let owner_inspect = if operation == "document.inspect" {
         let (catalog, _) = dispatch(
             client,
-            events,
             None,
             Value::Null,
             "registry.discover",
@@ -1566,9 +1492,10 @@ fn dispatch(
         Ok(submitted) => submitted,
         Err(refusal) => return (error(id, &refusal.code, &refusal.message), false),
     };
-    let command_id = submitted.command_id;
-    let outcome = submitted.reply.recv().map(|reply| reply.outcome);
-    let receipt = receipt_of(events, command_id);
+    let (outcome, receipt) = match submitted.reply.recv() {
+        Ok(reply) => (Ok(reply.outcome), reply.receipt),
+        Err(error) => (Err(error), None),
+    };
     let line = match outcome {
         Ok(RequestOutcome::Command(CommandOutcome::Succeeded { value })) => {
             let mut line = json!({"id": id, "ok": true, "result": value});
@@ -1640,23 +1567,6 @@ fn fence(
             reads: Some(fence.reads),
         },
     }))
-}
-
-/// The receipt a command committed, once its settled event has arrived.
-fn receipt_of(events: &Events, command_id: CommandId) -> Option<Value> {
-    let (guarded, ready) = &**events;
-    let mut caused = lock(guarded);
-    while !caused.settled.contains(&command_id) {
-        let (next, timeout) = ready
-            .wait_timeout(caused, Duration::from_secs(10))
-            .unwrap_or_else(PoisonError::into_inner);
-        caused = next;
-        if timeout.timed_out() {
-            return None;
-        }
-    }
-    caused.settled.remove(&command_id);
-    caused.receipts.remove(&command_id)
 }
 
 /// Recover the current owner cursor and every document's node readback.

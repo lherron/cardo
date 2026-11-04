@@ -135,6 +135,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
         RuntimeConfig {
             command_capacity: 2 * REQUESTERS,
             subscription_capacity: 1024,
+            subscription_bytes: cardo_runtime::service::DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(64).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,

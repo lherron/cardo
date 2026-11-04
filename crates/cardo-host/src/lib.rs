@@ -94,12 +94,13 @@ pub trait HostDefault {
 }
 
 impl HostDefault for RuntimeConfig {
-    /// 64 queued commands, 4096 buffered subscription events, 64 terminal
-    /// tombstones, a 1 ms control poll and the default wire ring.
+    /// 64 queued commands, 4096 subscription events bounded by 32 MiB,
+    /// 64 terminal tombstones, a 1 ms control poll and the default wire ring.
     fn host_default() -> Self {
         RuntimeConfig {
             command_capacity: 64,
             subscription_capacity: 4096,
+            subscription_bytes: cardo_runtime::service::DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(64).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,

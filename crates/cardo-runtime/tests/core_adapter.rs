@@ -186,6 +186,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         RuntimeConfig {
             command_capacity: 32,
             subscription_capacity: 2,
+            subscription_bytes: cardo_runtime::service::DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(32).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -629,6 +630,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         RuntimeConfig {
             command_capacity: 32,
             subscription_capacity: 32,
+            subscription_bytes: cardo_runtime::service::DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(32).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,

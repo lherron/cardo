@@ -134,6 +134,7 @@ fn runtime(capacity: usize) -> RuntimeOwner {
         RuntimeConfig {
             command_capacity: capacity,
             subscription_capacity: 1,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -290,6 +291,13 @@ impl LifecycleParticipant for QuietLifecycle {
     }
 }
 fn scripted(capacity: usize, subscription_capacity: usize) -> RuntimeOwner {
+    scripted_with_bytes(capacity, subscription_capacity, DEFAULT_SUBSCRIPTION_BYTES)
+}
+fn scripted_with_bytes(
+    capacity: usize,
+    subscription_capacity: usize,
+    subscription_bytes: usize,
+) -> RuntimeOwner {
     RuntimeOwner::start(
         ScriptAdapter,
         Arc::new(HoldExecutor),
@@ -297,6 +305,7 @@ fn scripted(capacity: usize, subscription_capacity: usize) -> RuntimeOwner {
         RuntimeConfig {
             command_capacity: capacity,
             subscription_capacity,
+            subscription_bytes,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -368,6 +377,74 @@ fn shutdown_terminalizes_each_accepted_pending_command() {
     );
 }
 #[test]
+fn subscription_byte_limit_lags_before_count_limit_and_refunds_on_receive() {
+    let owner = scripted_with_bytes(8, 4096, 4096);
+    let client = owner.client(ClientRole::External);
+    let mut stalled = client.subscribe().unwrap();
+    let mut draining = client.subscribe().unwrap();
+    for _ in 0..12 {
+        let mut request = operation("change");
+        let Request::Command(CommandRequest::Unguarded(command)) = &mut request else {
+            unreachable!()
+        };
+        command.arguments = json!({"document_id": "x".repeat(512)});
+        client.request(request).unwrap().reply.recv().unwrap();
+        for _ in 0..2 {
+            assert!(matches!(draining.recv(), Some(Observation::Change(_))));
+        }
+    }
+    assert_eq!(owner.test_subscriber_count(), 1);
+    let mut queued = 0;
+    while matches!(stalled.recv(), Some(Observation::Change(_))) {
+        queued += 1;
+    }
+    assert!(
+        queued > 0 && queued < 24,
+        "byte bound did not limit backlog"
+    );
+    assert!(stalled.recv().is_none());
+    let mut oversized = client.subscribe().unwrap();
+    let mut request = operation("change");
+    let Request::Command(CommandRequest::Unguarded(command)) = &mut request else {
+        unreachable!()
+    };
+    command.arguments = json!({"document_id": "x".repeat(8192)});
+    client.request(request).unwrap().reply.recv().unwrap();
+    assert!(matches!(oversized.recv(), Some(Observation::Lagged { .. })));
+    assert!(oversized.recv().is_none());
+}
+#[test]
+fn correlated_receipt_survives_live_subscription_overflow() {
+    let detail = json!({"receipt_id": "receipt-direct", "revision": 7});
+    let owner = RuntimeOwner::start(
+        Adapter {
+            changes: vec![AdapterChange {
+                kind: ChangeKind::Receipt,
+                detail: Some(detail.clone()),
+                ..change()
+            }],
+        },
+        Arc::new(Executor),
+        Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+        RuntimeConfig {
+            command_capacity: 2,
+            subscription_capacity: 1,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
+            terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+            control_poll_millis: 1,
+            ring_events: DEFAULT_RING_EVENTS,
+            ring_bytes: DEFAULT_RING_BYTES,
+        },
+    );
+    let client = owner.client(ClientRole::External);
+    let mut stalled = client.subscribe().unwrap();
+    let reply = client.request(command()).unwrap().reply.recv().unwrap();
+    assert_eq!(reply.receipt, Some(detail));
+    assert_eq!(owner.test_subscriber_count(), 0);
+    assert!(matches!(stalled.recv(), Some(Observation::Change(_))));
+    assert!(matches!(stalled.recv(), Some(Observation::Lagged { .. })));
+}
+#[test]
 fn subscribers_share_one_change_without_changing_its_serialization() {
     let owner = scripted(8, 8);
     let client = owner.client(ClientRole::External);
@@ -435,6 +512,7 @@ fn ringed(ring_events: usize, ring_bytes: usize) -> RuntimeOwner {
         RuntimeConfig {
             command_capacity: 4,
             subscription_capacity: 64,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events,
@@ -729,6 +807,7 @@ fn owner_loss_keeps_control_and_command_reply_algebra() {
             RuntimeConfig {
                 command_capacity: 3,
                 subscription_capacity: 1,
+                subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
                 terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
                 control_poll_millis: 1,
                 ring_events: DEFAULT_RING_EVENTS,
@@ -924,6 +1003,7 @@ fn poll_driven_changes_are_captured_without_a_command_cause() {
         RuntimeConfig {
             command_capacity: 2,
             subscription_capacity: 2,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -1032,6 +1112,7 @@ fn policy_owner(
         RuntimeConfig {
             command_capacity: 4,
             subscription_capacity: 2,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -1200,6 +1281,7 @@ fn pending_policy_uses_shutdown_identity_and_is_not_cancellable() {
         RuntimeConfig {
             command_capacity: 3,
             subscription_capacity: 2,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -1449,6 +1531,7 @@ fn pending_policy_success_sequences_caused_changes_then_single_teardown() {
         RuntimeConfig {
             command_capacity: 3,
             subscription_capacity: 8,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(4).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -1651,6 +1734,7 @@ fn pending_policy_executor_start_failure_is_unavailable_without_teardown() {
         RuntimeConfig {
             command_capacity: 3,
             subscription_capacity: 2,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -1801,6 +1885,7 @@ fn pending_policy_adapter_error_is_uncertain_without_teardown() {
         RuntimeConfig {
             command_capacity: 3,
             subscription_capacity: 2,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -1878,6 +1963,7 @@ fn pending_policy_second_pending_is_uncertain_without_teardown() {
         RuntimeConfig {
             command_capacity: 3,
             subscription_capacity: 2,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -2061,6 +2147,7 @@ fn attesting_owner(
         RuntimeConfig {
             command_capacity: 3,
             subscription_capacity: 2,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -2167,6 +2254,7 @@ fn pending_terminal_saved_attestation_sets_saved_flag() {
         RuntimeConfig {
             command_capacity: 3,
             subscription_capacity: 2,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -2286,6 +2374,7 @@ fn dropped_subscription_registry_removal_allows_later_work() {
         RuntimeConfig {
             command_capacity: 4,
             subscription_capacity: 4,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
@@ -2422,6 +2511,7 @@ fn ordinary_pending_completion_carries_cause_before_terminal_reply() {
         RuntimeConfig {
             command_capacity: 3,
             subscription_capacity: 8,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,

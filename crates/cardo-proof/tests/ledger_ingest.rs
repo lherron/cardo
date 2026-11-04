@@ -336,6 +336,7 @@ fn start(store: &Store, pause_ms: Arc<AtomicU64>) -> (RuntimeOwner, KernelClient
         RuntimeConfig {
             command_capacity: 32,
             subscription_capacity: 64,
+            subscription_bytes: cardo_runtime::service::DEFAULT_SUBSCRIPTION_BYTES,
             terminal_tombstone_capacity: NonZeroUsize::new(32).unwrap(),
             control_poll_millis: 1,
             ring_events: DEFAULT_RING_EVENTS,
