@@ -314,3 +314,16 @@ A projection of another store, such as HRC's `hrc` document, is a rebuildable do
 - **Print the ready line after the bind** (§3), not after the bootstrap.
 
 **Node ids are scoped to one host incarnation** (projections v1 §5). A rebuild mints them again, so after a restart the same id can name a different node. A consumer that persists a reference across incarnations keys it on the type's declared `natural_key` and re-resolves after an incarnation change: a changed `host_incarnation`, or any reconnect where it did not record the incarnation the id was read in.
+
+
+### Structured log destinations
+
+`cardo_host::configure_slow_runs(wall, cpu, Some(sink))` routes runtime slow-run
+and wire-request JSON objects into the host's log destination.
+`cardo_host::configure_effect_log_sink(Some(sink))` independently routes
+cardo-agent's effect-wire request and stream JSON objects. Both sink types are
+`Arc<dyn Fn(serde_json::Value) + Send + Sync>`. Configure them before serving;
+the callback runs outside the configuration lock. The effect setter is also
+available directly from `cardo_agent`, which does not depend on the runtime.
+Its default writes the same JSON line to stderr; passing `None` restores that
+default. Hosts that expose both listeners configure both sinks.

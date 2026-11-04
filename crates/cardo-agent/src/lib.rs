@@ -10,6 +10,7 @@ pub mod wire;
 pub use configured_mcp::{DelegatedExecutionHost, WorkspaceControl};
 pub use events::{EventBus, EventSubscription};
 pub use journal::SqliteActionStore;
+pub use wire::{EffectLogSink, configure_effect_log_sink};
 
 use cardo_agent_contracts::*;
 use serde::{Deserialize, Serialize};

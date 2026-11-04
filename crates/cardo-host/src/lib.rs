@@ -422,3 +422,8 @@ fn program() -> String {
 /// Declare the host component before starting workers or other children.
 /// Commands created with `component_command` replace inherited PRAESIDIUM_CALLER.
 pub use cardo_runtime::{component_command, declare_component, resolve_caller};
+
+/// Route effect-wire request logs into a host's JSON log destination.
+pub use cardo_agent::{EffectLogSink, configure_effect_log_sink};
+/// Route runtime slow-run and wire request logs into the same destination.
+pub use cardo_runtime::perf::{SlowRunSink, configure_slow_runs};

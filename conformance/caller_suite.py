@@ -116,8 +116,24 @@ def main():
         transcript.extend(lines)
         routed_acceptance(args.binary, root, out, transcript)
         effect_acceptance(args.binary, root, out, transcript)
+        effect_sink_acceptance(args.binary, root, out, transcript)
     (out / 'transcript.jsonl').write_text(''.join(json.dumps(line) + '\n' for line in transcript))
     print(f'PASS caller standard: {out / "transcript.jsonl"}')
+
+
+def wait_rpc_requests(path, count):
+    # Standalone routed/effect fixtures may exit on SIGTERM while a request's
+    # scope-bound logger is still writing. Await complete JSON before teardown.
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            lines = [json.loads(line) for line in path.read_text().splitlines() if line.startswith('{')]
+        except (FileNotFoundError, ValueError):
+            lines = []
+        if sum(line.get('event') == 'rpc.request' for line in lines) >= count:
+            return
+        assert time.monotonic() < deadline, f'{path.name}: complete rpc.request lines did not arrive'
+        time.sleep(.01)
 
 
 def routed_acceptance(binary, root, out, transcript):
@@ -142,6 +158,7 @@ def routed_acceptance(binary, root, out, transcript):
                     reply = json.loads(wire.readline())
                     assert reply['ok'] == (op != 'perf.snapshot'), reply
                     transcript.append({'request': request, 'response': reply})
+            wait_rpc_requests(out / 'routed.log', 3)
         finally:
             host.terminate()
             host.wait(timeout=15)
@@ -209,6 +226,49 @@ def effect_acceptance(binary, root, out, transcript):
         'rpc.stream.open', 'rpc.stream.close']
     assert all(line['data']['listener'] == 'effect' for line in logs)
     transcript.extend(logs)
+
+
+def effect_sink_acceptance(binary, root, out, transcript):
+    """The host routes effect JSON lines, retaining the attribution envelope.
+
+    Default stderr is covered by effect_acceptance above. A configured sink
+    must receive the request once and must not also emit it to stderr.
+    """
+    path = str(root / 'sink.sock')
+    sink = out / 'effect-sink.jsonl'
+    with (out / 'effect-sink-stderr.log').open('w') as log:
+        host = subprocess.Popen([binary, 'serve', '--agent-socket', path], stdout=log, stderr=log,
+                                env={**os.environ, 'CARDO_PROOF_EFFECT_LOG': str(sink)})
+        try:
+            for _ in range(200):
+                if Path(path).exists():
+                    break
+                assert host.poll() is None, 'effect sink host exited'
+                time.sleep(.05)
+            sock = socket.socket(socket.AF_UNIX)
+            sock.settimeout(10)
+            sock.connect(path)
+            with sock, sock.makefile('rw') as wire:
+                request = {'id': 'sink', 'op': 'action.unresolved',
+                           'client': 'acceptance/1', 'caller': 'effect-sink-suite'}
+                wire.write(json.dumps(request) + '\n')
+                wire.flush()
+                reply = json.loads(wire.readline())
+                assert reply['ok'], reply
+                transcript.append({'request': request, 'response': reply})
+            wait_rpc_requests(sink, 1)
+        finally:
+            host.terminate()
+            host.wait(timeout=15)
+    lines = [json.loads(line) for line in sink.read_text().splitlines()]
+    requests = [line for line in lines if line.get('event') == 'rpc.request']
+    assert len(requests) == 1, requests
+    line = requests[0]
+    assert {'ts', 'level', 'component', 'event', 'data'} == line.keys(), line
+    assert line['data']['client'] == 'acceptance/1' and line['data']['caller'] == 'effect-sink-suite', line
+    assert line['data']['listener'] == 'effect' and line['data']['outcome'] == 'ok', line
+    assert 'rpc.request' not in (out / 'effect-sink-stderr.log').read_text(), 'configured line also went to stderr'
+    transcript.extend(lines)
 
 
 if __name__ == '__main__':

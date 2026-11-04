@@ -21,7 +21,28 @@ use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
+/// Host-configured sink for structured effect-wire request and stream lines.
+/// The callback receives the same JSON object written to stderr by default.
+pub type EffectLogSink = Arc<dyn Fn(Value) + Send + Sync>;
+static LOG_SINK: LazyLock<Mutex<EffectLogSink>> =
+    LazyLock::new(|| Mutex::new(Arc::new(|line| eprintln!("{line}"))));
+
+/// Replace the process-wide effect-wire JSON sink. Passing None restores
+/// stderr. A callback runs without holding the configuration lock.
+pub fn configure_effect_log_sink(sink: Option<EffectLogSink>) {
+    *LOG_SINK.lock().unwrap_or_else(PoisonError::into_inner) =
+        sink.unwrap_or_else(|| Arc::new(|line| eprintln!("{line}")));
+}
+
+fn emit_log(line: Value) {
+    let sink = LOG_SINK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    sink(line);
+}
 
 struct Hosts {
     client: HostClient,
@@ -607,13 +628,10 @@ impl RequestLog {
         if let Some(count) = suppressed {
             data["suppressed"] = json!(count);
         }
-        eprintln!(
-            "{}",
-            json!({
-                "ts": log_timestamp(),
-                "level": level, "component": "rpc", "event": event, "data": data
-            })
-        );
+        emit_log(json!({
+            "ts": log_timestamp(),
+            "level": level, "component": "rpc", "event": event, "data": data
+        }));
     }
 }
 impl Drop for RequestLog {

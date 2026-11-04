@@ -8,6 +8,7 @@ publish.workspace = true
 description = "The standard owner composition a product's kernel binary repeats: stubs, send, lock, ready line, ordered teardown"
 
 [dependencies]
+cardo-agent = { path = "../cardo-agent" }
 cardo-runtime = { path = "../cardo-runtime" }
 crossbeam-channel.workspace = true
 libc = "0.2"

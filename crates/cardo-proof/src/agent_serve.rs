@@ -261,6 +261,16 @@ impl ResultProjector for Projector {
 }
 
 pub fn serve(socket: &Path) {
+    // Optional fixture-owned destination for the embedding/log-routing E2E.
+    if let Some(path) = std::env::var_os("CARDO_PROOF_EFFECT_LOG") {
+        use std::io::Write;
+        let file = Mutex::new(std::fs::File::create(path).expect("create effect log"));
+        cardo_host::configure_effect_log_sink(Some(Arc::new(move |line| {
+            let mut file = file.lock().expect("effect log lock");
+            writeln!(file, "{line}").expect("write effect log");
+            file.flush().expect("flush effect log");
+        })));
+    }
     let state = socket.with_extension("state");
     std::fs::create_dir_all(state.join("scratch")).expect("create state dir");
     let (_owner, client) = start_runtime(None, false);
