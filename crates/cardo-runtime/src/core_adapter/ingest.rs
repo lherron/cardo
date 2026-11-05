@@ -878,6 +878,7 @@ where
             !page && run.read.as_ref().map(|(cursor, _)| cursor) != Some(&answer.cursor);
         let count = edits.len() + removes.len();
         edits.extend(removes);
+        order_remove_runs(&mut edits, document, &context);
         let progress = Progress {
             caught_up: answer.caught_up,
             upserted,
@@ -1274,6 +1275,66 @@ fn expire(
             })
         })
         .collect()
+}
+
+/// Order only adjacent removes: an upsert between runs may renew a key
+/// removed by an earlier expired upsert. Depth comes from the pre-commit
+/// document and includes parents in every hierarchy, not just one lineage.
+fn order_remove_runs<D: Domain>(edits: &mut [CoreEdit], document: &Document<D>, context: &Context) {
+    fn depth<D: Domain>(
+        id: &str,
+        document: &Document<D>,
+        depths: &mut BTreeMap<String, usize>,
+        visiting: &mut BTreeSet<String>,
+    ) -> usize {
+        if let Some(depth) = depths.get(id) {
+            return *depth;
+        }
+        // Separate hierarchies can form a cycle together. There is no
+        // child-first order for that graph; leave refusal to the commit.
+        if !visiting.insert(id.to_owned()) {
+            return 0;
+        }
+        let result = document.doms().get(id).map_or(0, |node| {
+            node.hierarchies
+                .values()
+                .filter_map(|link| link.parent.as_deref())
+                .map(|parent| 1 + depth(parent, document, depths, visiting))
+                .max()
+                .unwrap_or(0)
+        });
+        visiting.remove(id);
+        depths.insert(id.to_owned(), result);
+        result
+    }
+
+    if !edits
+        .iter()
+        .any(|edit| matches!(edit, CoreEdit::RemoveByKey { .. }))
+    {
+        return;
+    }
+    let nodes: BTreeMap<Key, &Node> = document
+        .doms()
+        .nodes()
+        .values()
+        .filter_map(|node| stamped_node(node, context).map(|stamped| (stamped.key, node.as_ref())))
+        .collect();
+    let mut depths = BTreeMap::new();
+    let mut visiting = BTreeSet::new();
+    for run in edits.split_mut(|edit| !matches!(edit, CoreEdit::RemoveByKey { .. })) {
+        // sort_by_cached_key is stable, preserving provider order at equal
+        // depths. A missing key is a no-op remove with depth zero.
+        run.sort_by_cached_key(|edit| {
+            std::cmp::Reverse(
+                edit_key(edit, context)
+                    .and_then(|key| nodes.get(&key))
+                    .map_or(0, |node| {
+                        depth(&node.id, document, &mut depths, &mut visiting)
+                    }),
+            )
+        });
+    }
 }
 
 /// A node a binding stamped, with its key and its `live_until`.

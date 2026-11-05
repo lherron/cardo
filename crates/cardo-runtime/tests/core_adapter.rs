@@ -929,3 +929,212 @@ fn select_subscription_preserves_cursor_lag_close_and_caller_deadlines() {
     }
     assert_eq!(closed, 1);
 }
+
+// T-12641: exercise real ingest calls, commits, stamps and the automatic clock
+// sweep without a cascading reference that could hide parent-first deletion.
+struct ExpiryWorker(Arc<std::sync::Mutex<Vec<Value>>>);
+impl cardo_runtime::core_adapter::WorkerCall for ExpiryWorker {
+    fn call(&mut self, _: &str, _: Value, _: Duration) -> Result<Value, DispatchFailure> {
+        let mut batches = self.0.lock().unwrap();
+        Ok(if batches.len() > 1 {
+            batches.remove(0)
+        } else {
+            batches[0].clone()
+        })
+    }
+    fn shutdown(&mut self) {}
+}
+
+fn expiry_upserts(until: &str) -> Vec<Value> {
+    ["a", "b", "c"]
+        .into_iter()
+        .enumerate()
+        .map(|(level, name)| {
+            let mut edit = json!({"kind":"upsert", "type":format!("expiry.{name}"),
+            "key":{"name":name}, "payload":{"name":name},
+            "domain":{"live_until":until}});
+            if level > 0 {
+                let parent = ["a", "b"][level - 1];
+                edit["hierarchies"] = json!({"expiry.lineage":{"parent":{
+                "type":format!("expiry.{parent}"), "key":{"name":parent}}}});
+            }
+            edit
+        })
+        .collect()
+}
+
+fn expiry_status(client: &KernelClient) -> Value {
+    value(call(
+        client,
+        "ingest.status",
+        json!({"document_id":"expiry"}),
+    ))["bindings"][0]
+        .clone()
+}
+
+fn expiry_wait(client: &KernelClient, predicate: impl Fn(&Value) -> bool) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = expiry_status(client);
+        if predicate(&status) || !status["last_error"].is_null() {
+            return status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expiry wait: {status}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn expiry_case(class: &str) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let now = Arc::new(AtomicU64::new(1000));
+    let clock = now.clone();
+    let batches = Arc::new(std::sync::Mutex::new(vec![
+        json!({"cursor":1, "edits":expiry_upserts("1970-01-01T00:00:02Z"), "more":false}),
+        json!({"cursor":1, "edits":[], "more":false}),
+    ]));
+    let worker_batches = batches.clone();
+    let mut adapter = CoreAdapter::<CoreDomain>::new(
+        || CoreDomain,
+        |_| Ok(Vec::<CoreEdit>::new()),
+        Duration::from_secs(2),
+    )
+    .with_format(Format::new("expiry", 1))
+    .with_clock(Arc::new(move || {
+        std::time::UNIX_EPOCH + Duration::from_millis(clock.load(Ordering::SeqCst))
+    }));
+    adapter.in_process_worker("expiry", move || {
+        Box::new(ExpiryWorker(worker_batches.clone()))
+    });
+    let owner = RuntimeOwner::start(
+        adapter,
+        Arc::new(NoWork),
+        Box::new(Lifecycle),
+        RuntimeConfig {
+            command_capacity: 32,
+            subscription_capacity: 32,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
+            terminal_tombstone_capacity: NonZeroUsize::new(32).unwrap(),
+            control_poll_millis: 1,
+            ring_events: DEFAULT_RING_EVENTS,
+            ring_bytes: DEFAULT_RING_BYTES,
+        },
+    );
+    let client = owner.client(ClientRole::Tui);
+    let text = json!({"kind":"string"});
+    let types: Vec<Value> = ["a", "b", "c"].into_iter().enumerate().map(|(level, name)| {
+        let mut ty = json!({"name":format!("expiry.{name}"), "schema_version":1,
+            "family":"expiry", "root":true, "validate":false,
+            "natural_key":["name"], "observation":true, "live_until":"live_until",
+            "payload":{"kind":"object", "fields":{"name":text}, "required":["name"]}});
+        if level > 0 {
+            ty["parents"] = json!({"expiry.lineage":{"types":[format!("expiry.{}", ["a", "b"][level - 1])]}});
+        }
+        ty
+    }).collect();
+    value(call(
+        &client,
+        "registry.enable",
+        json!({"provider":"expiry", "version":"1",
+        "hierarchies":[{"name":"expiry.lineage"}],
+        "node_families":[{"name":"expiry", "domain_attributes":{"kind":"object",
+            "fields":{"source":text, "live_until":text}, "required":["source"]}}],
+        "node_types":types,
+        "operations":[{"name":"expiry.project", "kind":"ingest",
+            "writes":["expiry.a", "expiry.b", "expiry.c"],
+            "input":{"kind":"object", "fields":{}}, "output":{"kind":"object", "fields":{}}}]}),
+    ));
+    value(call(
+        &client,
+        "document.open",
+        json!({"document_id":"expiry", "rebuildable":true,
+        "durability":{"mode":"explicit_save"}}),
+    ));
+    value(call(
+        &client,
+        "ingest.attach",
+        json!({"document_id":"expiry", "binding":"expiry",
+        "operation":"expiry.project", "config":{}, "interval_ms":60000}),
+    ));
+    let initial = expiry_wait(&client, |status| status["cursor"] == 1);
+    assert!(
+        initial["last_error"].is_null(),
+        "initial ingest setup: {initial}"
+    );
+    let path = std::env::temp_dir().join(format!("cardo-expiry-{}.json", uuid::Uuid::new_v4()));
+    let nodes = || {
+        value(call(
+            &client,
+            "document.save",
+            json!({"document_id":"expiry", "path":path}),
+        ));
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|node| node["type"].as_str().unwrap().starts_with("expiry."))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(nodes().len(), 3, "three-level setup committed");
+    let status = if class == "sweep" {
+        // No wake, event or new provider edits: the clock deadline triggers it.
+        now.store(2001, Ordering::SeqCst);
+        expiry_wait(&client, |status| status["live_until_next_ms"].is_null())
+    } else {
+        let mut edits = expiry_upserts("1970-01-01T00:00:00.500Z");
+        if class == "renewal" {
+            // Only K expires; its renewed value must follow its remove.
+            edits = vec![
+                edits.pop().unwrap(),
+                expiry_upserts("1970-01-01T00:00:03Z").pop().unwrap(),
+            ];
+        }
+        *batches.lock().unwrap() = vec![
+            json!({"cursor":2, "edits":edits, "more":false}),
+            json!({"cursor":2, "edits":[], "more":false}),
+        ];
+        value(call(
+            &client,
+            "ingest.wake",
+            json!({"document_id":"expiry", "binding":"expiry"}),
+        ));
+        expiry_wait(&client, |status| status["cursor"] == 2)
+    };
+    let remaining = nodes();
+    println!("expiry {class}: status={status}, nodes={remaining:?}");
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        status["last_error"].is_null(),
+        "expiry {class} class: commit must succeed: {status}"
+    );
+    assert_eq!(
+        remaining.len(),
+        if class == "renewal" { 3 } else { 0 },
+        "expiry {class} class: expected live nodes"
+    );
+    if class == "renewal" {
+        assert!(
+            remaining.iter().any(|node| node["type"] == "expiry.c"
+                && node["domain_attributes"]["live_until"] == "1970-01-01T00:00:03Z"),
+            "expiry renewal class: renewed K survives"
+        );
+    }
+    owner.join().unwrap();
+}
+
+#[test]
+fn expiry_hierarchy_sweep() {
+    expiry_case("sweep");
+}
+#[test]
+fn expiry_hierarchy_expired_upserts() {
+    expiry_case("expired_upserts");
+}
+#[test]
+fn expiry_hierarchy_renewal() {
+    expiry_case("renewal");
+}
