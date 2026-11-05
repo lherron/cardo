@@ -342,3 +342,62 @@ fn source_spawn_failure_notifies_status_without_ingest_hint() {
     );
     source.stop();
 }
+
+/// T-12556: a failing binding's due retries back off 1 → 2 → 4 s, and a
+/// failed resync page is retried as that page, with no forced step first.
+#[test]
+fn due_retries_double_the_backoff_and_retry_the_failed_page() {
+    use crate::ingest::{Bindings, RunKind, Settled};
+    let error = || Settled::Error {
+        code: "source_down".into(),
+        message: "source down".into(),
+    };
+    let mut bindings = Bindings::default();
+    let key = ("doc".into(), "feed".into());
+    // A resync due at once, so the first run is page one of a pass.
+    bindings.attach(
+        key.clone(),
+        "feed.read".into(),
+        json!({}),
+        Duration::from_secs(60),
+        Some(Duration::ZERO),
+        false,
+    );
+    let (_, first) = bindings.start(&key, 0, false).unwrap();
+    assert_eq!(first, RunKind::Page(Value::Null));
+    for expected in [1u64, 2, 4] {
+        bindings.settle(&key, error());
+        let now = Instant::now();
+        let retry = bindings.next_deadline(now, 0).unwrap();
+        let wait = retry.saturating_duration_since(now);
+        assert!(
+            wait > Duration::from_millis(expected * 1000 - 250)
+                && wait <= Duration::from_secs(expected),
+            "retry after {expected} s of backoff, got {wait:?}"
+        );
+        assert!(bindings.due(now, 0).is_empty(), "no retry before backoff");
+        assert_eq!(bindings.due(retry, 0), vec![key.clone()]);
+        assert!(bindings.due_wake(&key), "an idle due binding starts a run");
+        let (_, kind) = bindings.start(&key, 0, false).unwrap();
+        assert_eq!(
+            kind,
+            RunKind::Page(Value::Null),
+            "the failed page is retried as that page, not a forced step"
+        );
+    }
+    // A real wake (posted hint, ingest.wake) still resets the backoff: the
+    // next failure waits BACKOFF_MIN again, not 16 s.
+    bindings.settle(&key, error());
+    assert!(bindings.wake(&key));
+    bindings.start(&key, 0, false).unwrap();
+    bindings.settle(&key, error());
+    let now = Instant::now();
+    let wait = bindings
+        .next_deadline(now, 0)
+        .unwrap()
+        .saturating_duration_since(now);
+    assert!(
+        wait <= Duration::from_secs(1),
+        "a wake resets backoff, got {wait:?}"
+    );
+}

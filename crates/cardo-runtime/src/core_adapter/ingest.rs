@@ -718,8 +718,12 @@ where
             self.wake_binding(&key, &mut changes);
         }
         let wall = crate::clock::millis((self.clock)());
+        // A due binding keeps its backoff and asks for no step (T-12556);
+        // only a real wake resets them.
         for key in self.ingest.due(Instant::now(), wall) {
-            self.wake_binding(&key, &mut changes);
+            if self.ingest.due_wake(&key) {
+                self.start_run(&key, &mut changes);
+            }
         }
         while let Ok(run) = self.ingest_runs.1.try_recv() {
             let document_id = run.key.0.clone();

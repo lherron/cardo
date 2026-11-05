@@ -471,6 +471,24 @@ impl Bindings {
         }
     }
 
+    /// A binding `due` named: its retry, safety-net tick, resync pass or
+    /// expiry sweep came round. Returns true when a run must start now.
+    ///
+    /// Unlike [`Bindings::wake`] it keeps the backoff, so a failing binding's
+    /// retries double up to BACKOFF_MAX, and it asks for no step, so a failed
+    /// resync page is retried as that page (T-12556). `due` names only idle
+    /// bindings. The retry itself is consumed; the next settle sets a new one.
+    pub fn due_wake(&mut self, key: &BindingKey) -> bool {
+        let Some(binding) = self.bindings.get_mut(key) else {
+            return false;
+        };
+        if binding.state != RunState::Idle {
+            return false;
+        }
+        binding.retry_at = None;
+        true
+    }
+
     /// The owner starts a run for a binding the last wake or settle said to
     /// run. Returns its epoch and what the run calls for.
     ///
