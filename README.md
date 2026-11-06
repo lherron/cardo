@@ -7,7 +7,7 @@ It serves arris (the drawing product), the nonvisual reference domain, and plann
 `cardo-proof` drives the nonvisual reference domain (`crates/nonvisual-domain`) through the runtime's public surface only, using a real Python worker process for its extension provider. It is the only installed binary in cardo:
 
 ```sh
-just install-proof            # cargo install --locked --path crates/cardo-proof --root ~/.cargo
+just install-proof            # cross-built on build1, installed to ~/.cargo/bin
 cd /tmp && cardo-proof        # or: cardo-proof --out DIR
 ```
 

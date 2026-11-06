@@ -1,7 +1,12 @@
-# clippy and test in `check` run on build1 through rbuild (installed by arris
-# `just install`) to keep that load off max3. rbuild runs them here when build1
-# is down and prints where each ran; without rbuild they run here unchanged.
-rbuild := `command -v rbuild || echo "sh -c 'echo \"rbuild not installed; running locally\" >&2; exec \"\$@\"' rbuild"`
+# Everything that compiles here runs on build1 through rbuild (installed by arris
+# `just install`) to keep that load off max3. clippy and test run natively there.
+# Binaries that run on this Mac (the install recipes, conformance's hosts) are
+# cross-built there (`--mac`) and pulled back. rbuild runs each step here when
+# build1 is down and prints where it ran; without rbuild, scripts/rbuild-local.sh
+# runs them here the same way.
+rbuild := `command -v rbuild || echo scripts/rbuild-local.sh`
+mac_debug := "target/aarch64-apple-darwin/debug"
+mac_release := "target/aarch64-apple-darwin/release"
 
 check:
     python3 scripts/check_layering.py
@@ -15,12 +20,16 @@ check:
 
 # Install the end-to-end proof driver (T-08887); run it as `cardo-proof [--out DIR]`.
 install-proof prefix=(env_var('HOME') / ".cargo"):
-    cargo install --locked --path crates/cardo-proof --root {{prefix}}
+    {{rbuild}} --mac --pull {{mac_release}}/cardo-proof cargo build --release --locked -p cardo-proof
+    install -d {{prefix}}/bin
+    install -m 0755 {{mac_release}}/cardo-proof {{prefix}}/bin/cardo-proof
 
 # Install the ui-domain reference host beside cardo-proof (wire v2 §4, T-10990);
 # run it as `cardo-ui serve --socket PATH [--state DIR]`.
 install-ui prefix=(env_var('HOME') / ".cargo"):
-    cargo install --locked --path crates/cardo-ui --root {{prefix}}
+    {{rbuild}} --mac --pull {{mac_release}}/cardo-ui cargo build --release --locked -p cardo-ui
+    install -d {{prefix}}/bin
+    install -m 0755 {{mac_release}}/cardo-ui {{prefix}}/bin/cardo-ui
 
 # Grade the reference hosts: the cardo wire (docs/cardo-wire-v1.md, T-08877) and
 # the cardo-agent effect wire (docs/cardo-agent-v1.md §3.6). The effect suite
@@ -33,9 +42,11 @@ install-ui prefix=(env_var('HOME') / ".cargo"):
 conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --locked -p cardo-proof --features redproof
-    cp target/debug/cardo-proof target/debug/cardo-proof-redproof
-    cargo build --locked -p cardo-proof -p cardo-ui
+    {{rbuild}} --mac --pull {{mac_debug}}/cardo-proof cargo build --locked -p cardo-proof --features redproof
+    mkdir -p target/debug
+    cp -cf {{mac_debug}}/cardo-proof target/debug/cardo-proof-redproof
+    {{rbuild}} --mac --pull {{mac_debug}}/cardo-proof --pull {{mac_debug}}/cardo-ui cargo build --locked -p cardo-proof -p cardo-ui
+    cp -cf {{mac_debug}}/cardo-proof {{mac_debug}}/cardo-ui target/debug/
     work=$(mktemp -d /tmp/cardo-wire.XXXXXX)
     socket="$work/host.sock"
     ui_socket="$work/ui.sock"
@@ -72,12 +83,12 @@ redproof-store red_logs="var/cardo-store-red":
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p "{{red_logs}}"
-    cargo test --locked -p cardo-store --features redproof
+    {{rbuild}} cargo test --locked -p cardo-store --features redproof
     status=0
     # break | test target | test name | the class assertion's message
     while IFS='|' read -r brk target name class; do
         log="{{red_logs}}/$brk.red.log"
-        if CARDO_STORE_BREAK="$brk" cargo test --locked -q -p cardo-store --features redproof \
+        if {{rbuild}} env CARDO_STORE_BREAK="$brk" cargo test --locked -q -p cardo-store --features redproof \
             --test "$target" -- --exact "$name" > "$log" 2>&1; then
             echo "NOT RED  $brk: $target::$name passed"; status=1
         elif grep -qF "$class" "$log"; then
