@@ -1160,3 +1160,156 @@ fn expiry_hierarchy_renewal() {
 fn expiry_hierarchy_split_parent_and_sweep() {
     expiry_case("split");
 }
+
+// Two bindings project the same natural key (HRC: a scope's home node and a
+// stale session for it on a peer). The peer's expired observation must not
+// remove the node the home binding holds, nor freeze on its children.
+struct OwnerWorker;
+impl cardo_runtime::core_adapter::WorkerCall for OwnerWorker {
+    fn call(&mut self, _: &str, input: Value, _: Duration) -> Result<Value, DispatchFailure> {
+        Ok(if input["config"]["who"] == "home" {
+            json!({"cursor":1, "edits":expiry_upserts("1970-01-01T00:00:09Z")[..2], "more":false})
+        } else {
+            json!({"cursor":1, "edits":[expiry_upserts("1970-01-01T00:00:00.500Z")[0].clone()],
+            "more":false})
+        })
+    }
+    fn shutdown(&mut self) {}
+}
+
+#[test]
+fn expired_upsert_leaves_another_bindings_node() {
+    let mut adapter = CoreAdapter::<CoreDomain>::new(
+        || CoreDomain,
+        |_| Ok(Vec::<CoreEdit>::new()),
+        Duration::from_secs(2),
+    )
+    .with_format(Format::new("expiry", 1))
+    .with_clock(Arc::new(|| {
+        std::time::UNIX_EPOCH + Duration::from_millis(1000)
+    }));
+    adapter.in_process_worker("expiry", || Box::new(OwnerWorker));
+    let owner = RuntimeOwner::start(
+        adapter,
+        Arc::new(NoWork),
+        Box::new(Lifecycle),
+        RuntimeConfig {
+            command_capacity: 32,
+            subscription_capacity: 32,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
+            terminal_tombstone_capacity: NonZeroUsize::new(32).unwrap(),
+            control_poll_millis: 1,
+            ring_events: DEFAULT_RING_EVENTS,
+            ring_bytes: DEFAULT_RING_BYTES,
+        },
+    );
+    let client = owner.client(ClientRole::Tui);
+    let text = json!({"kind":"string"});
+    let types: Vec<Value> = ["a", "b", "c"].into_iter().enumerate().map(|(level, name)| {
+        let mut ty = json!({"name":format!("expiry.{name}"), "schema_version":1,
+            "family":"expiry", "root":true, "validate":false,
+            "natural_key":["name"], "observation":true, "live_until":"live_until",
+            "payload":{"kind":"object", "fields":{"name":text}, "required":["name"]}});
+        if level > 0 {
+            ty["parents"] = json!({"expiry.lineage":{"types":[format!("expiry.{}", ["a", "b"][level - 1])]}});
+        }
+        ty
+    }).collect();
+    value(call(
+        &client,
+        "registry.enable",
+        json!({"provider":"expiry", "version":"1",
+        "hierarchies":[{"name":"expiry.lineage"}],
+        "node_families":[{"name":"expiry", "domain_attributes":{"kind":"object",
+            "fields":{"source":text, "live_until":text}, "required":["source"]}}],
+        "node_types":types,
+        "operations":[{"name":"expiry.project", "kind":"ingest",
+            "writes":["expiry.a", "expiry.b", "expiry.c"],
+            "input":{"kind":"object", "fields":{"who":text}}, "output":{"kind":"object", "fields":{}}}]}),
+    ));
+    value(call(
+        &client,
+        "document.open",
+        json!({"document_id":"expiry", "rebuildable":true,
+        "durability":{"mode":"explicit_save"}}),
+    ));
+    let status = |binding: &str| {
+        value(call(
+            &client,
+            "ingest.status",
+            json!({"document_id":"expiry"}),
+        ))["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["binding"] == binding)
+            .cloned()
+            .unwrap()
+    };
+    let settle = |binding: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let s = status(binding);
+            if s["cursor"] == 1 || !s["last_error"].is_null() {
+                return s;
+            }
+            assert!(std::time::Instant::now() < deadline, "{binding}: {s}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for who in ["home", "peer"] {
+        value(call(
+            &client,
+            "ingest.attach",
+            json!({"document_id":"expiry", "binding":who,
+            "operation":"expiry.project", "config":{"who":who}, "interval_ms":60000}),
+        ));
+        let s = settle(who);
+        assert!(s["last_error"].is_null(), "{who} must commit: {s}");
+    }
+    // A second peer pass: a refusal can only show once the peer has run again.
+    value(call(
+        &client,
+        "ingest.wake",
+        json!({"document_id":"expiry", "binding":"peer"}),
+    ));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while status("peer")["runs"]["settled"].as_u64().unwrap_or(0) < 2 {
+        assert!(std::time::Instant::now() < deadline, "peer second run");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let peer = status("peer");
+    assert!(peer["last_error"].is_null(), "peer must not freeze: {peer}");
+    let path = std::env::temp_dir().join(format!("cardo-owner-{}.json", uuid::Uuid::new_v4()));
+    value(call(
+        &client,
+        "document.save",
+        json!({"document_id":"expiry", "path":path}),
+    ));
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let held: Vec<(String, String)> = saved["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["type"].as_str().unwrap().starts_with("expiry."))
+        .map(|n| {
+            (
+                n["type"].as_str().unwrap().to_owned(),
+                n["domain_attributes"]["source"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        held,
+        vec![
+            ("expiry.a".to_owned(), "home".to_owned()),
+            ("expiry.b".to_owned(), "home".to_owned())
+        ],
+        "the home binding keeps its subtree"
+    );
+    owner.join().unwrap();
+}

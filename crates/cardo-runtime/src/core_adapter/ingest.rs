@@ -834,12 +834,34 @@ where
                 if sweep {
                     expire(edits, now, &context)
                 } else {
-                    Ok(edits)
+                    Ok(edits.into_iter().map(|edit| (edit, false)).collect())
                 }
             }) {
                 Ok(edits) => edits,
                 Err(failure) => return error(&failure.code, &failure.message),
             };
+        // An expired observation speaks only for the binding's own node: when
+        // another binding holds the key (a peer's stale copy of a scope homed
+        // elsewhere), its remove would delete that binding's live node.
+        let foreign: BTreeSet<Key> = self
+            .documents
+            .get(&run.key.0)
+            .expect("checked document")
+            .doms()
+            .nodes()
+            .values()
+            .filter(|node| {
+                node.domain_attributes
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .is_some_and(|source| source != run.key.1)
+            })
+            .filter_map(|node| stamped_node(node, &context).map(|stamped| stamped.key))
+            .collect();
+        edits.retain(|(edit, expired)| {
+            !*expired || edit_key(edit, &context).is_none_or(|key| !foreign.contains(&key))
+        });
+        let mut edits: Vec<CoreEdit> = edits.into_iter().map(|(edit, _)| edit).collect();
         let touched: BTreeSet<Key> = edits
             .iter()
             .filter_map(|edit| edit_key(edit, &context))
@@ -1232,12 +1254,13 @@ fn live_until(value: Option<&Value>) -> Result<Option<i64>, String> {
 
 /// Turns every upsert whose `live_until` is at or before `now` into a
 /// `remove_by_key` for its key: dropping it would leave an older live
-/// version of the node in place (projections v1 §4).
+/// version of the node in place (projections v1 §4). Each edit carries
+/// whether it was so converted.
 fn expire(
     edits: Vec<CoreEdit>,
     now: i64,
     context: &Context,
-) -> Result<Vec<CoreEdit>, DispatchFailure> {
+) -> Result<Vec<(CoreEdit, bool)>, DispatchFailure> {
     edits
         .into_iter()
         .map(|edit| {
@@ -1249,7 +1272,7 @@ fn expire(
                 hierarchies,
             } = edit
             else {
-                return Ok(edit);
+                return Ok((edit, false));
             };
             let attribute = context
                 .registry()
@@ -1263,15 +1286,18 @@ fn expire(
                 None => false,
             };
             Ok(if expired {
-                CoreEdit::RemoveByKey { type_name, key }
+                (CoreEdit::RemoveByKey { type_name, key }, true)
             } else {
-                CoreEdit::Upsert {
-                    type_name,
-                    key,
-                    payload,
-                    domain,
-                    hierarchies,
-                }
+                (
+                    CoreEdit::Upsert {
+                        type_name,
+                        key,
+                        payload,
+                        domain,
+                        hierarchies,
+                    },
+                    false,
+                )
             })
         })
         .collect()
