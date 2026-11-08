@@ -2,3 +2,7 @@
 __pycache__/
 .env.*
 /var/
+
+# LLVM profiling / coverage output
+*.profraw
+*.profdata
