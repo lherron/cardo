@@ -1280,7 +1280,17 @@ fn expire(
 /// Order only adjacent removes: an upsert between runs may renew a key
 /// removed by an earlier expired upsert. Depth comes from the pre-commit
 /// document and includes parents in every hierarchy, not just one lineage.
-fn order_remove_runs<D: Domain>(edits: &mut [CoreEdit], document: &Document<D>, context: &Context) {
+///
+/// A remove can land in a later run than its ancestor's: the provider resends
+/// an expired parent ahead of a live upsert, and the sweep appends the expired
+/// children it never resent. A remove whose key no other edit in the batch
+/// touches commutes with every upsert, so it first moves up to just before the
+/// earliest ancestor remove, joining that run.
+fn order_remove_runs<D: Domain>(
+    edits: &mut Vec<CoreEdit>,
+    document: &Document<D>,
+    context: &Context,
+) {
     fn depth<D: Domain>(
         id: &str,
         document: &Document<D>,
@@ -1320,6 +1330,53 @@ fn order_remove_runs<D: Domain>(edits: &mut [CoreEdit], document: &Document<D>, 
         .values()
         .filter_map(|node| stamped_node(node, context).map(|stamped| (stamped.key, node.as_ref())))
         .collect();
+    let mut uses: BTreeMap<Key, usize> = BTreeMap::new();
+    for key in edits.iter().filter_map(|edit| edit_key(edit, context)) {
+        *uses.entry(key).or_default() += 1;
+    }
+    // Per edit: the node a remove deletes, and whether no other edit touches it.
+    let mut removed: Vec<Option<(&Node, bool)>> = edits
+        .iter()
+        .map(|edit| match edit {
+            CoreEdit::RemoveByKey { .. } => edit_key(edit, context).and_then(|key| {
+                let free = uses.get(&key) == Some(&1);
+                nodes.get(&key).map(|node| (*node, free))
+            }),
+            _ => None,
+        })
+        .collect();
+    for index in 0..edits.len() {
+        let Some((node, true)) = removed[index] else {
+            continue;
+        };
+        let mut ancestors = BTreeSet::new();
+        let mut pending: Vec<&str> = node
+            .hierarchies
+            .values()
+            .filter_map(|link| link.parent.as_deref())
+            .collect();
+        while let Some(id) = pending.pop() {
+            if let Some(parent) = document.doms().get(id)
+                && ancestors.insert(id)
+            {
+                pending.extend(
+                    parent
+                        .hierarchies
+                        .values()
+                        .filter_map(|link| link.parent.as_deref()),
+                );
+            }
+        }
+        let target = removed[..index]
+            .iter()
+            .position(|r| r.is_some_and(|(parent, _)| ancestors.contains(parent.id.as_str())));
+        if let Some(target) = target {
+            let edit = edits.remove(index);
+            edits.insert(target, edit);
+            let entry = removed.remove(index);
+            removed.insert(target, entry);
+        }
+    }
     let mut depths = BTreeMap::new();
     let mut visiting = BTreeSet::new();
     for run in edits.split_mut(|edit| !matches!(edit, CoreEdit::RemoveByKey { .. })) {

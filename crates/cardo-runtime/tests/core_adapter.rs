@@ -1086,6 +1086,16 @@ fn expiry_case(class: &str) {
         expiry_wait(&client, |status| status["live_until_next_ms"].is_null())
     } else {
         let mut edits = expiry_upserts("1970-01-01T00:00:00.500Z");
+        if class == "split" {
+            // Live HRC shape: the provider resends only the parent, expired,
+            // then an unrelated live upsert; the sweep appends the expired
+            // children after it, so no adjacent run holds the whole subtree.
+            edits = vec![
+                edits.remove(0),
+                json!({"kind":"upsert", "type":"expiry.a", "key":{"name":"z"},
+                "payload":{"name":"z"}, "domain":{"live_until":"1970-01-01T00:00:03Z"}}),
+            ];
+        }
         if class == "renewal" {
             // Only K expires; its renewed value must follow its remove.
             edits = vec![
@@ -1097,6 +1107,10 @@ fn expiry_case(class: &str) {
             json!({"cursor":2, "edits":edits, "more":false}),
             json!({"cursor":2, "edits":[], "more":false}),
         ];
+        if class == "split" {
+            // Only now are the swept children due, with the split batch queued.
+            now.store(2001, Ordering::SeqCst);
+        }
         value(call(
             &client,
             "ingest.wake",
@@ -1113,7 +1127,11 @@ fn expiry_case(class: &str) {
     );
     assert_eq!(
         remaining.len(),
-        if class == "renewal" { 3 } else { 0 },
+        match class {
+            "renewal" => 3,
+            "split" => 1,
+            _ => 0,
+        },
         "expiry {class} class: expected live nodes"
     );
     if class == "renewal" {
@@ -1137,4 +1155,8 @@ fn expiry_hierarchy_expired_upserts() {
 #[test]
 fn expiry_hierarchy_renewal() {
     expiry_case("renewal");
+}
+#[test]
+fn expiry_hierarchy_split_parent_and_sweep() {
+    expiry_case("split");
 }
