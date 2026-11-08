@@ -1162,16 +1162,21 @@ fn expiry_hierarchy_split_parent_and_sweep() {
 }
 
 // Two bindings project the same natural key (HRC: a scope's home node and a
-// stale session for it on a peer). The peer's expired observation must not
-// remove the node the home binding holds, nor freeze on its children.
+// stale session for it on a peer). Neither the peer's expired observation
+// nor its explicit remove may delete the node the home binding holds.
 struct OwnerWorker;
 impl cardo_runtime::core_adapter::WorkerCall for OwnerWorker {
     fn call(&mut self, _: &str, input: Value, _: Duration) -> Result<Value, DispatchFailure> {
         Ok(if input["config"]["who"] == "home" {
             json!({"cursor":1, "edits":expiry_upserts("1970-01-01T00:00:09Z")[..2], "more":false})
-        } else {
+        } else if input["cursor"].is_null() {
+            // The peer's first pass: its stale copy, already expired.
             json!({"cursor":1, "edits":[expiry_upserts("1970-01-01T00:00:00.500Z")[0].clone()],
             "more":false})
+        } else {
+            // Its next pass retires the copy outright, as a full walk does.
+            json!({"cursor":2, "edits":[{"kind":"remove_by_key", "type":"expiry.a",
+            "key":{"name":"a"}}], "more":false})
         })
     }
     fn shutdown(&mut self) {}
@@ -1274,7 +1279,7 @@ fn expired_upsert_leaves_another_bindings_node() {
         json!({"document_id":"expiry", "binding":"peer"}),
     ));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while status("peer")["runs"]["settled"].as_u64().unwrap_or(0) < 2 {
+    while status("peer")["cursor"] != 2 && status("peer")["last_error"].is_null() {
         assert!(std::time::Instant::now() < deadline, "peer second run");
         std::thread::sleep(Duration::from_millis(5));
     }
