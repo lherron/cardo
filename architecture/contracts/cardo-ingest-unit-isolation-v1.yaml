@@ -1,0 +1,134 @@
+id: cardo.ingest-unit-isolation-v1
+kind: contract
+status: active
+owner: cardo
+title: Per-unit ingest commit isolation
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-11-09
+task: T-12769
+task_slug: per-subtree-commit-isolation
+
+approved_source:
+  draft: r2
+  task_specification: T-12769
+  task_specification_etag: 6
+  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-12769/spec.md
+  submission: EN-48397
+  normative_sections: "1-7 and Explicitly unsupported"
+
+scope: >-
+  Approves the submitted ingest isolation design, not its implementation.
+  Amends ingest v1's whole-run atomicity for edit refusals and qualifies
+  cardo.projections-v1's resync recorded-key and repair semantics for
+  quarantined nodes. Implementation is a separate dispatch.
+
+boundaries:
+  - >-
+    Successful whole-batch staging retains the existing fast path. Only
+    an edit refusal triggers partitioning, after expiry and sweeps. Units
+    are connected components of edits joined by the same node, hierarchy
+    parent or declared reference, considering both incoming edits and
+    pre-run relationships among nodes touched by this run. An unchanged
+    ancestor does not join units. The runtime cursor put is not a unit.
+  - >-
+    Each unit stages alone against the pre-run document. Passing units
+    then stage together in original edit order and commit atomically
+    with the cursor put under the existing cursor-node fence, in one
+    receipt. Refused units retain their committed state. Every-unit
+    refusal, a resulting quarantine above 1,024 nodes per binding, or
+    refusal of the combined passing set retains whole-run refusal with
+    no cursor advancement. Provider errors, timeouts, edit limits,
+    answer decode failures, cursor conflicts, registry changes and
+    resets retain their existing whole-run behavior.
+  - >-
+    Quarantine is tracked per node, independently of staging units. The
+    cursor node's optional quarantine list has one entry per natural
+    key: {type, key, error: {code, message}, since_ms, last_ms, attempts}.
+    Every node in a refused unit receives that unit's refusal. Empty
+    quarantine is absent. Every committed addition, update or clearance
+    writes the cursor node in that same commit. Steps carry the new
+    cursor value; resync Pages retain its value and update quarantine
+    under the existing fence. A Page may commit only this metadata put.
+    Quarantine is never held solely in pass memory.
+  - >-
+    A node's entry clears only when an edit to that node commits, or
+    when a resync pass ends without re-emitting it and no such node
+    exists in the document. A successful edit to a different member of
+    its old unit does not clear it. Re-refusal updates the node's error,
+    last_ms and attempts while retaining since_ms. Untouched entries
+    persist. Quarantined keys count as recorded for the final resync
+    sweep, preserving their last committed state. Reset removes the
+    binding's nodes and cursor, including quarantine. Cardo adds no
+    quarantine scheduler; recovery uses later touches or resync passes.
+  - >-
+    ingest.status reads the committed cursor's quarantine and reports
+    quarantined as its node count. ingest.settled optionally reports
+    the number of nodes quarantined or re-refused by that run. Partial
+    commits retain result committed; edits counts committed edits only.
+    Receipt node lists and query diffs describe committed changes only;
+    refused-unit nodes produce no receipt changes. Existing cause and
+    thin-readback contracts retain their meanings.
+  - >-
+    Cursor advancement may pass refused edits. Those nodes can remain
+    stale until a later touch or resync, with durable quarantine status.
+    The normal resync repair interval does not promise repair of a
+    still-quarantined node. Cross-unit conflicts that pass individual
+    staging but fail together, field-level isolation, scheduled retries,
+    partial resets, quarantine across reset, more than 1,024 quarantined
+    nodes, and historical quarantine audit remain explicitly unsupported.
+
+required_tests:
+  source: T-12769 r2 section 7
+  isolation_and_visibility: >-
+    Reference-host E2E covers independent valid and refused subtrees,
+    delete_has_child and unknown_target, one passing-set receipt and
+    cursor advancement, unchanged refused state, and matching per-node
+    quarantine in status, settlement and document inspection. A refused
+    resync Page persists quarantine with the cursor value unchanged.
+  recovery: >-
+    After parent P and child C are quarantined together, a successful
+    P-only run clears P and retains C. A valid later C edit clears C.
+    Cover valid resync recovery and removal of an absent entry not
+    re-emitted by the pass.
+  boundaries_and_compatibility: >-
+    Cover same-run dependent quarantine and every-unit refusal without
+    cursor movement or quarantine writes. Preserve existing ingest, F2
+    and replay conformance and the submitted just check and conformance
+    obligations. Requester supplies implementation evidence and the
+    submitted red-on-main acceptance proofs.
+
+review_disposition:
+  r1_F1: >-
+    r2 writes changed quarantine in the Page commit itself, including
+    metadata-only commits, rather than relying on a nonexistent final
+    resync cursor commit.
+  r1_F2: >-
+    r2 uses per-node entries and clearance, preserving an unrepaired
+    child's status when only its former unit's parent commits.
+
+verification:
+  method: Submitted-specification diff, source and active-contract reading.
+  source_revision: 01409955cef8cb5897f3b6bd6511bea7bf4651a4
+  gates_run: []
+  implementation_grade: Not assessed by this ruling.
+  evidence:
+    - EN-48394
+    - EN-48395
+    - EN-48397
+    - T-12769 r2 task specification at etag 6
+    - crates/cardo-runtime/src/core_adapter/ingest.rs:621-625
+    - crates/cardo-runtime/src/core_adapter/ingest.rs:889-959
+    - crates/cardo-runtime/src/core_adapter/ingest.rs:999-1015
+    - crates/cardo-runtime/src/ingest.rs:395-410
+    - crates/cardo-proof/src/seats.rs:330-343
+    - architecture/contracts/cardo-projections-v1.yaml
+    - architecture/contracts/cardo-upsert-keyed-targets-v1.yaml
+    - architecture/contracts/cardo-wire-v2-thin-receipts.yaml
+
+law_disposition: >-
+  Creates cardo.ingest-unit-isolation-v1 and amends cardo.projections-v1
+  for partial ingest settlement, per-node quarantine and its effect on
+  resync recording and repair. Other producer contracts remain unchanged.
+  No separate risk exception, repository-wide governance adoption or
+  implementation validation is asserted.

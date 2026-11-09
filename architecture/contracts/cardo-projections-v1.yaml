@@ -16,6 +16,18 @@ approved_source:
   normative_sections: "0-10"
   submission: EN-32449
 
+amendments:
+  - contract: cardo.ingest-unit-isolation-v1
+    date: 2026-11-09
+    task: T-12769
+    submission: EN-48397
+    scope: >-
+      Edit refusals may settle valid units with per-node quarantine.
+      Resync Pages persist quarantine changes in the cursor node without
+      advancing its cursor value. Quarantined keys count as recorded;
+      their state remains subject to quarantine recovery rather than
+      the ordinary resync repair interval. Other boundaries remain.
+
 scope: >-
   Approves spec 2: B1, S5, B3, B4, B6, B7 and E4, with F2 and the
   extended ingest, bootstrap and foreign-read guards. This fixes the
