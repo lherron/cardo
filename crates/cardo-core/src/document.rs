@@ -424,6 +424,11 @@ impl<E> Stage<E> {
     pub fn edits(&self) -> &[E] {
         &self.edits
     }
+    /// Kernel edits held by this stage.
+    pub fn core_edits(&self) -> &[CoreEdit] {
+        &self.core
+    }
+
     pub fn extension_checks(&self) -> &BTreeSet<String> {
         &self.extension_checks
     }
@@ -649,7 +654,14 @@ impl<D: Domain> Document<D> {
         context: &Context,
     ) -> Result<Stage<D::Edit>, Refusal> {
         let fence = self.check_target(target)?;
-        self.stage_live(target.clone(), fence, edits, Vec::new(), origin, context)
+        self.stage_live(
+            target.clone(),
+            fence,
+            edits,
+            &mut Vec::new(),
+            origin,
+            context,
+        )
     }
 
     /// Stage a batch of kernel edits for any domain, such as an ingest run's
@@ -662,8 +674,30 @@ impl<D: Domain> Document<D> {
         origin: Origin,
         context: &Context,
     ) -> Result<Stage<D::Edit>, Refusal> {
-        let fence = self.check_target(target)?;
-        self.stage_live(target.clone(), fence, Vec::new(), core, origin, context)
+        self.stage_core_retaining(target, core, origin, context)
+            .map_err(|(refusal, _)| refusal)
+    }
+
+    /// Like `stage_core`, returning the original batch on refusal. Successful
+    /// staging moves the edits into the stage without cloning them.
+    pub fn stage_core_retaining(
+        &self,
+        target: &Target,
+        mut core: Vec<CoreEdit>,
+        origin: Origin,
+        context: &Context,
+    ) -> Result<Stage<D::Edit>, (Refusal, Vec<CoreEdit>)> {
+        let result = self.check_target(target).and_then(|fence| {
+            self.stage_live(
+                target.clone(),
+                fence,
+                Vec::new(),
+                &mut core,
+                origin,
+                context,
+            )
+        });
+        result.map_err(|refusal| (refusal, core))
     }
 
     fn stage_live(
@@ -671,7 +705,7 @@ impl<D: Domain> Document<D> {
         target: Target,
         fence: FenceForm,
         edits: Vec<D::Edit>,
-        core: Vec<CoreEdit>,
+        core: &mut Vec<CoreEdit>,
         origin: Origin,
         context: &Context,
     ) -> Result<Stage<D::Edit>, Refusal> {
@@ -713,7 +747,7 @@ impl<D: Domain> Document<D> {
             generation: context.generation(),
             candidate,
             edits,
-            core,
+            core: std::mem::take(core),
             target,
             origin,
             fence,
@@ -763,7 +797,7 @@ impl<D: Domain> Document<D> {
             stage.target.clone(),
             fence,
             stage.edits.clone(),
-            stage.core.clone(),
+            &mut stage.core.clone(),
             stage.origin.clone(),
             context,
         )?;

@@ -78,8 +78,9 @@ Re-reading named keys covers replay, overlap and compaction. It does not cover a
 The remedy is the projection's own state read, repeated:
 - `LedgerIngest` runs a **resync pass** every `resync_every`, declared per binding. HRC's projector uses 10 min; the default is off, for sources that never delete above the floor.
 - A pass runs the same paged `bootstrap` as a fresh start, but against the live document: no reset, no cursor change. Its upserts are idempotent.
-- The runtime records the keys each page upserts. Keys that `apply` upserts during the pass count too.
-- The pass's last page commits, in its own batch, a `remove_by_key` for every node stamped with this binding's `source` that the pass didn't record.
+- The runtime records the keys each page upserts. Keys that `apply` upserts during the pass count too. Quarantined keys also count as recorded for the unrecorded sweep, preserving their last committed state when an edit refuses (ingest v1 §3.3, `cardo.ingest-unit-isolation-v1`).
+- The pass's last page commits, in its own batch, a `remove_by_key` for every node stamped with this binding's `source` that the pass didn't record. An entry clears only when its own node's edit commits, or at pass end when it was not re-emitted and has no document node. Successful recovery of a former unit neighbour never clears it.
+- Every Page that changes quarantine puts the cursor node in that same commit, with the cursor value unchanged, under its existing cursor-node fence. A metadata-only last Page still commits that put. A quarantined node may remain stale beyond the normal repair interval until a later touch or pass successfully settles it.
 
 **Ordering: no page writes state older than what the binding has committed.** A binding's calls are serialized: ingest v1 §4 coalescing runs at most one run of a binding at a time, and a run's commit settles before the next run starts. Every page, whether bootstrap or resync, is read at its own call time, in its own read transaction, after every earlier commit of that binding. Every `apply` also re-reads state at its call time. So whichever of a page or an `apply` writes a key last also read it last, and the document's value for every key is the newest value any of its runs has read. A resync pass never holds a snapshot across pages, and its pages carry no snapshot of their own.
 

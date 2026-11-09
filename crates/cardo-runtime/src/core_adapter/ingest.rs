@@ -10,13 +10,13 @@ use crate::ingest::{
 use crate::redproof::broken;
 use crate::service::{AdapterChange, ChangeKind, DispatchFailure, fatal_on_panic};
 use cardo_core::document::{CoreEdit, Document, Domain, Origin};
-use cardo_core::doms::Node;
+use cardo_core::doms::{KeyedTarget, Node};
 use cardo_core::schema::{JsonSchema, ObjectSchema, StringSchema};
 use cardo_core::{
     Context, Fence, INGEST_CURSOR_TYPE, NodeScopedFence, NodeTypeDeclaration, OperationKind,
     ProviderDeclarations, ReadPredicate, Schema, Target,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -60,6 +60,7 @@ pub(super) fn cursor_declarations() -> ProviderDeclarations {
                 ("operation".into(), string()),
                 ("cursor".into(), Schema::Json(JsonSchema {})),
                 ("config".into(), Schema::Json(JsonSchema {})),
+                ("quarantine".into(), Schema::Json(JsonSchema {})),
             ]),
             required: vec![
                 "binding".into(),
@@ -576,12 +577,22 @@ where
                     node.updated_revision,
                 )
             });
-        self.ingest.status(
+        let mut status = self.ingest.status(
             key,
             provider.as_deref(),
             cursor.as_ref().map(|(value, revision)| (value, *revision)),
             self.timeout,
-        )
+        )?;
+        let quarantine = self
+            .documents
+            .get(&key.0)
+            .and_then(|document| document.doms().get(&cursor_id(&key.1)))
+            .and_then(|node| node.payload.get("quarantine"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        status["quarantined"] = json!(quarantine.as_array().map_or(0, Vec::len));
+        status["quarantine"] = quarantine;
+        Some(status)
     }
 
     /// Read the cursor, then call the provider on its own thread, outside
@@ -874,6 +885,8 @@ where
             .collect();
         let document = self.documents.get(&run.key.0).expect("checked document");
         let stamped = stamped(document, &run.key.1, &context);
+        let previous_quarantine = quarantine(document, &run.key.1, &context);
+        let mut next_quarantine = previous_quarantine.clone();
         let held: BTreeSet<&Key> = stamped.iter().map(|node| &node.key).collect();
         let added = upserted.iter().filter(|key| !held.contains(key)).count() as u64;
         let mut removes = Vec::new();
@@ -887,53 +900,96 @@ where
         }
         // The last page: every stamped node the pass never saw is gone.
         let last_page = page && answer.next.is_none();
-        let mut unrecorded = 0;
+        let mut unrecorded = BTreeSet::new();
         if last_page && let Some(pass) = self.ingest.pass(&run.key) {
             for node in &stamped {
                 let expired = sweep && node.live_until.is_some_and(|at| at <= now);
-                if !touched.contains(&node.key) && !expired && !pass.recorded.contains(&node.key) {
+                if !touched.contains(&node.key)
+                    && !expired
+                    && !pass.recorded.contains(&node.key)
+                    && !previous_quarantine.contains_key(&node.key)
+                {
                     removes.push(node.remove());
-                    unrecorded += 1;
+                    unrecorded.insert(node.key.clone());
                 }
             }
         }
         let cursor_changed =
             !page && run.read.as_ref().map(|(cursor, _)| cursor) != Some(&answer.cursor);
-        let count = edits.len() + removes.len();
+        let mut count = edits.len() + removes.len();
         edits.extend(removes);
         order_remove_runs(&mut edits, document, &context);
-        let progress = Progress {
+        // Clear only nodes whose own edits commit. A pass can also retire
+        // an absent key it never re-emitted, including on a metadata-only Page.
+        if !next_quarantine.is_empty() {
+            let edited: BTreeSet<Key> = edits
+                .iter()
+                .filter_map(|edit| edit_key(edit, &context))
+                .collect();
+            let existing: BTreeSet<Key> = if last_page {
+                document
+                    .doms()
+                    .nodes()
+                    .values()
+                    .filter_map(|node| stamped_node(node, &context).map(|node| node.key))
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            next_quarantine.retain(|key, _| {
+                !edited.contains(key)
+                    && !(last_page
+                        && !existing.contains(key)
+                        && self
+                            .ingest
+                            .pass(&run.key)
+                            .is_some_and(|pass| !pass.recorded.contains(key))
+                        && !touched.contains(key))
+            });
+        }
+        let quarantine_changed = next_quarantine != previous_quarantine;
+        let mut progress = Progress {
             caught_up: answer.caught_up,
             upserted,
             added,
             page: page.then(|| answer.next.clone().unwrap_or(Value::Null)),
             last_page,
-            removed: unrecorded,
+            removed: unrecorded.len(),
         };
-        if edits.is_empty() && !cursor_changed {
+        if edits.is_empty() && !cursor_changed && !quarantine_changed {
             self.progress(&run.key, progress);
             return Settled::Unchanged;
         }
         let id = cursor_id(&run.key.1);
-        if !page {
-            edits.push(CoreEdit::PutById {
+        let cursor_value = if page {
+            run.read
+                .as_ref()
+                .map_or(Value::Null, |(cursor, _)| cursor.clone())
+        } else {
+            answer.cursor.clone()
+        };
+        let cursor_put = |quarantine: &BTreeMap<Key, Quarantined>| {
+            let mut payload = json!({"binding": run.key.1, "operation": run.operation,
+                "cursor": cursor_value, "config": run.config});
+            if !quarantine.is_empty() {
+                payload["quarantine"] = json!(quarantine.values().collect::<Vec<_>>());
+            }
+            CoreEdit::PutById {
                 id: id.clone(),
                 type_name: INGEST_CURSOR_TYPE.into(),
-                payload: json!({
-                    "binding": run.key.1,
-                    "operation": run.operation,
-                    "cursor": answer.cursor,
-                    "config": run.config,
-                }),
+                payload,
                 domain: json!({}),
-            });
+            }
+        };
+        if !page || quarantine_changed {
+            edits.push(cursor_put(&next_quarantine));
         }
         let read = match &run.read {
             Some((_, revision)) => ReadPredicate::Node {
-                id,
+                id: id.clone(),
                 revision: *revision,
             },
-            None => ReadPredicate::Absent { id },
+            None => ReadPredicate::Absent { id: id.clone() },
         };
         let target = Target::Fence(Fence::NodeScoped(NodeScopedFence {
             document_id: run.key.0.clone(),
@@ -944,22 +1000,104 @@ where
             .documents
             .get_mut(&run.key.0)
             .expect("checked document");
-        let outcome = document
-            .stage_core(
-                &target,
-                edits,
-                Origin::new(run.operation, "ingest").with_cause(answer.cause.clone()),
-                &context,
-            )
-            .and_then(|mut stage| {
-                if !stage.extension_checks().is_empty() {
-                    return Ok(None);
+        let origin = Origin::new(run.operation.clone(), "ingest").with_cause(answer.cause.clone());
+        let initial = stage_ingest(document, &target, edits, origin.clone(), &context);
+        let mut quarantined = 0;
+        let staged = match initial {
+            Ok(stage) => Ok(stage),
+            Err((refusal, mut edits)) if edit_refusal(&refusal) => {
+                // The fast path did no partitioning or edit cloning. Only
+                // after an edit refusal recover its original batch here.
+                edits.retain(|edit| !matches!(edit, CoreEdit::PutById { .. }));
+                let units = isolation_units(&edits, document, &context);
+                let mut passing = BTreeSet::new();
+                let mut refused_keys = BTreeSet::new();
+                let mut partial_quarantine = previous_quarantine.clone();
+                for unit in units {
+                    let batch = unit.iter().map(|index| edits[*index].clone()).collect();
+                    match stage_ingest(document, &target, batch, origin.clone(), &context) {
+                        Ok(_) => passing.extend(unit),
+                        Err((unit_refusal, _)) if edit_refusal(&unit_refusal) => {
+                            let failed = refused(unit_refusal);
+                            for index in unit {
+                                let edit = &edits[index];
+                                let Some(key) = edit_key(edit, &context) else {
+                                    continue;
+                                };
+                                // Multiple edits to one node count as one attempt.
+                                if !refused_keys.insert(key.clone()) {
+                                    continue;
+                                }
+                                let (type_name, fields) = match edit {
+                                    CoreEdit::Upsert { type_name, key, .. }
+                                    | CoreEdit::RemoveByKey { type_name, key } => (type_name, key),
+                                    _ => unreachable!("decoded ingest edit"),
+                                };
+                                let entry =
+                                    partial_quarantine
+                                        .entry(key)
+                                        .or_insert_with(|| Quarantined {
+                                            type_name: type_name.clone(),
+                                            key: fields.clone(),
+                                            error: json!({}),
+                                            since_ms: now,
+                                            last_ms: now,
+                                            attempts: 0,
+                                        });
+                                entry.error =
+                                    json!({"code": failed.code, "message": failed.message});
+                                entry.last_ms = now;
+                                entry.attempts = entry.attempts.saturating_add(1);
+                            }
+                        }
+                        Err((failure, _)) => return error_from_refusal(failure),
+                    }
                 }
-                stage.extension_checks_passed();
-                crate::perf::span("commit", || document.commit(stage, &context)).map(Some)
-            });
+                // Keep successful-node and final-pass recovery decisions, but
+                // never clear a node whose unit just refused.
+                partial_quarantine.retain(|key, _| {
+                    refused_keys.contains(key)
+                        || (next_quarantine.contains_key(key)
+                            && previous_quarantine.contains_key(key))
+                });
+                if passing.is_empty() || partial_quarantine.len() > 1_024 {
+                    Err(refusal)
+                } else {
+                    quarantined = refused_keys.len();
+                    count = passing.len();
+                    progress.removed = passing
+                        .iter()
+                        .filter_map(|index| edit_key(&edits[*index], &context))
+                        .filter(|key| unrecorded.contains(key))
+                        .collect::<BTreeSet<_>>()
+                        .len();
+                    progress.added = passing
+                        .iter()
+                        .filter_map(|index| match &edits[*index] {
+                            CoreEdit::Upsert { .. } => edit_key(&edits[*index], &context),
+                            _ => None,
+                        })
+                        .filter(|key| !held.contains(key))
+                        .collect::<BTreeSet<_>>()
+                        .len() as u64;
+                    let mut batch: Vec<CoreEdit> = edits
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(index, edit)| passing.contains(&index).then_some(edit))
+                        .collect();
+                    // Every partial Page changes durable quarantine. Its
+                    // cursor value stays the same under the existing fence.
+                    batch.push(cursor_put(&partial_quarantine));
+                    stage_ingest(document, &target, batch, origin, &context)
+                        .map_err(|(refusal, _)| refusal)
+                }
+            }
+            Err((refusal, _)) => Err(refusal),
+        };
+        let outcome = staged
+            .and_then(|stage| crate::perf::span("commit", || document.commit(stage, &context)));
         match outcome {
-            Ok(Some(receipt)) => {
+            Ok(receipt) => {
                 let receipt_id = receipt.receipt_id.clone();
                 let cause = receipt.cause.clone();
                 changes.push(Self::change(
@@ -973,14 +1111,11 @@ where
                     receipt_id,
                     cause,
                     edits: count,
+                    quarantined,
                     cursor_changed,
                     more: answer.more,
                 }
             }
-            Ok(None) => error(
-                "ingest_edit_refused",
-                "an ingest type may not declare an extension validate",
-            ),
             Err(refusal) => {
                 let failure = refused(refusal);
                 // The cursor moved or the binding was reset: run again
@@ -1223,7 +1358,13 @@ fn canonical(type_name: &str, fields: &[String], key: &Map<String, Value>) -> Op
     let values: Option<Vec<&Value>> = fields.iter().map(|field| key.get(field)).collect();
     Some((
         type_name.to_owned(),
-        serde_json::to_string(&values?).expect("key values serialise"),
+        match values {
+            Some(values) => serde_json::to_string(&values),
+            // A malformed key can still refuse beside a valid unit. Keep its
+            // original object as a durable identity rather than losing it.
+            None => serde_json::to_string(key),
+        }
+        .expect("key values serialise"),
     ))
 }
 
@@ -1474,4 +1615,222 @@ fn stamped_node(node: &Node, context: &Context) -> Option<Stamped> {
         fields,
         live_until,
     })
+}
+
+fn error_from_refusal(refusal: cardo_core::Refusal) -> Settled {
+    let failure = refused(refusal);
+    if failure.code == "stale_read" {
+        Settled::Discarded {
+            reason: failure.message,
+        }
+    } else {
+        Settled::Error {
+            code: failure.code,
+            message: failure.message,
+        }
+    }
+}
+
+fn edit_refusal(refusal: &cardo_core::Refusal) -> bool {
+    matches!(
+        refusal,
+        cardo_core::Refusal::InvalidCandidate { .. }
+            | cardo_core::Refusal::SchemaRefused { .. }
+            | cardo_core::Refusal::UnknownDeclaration { .. }
+    )
+}
+
+fn stage_ingest<D: Domain>(
+    document: &Document<D>,
+    target: &Target,
+    edits: Vec<CoreEdit>,
+    origin: Origin,
+    context: &Context,
+) -> Result<cardo_core::document::Stage<D::Edit>, (cardo_core::Refusal, Vec<CoreEdit>)> {
+    document
+        .stage_core_retaining(target, edits, origin, context)
+        .and_then(|mut stage| {
+            if !stage.extension_checks().is_empty() {
+                return Err((
+                    cardo_core::Refusal::invalid(
+                        "ingest_edit_refused",
+                        "an ingest type may not declare an extension validate",
+                    ),
+                    stage.core_edits().to_vec(),
+                ));
+            }
+            stage.extension_checks_passed();
+            Ok(stage)
+        })
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Quarantined {
+    #[serde(rename = "type")]
+    type_name: String,
+    key: Map<String, Value>,
+    error: Value,
+    since_ms: i64,
+    last_ms: i64,
+    attempts: u64,
+}
+
+fn quarantine<D: Domain>(
+    document: &Document<D>,
+    binding: &str,
+    context: &Context,
+) -> BTreeMap<Key, Quarantined> {
+    document
+        .doms()
+        .get(&cursor_id(binding))
+        .and_then(|node| node.payload.get("quarantine"))
+        .and_then(|value| serde_json::from_value::<Vec<Quarantined>>(value.clone()).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| {
+            let key = match context.registry().node_types().get(&entry.type_name) {
+                Some(node_type) => canonical(
+                    &entry.type_name,
+                    &node_type.declaration.natural_key,
+                    &entry.key,
+                )?,
+                None => (
+                    entry.type_name.clone(),
+                    serde_json::to_string(&entry.key).expect("key serialises"),
+                ),
+            };
+            Some((key, entry))
+        })
+        .collect()
+}
+
+/// Connected components of touched nodes only. Edges include both the
+/// incoming relationships and the pre-run relationships being replaced.
+fn isolation_units<D: Domain>(
+    edits: &[CoreEdit],
+    document: &Document<D>,
+    context: &Context,
+) -> Vec<Vec<usize>> {
+    let mut by_key: BTreeMap<Key, usize> = BTreeMap::new();
+    let mut parents: Vec<usize> = (0..edits.len()).collect();
+    fn root(parents: &mut [usize], index: usize) -> usize {
+        if parents[index] != index {
+            parents[index] = root(parents, parents[index]);
+        }
+        parents[index]
+    }
+    fn join(parents: &mut [usize], a: usize, b: usize) {
+        let a = root(parents, a);
+        let b = root(parents, b);
+        parents[b] = a;
+    }
+    for (index, edit) in edits.iter().enumerate() {
+        if let Some(key) = edit_key(edit, context)
+            && let Some(previous) = by_key.insert(key, index)
+        {
+            join(&mut parents, index, previous);
+        }
+    }
+    let by_id: BTreeMap<&str, usize> = document
+        .doms()
+        .nodes()
+        .values()
+        .filter_map(|node| {
+            let key = stamped_node(node, context)?.key;
+            by_key.get(&key).map(|index| (node.id.as_str(), *index))
+        })
+        .collect();
+    let keyed = |target: &KeyedTarget| {
+        let declaration = &context
+            .registry()
+            .node_types()
+            .get(&target.type_name)?
+            .declaration;
+        let key = canonical(&target.type_name, &declaration.natural_key, &target.key)?;
+        by_key.get(&key).copied()
+    };
+    let mut edge = |index: usize, value: &Value| {
+        let other = KeyedTarget::from_value(value)
+            .as_ref()
+            .and_then(&keyed)
+            .or_else(|| value.as_str().and_then(|id| by_id.get(id).copied()));
+        if let Some(other) = other {
+            join(&mut parents, index, other);
+        }
+    };
+    for (index, edit) in edits.iter().enumerate() {
+        let (type_name, payload, domain) = match edit {
+            CoreEdit::Upsert {
+                type_name,
+                payload,
+                domain,
+                hierarchies,
+                ..
+            } => {
+                for target in hierarchies.values().flatten() {
+                    edge(index, &json!(target));
+                }
+                (type_name, Some(payload), Some(domain))
+            }
+            CoreEdit::RemoveByKey { type_name, .. } => (type_name, None, None),
+            _ => continue,
+        };
+        let schemas = [
+            context
+                .registry()
+                .node_types()
+                .get(type_name)
+                .map(|e| &e.declaration.payload),
+            context.registry().domain_attributes(type_name),
+        ];
+        for (schema, value) in schemas.into_iter().zip([payload, domain]) {
+            if let (Some(schema), Some(value)) = (schema, value) {
+                let mut value = value.clone();
+                let _: Result<(), ()> = schema.reference_slots_mut(&mut value, &mut |value, _| {
+                    edge(index, value);
+                    Ok(())
+                });
+            }
+        }
+    }
+    for node in document.doms().nodes().values() {
+        let Some(index) = by_id.get(node.id.as_str()).copied() else {
+            continue;
+        };
+        for parent in node
+            .hierarchies
+            .values()
+            .filter_map(|link| link.parent.as_ref())
+        {
+            edge(index, &json!(parent));
+        }
+        for (schema, value) in [
+            (
+                context
+                    .registry()
+                    .node_types()
+                    .get(&node.type_name)
+                    .map(|e| &e.declaration.payload),
+                &node.payload,
+            ),
+            (
+                context.registry().domain_attributes(&node.type_name),
+                &node.domain_attributes,
+            ),
+        ] {
+            if let Some(schema) = schema {
+                for reference in schema.held_references(value) {
+                    edge(index, &json!(reference.target));
+                }
+            }
+        }
+    }
+    let mut units: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for index in 0..edits.len() {
+        units
+            .entry(root(&mut parents, index))
+            .or_default()
+            .push(index);
+    }
+    units.into_values().collect()
 }

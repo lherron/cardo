@@ -87,6 +87,7 @@ pub enum Settled {
         /// The receipt's cause (wire v2 §12).
         cause: Option<Value>,
         edits: usize,
+        quarantined: usize,
         cursor_changed: bool,
         more: bool,
     },
@@ -169,6 +170,11 @@ impl Settled {
         } = self
         {
             event["cause"] = cause.clone();
+        }
+        if let Self::Committed { quarantined, .. } = self
+            && *quarantined != 0
+        {
+            event["quarantined"] = json!(quarantined);
         }
         if let Some(error) = self.error() {
             event["error"] = error;
@@ -702,6 +708,9 @@ impl Bindings {
                 let run_map = run.as_object_mut().expect("event is an object");
                 run_map.remove("document_id");
                 run_map.remove("binding");
+                // Quarantine is durable binding status, not an extension of
+                // the historical last_run shape (unit isolation §3).
+                run_map.remove("quarantined");
                 run_map.insert("started_at_ms".into(), json!(started_at_ms));
                 run_map.insert("settled_at_ms".into(), json!(settled_at_ms));
                 run_map.insert(
