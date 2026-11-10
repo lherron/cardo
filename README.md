@@ -11,6 +11,20 @@ just install-proof            # cross-built on build1, installed to ~/.cargo/bin
 cd /tmp && cardo-proof        # or: cardo-proof --out DIR
 ```
 
+The install recipe pins CPython (minimum 3.11) in `~/.cargo/lib/cardo-proof/runtime.json` and installs the matching `cardo` package beside it. Select another interpreter with `just install-proof ~/.cargo /absolute/path/to/python`; `CARDO_PROOF_PYTHON` overrides the recorded executable at run time. A missing pin is a refusal.
+
+For a build-tree host, name both paths explicitly:
+
+```sh
+export CARDO_PROOF_PYTHON="$(command -v python3)"
+export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
+cargo run --locked -p cardo-proof -- serve --socket /tmp/proof.sock \
+    --program my_program:main --program-path /absolute/path/to/modules \
+    --program-config '{"socket_path":"/tmp/proof.sock"}' --alive-ms 5000 --grace-ms 1000
+```
+
+`--program-config-file PATH` instead reads fresh JSON before every spawn. `--alive-ms 0` disables the deadline. `proof.programs` returns the latest process event in `{"programs":[…]}`. The process gates run with `python3 conformance/program_suite.py --binary target/debug/cardo-proof --workdir /tmp/program-proof --prove-red --log-dir /tmp/program-red` and are included in `just conformance`.
+
 It covers:
 - create and edit;
 - stale refusal on the whole-document fence;

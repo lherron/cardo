@@ -1,0 +1,142 @@
+//! Program-host composition and the proof-only status operation.
+use cardo_execution::{
+    interpreter,
+    program::{ProgramProcess, ProgramSpec},
+};
+use cardo_runtime::{
+    service::KernelClient,
+    wire::{self, OwnerRouter},
+};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+pub fn pin() -> interpreter::Pin {
+    let lib = interpreter::installed_lib("cardo-proof").unwrap_or_else(|error| fail(error));
+    // Build-tree hosts explicitly name both interpreter and source package.
+    if let (Ok(executable), Some(package)) = (
+        std::env::var("CARDO_PROOF_PYTHON"),
+        std::env::var_os("CARDO_PROOF_PACKAGE_DIR"),
+    ) {
+        return interpreter::Pin::from_parts(executable, PathBuf::from(package));
+    }
+    interpreter::resolve(&lib, "CARDO_PROOF_PYTHON").unwrap_or_else(|error| fail(error))
+}
+fn fail(error: cardo_execution::ExecutionError) -> ! {
+    eprintln!("cardo-proof: {error}");
+    std::process::exit(1)
+}
+pub fn install(lib: &str, executable: &str) {
+    interpreter::install(Path::new(lib), Path::new(executable), (3, 11), json!({}))
+        .unwrap_or_else(|error| fail(error));
+}
+struct Status {
+    process: ProgramProcess,
+    last: Value,
+}
+impl Status {
+    fn read(&mut self) -> Value {
+        for e in self.process.updates() {
+            self.last = json!({"state":e.state,"pid":e.pid,"restarts":e.restarts,"backoff_ms":e.backoff_ms,"error":e.error,"reason":e.reason});
+        }
+        self.last.clone()
+    }
+}
+struct Router {
+    client: KernelClient,
+    status: Arc<Mutex<Status>>,
+}
+impl OwnerRouter for Router {
+    fn list(&self) -> Vec<wire::OwnerInfo> {
+        vec![wire::OwnerInfo {
+            name: "proof".into(),
+            started: true,
+            attached: None,
+        }]
+    }
+    fn select(
+        &self,
+        name: &str,
+        _: Option<&str>,
+        _: wire::ConnectionId,
+    ) -> Result<KernelClient, wire::Refusal> {
+        if name == "proof" {
+            Ok(self.client.clone())
+        } else {
+            Err(wire::Refusal {
+                code: "owner_unknown".into(),
+                message: name.into(),
+                details: json!({}),
+            })
+        }
+    }
+    fn default(&self) -> Option<String> {
+        Some("proof".into())
+    }
+    fn host_operations(&self) -> Vec<cardo_core::OperationDeclaration> {
+        vec![serde_json::from_value(json!({"name":"proof.programs","input":{"kind":"object","fields":{}},"output":{"kind":"json"},"effect":"read","fences":"none"})).unwrap()]
+    }
+    fn host_op(&self, _: wire::ConnectionId, _: &str, _: &Value) -> Result<Value, wire::Refusal> {
+        Ok(json!({"programs":[self.status.lock().unwrap().read()]}))
+    }
+}
+pub fn serve(socket: &Path, args: &[String]) {
+    let get = |key: &str| {
+        args.windows(2)
+            .find(|pair| pair[0] == key)
+            .map(|pair| pair[1].clone())
+    };
+    let entry = get("--program").expect("--program entry");
+    let config: Value =
+        serde_json::from_str(&get("--program-config").unwrap_or_else(|| "{}".into()))
+            .expect("config JSON");
+    let grace = Duration::from_millis(
+        get("--grace-ms").map_or(1000, |s| s.parse().expect("grace milliseconds")),
+    );
+    let deadline: u64 =
+        get("--alive-ms").map_or(5000, |s| s.parse().expect("deadline milliseconds"));
+    let extra: Vec<PathBuf> = get("--program-path")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    let worker = pin().worker("cardo.program", &extra);
+    let _lock = cardo_host::SingleInstance::acquire(socket).expect("single instance");
+    let triggers = vec![cardo_host::Shutdown::on_signal()];
+    let config_path = get("--program-config-file").map(PathBuf::from);
+    let process = ProgramProcess::start(ProgramSpec {
+        worker,
+        entry,
+        config: Arc::new(move |_| {
+            if let Some(path) = &config_path {
+                let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+            } else {
+                Ok(config.clone())
+            }
+        }),
+        initial_restarts: 0,
+        alive_within: (deadline > 0).then(|| Duration::from_millis(deadline)),
+        stop_grace: grace,
+        updated: Arc::new(|| {}),
+    });
+    let status = Arc::new(Mutex::new(Status {
+        process,
+        last: json!({"state":"starting", "reason":null}),
+    }));
+    let (owner, client) = crate::start_runtime(None, false);
+    let server = wire::bind_routed(
+        Router {
+            client,
+            status: status.clone(),
+        },
+        socket,
+    )
+    .expect("program wire bind");
+    cardo_host::ready_line(socket, json!({}));
+    let result = cardo_host::run(server, owner, triggers, Duration::from_secs(10));
+    status.lock().unwrap().process.stop();
+    result.expect("program host teardown");
+}

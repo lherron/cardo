@@ -20,9 +20,12 @@
 
 pub mod error;
 pub mod identity;
+pub mod interpreter;
 pub mod job;
+pub mod program;
 pub mod service;
 pub mod source;
+mod supervisor;
 pub mod worker;
 
 pub use error::{BackendOutcome, ExecutionError, ExternalDisposition, codes};

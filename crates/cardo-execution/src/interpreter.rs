@@ -1,0 +1,213 @@
+//! A product's single recorded CPython and the matching embedded package.
+use crate::{ExecutionError, worker::WorkerConfiguration};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+include!(concat!(env!("OUT_DIR"), "/package.rs"));
+
+#[derive(Clone, Debug)]
+pub struct Pin {
+    executable: String,
+    package_dir: PathBuf,
+    recorded_version: Option<String>,
+    resolved_from: String,
+}
+fn refusal(code: &str, message: impl ToString) -> ExecutionError {
+    ExecutionError::new(code, message.to_string())
+}
+fn report(executable: &str) -> Result<Value, ExecutionError> {
+    let output = crate::worker::component_command(executable).args(["-c",
+        "import json,platform,sys; print(json.dumps(dict(python_version=platform.python_version(),python_implementation=platform.python_implementation(),version=list(sys.version_info[:3]))))"])
+        .output().map_err(|e| refusal("interpreter_unavailable", format!("{executable}: {e}")))?;
+    if !output.status.success() {
+        return Err(refusal(
+            "interpreter_unavailable",
+            String::from_utf8_lossy(&output.stderr),
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| refusal("interpreter_invalid", e))
+}
+impl Pin {
+    pub fn from_parts(executable: impl Into<String>, package_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            executable: executable.into(),
+            package_dir: package_dir.into(),
+            recorded_version: None,
+            resolved_from: "parts".into(),
+        }
+    }
+    pub fn worker(
+        &self,
+        module: impl Into<String>,
+        extra_python_path: &[PathBuf],
+    ) -> WorkerConfiguration {
+        let paths =
+            std::iter::once(self.package_dir.clone()).chain(extra_python_path.iter().cloned());
+        WorkerConfiguration {
+            executable: self.executable.clone(),
+            module: module.into(),
+            python_path: env::join_paths(paths)
+                .expect("valid Python paths")
+                .to_string_lossy()
+                .into_owned(),
+        }
+    }
+    pub fn probe(&self) -> Result<Value, ExecutionError> {
+        let live = report(&self.executable)?;
+        Ok(
+            json!({"executable": self.executable, "recorded_version": self.recorded_version,
+            "live_version": live["python_version"], "implementation": live["python_implementation"],
+            "resolved_from": self.resolved_from}),
+        )
+    }
+}
+/// Resolve the executable from an explicit override or the installed record.
+pub fn resolve(lib_dir: &Path, env_override: &str) -> Result<Pin, ExecutionError> {
+    let path = lib_dir.join("runtime.json");
+    let override_value = env::var_os(env_override);
+    let record = match fs::read(&path) {
+        Ok(bytes) => Some(
+            serde_json::from_slice::<Value>(&bytes)
+                .map_err(|e| refusal("runtime_malformed", format!("{}: {e}", path.display())))?,
+        ),
+        Err(_) if override_value.is_some() => None,
+        Err(e) => {
+            return Err(refusal(
+                "runtime_missing",
+                format!("{}: {e}", path.display()),
+            ));
+        }
+    };
+    if let Some(record) = &record {
+        for field in [
+            "python_executable",
+            "python_version",
+            "python_implementation",
+        ] {
+            if record.get(field).and_then(Value::as_str).is_none() {
+                return Err(refusal(
+                    "runtime_malformed",
+                    format!("{}: missing string {field}", path.display()),
+                ));
+            }
+        }
+    }
+    let (executable, resolved_from) = if let Some(value) = override_value {
+        (
+            value.to_string_lossy().into_owned(),
+            format!("environment:{env_override}"),
+        )
+    } else {
+        (
+            record.as_ref().unwrap()["python_executable"]
+                .as_str()
+                .unwrap()
+                .into(),
+            path.display().to_string(),
+        )
+    };
+    if !Path::new(&executable).is_file() {
+        return Err(refusal(
+            "interpreter_missing",
+            format!("interpreter does not exist: {executable}"),
+        ));
+    }
+    Ok(Pin {
+        executable,
+        package_dir: lib_dir.join("python"),
+        recorded_version: record.and_then(|r| r["python_version"].as_str().map(str::to_owned)),
+        resolved_from,
+    })
+}
+/// Resolve symlinks before deriving the product's prefix.
+pub fn installed_lib(product: &str) -> Result<PathBuf, ExecutionError> {
+    let executable = env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|e| refusal("runtime_missing", e))?;
+    let prefix = executable
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| refusal("runtime_missing", "executable has no install prefix"))?;
+    Ok(prefix.join("lib").join(product))
+}
+/// Install the embedded package and publish the runtime record last.
+pub fn install(
+    lib_dir: &Path,
+    interpreter: &Path,
+    minimum_version: (u32, u32),
+    extra: Value,
+) -> Result<Pin, ExecutionError> {
+    let mut record = extra
+        .as_object()
+        .cloned()
+        .ok_or_else(|| refusal("invalid_argument", "extra runtime keys must be an object"))?;
+    let executable = fs::canonicalize(interpreter)
+        .map_err(|e| refusal("interpreter_missing", e))?
+        .to_string_lossy()
+        .into_owned();
+    let mut live = report(&executable)?;
+    let number = |index| {
+        live["version"]
+            .get(index)
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| refusal("interpreter_invalid", "missing or invalid version"))
+    };
+    let found = (number(0)?, number(1)?);
+    if live["python_implementation"] != "CPython" || found < minimum_version.max((3, 11)) {
+        return Err(refusal(
+            "interpreter_unsupported",
+            format!(
+                "requires CPython >= {}.{} (cardo floor 3.11)",
+                minimum_version.0, minimum_version.1
+            ),
+        ));
+    }
+    let io = |e| refusal("runtime_install_failed", e);
+    fs::create_dir_all(lib_dir.join("python")).map_err(io)?;
+    // A unique sibling staging directory prevents partially written packages.
+    let suffix = format!(
+        "{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let stage = lib_dir.join("python").join(format!(".cardo-{suffix}"));
+    fs::create_dir(&stage).map_err(io)?;
+    for (name, bytes) in PACKAGE {
+        let target = stage.join(name);
+        fs::create_dir_all(target.parent().unwrap()).map_err(io)?;
+        fs::write(target, bytes).map_err(io)?;
+    }
+    let package = lib_dir.join("python/cardo");
+    let old = lib_dir.join("python").join(format!(".old-{suffix}"));
+    if package.exists() {
+        fs::rename(&package, &old).map_err(io)?;
+    }
+    if let Err(error) = fs::rename(&stage, &package) {
+        if old.exists() {
+            let _ = fs::rename(&old, &package);
+        }
+        return Err(io(error));
+    }
+    if old.exists() {
+        fs::remove_dir_all(old).map_err(io)?;
+    }
+    record.insert("python_executable".into(), json!(executable));
+    record.insert("python_version".into(), live["python_version"].take());
+    record.insert(
+        "python_implementation".into(),
+        live["python_implementation"].take(),
+    );
+    let temp = lib_dir.join(format!(".runtime-{suffix}.json"));
+    fs::write(&temp, serde_json::to_vec_pretty(&record).unwrap()).map_err(io)?;
+    fs::rename(temp, lib_dir.join("runtime.json")).map_err(io)?;
+    Ok(Pin {
+        executable,
+        package_dir: lib_dir.join("python"),
+        recorded_version: record["python_version"].as_str().map(str::to_owned),
+        resolved_from: lib_dir.join("runtime.json").display().to_string(),
+    })
+}

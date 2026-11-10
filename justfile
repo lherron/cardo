@@ -15,14 +15,15 @@ check:
     cargo fmt --check
     # The four named lints are present in the extracted Arris source; all others remain denied.
     {{rbuild}} cargo clippy --workspace --all-targets -- -D warnings -A clippy::large_enum_variant -A clippy::type_complexity -A clippy::single_match -A clippy::cloned_ref_to_slice_refs
-    {{rbuild}} cargo test --workspace --locked
+    {{rbuild}} bash -c 'export CARDO_PROOF_PYTHON="$(command -v python3)" CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"; exec cargo test --workspace --locked'
     cargo machete
 
 # Install the end-to-end proof driver (T-08887); run it as `cardo-proof [--out DIR]`.
-install-proof prefix=(env_var('HOME') / ".cargo"):
+install-proof prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
     {{rbuild}} --mac --pull {{mac_release}}/cardo-proof cargo build --release --locked -p cardo-proof
     install -d {{prefix}}/bin
     install -m 0755 {{mac_release}}/cardo-proof {{prefix}}/bin/cardo-proof
+    {{prefix}}/bin/cardo-proof install-python {{prefix}}/lib/cardo-proof {{python}}
 
 # Install the ui-domain reference host beside cardo-proof (wire v2 §4, T-10990);
 # run it as `cardo-ui serve --socket PATH [--state DIR]`.
@@ -47,6 +48,8 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     cp -cf {{mac_debug}}/cardo-proof target/debug/cardo-proof-redproof
     {{rbuild}} --mac --pull {{mac_debug}}/cardo-proof --pull {{mac_debug}}/cardo-ui cargo build --locked -p cardo-proof -p cardo-ui
     cp -cf {{mac_debug}}/cardo-proof {{mac_debug}}/cardo-ui target/debug/
+    export CARDO_PROOF_PYTHON="${CARDO_PROOF_PYTHON:-$(command -v python3)}"
+    export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
     work=$(mktemp -d /tmp/cardo-wire.XXXXXX)
     socket="$work/host.sock"
     ui_socket="$work/ui.sock"
@@ -65,6 +68,7 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent"
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent-red" \
         --prove-red --log-dir "{{red_logs}}"
+    python3 conformance/program_suite.py --binary ./target/debug/cardo-proof --workdir "$work/programs" --prove-red --log-dir var/program-red
     # aspd's raspd kernel (agent-spaces T-11835): the system aspd namespace's
     # selected release's raspd on a private socket over a fake Bun aspd;
     # skips, saying why, where that release carries no raspd.

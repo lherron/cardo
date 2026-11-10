@@ -22,6 +22,7 @@
 
 mod agent_serve;
 mod ledger;
+mod programs;
 mod seats;
 mod serve;
 mod terminal;
@@ -33,7 +34,6 @@ use cardo_core::{
     Format, IdempotencyDeclaration, NodeFamilyDeclaration, NodeTypeDeclaration,
     OperationDeclaration, OperationKind, ProviderDeclarations,
 };
-use cardo_execution::worker::WorkerConfiguration;
 use cardo_host::{HostDefault, Idle, NoWork};
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::service::*;
@@ -64,6 +64,10 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["install-python", lib, executable] => programs::install(lib, executable),
+        ["serve", "--socket", socket, rest @ ..] if rest.contains(&"--program") => {
+            programs::serve(Path::new(socket), &args[3..])
+        }
         ["--crash-child", path] => crash_child(Path::new(path)),
         [] => run(default_out()),
         ["--out", out] => run(PathBuf::from(out)),
@@ -150,33 +154,20 @@ fn start_runtime_with(
     // Answers only once `serve` enables the probe type it attaches.
     adapter.attacher(terminal::TYPE, terminal::attach);
     if let Some(dir) = worker_dir {
-        adapter.worker(
-            "nvext",
-            WorkerConfiguration {
-                executable: "python3".into(),
-                module: "nvext_worker".into(),
-                python_path: dir.to_string_lossy().into_owned(),
-            },
-        );
+        let pin = programs::pin();
+        adapter.worker("nvext", pin.worker("nvext_worker", &[dir.to_path_buf()]));
         if ingest {
             adapter.source_worker(
                 "nvingest",
-                WorkerConfiguration {
-                    executable: "python3".into(),
-                    module: "nvingest_worker".into(),
-                    python_path: dir.to_string_lossy().into_owned(),
-                },
+                pin.worker("nvingest_worker", &[dir.to_path_buf()]),
             );
             adapter.worker(
                 "nvingest",
-                WorkerConfiguration {
-                    executable: "python3".into(),
-                    module: "nvingest_worker".into(),
-                    python_path: dir.to_string_lossy().into_owned(),
-                },
+                pin.worker("nvingest_worker", &[dir.to_path_buf()]),
             );
         }
     }
+
     adapter.ledger_sources(sources);
     if let Some(path) = seat_model {
         seats::register(&mut adapter, path, clock);
