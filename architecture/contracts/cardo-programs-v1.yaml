@@ -1,0 +1,132 @@
+id: cardo.programs-v1
+kind: contract
+status: active
+owner: cardo
+title: Python program hosting in cardo v1
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-11-10
+task: T-13194
+task_slug: python-program-hosting
+
+approved_source:
+  draft: r3
+  task_specification: T-13194
+  task_specification_etag: 7
+  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/spec-r3.md
+  submission: EN-50359
+  normative_sections: "1-7"
+
+scope: >-
+  Approves the submitted Python program hosting design, not its
+  implementation. Freezes the program, supervisor, interpreter installation
+  and neutral Python package contracts in sections 1-7. Section 8 is the
+  coordinator's work cut and is not normative.
+
+boundaries:
+  - >-
+    The host owns program selection, config contents, file watching and
+    replacement, caller admission, deadline and grace values. Its config
+    factory runs immediately before every spawn, including automatic
+    restarts, and only after the previous child is reaped. It receives the
+    restart count; a factory error is start_failed with backoff. The first
+    stdin line carries the resulting JSON object unchanged.
+  - >-
+    ProgramProcess supervises a program beside SourceProcess over a shared
+    private loop. SourceProcess retains its API and behavior. Programs
+    launch through cardo.program with the entry and --grace-ms argument.
+    Any exit, including zero, restarts with backoff. Stop closes stdin,
+    waits the grace period, then kills and reaps; Drop stops. Status events
+    expose running/restarting, pid, restarts, backoff_ms, error and reason.
+  - >-
+    Before importing program code, the shell duplicates fd 1 for protocol
+    and repoints fd 1 to stderr. Only the alive line is permitted on the
+    protocol channel. The first alive precedes program import; subsequent
+    alive lines come from the program's own thread through the specified
+    helpers and bounded wire waits, at most once per second. Protocol
+    violations and missed configured deadlines cause kill and restart.
+  - >-
+    EOF signals stop. The stdin thread sets the stop flag, waits the
+    supplied grace period and calls os._exit without intervening I/O.
+    Every shell exit uses os._exit and avoids interpreter shutdown.
+    Programs must be safe to kill at any instant; graceful completion is
+    not guaranteed. The EOF bound has section 7's explicit exclusion for
+    native code holding the interpreter lock while the host is killed.
+  - >-
+    cardo-execution owns interpreter resolution and install. Each product
+    prefix has one runtime.json with the recorded executable, version and
+    implementation; product extra keys are retained. Install checks CPython
+    and the minimum version, embeds and installs the crate's Python package
+    and writes runtime.json last by rename. Resolution honors the named
+    override, refuses missing/malformed pins or absent executables and has
+    no bare python3 fallback. Probe reports live versus recorded versions;
+    source-tree pins remain explicit. Interpreter provisioning is excluded.
+  - >-
+    The standard-library-only cardo Python package contains no product
+    operation vocabulary. wire uses an explicit socket path, correlated
+    calls, generated refusal types, bounded waits and reconnection after
+    transport failures. Calls are never retried for the caller and lost
+    replies have unknown outcomes. watch uses query.subscribe on its own
+    connection and rebuilds its set from a fresh reset after lag, close or
+    connection loss. Existing wire operations retain their meaning.
+  - >-
+    cardo.worker provides the guarded request/response loop and structured
+    malformed_request and unknown_operation replies. cardo.generate reads
+    registry.discover and emits operation/error tables, with separable
+    reading and emission for product catalogues. cardo-proof consumes the
+    pin and exposes the program host used for the submitted gates. All
+    section 7 exclusions remain part of the approved scope.
+
+acceptance:
+  source: T-13194 r3 section 6
+  program_suite: >-
+    conformance/program_suite.py runs through just conformance. G1-G5
+    preserve the submitted lifecycle, liveness, channel, watch and
+    installed-pin claims and an assertion-failing red leg for each.
+    G1 includes host SIGKILL with both a waiting program and a Python loop
+    reaching no wait. G2 distinguishes a hung loop from a quiet watch or
+    a slow call. G4 verifies reset recovery against document.query.
+  regression: >-
+    The requester supplies just check and existing just conformance
+    evidence with their expectations unchanged, including SourceProcess
+    compatibility. This record asserts no passing implementation gate.
+
+review_disposition:
+  r1_F1: >-
+    The EOF thread now enforces process exit independently of the program
+    reaching a cooperative wait, with the grace value supplied on launch.
+  r2_F1: >-
+    r3 removes all I/O between EOF and the enforcing thread's hard exit.
+    All shell exits bypass interpreter shutdown through os._exit.
+
+verification:
+  method: Submitted-specification diffs, source and active-contract reading.
+  source_revision: 94d58bb
+  gates_run: []
+  implementation_grade: Not assessed by this ruling.
+  evidence:
+    - EN-50320
+    - EN-50334
+    - EN-50339
+    - EN-50353
+    - EN-50359
+    - T-13194 r3 task specification at etag 7
+    - crates/cardo-execution/src/source.rs:104-113
+    - crates/cardo-execution/src/source.rs:179-242
+    - crates/cardo-execution/src/worker.rs:147-162
+    - crates/cardo-execution/src/worker.rs:715-723
+    - crates/cardo-runtime/src/wire.rs:1117-1153
+    - crates/cardo-runtime/src/wire.rs:1227-1277
+    - architecture/contracts/cardo-ecosystem-v1.yaml
+    - architecture/contracts/cardo-subscriptions-v1.yaml
+  prior_revision_probe:
+    purpose: Verify r2's stack output can block its subsequent hard exit.
+    script: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe.py
+    result: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe-result.json
+    observation: One of one focused probes blocked until stderr was drained.
+    limit: Primitive evidence for the r2 rejection, not an r3 implementation run.
+
+law_disposition: >-
+  Creates cardo.programs-v1. Existing ecosystem, subscription, wire and
+  projection contracts remain unchanged. No repository-wide governance
+  adoption, separate risk exception or implementation validation is asserted.
