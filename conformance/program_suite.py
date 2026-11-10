@@ -292,7 +292,8 @@ def connect(p, cfg):
     while True:
         try:
             return wire.connect(cfg['socket'], program=None if cfg.get('untick') else p,
-                                timeout=cfg.get('timeout', 30))
+                                timeout=cfg.get('timeout', 30),
+                                client='program-suite/1', caller='program:wire-probe')
         except wire.Disconnected:
             p.wait(.05)
 
@@ -484,6 +485,18 @@ def close_wire_host(host):
     host.close()
 
 
+def host_requests(host):
+    """The host's rpc.request log lines (it logs to the stderr the suite keeps)."""
+    lines = []
+    for text in (host.dir / 'stderr.log').read_text().splitlines():
+        if '"rpc.request"' in text:
+            try:
+                lines.append(json.loads(text))
+            except ValueError:
+                pass
+    return lines
+
+
 def seen(host, key, after=0, pid=None):
     """The program's records carrying `key`, from index `after`."""
     return [r for r in records(host)[after:] if key in r and (pid is None or r['pid'] == pid)]
@@ -563,6 +576,11 @@ def g4(suite, broken):
         first = eventually(lambda: seen(h, 'change'), 10)
         assert first and first[0]['change']['reset'] and first[0]['change']['rows'] == [], \
             f'G4 the watch yields the snapshot first: {first}'
+        labelled = [line['data'] for line in host_requests(h)
+                    if line['data'].get('client') == 'program-suite/1'
+                    and line['data'].get('caller') == 'program:wire-probe']
+        assert {'document.open', 'document.inspect'} <= {data['op'] for data in labelled}, \
+            f"G4 the client's requests carry its client and caller labels: {[d['op'] for d in labelled]}"
         pid, doc = first[0]['pid'], 'watch-doc'
         raw = Raw(h.socket)
         for i in range(3):
@@ -649,6 +667,73 @@ def regenerate(suite):
         host.wait(timeout=12)
 
 
+WORKER_PROGRAM = r'''import sys
+from cardo import worker, wire
+
+
+def loud(args):
+    print("stray print")
+    return {"ok": True}
+
+
+def boom(args):
+    raise ValueError("x")
+
+
+def refuse(args):
+    raise wire.Refused("no", {"why": 1}, code="demo_refused")
+
+
+def custom(exc):
+    if isinstance(exc, worker.InvalidResult):
+        return {"code": "product_contract", "message": str(exc), "details": {}}
+    return {"code": "product_failed", "message": str(exc), "details": {}, "python_type": "Custom"}
+
+
+worker.serve({"loud": loud, "boom": boom, "refuse": refuse, "nan": lambda args: float("nan")},
+             to_error=custom if "--custom" in sys.argv else None)
+'''
+
+
+def worker_loop(suite):
+    """The request and response loop of contract 4.3, driven as WorkerRuntime
+    drives it. The error object carries what cardo-execution's
+    map_backend_error reads: code, message, details, python_type, traceback."""
+    work = Path(tempfile.mkdtemp(prefix='worker-', dir=suite.work))
+    (work / 'probe_worker.py').write_text(WORKER_PROGRAM)
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([suite.env['CARDO_PROOF_PACKAGE_DIR'], str(work)]))
+
+    def drive(*flags):
+        child = subprocess.Popen([sys.executable, '-m', 'probe_worker', *flags], env=env, text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        lines = ['not json', json.dumps({'id': 1, 'op': 'nope'}), json.dumps({'id': 2, 'op': 'loud'}),
+                 json.dumps({'id': 3, 'op': 'boom'}), json.dumps({'id': 4, 'op': 'refuse'}),
+                 json.dumps({'id': 5, 'op': 'nan'}), json.dumps({'id': 6, 'op': 'loud'})]
+        out, err = child.communicate('\n'.join(lines) + '\n', timeout=20)
+        assert child.returncode == 0, f'worker setup: the loop ends cleanly at stdin EOF: {child.returncode} {err[-300:]}'
+        return [json.loads(line) for line in out.splitlines()], err
+
+    replies, err = drive()
+    assert [r['id'] for r in replies] == [None, 1, 2, 3, 4, 5, 6], f'worker one reply per line, in order: {replies}'
+    assert replies[0]['error']['code'] == 'malformed_request' and replies[1]['error']['code'] == 'unknown_operation', \
+        f'worker a malformed line and an unknown operation are answered and the loop goes on: {replies[:2]}'
+    assert replies[2] == {'id': 2, 'ok': True, 'result': {'ok': True}} and replies[6]['ok'] and 'stray print' in err, \
+        f'worker a print() lands in the log and shifts no reply: {replies[2]}'
+    boom = replies[3]['error']
+    assert boom['code'] == 'worker_failed' and boom['python_type'] == 'ValueError' \
+        and 'ValueError: x' in (boom.get('traceback') or '') and 'in boom' in boom['traceback'], \
+        f'worker a handler exception answers its python_type and traceback: {boom}'
+    refused = replies[4]['error']
+    assert refused['code'] == 'demo_refused' and refused['details'] == {'why': 1} and refused['python_type'] == 'Refused', \
+        f'worker a Refused keeps its code and details: {refused}'
+    assert replies[5]['error']['code'] == 'extension_contract_violation', \
+        f'worker a result that is not strict JSON is a contract violation: {replies[5]}'
+    replies, _ = drive('--custom')
+    assert replies[3]['error'] == {'code': 'product_failed', 'message': 'x', 'details': {}, 'python_type': 'Custom'} \
+        and replies[5]['error']['code'] == 'product_contract', \
+        f'worker a product to_error builds the whole error object: {replies[3]} {replies[5]}'
+
+
 # What each wire-side gate's red leg breaks.
 WIRE_BREAKS = {
     'G2-watch': 'the program connects without program=, so its waits write no alive line',
@@ -679,6 +764,9 @@ def main():
     regenerate(suite)
     print('generate PASS', flush=True)
     results['generate'] = {'green': 'PASS'}
+    worker_loop(suite)
+    print('worker PASS', flush=True)
+    results['worker'] = {'green': 'PASS'}
     for gate, (run, claim) in WIRE_GATES.items():
         run(suite, False)
         print(gate, 'PASS', flush=True)

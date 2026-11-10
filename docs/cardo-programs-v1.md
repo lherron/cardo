@@ -75,7 +75,9 @@ The stdin thread does two things and never writes the alive line. At EOF it sets
 
 ### 4.2 `cardo.wire`
 
-`wire.connect(socket_path, program=None, timeout=30.0, transcript=None, table=None)`. The path is an argument. Nothing is read from the environment.
+`wire.connect(socket_path, program=None, timeout=30.0, transcript=None, table=None, client=None, caller=None)`. The path is an argument. Nothing is read from the environment.
+
+`client` and `caller` are the wire's attribution labels. When given, every request carries them beside `id`, `op` and `args`, and the kernel's request log names them. They are labels, not identity; admission is the host's. A `caller` the wire would log as invalid (anything but 1 to 128 of letters, digits and `._:@/+-`) is refused when the client is constructed. `wire.over` takes the same two.
 
 `wire.over(read_fd, write_fd, program=None, timeout=30.0, transcript=None, table=None)` returns the same client over two descriptors the caller has already opened, for a product that speaks the wire to a child over its stdin and stdout. One implementation serves both constructors: `call`, `query`, id correlation, the timeout, refusal decoding, the bounded waits and the transcript are shared. A descriptor client never reconnects. `CallTimeout`, `Disconnected` and `ProtocolViolation` close it, and every later call raises `Disconnected`. The caller owns whatever is behind the descriptors and ends it. `watch` raises on it, because a watch needs a connection of its own.
 
@@ -93,7 +95,9 @@ The stdin thread does two things and never writes the alive line. At EOF it sets
 
 ### 4.3 `cardo.worker`
 
-`worker.serve(operations)`: the request and response loop that `WorkerRuntime` drives. It takes the channel the same way as §1 item 3, answers a malformed line with `malformed_request` and an unknown operation with `unknown_operation` without ending the loop, and exits on stdin EOF or a broken pipe. It is ported from arris's `arris_worker/__main__.py`. cardo's three hand-rolled loops are replaced by it.
+`worker.serve(operations, to_error=None)`: the request and response loop that `WorkerRuntime` drives. It takes the channel the same way as §1 item 3, answers a malformed line with `malformed_request` and an unknown operation with `unknown_operation` without ending the loop, and exits on stdin EOF or a broken pipe. It is ported from arris's `arris_worker/__main__.py`. cardo's three hand-rolled loops are replaced by it.
+
+A handler that raises is answered with an error object built by `to_error(exc)`. The default, `worker.error_object`, is the shape cardo-execution's `map_backend_error` reads: `code`, `message`, `details`, `python_type` and `traceback` (its last 4096 characters). A `wire.Refused` keeps its code and details, and any other exception is `worker_failed`. A result that is not strict JSON is a `worker.InvalidResult`, which the default answers as `extension_contract_violation`, the code the host maps to its contract violation. A product passes its own `to_error` to keep its own codes; if that function fails, the default answers.
 
 ### 4.4 `cardo.generate`
 

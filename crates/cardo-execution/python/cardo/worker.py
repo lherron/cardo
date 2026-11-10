@@ -13,18 +13,29 @@ One JSON object per line, both directions:
 serve() first takes the protocol channel: it duplicates fd 1 for replies and
 points fd 1 at stderr, so a print() or a C-level write lands in the log and
 never shifts a reply. A malformed line answers `malformed_request` and an
-unknown operation `unknown_operation`; neither ends the loop. A handler that
-raises a cardo.wire.Refused answers its code, message and details; any other
-exception answers `worker_failed`. A result that is not strict JSON (NaN,
-infinity, an unserialisable value) answers `invalid_result` rather than an
-unparseable line. The loop ends at stdin EOF or when the reply pipe breaks.
+unknown operation `unknown_operation`; neither ends the loop.
+
+A handler that raises answers an error object built by `to_error(exc)`. The
+default, `error_object`, is the shape cardo-execution's `map_backend_error`
+reads: `code`, `message`, `details`, plus `python_type` and `traceback` (its
+last 4096 characters). A cardo.wire.Refused keeps its code and details; any
+other exception is `worker_failed`. A result that is not strict JSON (NaN,
+infinity, an unserialisable value) is an `InvalidResult`, which the default
+answers as `extension_contract_violation`, the code the host maps to its
+contract violation. A product passes its own `to_error` to keep its own
+codes. The loop ends at stdin EOF or when the reply pipe breaks.
 """
 
 import json
 import os
 import sys
+import traceback
 
-__all__ = ["serve"]
+__all__ = ["serve", "error_object", "InvalidResult"]
+
+
+class InvalidResult(Exception):
+    """A handler's result is not strict JSON."""
 
 _CHANNEL = []
 
@@ -48,13 +59,35 @@ def _strict(payload):
     return json.dumps(payload, allow_nan=False, separators=(",", ":"))
 
 
-def _write(channel, payload):
+def error_object(exc):
+    """The default error object for an exception a handler raised."""
+    from cardo.wire import Refused
+    if isinstance(exc, InvalidResult):
+        code, message, details = "extension_contract_violation", str(exc), {}
+    elif isinstance(exc, Refused) and isinstance(exc.code, str):
+        code, message = exc.code, exc.message
+        details = exc.details if isinstance(exc.details, dict) else {}
+    else:
+        code, message, details = "worker_failed", f"{type(exc).__name__}: {exc}", {"type": type(exc).__name__}
+    formatted = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-4096:]
+    return {"code": code, "message": message, "details": details,
+            "python_type": type(exc).__name__, "traceback": formatted}
+
+
+def _failed(request_id, exc, to_error):
+    """The reply for `exc`. A `to_error` that itself fails, or answers what
+    is not strict JSON, falls back to the default so a reply always goes."""
+    for build in (to_error, error_object):
+        try:
+            reply = {"id": request_id, "ok": False, "error": build(exc)}
+            return _strict(reply)
+        except Exception:  # noqa: BLE001 - fall back to the default
+            continue
+    return _strict(_error(request_id, "worker_failed", "the error could not be reported"))
+
+
+def _send(channel, text):
     fd, stream = channel
-    try:
-        text = _strict(payload)
-    except (TypeError, ValueError) as exc:
-        text = _strict(_error(payload.get("id"), "invalid_result",
-                              f"the result is not strict JSON: {exc}", {"op_ok": payload.get("ok")}))
     try:
         stream.write(text + "\n")
         stream.flush()
@@ -65,18 +98,16 @@ def _write(channel, payload):
         raise SystemExit(0) from None
 
 
-def _failure(request_id, exc):
-    from cardo.wire import Refused
-    if isinstance(exc, Refused) and isinstance(exc.code, str):
-        details = exc.details if isinstance(exc.details, dict) else {}
-        return _error(request_id, exc.code, exc.message, details)
-    return _error(request_id, "worker_failed", f"{type(exc).__name__}: {exc}", {"type": type(exc).__name__})
+def _write(channel, payload):
+    _send(channel, _strict(payload))
 
 
-def serve(operations):
+def serve(operations, to_error=None):
     """Answer requests from stdin with `operations` (name -> function of the
-    request's args) until stdin closes."""
+    request's args) until stdin closes. `to_error(exc)` builds the error
+    object for a handler that raised; the default is `error_object`."""
     channel = _take_channel()
+    to_error = to_error or error_object
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -97,8 +128,11 @@ def serve(operations):
             continue
         try:
             result = handler(request.get("args") or {})
+            try:
+                text = _strict({"id": request_id, "ok": True, "result": result})
+            except (TypeError, ValueError) as exc:
+                raise InvalidResult(f"the result is not strict JSON: {exc}") from exc
         except Exception as exc:  # noqa: BLE001 - the reply carries it
-            _write(channel, _failure(request_id, exc))
-            continue
-        _write(channel, {"id": request_id, "ok": True, "result": result})
+            text = _failed(request_id, exc, to_error)
+        _send(channel, text)
     return 0

@@ -7,6 +7,10 @@
         ...
     child = wire.over(child_stdout_fd, child_stdin_fd)   # no reconnect, no watch
 
+`client` and `caller` are the wire's attribution labels: when given, every
+request carries them beside `id`, `op` and `args`, and the kernel's request
+log names them. They are labels, not identity; admission is the host's.
+
 Standard library only; nothing is read from the environment. Every wait is
 a select of at most one second on a buffered reader, so with a `program`
 each tick writes its alive line and raises Stopped once stdin has closed.
@@ -235,6 +239,22 @@ def _base_table():
     return operations
 
 
+def _labels(client, caller):
+    """The attribution fields a request carries. The kernel logs a caller it
+    cannot accept as `invalid`, so a bad one is refused here instead."""
+    labels = {}
+    if client is not None:
+        if not (isinstance(client, str) and client):
+            raise ValueError(f"client must be a non-empty string: {client!r}")
+        labels["client"] = client
+    if caller is not None:
+        if not (isinstance(caller, str) and 1 <= len(caller) <= 128
+                and all(c.isascii() and (c.isalnum() or c in "._:@/+-") for c in caller)):
+            raise ValueError(f"caller must be 1 to 128 of A-Z a-z 0-9 . _ : @ / + -: {caller!r}")
+        labels["caller"] = caller
+    return labels
+
+
 def _check_table(table):
     for code, cls in (getattr(table, "ERRORS", None) or {}).items():
         if not (isinstance(cls, type) and issubclass(cls, Refused)):
@@ -244,9 +264,11 @@ def _check_table(table):
 class Client:
     """Calls over one transport. Built by connect(); see the module doc."""
 
-    def __init__(self, opener, program=None, timeout=30.0, transcript=None, table=None):
+    def __init__(self, opener, program=None, timeout=30.0, transcript=None, table=None,
+                 client=None, caller=None):
         if table is not None:
             _check_table(table)
+        self._labels = _labels(client, caller)
         self._opener = opener
         self._waits = _Waits(program)
         self.timeout = timeout
@@ -331,7 +353,7 @@ class Client:
         limit = self.timeout if timeout is None else timeout
         deadline = time.monotonic() + limit
         try:
-            self._send(transport, {"id": request_id, "op": op, "args": args or {}}, deadline)
+            self._send(transport, {"id": request_id, "op": op, "args": args or {}, **self._labels}, deadline)
             reply = self._receive(transport, deadline)
         except _Expired:
             raise CallTimeout(f"{op}: no reply within {limit} s; its outcome is unknown") from None
@@ -452,21 +474,23 @@ class _Descriptors:
         return _Transport(self.read_fd, self.write_fd, waits, lambda: None)
 
 
-def over(read_fd, write_fd, program=None, timeout=30.0, transcript=None, table=None):
+def over(read_fd, write_fd, program=None, timeout=30.0, transcript=None, table=None,
+         client=None, caller=None):
     """A client over two descriptors the caller opened (a child's stdout and
     stdin). Both are made non-blocking. It never reconnects: a transport
     failure closes the client, and every later call raises Disconnected.
     The descriptors stay the caller's to close."""
     for fd in (read_fd, write_fd):
         os.set_blocking(fd, False)
-    client = Client(_Descriptors(read_fd, write_fd), program, timeout, transcript, table)
-    client._open()
-    return client
+    opened = Client(_Descriptors(read_fd, write_fd), program, timeout, transcript, table, client, caller)
+    opened._open()
+    return opened
 
 
-def connect(socket_path, program=None, timeout=30.0, transcript=None, table=None):
+def connect(socket_path, program=None, timeout=30.0, transcript=None, table=None,
+            client=None, caller=None):
     """A client of the kernel at `socket_path`. It connects now and, after a
     transport failure, again on the next call."""
-    client = Client(_Opener(socket_path), program, timeout, transcript, table)
-    client._open()
-    return client
+    opened = Client(_Opener(socket_path), program, timeout, transcript, table, client, caller)
+    opened._open()
+    return opened
