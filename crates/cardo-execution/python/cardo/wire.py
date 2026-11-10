@@ -5,6 +5,9 @@
     rows, fence = client.query("d-1", type="metric")
     for change in client.watch("d-1", type="metric"):
         ...
+    metrics = client.open_watch("d-1", type="metric")
+    ledgers = client.open_watch("d-1", type="ledger")
+    got = client.wait([metrics, ledgers], timeout=30)   # (watch, change) or None
     child = wire.over(child_stdout_fd, child_stdin_fd)   # no reconnect, no watch
 
 `client` and `caller` are the wire's attribution labels: when given, every
@@ -26,7 +29,7 @@ import time
 from collections import namedtuple
 
 __all__ = [
-    "connect", "over", "Client", "Change", "Rows",
+    "connect", "over", "Client", "Watch", "Change", "Rows",
     "Refused", "CallTimeout", "Disconnected", "ProtocolViolation",
 ]
 
@@ -108,6 +111,14 @@ class _Waits:
                 raise _stopped()
             self.program.alive()
 
+    def span(self, limit):
+        """At most `limit`, ending when the program's next alive line is due,
+        so lines stay a second apart however a wait's ticks fall."""
+        last = getattr(self.program, "_last_alive", None)
+        if last is None:
+            return limit
+        return min(limit, max(0.0, last + TICK - time.monotonic()) + 0.001)
+
     def sleep(self, seconds):
         deadline = time.monotonic() + seconds
         while True:
@@ -115,7 +126,7 @@ class _Waits:
             left = deadline - time.monotonic()
             if left <= 0:
                 return
-            time.sleep(min(TICK, left))
+            time.sleep(self.span(min(TICK, left)))
 
 
 class _Expired(Exception):
@@ -138,6 +149,7 @@ class _Transport:
         span = TICK if deadline is None else min(TICK, deadline - time.monotonic())
         if span <= 0:
             raise _Expired()
+        span = self.waits.span(span)
         fds = [self.read_fd] if read else []
         wfds = [] if read else [self.write_fd]
         try:
@@ -161,10 +173,8 @@ class _Transport:
 
     def read_line(self, deadline):
         while True:
-            end = self.buffer.find(b"\n")
-            if end >= 0:
-                line = bytes(self.buffer[:end])
-                del self.buffer[:end + 1]
+            line = self.take_line()
+            if line is not None:
                 return line
             if not self._wait(True, deadline):
                 continue
@@ -177,6 +187,26 @@ class _Transport:
             if not chunk:
                 raise Disconnected("the kernel closed the connection")
             self.buffer += chunk
+
+    def take_line(self):
+        """A whole buffered line, or None."""
+        end = self.buffer.find(b"\n")
+        if end < 0:
+            return None
+        line = bytes(self.buffer[:end])
+        del self.buffer[:end + 1]
+        return line
+
+    def fill(self):
+        """One read of what select said is ready; False at EOF."""
+        try:
+            chunk = os.read(self.read_fd, READ_CHUNK)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        self.buffer += chunk
+        return bool(chunk)
 
     def close(self):
         if not self.closed:
@@ -277,6 +307,7 @@ class Client:
         self._transport = None
         self._next_id = 0
         self._dead = None
+        self._served = 0
 
     # Transport lifecycle. A failure closes it; the next call opens a new one.
 
@@ -325,7 +356,9 @@ class Client:
         transport.write_line(line + b"\n", deadline)
 
     def _receive(self, transport, deadline):
-        line = transport.read_line(deadline)
+        return self._decode(transport.read_line(deadline))
+
+    def _decode(self, line):
         self._log("responses.ndjson", line)
         try:
             value = json.loads(line)
@@ -346,17 +379,24 @@ class Client:
                 return cls(message, details, request_id=request_id)
         return Refused(message, details, request_id=request_id, code=code)
 
+    def _request(self, transport, op, args, deadline):
+        """Send one request; answers its id."""
+        self._next_id += 1
+        self._send(transport, {"id": self._next_id, "op": op, "args": args or {}, **self._labels}, deadline)
+        return self._next_id
+
     def _exchange(self, transport, op, args, timeout):
         """One request and its reply, on `transport`. Answers the reply."""
-        self._next_id += 1
-        request_id = self._next_id
         limit = self.timeout if timeout is None else timeout
         deadline = time.monotonic() + limit
         try:
-            self._send(transport, {"id": request_id, "op": op, "args": args or {}, **self._labels}, deadline)
+            request_id = self._request(transport, op, args, deadline)
             reply = self._receive(transport, deadline)
         except _Expired:
             raise CallTimeout(f"{op}: no reply within {limit} s; its outcome is unknown") from None
+        return self._answer(op, reply, request_id)
+
+    def _answer(self, op, reply, request_id):
         if reply.get("id") != request_id:
             raise ProtocolViolation(f"{op}: reply id {reply.get('id')!r} is not {request_id!r}")
         if reply.get("ok") is True:
@@ -366,7 +406,9 @@ class Client:
         raise ProtocolViolation(f"{op}: a reply without ok: {reply!r}"[:300])
 
     def _unlisted(self, op):
-        if self._table is None:
+        """Gate only on a table that lists operations; one that only names
+        error classes leaves every operation to the kernel."""
+        if getattr(self._table, "OPERATIONS", None) is None:
             return False
         tables = (self._table, _base_table())
         return not any(op in (getattr(t, "OPERATIONS", None) or ()) for t in tables)
@@ -407,50 +449,142 @@ class Client:
                 return Rows(rows, fence)
             args = dict(args, after=result["next"])
 
-    def watch(self, document_id, type=None, where=None, fields=None):
-        """query.subscribe on a connection of its own: yields Change values,
-        a reset first, and a reset again after every re-subscribe."""
+    def open_watch(self, document_id, type=None, where=None, fields=None):
+        """A Watch for query.subscribe on a connection of its own. Opening
+        sends nothing; the first wait() that includes it subscribes."""
         if not self._opener.reconnects:
             raise Disconnected("watch needs a connection of its own; this client has one")
         args = {"document_id": document_id}
         for key, value in (("type", type), ("where", where), ("fields", fields)):
             if value is not None:
                 args[key] = value
-        return self._watch(args)
+        return Watch(self, args)
 
-    def _watch(self, args):
-        backoff = BACKOFF_FIRST
+    def watch(self, document_id, type=None, where=None, fields=None):
+        """open_watch plus wait() on that one watch: yields Change values,
+        a reset first, and a reset again after every re-subscribe."""
+        return self._follow(self.open_watch(document_id, type, where, fields))
+
+    def _follow(self, watch):
+        try:
+            while True:
+                yield self.wait([watch])[1]
+        finally:
+            watch.close()
+
+    def wait(self, watches, timeout=None):
+        """Answer (watch, change) for the first watch with a change, or None
+        once `timeout` seconds pass with none. Closed watches are skipped.
+        Of several with a change ready, the one served longest ago wins."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        span = 0.0  # the first pass polls, so every connection's lines are in
         while True:
-            try:
-                transport = self._opener(self._waits)
-            except Disconnected:
-                self._waits.sleep(backoff)
-                backoff = min(backoff * 2, BACKOFF_MAX)
-                continue
-            try:
+            self._waits.tick()
+            live = sorted((w for w in watches if not w.closed), key=lambda w: w._served)
+            readers = {w._transport.read_fd: w for w in live if w._transport is not None}
+            if readers:
                 try:
-                    reply = self._exchange(transport, "query.subscribe", args, None)
-                except (CallTimeout, Disconnected):
-                    self._waits.sleep(backoff)
-                    backoff = min(backoff * 2, BACKOFF_MAX)
-                    continue
-                backoff = BACKOFF_FIRST
-                yield _reset(reply.get("result") or {})
-                while True:
-                    try:
-                        line = self._receive(transport, None)
-                    except Disconnected:
-                        break
-                    if isinstance(line.get("diff"), dict):
-                        yield _diff(line["diff"])
-                    elif isinstance(line.get("event"), dict) and line["event"].get("kind") == "lag":
-                        break
-                    else:
-                        raise ProtocolViolation(f"not a subscription line: {line!r}"[:300])
-            finally:
-                transport.close()
-            self._waits.sleep(backoff)
-            backoff = min(backoff * 2, BACKOFF_MAX)
+                    ready = select.select(list(readers), [], [], span)[0]
+                except (OSError, ValueError):
+                    ready = list(readers)  # each watch's read finds its own failure
+                for fd in ready:
+                    readers[fd]._read()
+            elif span > 0:
+                time.sleep(span)
+            now = time.monotonic()
+            for watch in live:
+                change = watch._step(now)
+                if change is not None:
+                    self._served += 1
+                    watch._served = self._served
+                    return watch, change
+            span = TICK if deadline is None else min(TICK, deadline - now)
+            if span <= 0:
+                return None
+            for watch in live:
+                if watch._due is not None:
+                    span = min(span, max(0.0, watch._due - now))
+            span = self._waits.span(span)
+
+
+class Watch:
+    """One query.subscribe, driven by Client.wait. Its own connection, reset,
+    backoff and next try; it never blocks the wait for another watch."""
+
+    def __init__(self, client, args):
+        self._client, self._args = client, args
+        self._transport = None
+        self._request_id = None      # the subscribe awaiting its reply
+        self._due = time.monotonic()  # when to (re)connect, or the reply's deadline
+        self._backoff = BACKOFF_FIRST
+        self._eof = False
+        self._served = 0
+        self.closed = False
+
+    def close(self):
+        """End this watch; a wait skips it from now on."""
+        self.closed = True
+        self._drop()
+        self._due = None
+
+    def _drop(self):
+        if self._transport is not None:
+            self._transport.close()
+            self._transport = None
+        self._request_id = None
+        self._eof = False
+
+    def _lost(self, now):
+        """A lag, a close, a lost connection or a subscribe that went
+        unanswered: re-subscribe after this watch's backoff."""
+        self._drop()
+        self._due = now + self._backoff
+        self._backoff = min(self._backoff * 2, BACKOFF_MAX)
+
+    def _read(self):
+        if not self._transport.fill():
+            self._eof = True
+
+    def _step(self, now):
+        """Advance without blocking; answers a Change or None."""
+        client = self._client
+        if self._transport is None:
+            if now < self._due:
+                return None
+            try:
+                self._transport = client._opener(client._waits)
+                self._request_id = client._request(self._transport, "query.subscribe", self._args,
+                                                   now + client.timeout)
+            except (Disconnected, _Expired):
+                self._lost(now)
+                return None
+            except BaseException:
+                self._drop()
+                raise
+            self._due = now + client.timeout
+            return None
+        while True:
+            line = self._transport.take_line()
+            if line is None:
+                if self._eof or (self._request_id is not None and now >= self._due):
+                    self._lost(now)
+                return None
+            try:
+                value = client._decode(line)
+                if self._request_id is not None:
+                    reply = client._answer("query.subscribe", value, self._request_id)
+                    self._request_id, self._due = None, None
+                    self._backoff = BACKOFF_FIRST
+                    return _reset(reply.get("result") or {})
+                if isinstance(value.get("diff"), dict):
+                    return _diff(value["diff"])
+                if isinstance(value.get("event"), dict) and value["event"].get("kind") == "lag":
+                    self._lost(now)
+                    return None
+                raise ProtocolViolation(f"not a subscription line: {value!r}"[:300])
+            except BaseException:
+                self._lost(now)
+                raise
 
 
 class _Opener:

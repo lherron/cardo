@@ -264,6 +264,10 @@ class Table:
     ERRORS = {'document_unknown': Missing}
 
 
+class Listed:
+    OPERATIONS = ('nonvisual.inspect',)
+
+
 def over_leg(p, cfg):
     read_fd = os.open(cfg['to_program'], os.O_RDONLY | os.O_NONBLOCK)
     write_fd = os.open(cfg['from_program'], os.O_WRONLY)
@@ -274,7 +278,14 @@ def over_leg(p, cfg):
         refused = None
     except wire.Refused as e:
         refused = type(e).__name__
-    record(p, over={'session': session, 'refused': refused})
+    # Table has no OPERATIONS, so a product operation goes to the kernel,
+    # which answers it (here a refusal for its missing target).
+    try:
+        client.call('nonvisual.inspect', {'document_id': cfg['document']})
+        product = {'answered': True}
+    except wire.Refused as e:
+        product = {'code': e.code, 'request_id': e.request_id}
+    record(p, over={'session': session, 'refused': refused, 'product': product})
     while not os.path.exists(cfg['to_program'] + '.closed'):
         p.wait(.05)
     errors = []
@@ -320,7 +331,24 @@ def main(p):
             client.call('document.inspect', {'document_id': cfg['document'] + '-missing'})
         except wire.Refused as e:
             record(p, refused=type(e).__name__, code=e.code, named=type(e) is operations.ERRORS.get(e.code))
+        listed = wire.connect(cfg['socket'], table=Listed, client='program-suite/1', caller='program:wire-probe')
+        try:
+            listed.call('nonvisual.unlisted', {'document_id': cfg['document']})
+            record(p, unlisted='sent')
+        except wire.Refused as e:
+            record(p, unlisted={'code': e.code, 'request_id': e.request_id})
+        listed.close()
         over_leg(p, cfg)
+    if cfg['mode'] == 'multi':
+        watches = {name: client.open_watch(cfg['document'], type=name) for name in ('metric', 'ledger')}
+        names = {id(w): name for name, w in watches.items()}
+        while True:
+            got = client.wait(list(watches.values()), timeout=cfg['wait_timeout'])
+            if got is None:
+                record(p, timed_out=True)
+                continue
+            watch, change = got
+            record(p, watch=names[id(watch)], change=change._asdict())
     for change in client.watch(cfg['document'], type='metric'):
         record(p, change=change._asdict())
         while os.path.exists(cfg['stall']):
@@ -422,9 +450,9 @@ class Raw:
         head = self.ok('document.inspect', {'document_id': doc})['result']
         return {'kind': 'whole_document', 'document_id': doc, 'session': head['session'], 'revision': head['revision']}
 
-    def put(self, doc, node_id, value):
+    def put(self, doc, node_id, value, family='metric'):
         return self.ok('nonvisual.apply_batch', {
-            'edits': [{'kind': 'nonvisual.put', 'id': node_id, 'family': 'metric', 'value': value}],
+            'edits': [{'kind': 'nonvisual.put', 'id': node_id, 'family': family, 'value': value}],
             'target': {'fence': self.fence(doc)}})
 
     def flood(self, doc, commits):
@@ -444,8 +472,8 @@ class Raw:
         writer.sock.close()
         return [r for r in replies if not r.get('ok')]
 
-    def query(self, doc):
-        args, rows = {'document_id': doc, 'type': 'metric'}, []
+    def query(self, doc, type='metric'):
+        args, rows = {'document_id': doc, 'type': type}, []
         while True:
             result = self.ok('document.query', args)['result']
             rows += result['rows']
@@ -470,7 +498,7 @@ def wire_host(suite, mode, deadline=0, proxy=None, **config):
         host.proxy = Proxy(host.socket, host.dir / 'p.sock') if proxy is not None else None
         for flag, value in (proxy or {}).items():
             setattr(host.proxy, flag, value)
-        target = host.proxy.listen if proxy else str(host.socket)
+        target = host.proxy.listen if proxy is not None else str(host.socket)
         if mode == 'watch':
             host.bridge = Bridge(host)
             config.update(to_program=str(host.bridge.to_program), from_program=str(host.bridge.from_program))
@@ -502,8 +530,8 @@ def seen(host, key, after=0, pid=None):
     return [r for r in records(host)[after:] if key in r and (pid is None or r['pid'] == pid)]
 
 
-def same_rows(change, raw, doc):
-    rows, fence = raw.query(doc)
+def same_rows(change, raw, doc, type='metric'):
+    rows, fence = raw.query(doc, type)
     key = lambda row: json.dumps(row, sort_keys=True)
     return change['fence'] == fence and sorted(map(key, change['rows'])) == sorted(map(key, rows))
 
@@ -565,6 +593,14 @@ def g4(suite, broken):
         over = eventually(lambda: seen(h, 'over'), 10)
         assert over and over[0]['over']['session'] and over[0]['over']['refused'] == 'Missing', \
             f'G4 a wire.over client calls and raises the hand table class: {over}'
+        product = over[0]['over']['product']
+        reached = [line['data'] for line in host_requests(h) if line['data'].get('op') == 'nonvisual.inspect']
+        assert (product.get('answered') or product.get('request_id') is not None) and reached, \
+            f'G4 a table without OPERATIONS gates nothing: a product operation reaches the kernel: {product} logged {reached}'
+        unlisted = seen(h, 'unlisted')
+        sent = [line['data'] for line in host_requests(h) if line['data'].get('op') == 'nonvisual.unlisted']
+        assert unlisted and unlisted[0]['unlisted'] == {'code': 'unknown_operation', 'request_id': None} and not sent, \
+            f'G4 a table with OPERATIONS refuses an unlisted operation before sending: {unlisted} sent {sent}'
         bridge.close()
         (h.dir / 'to.fifo.closed').touch()
         closed = eventually(lambda: seen(h, 'over_closed'), 10)
@@ -608,6 +644,49 @@ def g4(suite, broken):
             f'G4 after a cut the next change is a reset equal to document.query: {cut[:1]}'
         status = h.status()
         assert status['restarts'] == 0 and status['pid'] == pid, f'G4 the program ran throughout: {status}'
+    finally:
+        if raw:
+            raw.sock.close()
+        close_wire_host(h)
+    g4_several(suite)
+
+
+def g4_several(suite):
+    """G4's several-watch leg (amendment A2): one wait over a metric watch
+    and a ledger watch. The program does nothing but wait, so three Nones
+    in a row (twice the deadline) without a restart mean the wait ticks."""
+    h = wire_host(suite, 'multi', deadline=1500, proxy={}, wait_timeout=1.0)
+    raw = None
+    try:
+        def firsts(after=0):
+            got = {}
+            for r in seen(h, 'watch', after):
+                got.setdefault(r['watch'], r)
+            return got if len(got) == 2 else None
+        first = eventually(firsts, 10)
+        assert first and all(r['change']['reset'] and r['change']['rows'] == [] for r in first.values()), \
+            f'G4 several: each watch yields its snapshot first from the one wait: {first or records(h)[-3:]}'
+        pid, doc = first['metric']['pid'], 'multi-doc'
+        raw = Raw(h.socket)
+        for i, family in enumerate(['metric', 'ledger', 'ledger', 'metric']):
+            receipt = raw.put(doc, f'{family}-{i}', {'n': i}, family)['receipt']['receipt_id']
+            got = eventually(lambda: [r for r in seen(h, 'watch', pid=pid) if r['change']['receipt_id'] == receipt])
+            assert got and len(got) == 1 and got[0]['watch'] == family and not got[0]['change']['reset'] \
+                and [row['id'] for row in got[0]['change']['upsert']] == [f'{family}-{i}'], \
+                f'G4 several: a commit to each type yields that watch\'s diff from the one wait: {got or records(h)[-3:]}'
+        mark = len(records(h))
+        timed = eventually(lambda: len(seen(h, 'timed_out', mark)) >= 3, 8)
+        status = h.status()
+        assert timed and not seen(h, 'watch', mark) and status['restarts'] == 0 and status['pid'] == pid, \
+            f'G4 several: a wait with a short timeout and no commit returns None, not restarted: {status} {records(h)[mark:]}'
+        mark = len(records(h))
+        h.proxy.cut()
+        cut = eventually(lambda: firsts(mark), 10)
+        assert cut and all(cut[t]['pid'] == pid and cut[t]['change']['reset'] and same_rows(cut[t]['change'], raw, doc, t)
+                           for t in ('metric', 'ledger')), \
+            f'G4 several: after a cut each watch yields its own reset equal to document.query: {cut or records(h)[mark:]}'
+        status = h.status()
+        assert status['restarts'] == 0 and status['pid'] == pid, f'G4 several: the program ran throughout: {status}'
     finally:
         if raw:
             raw.sock.close()
