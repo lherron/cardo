@@ -4526,12 +4526,15 @@ def keyed_cascade(run):
         check({("runtime", "r-1"), ("runtime", "r-2")} <= set(_seat_nodes(seats.wire)),
               "s-1's runtimes are projected", sorted(_seat_nodes(seats.wire)))
         head = seats.head()
+        # Taken before the write: the ledger driver's own poll (250 ms) can
+        # settle the removal before the wake below, and that run is the one
+        # `quiet` must count.
+        mark = now_ms()
         seats.seats("remove", "s-1")
         rows = _rows_after(seats.ledger, head)
         evidence["rows"] = rows
         check(rows == [("seat.removed", {"seat": "s-1"})], "G4: a removed seat appends one row, naming the seat only",
               rows)
-        mark = now_ms()
         seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
         status = seats.quiet("the removal settles", after_ms=mark)
         nodes = _seat_nodes(seats.wire)

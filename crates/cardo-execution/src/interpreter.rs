@@ -141,8 +141,18 @@ pub fn install(
         .as_object()
         .cloned()
         .ok_or_else(|| refusal("invalid_argument", "extra runtime keys must be an object"))?;
-    let executable = fs::canonicalize(interpreter)
-        .map_err(|e| refusal("interpreter_missing", e))?
+    // Absolute, but as the product named it. Resolving symlinks would record
+    // a package manager's versioned path (Homebrew's Cellar), which the next
+    // patch upgrade deletes; the named path survives it.
+    let executable = std::path::absolute(interpreter)
+        .ok()
+        .filter(|path| path.is_file())
+        .ok_or_else(|| {
+            refusal(
+                "interpreter_missing",
+                format!("interpreter does not exist: {}", interpreter.display()),
+            )
+        })?
         .to_string_lossy()
         .into_owned();
     let mut live = report(&executable)?;

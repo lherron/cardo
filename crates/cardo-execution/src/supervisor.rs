@@ -29,9 +29,25 @@ pub(crate) struct Spec {
     pub wake: Arc<dyn Fn() + Send + Sync>,
     pub updated: Arc<dyn Fn() + Send + Sync>,
 }
+/// What the supervising thread waits on. The thread blocks on these and does
+/// not poll: a source wakes it only with a line, its exit, or a stop.
+enum Message {
+    Line(String),
+    ReadFailed(String),
+    Closed,
+    Stop,
+}
+/// How often a program's exit is checked apart from its closed stdout, for a
+/// program whose pipe outlives it. A healthy program's alive line wakes the
+/// thread this often anyway.
+const PROGRAM_TICK: Duration = Duration::from_secs(1);
+/// The same check while a stop waits out its grace period.
+const STOP_TICK: Duration = Duration::from_millis(50);
 struct Control {
     stopped: AtomicBool,
     stdin: Mutex<Option<ChildStdin>>,
+    /// The current child's message queue, so a stop wakes the blocked thread.
+    wake: Mutex<Option<mpsc::SyncSender<Message>>>,
     requested: Mutex<Option<Instant>>,
     restarts: AtomicU64,
 }
@@ -45,6 +61,7 @@ impl Supervisor {
         let control = Arc::new(Control {
             stopped: AtomicBool::new(false),
             stdin: Mutex::new(None),
+            wake: Mutex::new(None),
             requested: Mutex::new(None),
             restarts: AtomicU64::new(spec.initial_restarts),
         });
@@ -65,6 +82,11 @@ impl Supervisor {
         }
         self.control.stopped.store(true, Ordering::SeqCst);
         self.control.stdin.lock().unwrap().take();
+        // A full queue needs no wake: the thread is draining it and rereads
+        // `stopped` after every message.
+        if let Some(wake) = self.control.wake.lock().unwrap().take() {
+            let _ = wake.try_send(Message::Stop);
+        }
     }
     pub fn stop(&mut self) {
         self.request_stop();
@@ -148,32 +170,30 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 continue;
             }
         };
+        let (lines_tx, lines) = mpsc::sync_channel(16);
         {
             let _requested = control.requested.lock().unwrap();
             let stdin = child.stdin.take();
             if !control.stopped.load(Ordering::SeqCst) {
                 *control.stdin.lock().unwrap() = stdin;
+                *control.wake.lock().unwrap() = Some(lines_tx.clone());
             }
         }
         let started = Instant::now();
         let mut last_alive = started;
-        let (lines_tx, lines) = mpsc::sync_channel(16);
         let stdout = child.stdout.take().expect("piped stdout");
         let reader = thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
                 let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        if lines_tx.send(Ok(line)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        let _ = lines_tx.send(Err(e.to_string()));
-                        break;
-                    }
+                let message = match reader.read_line(&mut line) {
+                    Ok(0) => Message::Closed,
+                    Ok(_) => Message::Line(line),
+                    Err(e) => Message::ReadFailed(e.to_string()),
+                };
+                let last = !matches!(message, Message::Line(_));
+                if lines_tx.send(message).is_err() || last {
+                    break;
                 }
             }
         });
@@ -188,31 +208,48 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
             });
             (spec.wake)();
         }
+        let label = if spec.program { "program" } else { "source" };
+        let exited = |child: &mut Child| match child.try_wait() {
+            Ok(Some(status)) => Some(format!("child exited: {status}")),
+            Err(e) => Some(e.to_string()),
+            Ok(None) => None,
+        };
         let (reason, error) = loop {
             if control.stopped.load(Ordering::SeqCst) {
-                let requested = control.requested.lock().unwrap().unwrap();
-                if requested.elapsed() >= spec.grace {
-                    let _ = child.kill();
+                let requested = control.requested.lock().unwrap().expect("stop instant");
+                let left = spec.grace.saturating_sub(requested.elapsed());
+                // Out of grace: the kill below ends it. Until then an exit
+                // shows as closed stdout, or on the tick for a child whose
+                // pipe outlives it.
+                if left.is_zero()
+                    || matches!(
+                        lines.recv_timeout(left.min(STOP_TICK)),
+                        Ok(Message::Closed) | Err(mpsc::RecvTimeoutError::Disconnected)
+                    )
+                    || exited(&mut child).is_some()
+                {
+                    break ("exited", None);
                 }
-                match child.try_wait() {
-                    Ok(Some(_)) | Err(_) => break ("exited", None),
-                    _ => {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-                }
+                continue;
             }
-            match if spec.program {
-                child.try_wait()
+            // A source blocks until it speaks, exits or is stopped. A program
+            // also wakes for its deadline and for the exit tick.
+            let message = if spec.program {
+                let wait = spec.alive_within.map_or(PROGRAM_TICK, |deadline| {
+                    deadline
+                        .saturating_sub(last_alive.elapsed())
+                        .min(PROGRAM_TICK)
+                });
+                match lines.recv_timeout(wait) {
+                    Ok(message) => Some(message),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Some(Message::Closed),
+                }
             } else {
-                Ok(None)
-            } {
-                Ok(Some(status)) => break ("exited", Some(format!("child exited: {status}"))),
-                Err(e) => break ("exited", Some(e.to_string())),
-                _ => {}
-            }
-            match lines.recv_timeout(Duration::from_millis(10)) {
-                Ok(Ok(line)) => {
+                Some(lines.recv().unwrap_or(Message::Closed))
+            };
+            match message {
+                Some(Message::Line(line)) => {
                     let expected = if spec.program {
                         json!({"alive":{}})
                     } else {
@@ -222,8 +259,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                         break (
                             "violation",
                             Some(format!(
-                                "{} protocol violation: {}",
-                                if spec.program { "program" } else { "source" },
+                                "{label} protocol violation: {}",
                                 line.trim().chars().take(200).collect::<String>()
                             )),
                         );
@@ -233,19 +269,34 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                         (spec.wake)();
                     }
                 }
-                Ok(Err(e)) => {
+                Some(Message::ReadFailed(e)) => {
                     break (
                         "violation",
-                        Some(format!(
-                            "{} stdout read failed: {e}",
-                            if spec.program { "program" } else { "source" }
-                        )),
+                        Some(format!("{label} stdout read failed: {e}")),
                     );
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    break ("exited", Some("child stdout closed".into()));
+                Some(Message::Closed) => {
+                    // The pipe closes a moment before the exit is waitable.
+                    let until = Instant::now() + Duration::from_millis(200);
+                    let status = loop {
+                        match exited(&mut child) {
+                            None if Instant::now() < until => {
+                                thread::sleep(Duration::from_millis(2))
+                            }
+                            status => break status,
+                        }
+                    };
+                    break (
+                        "exited",
+                        Some(status.unwrap_or_else(|| "child stdout closed".into())),
+                    );
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Some(Message::Stop) | None => {}
+            }
+            if spec.program
+                && let Some(status) = exited(&mut child)
+            {
+                break ("exited", Some(status));
             }
             if spec
                 .alive_within
@@ -254,6 +305,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 break ("silent", Some("child liveness deadline elapsed".into()));
             }
         };
+        control.wake.lock().unwrap().take();
         control.stdin.lock().unwrap().take();
         let _ = child.kill();
         let exit = child.wait();

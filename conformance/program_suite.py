@@ -161,6 +161,14 @@ if __name__ == '__main__':
         finally: h.close()
 
     def g2(self, broken):
+        if not broken:
+            h = Host(self, 'wait')
+            try:
+                assert h.running(), 'G2 waiting program starts'
+                time.sleep(3.2)
+                status = h.status()
+                assert status['state'] == 'running' and status['restarts'] == 0, 'G2 waiting program outlives the deadline'
+            finally: h.close()
         h = Host(self, 'hang', deadline=0 if broken else 1500)
         try:
             assert eventually(lambda: h.status()['reason'] == 'silent', 4), 'G2 hung loop restarts for silence'
@@ -191,7 +199,12 @@ if __name__ == '__main__':
         wrapper = prefix / 'interpreter'
         wrapper.write_text('#!/bin/sh\necho ran >> "' + str(marker) + '"\nexec "' + sys.executable + '" "$@"\n')
         wrapper.chmod(0o755)
-        subprocess.run([str(binary), 'install-python', str(lib), str(wrapper)], check=True)
+        # Installed through a symlink, as a package manager's stable path is.
+        link = prefix / 'interpreter-link'
+        link.unlink(missing_ok=True)
+        link.symlink_to(wrapper)
+        subprocess.run([str(binary), 'install-python', str(lib), str(link)], check=True)
+        assert json.loads((lib / 'runtime.json').read_text())['python_executable'] == str(link), 'G5 pin records the interpreter path as named'
         marker.unlink(missing_ok=True)
         if broken:
             pin = json.loads((lib / 'runtime.json').read_text())
