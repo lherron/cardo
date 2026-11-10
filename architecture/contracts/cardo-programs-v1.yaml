@@ -17,6 +17,21 @@ approved_source:
   submission: EN-50359
   normative_sections: "1-7"
 
+amendments:
+  - id: A1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-10
+    task: T-13194
+    submission: EN-50386
+    artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/amendment-a1.md
+    normative_sections: "A1.1, A1.2, Gate and Unsupported"
+    scope: >-
+      Adds wire.over for caller-opened descriptors and fixes the Refused
+      constructor, table shape and product-first class selection. Extends
+      G4 with the submitted descriptor-client leg. wire.connect and all
+      other approved surfaces remain unchanged.
+
 scope: >-
   Approves the submitted Python program hosting design, not its
   implementation. Freezes the program, supervisor, interpreter installation
@@ -63,12 +78,26 @@ boundaries:
     source-tree pins remain explicit. Interpreter provisioning is excluded.
   - >-
     The standard-library-only cardo Python package contains no product
-    operation vocabulary. wire uses an explicit socket path, correlated
-    calls, generated refusal types, bounded waits and reconnection after
-    transport failures. Calls are never retried for the caller and lost
-    replies have unknown outcomes. watch uses query.subscribe on its own
-    connection and rebuilds its set from a fresh reset after lag, close or
-    connection loss. Existing wire operations retain their meaning.
+    operation vocabulary. wire.connect uses an explicit socket path and
+    reconnects after transport failures. wire.over uses caller-opened read
+    and write descriptors; CallTimeout, Disconnected or ProtocolViolation
+    closes that client permanently and later calls raise Disconnected.
+    Its caller owns and ends the underlying endpoint. watch raises on a
+    descriptor client. Both constructors share call/query, correlation,
+    timeouts, refusal decoding, bounded alive-ticking waits and transcript.
+    Calls are never retried for the caller and lost replies have unknown
+    outcomes. Socket watch uses query.subscribe on its own connection and
+    rebuilds its set from a fresh reset after lag, close or connection
+    loss. Existing wire operations retain their meaning.
+  - >-
+    Refused(message, details, *, request_id=None, code=None) exposes code,
+    message, details and request_id. Subclasses name code as a class
+    attribute. table optionally supplies ERRORS mapping codes to Refused
+    subclasses and OPERATIONS containing operation names. Refusal selection
+    uses the product class first, even for cardo codes, then cardo's class,
+    then plain Refused with the received code. Named classes are constructed
+    with message, details and request_id. A non-Refused class in ERRORS is
+    refused at client construction. Products may supply tables by hand.
   - >-
     cardo.worker provides the guarded request/response loop and structured
     malformed_request and unknown_operation replies. cardo.generate reads
@@ -86,6 +115,8 @@ acceptance:
     G1 includes host SIGKILL with both a waiting program and a Python loop
     reaching no wait. G2 distinguishes a hung loop from a quiet watch or
     a slow call. G4 verifies reset recovery against document.query.
+    A1 adds a G4 pipe-pair leg exercising wire.over, a hand-written refusal
+    table, Disconnected after pipe closure and no reconnect attempt.
   regression: >-
     The requester supplies just check and existing just conformance
     evidence with their expectations unchanged, including SourceProcess
@@ -98,6 +129,11 @@ review_disposition:
   r2_F1: >-
     r3 removes all I/O between EOF and the enforcing thread's hard exit.
     All shell exits bypass interpreter shutdown through os._exit.
+  A1: >-
+    The descriptor constructor keeps endpoint lifecycle with the caller
+    while sharing neutral JSON Lines client behavior. The product-first
+    refusal contract preserves the consumer's class identity without
+    introducing product-specific logic into cardo.
 
 verification:
   method: Submitted-specification diffs, source and active-contract reading.
@@ -119,6 +155,17 @@ verification:
     - crates/cardo-runtime/src/wire.rs:1227-1277
     - architecture/contracts/cardo-ecosystem-v1.yaml
     - architecture/contracts/cardo-subscriptions-v1.yaml
+  amendment_A1_evidence:
+    method: Amendment, active contract and Arris source reading.
+    gates_run: []
+    evidence:
+      - EN-50381
+      - EN-50386
+      - docs/cardo-programs-v1.md:76-88
+      - arris/kernel-prototype/python/arris_client/client.py:130-181
+      - arris/kernel-prototype/python/arris_client/client.py:425-493
+      - arris/kernel-prototype/python/arris_client/errors.py:187-206
+      - arris/kernel-prototype/python/arris_client/_host_transport.py:19-37
   prior_revision_probe:
     purpose: Verify r2's stack output can block its subsequent hard exit.
     script: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe.py
@@ -127,6 +174,8 @@ verification:
     limit: Primitive evidence for the r2 rejection, not an r3 implementation run.
 
 law_disposition: >-
-  Creates cardo.programs-v1. Existing ecosystem, subscription, wire and
-  projection contracts remain unchanged. No repository-wide governance
-  adoption, separate risk exception or implementation validation is asserted.
+  Creates cardo.programs-v1 at r3 and amends its section 4.2 and G4 acceptance
+  through A1 for descriptor clients and the refusal class contract.
+  Existing ecosystem, subscription, wire and projection contracts remain
+  unchanged. No repository-wide governance adoption, separate risk exception
+  or implementation validation is asserted.
