@@ -31,6 +31,21 @@ amendments:
       constructor, table shape and product-first class selection. Extends
       G4 with the submitted descriptor-client leg. wire.connect and all
       other approved surfaces remain unchanged.
+  - id: A2
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-10
+    task: T-13194
+    submission: EN-50527
+    artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/amendment-a2.md
+    normative_sections: "A2.1, Gate and Unsupported"
+    scope: >-
+      Adds open_watch and wait over several watches belonging to one
+      socket client, with independent recovery, bounded alive-ticking
+      waits, timeout return and delivery that starves no ready watch.
+      Defines the existing watch generator through that same mechanism.
+      Extends G4 with the submitted two-type leg. The artifact's final
+      section about other landed changes is provenance, not this ruling.
 
 scope: >-
   Approves the submitted Python program hosting design, not its
@@ -90,6 +105,19 @@ boundaries:
     rebuilds its set from a fresh reset after lag, close or connection
     loss. Existing wire operations retain their meaning.
   - >-
+    open_watch creates a Watch without sending; its first wait subscribes.
+    wait(watches, timeout=None) returns one (watch, change), or None at the
+    timeout without a change. Each watch owns its connection, initial
+    reset, resubscribe/reset after lag, close or loss, and backoff. One
+    watch reconnecting does not delay another watch's change. A select
+    over the watches waits at most one second per tick, preserving alive
+    and Stopped on the program thread. Ready watches are served without
+    starvation. A watch's subscribe refusal or malformed subscription line
+    raises from wait. Closed watches are skipped. The existing watch
+    generator uses open_watch and wait on one watch. Only watches of this
+    socket client participate; wire.over watches, arbitrary descriptors,
+    call replies and cross-watch change ordering remain unsupported.
+  - >-
     Refused(message, details, *, request_id=None, code=None) exposes code,
     message, details and request_id. Subclasses name code as a class
     attribute. table optionally supplies ERRORS mapping codes to Refused
@@ -117,6 +145,10 @@ acceptance:
     a slow call. G4 verifies reset recovery against document.query.
     A1 adds a G4 pipe-pair leg exercising wire.over, a hand-written refusal
     table, Disconnected after pipe closure and no reconnect attempt.
+    A2 adds a G4 leg where one program waits on two types: each commit
+    yields its watch's diff, an idle timeout returns None without restart,
+    and cutting every connection produces each watch's own reset matching
+    document.query for that type. The existing G4 red leg is retained.
   regression: >-
     The requester supplies just check and existing just conformance
     evidence with their expectations unchanged, including SourceProcess
@@ -134,6 +166,10 @@ review_disposition:
     while sharing neutral JSON Lines client behavior. The product-first
     refusal contract preserves the consumer's class identity without
     introducing product-specific logic into cardo.
+  A2: >-
+    Multiplexed waits preserve per-watch stream recovery and program-thread
+    liveness without changing query.subscribe or promising cross-watch
+    ordering. The original single-watch API shares the same mechanism.
 
 verification:
   method: Submitted-specification diffs, source and active-contract reading.
@@ -166,6 +202,21 @@ verification:
       - arris/kernel-prototype/python/arris_client/client.py:425-493
       - arris/kernel-prototype/python/arris_client/errors.py:187-206
       - arris/kernel-prototype/python/arris_client/_host_transport.py:19-37
+  amendment_A2_evidence:
+    method: Amendment, active contract and current client/server source reading.
+    source_revision: dc09a49
+    gates_run: []
+    evidence:
+      - EN-50526
+      - EN-50527
+      - crates/cardo-execution/python/cardo/wire.py:95-175
+      - crates/cardo-execution/python/cardo/wire.py:327-344
+      - crates/cardo-execution/python/cardo/wire.py:388-431
+      - crates/cardo-runtime/src/query.rs:18
+      - crates/cardo-runtime/src/query.rs:68-88
+      - crates/cardo-runtime/src/wire.rs:1117-1153
+      - crates/cardo-runtime/src/wire.rs:1246-1292
+      - conformance/program_suite.py:543-592
   prior_revision_probe:
     purpose: Verify r2's stack output can block its subsequent hard exit.
     script: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe.py
@@ -175,7 +226,8 @@ verification:
 
 law_disposition: >-
   Creates cardo.programs-v1 at r3 and amends its section 4.2 and G4 acceptance
-  through A1 for descriptor clients and the refusal class contract.
+  through A1 for descriptor clients and the refusal class contract, and
+  A2 for multiplexed watches and their G4 acceptance leg.
   Existing ecosystem, subscription, wire and projection contracts remain
   unchanged. No repository-wide governance adoption, separate risk exception
   or implementation validation is asserted.
