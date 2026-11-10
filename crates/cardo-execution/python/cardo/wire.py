@@ -1,0 +1,472 @@
+"""A cardo kernel's wire, from Python (docs/cardo-programs-v1.md §4.2).
+
+    client = wire.connect(socket_path, program=program)
+    result = client.call("document.inspect", {"document_id": "d-1"})
+    rows, fence = client.query("d-1", type="metric")
+    for change in client.watch("d-1", type="metric"):
+        ...
+    child = wire.over(child_stdout_fd, child_stdin_fd)   # no reconnect, no watch
+
+Standard library only; nothing is read from the environment. Every wait is
+a select of at most one second on a buffered reader, so with a `program`
+each tick writes its alive line and raises Stopped once stdin has closed.
+Nothing is retried for the caller: a call whose reply was lost raises, and
+its outcome is unknown. A client is used from one thread.
+"""
+
+import json
+import os
+import select
+import socket
+import time
+from collections import namedtuple
+
+__all__ = [
+    "connect", "over", "Client", "Change", "Rows",
+    "Refused", "CallTimeout", "Disconnected", "ProtocolViolation",
+]
+
+TICK = 1.0
+BACKOFF_FIRST = 0.1
+BACKOFF_MAX = 5.0
+ROTATE_BYTES = 16 * 1024 * 1024
+READ_CHUNK = 65536
+
+
+class Refused(Exception):
+    """The kernel refused a request. A subclass names its code as `code`."""
+
+    code = None
+
+    def __init__(self, message, details=None, *, request_id=None, code=None):
+        super().__init__(message)
+        self.message = message
+        self.details = details if details is not None else {}
+        self.request_id = request_id
+        if code is not None:
+            self.code = code
+
+    def __str__(self):
+        return f"{self.code}: {self.message}"
+
+
+class CallTimeout(Exception):
+    """No reply within the call's timeout. The call's outcome is unknown."""
+
+
+class Disconnected(Exception):
+    """The connection failed or closed before the reply arrived."""
+
+
+class ProtocolViolation(Exception):
+    """The kernel sent a line that is not a reply to this request."""
+
+
+Rows = namedtuple("Rows", "rows fence")
+
+
+class Change(namedtuple("Change", "reset rows upsert remove fence cursor receipt_id cause")):
+    """One step of a watch. On a reset, `rows` is the whole set and replaces
+    the caller's; otherwise apply `upsert` (full rows) and `remove` (ids)."""
+
+    __slots__ = ()
+
+
+def _reset(result):
+    return Change(True, list(result.get("rows") or []), [], [], result.get("fence"),
+                  result.get("cursor"), None, None)
+
+
+def _diff(diff):
+    if diff.get("reset"):
+        return _reset(diff)
+    return Change(False, [], list(diff.get("upsert") or []), list(diff.get("remove") or []),
+                  diff.get("fence"), diff.get("cursor"), diff.get("receipt_id"), diff.get("cause"))
+
+
+# --- waits ------------------------------------------------------------------
+
+
+def _stopped():
+    from cardo import Stopped
+    return Stopped()
+
+
+class _Waits:
+    """The bounded wait: one tick of at most a second, alive and Stopped."""
+
+    def __init__(self, program):
+        self.program = program
+
+    def tick(self):
+        if self.program is not None:
+            if self.program.stopping:
+                raise _stopped()
+            self.program.alive()
+
+    def sleep(self, seconds):
+        deadline = time.monotonic() + seconds
+        while True:
+            self.tick()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(TICK, left))
+
+
+class _Expired(Exception):
+    pass
+
+
+class _Transport:
+    """Lines over a read descriptor and a write descriptor, each wait a
+    select of at most one tick. `deadline` None waits until the line comes."""
+
+    def __init__(self, read_fd, write_fd, waits, closer):
+        self.read_fd, self.write_fd = read_fd, write_fd
+        self.waits = waits
+        self.buffer = bytearray()
+        self.closer = closer
+        self.closed = False
+
+    def _wait(self, read, deadline):
+        self.waits.tick()
+        span = TICK if deadline is None else min(TICK, deadline - time.monotonic())
+        if span <= 0:
+            raise _Expired()
+        fds = [self.read_fd] if read else []
+        wfds = [] if read else [self.write_fd]
+        try:
+            ready = select.select(fds, wfds, [], span)
+        except (OSError, ValueError) as error:
+            raise Disconnected(f"select failed: {error}") from None
+        return bool(ready[0] or ready[1])
+
+    def write_line(self, data, deadline):
+        view = memoryview(data)
+        while view:
+            if not self._wait(False, deadline):
+                continue
+            try:
+                sent = os.write(self.write_fd, view)
+            except BlockingIOError:
+                continue
+            except OSError as error:
+                raise Disconnected(f"write failed: {error}") from None
+            view = view[sent:]
+
+    def read_line(self, deadline):
+        while True:
+            end = self.buffer.find(b"\n")
+            if end >= 0:
+                line = bytes(self.buffer[:end])
+                del self.buffer[:end + 1]
+                return line
+            if not self._wait(True, deadline):
+                continue
+            try:
+                chunk = os.read(self.read_fd, READ_CHUNK)
+            except BlockingIOError:
+                continue
+            except OSError as error:
+                raise Disconnected(f"read failed: {error}") from None
+            if not chunk:
+                raise Disconnected("the kernel closed the connection")
+            self.buffer += chunk
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            self.closer()
+
+    def hung_up(self):
+        """Whether the peer has already closed an idle socket. A pipe cannot
+        be peeked, so it answers False and the call finds out."""
+        sock = getattr(self, "sock", None)
+        if sock is None or self.buffer:
+            return False
+        try:
+            if not select.select([sock], [], [], 0)[0]:
+                return False
+            return sock.recv(1, socket.MSG_PEEK) == b""
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+
+
+def _socket_transport(path, waits):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.connect(path)
+    except OSError as error:
+        sock.close()
+        raise Disconnected(f"cannot connect to {path}: {error}") from None
+    sock.setblocking(False)
+    transport = _Transport(sock.fileno(), sock.fileno(), waits, sock.close)
+    transport.sock = sock
+    return transport
+
+
+# --- transcript -------------------------------------------------------------
+
+
+class _Transcript:
+    def __init__(self, directory):
+        self.directory = directory
+        os.makedirs(directory, exist_ok=True)
+
+    def append(self, name, line):
+        path = os.path.join(self.directory, name)
+        try:
+            if os.path.getsize(path) + len(line) + 1 > ROTATE_BYTES:
+                os.replace(path, path + ".1")
+        except FileNotFoundError:
+            pass
+        with open(path, "ab") as handle:
+            handle.write(line + b"\n")
+
+
+# --- the client -------------------------------------------------------------
+
+
+def _base_table():
+    from cardo import operations
+    return operations
+
+
+def _check_table(table):
+    for code, cls in (getattr(table, "ERRORS", None) or {}).items():
+        if not (isinstance(cls, type) and issubclass(cls, Refused)):
+            raise TypeError(f"table ERRORS[{code!r}] is not a Refused subclass: {cls!r}")
+
+
+class Client:
+    """Calls over one transport. Built by connect(); see the module doc."""
+
+    def __init__(self, opener, program=None, timeout=30.0, transcript=None, table=None):
+        if table is not None:
+            _check_table(table)
+        self._opener = opener
+        self._waits = _Waits(program)
+        self.timeout = timeout
+        self._transcript = _Transcript(transcript) if transcript else None
+        self._table = table
+        self._transport = None
+        self._next_id = 0
+        self._dead = None
+
+    # Transport lifecycle. A failure closes it; the next call opens a new one.
+
+    def _open(self):
+        # A connection the kernel closed while idle is replaced before
+        # anything is sent on it; that is not a retry, since nothing was sent.
+        if self._transport is not None and self._opener.reconnects and self._transport.hung_up():
+            self._transport.close()
+            self._transport = None
+        if self._transport is None:
+            if self._dead is not None:
+                raise Disconnected(self._dead)
+            self._transport = self._opener(self._waits)
+        return self._transport
+
+    def _fail(self, error):
+        if self._transport is not None:
+            self._transport.close()
+            self._transport = None
+        if not self._opener.reconnects:
+            self._dead = f"the client is closed: {error}"
+        return error
+
+    def close(self):
+        if self._transport is not None:
+            self._transport.close()
+            self._transport = None
+        if not self._opener.reconnects:
+            self._dead = "the client is closed"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    # Lines.
+
+    def _log(self, name, line):
+        if self._transcript is not None:
+            self._transcript.append(name, line)
+
+    def _send(self, transport, request, deadline):
+        line = json.dumps(request, separators=(",", ":")).encode()
+        self._log("requests.ndjson", line)
+        transport.write_line(line + b"\n", deadline)
+
+    def _receive(self, transport, deadline):
+        line = transport.read_line(deadline)
+        self._log("responses.ndjson", line)
+        try:
+            value = json.loads(line)
+        except ValueError:
+            raise ProtocolViolation(f"not JSON: {line[:200]!r}") from None
+        if not isinstance(value, dict):
+            raise ProtocolViolation(f"not a JSON object: {line[:200]!r}")
+        return value
+
+    def _refused(self, error, request_id):
+        if not isinstance(error, dict) or not isinstance(error.get("code"), str):
+            raise ProtocolViolation(f"a refusal without a code: {error!r}")
+        code, message = error["code"], error.get("message") or ""
+        details = error.get("details") if isinstance(error.get("details"), dict) else {}
+        for table in (self._table, _base_table()):
+            cls = (getattr(table, "ERRORS", None) or {}).get(code) if table is not None else None
+            if cls is not None:
+                return cls(message, details, request_id=request_id)
+        return Refused(message, details, request_id=request_id, code=code)
+
+    def _exchange(self, transport, op, args, timeout):
+        """One request and its reply, on `transport`. Answers the reply."""
+        self._next_id += 1
+        request_id = self._next_id
+        limit = self.timeout if timeout is None else timeout
+        deadline = time.monotonic() + limit
+        try:
+            self._send(transport, {"id": request_id, "op": op, "args": args or {}}, deadline)
+            reply = self._receive(transport, deadline)
+        except _Expired:
+            raise CallTimeout(f"{op}: no reply within {limit} s; its outcome is unknown") from None
+        if reply.get("id") != request_id:
+            raise ProtocolViolation(f"{op}: reply id {reply.get('id')!r} is not {request_id!r}")
+        if reply.get("ok") is True:
+            return reply
+        if reply.get("ok") is False:
+            raise self._refused(reply.get("error"), request_id)
+        raise ProtocolViolation(f"{op}: a reply without ok: {reply!r}"[:300])
+
+    def _unlisted(self, op):
+        if self._table is None:
+            return False
+        tables = (self._table, _base_table())
+        return not any(op in (getattr(t, "OPERATIONS", None) or ()) for t in tables)
+
+    def call(self, op, args=None, timeout=None):
+        """Send one request and answer its `result`."""
+        if self._unlisted(op):
+            raise Refused(f"{op} is not in the client's operation table; nothing was sent",
+                          {"operation": op}, code="unknown_operation")
+        transport = self._open()
+        try:
+            return self._exchange(transport, op, args, timeout).get("result")
+        except (CallTimeout, Disconnected, ProtocolViolation) as error:
+            raise self._fail(error)
+        except Refused:
+            raise
+        except BaseException:
+            # Stopped (or anything else) mid-exchange leaves a reply unread;
+            # the connection is no longer aligned, so it goes.
+            self._fail(Disconnected("a call was interrupted"))
+            raise
+
+    def query(self, document_id, type=None, where=None, fields=None, order=None, limit=None,
+              timeout=None):
+        """document.query, following `after` to the last page. Answers
+        Rows(rows, fence); a commit between pages refuses stale_page."""
+        args = {"document_id": document_id}
+        for key, value in (("type", type), ("where", where), ("fields", fields),
+                           ("order", order), ("limit", limit)):
+            if value is not None:
+                args[key] = value
+        rows, fence = [], None
+        while True:
+            result = self.call("document.query", args, timeout)
+            rows.extend(result.get("rows") or [])
+            fence = result.get("fence")
+            if not result.get("next"):
+                return Rows(rows, fence)
+            args = dict(args, after=result["next"])
+
+    def watch(self, document_id, type=None, where=None, fields=None):
+        """query.subscribe on a connection of its own: yields Change values,
+        a reset first, and a reset again after every re-subscribe."""
+        if not self._opener.reconnects:
+            raise Disconnected("watch needs a connection of its own; this client has one")
+        args = {"document_id": document_id}
+        for key, value in (("type", type), ("where", where), ("fields", fields)):
+            if value is not None:
+                args[key] = value
+        return self._watch(args)
+
+    def _watch(self, args):
+        backoff = BACKOFF_FIRST
+        while True:
+            try:
+                transport = self._opener(self._waits)
+            except Disconnected:
+                self._waits.sleep(backoff)
+                backoff = min(backoff * 2, BACKOFF_MAX)
+                continue
+            try:
+                try:
+                    reply = self._exchange(transport, "query.subscribe", args, None)
+                except (CallTimeout, Disconnected):
+                    self._waits.sleep(backoff)
+                    backoff = min(backoff * 2, BACKOFF_MAX)
+                    continue
+                backoff = BACKOFF_FIRST
+                yield _reset(reply.get("result") or {})
+                while True:
+                    try:
+                        line = self._receive(transport, None)
+                    except Disconnected:
+                        break
+                    if isinstance(line.get("diff"), dict):
+                        yield _diff(line["diff"])
+                    elif isinstance(line.get("event"), dict) and line["event"].get("kind") == "lag":
+                        break
+                    else:
+                        raise ProtocolViolation(f"not a subscription line: {line!r}"[:300])
+            finally:
+                transport.close()
+            self._waits.sleep(backoff)
+            backoff = min(backoff * 2, BACKOFF_MAX)
+
+
+class _Opener:
+    def __init__(self, path):
+        self.path = path
+        self.reconnects = True
+
+    def __call__(self, waits):
+        return _socket_transport(self.path, waits)
+
+
+class _Descriptors:
+    """The one transport a descriptor client has; it never reconnects."""
+
+    reconnects = False
+
+    def __init__(self, read_fd, write_fd):
+        self.read_fd, self.write_fd = read_fd, write_fd
+
+    def __call__(self, waits):
+        return _Transport(self.read_fd, self.write_fd, waits, lambda: None)
+
+
+def over(read_fd, write_fd, program=None, timeout=30.0, transcript=None, table=None):
+    """A client over two descriptors the caller opened (a child's stdout and
+    stdin). Both are made non-blocking. It never reconnects: a transport
+    failure closes the client, and every later call raises Disconnected.
+    The descriptors stay the caller's to close."""
+    for fd in (read_fd, write_fd):
+        os.set_blocking(fd, False)
+    client = Client(_Descriptors(read_fd, write_fd), program, timeout, transcript, table)
+    client._open()
+    return client
+
+
+def connect(socket_path, program=None, timeout=30.0, transcript=None, table=None):
+    """A client of the kernel at `socket_path`. It connects now and, after a
+    transport failure, again on the next call."""
+    client = Client(_Opener(socket_path), program, timeout, transcript, table)
+    client._open()
+    return client
