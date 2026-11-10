@@ -17,8 +17,9 @@ a burst of wakes lands while a run is in flight.
 
 import json
 import os
-import sys
 import time
+
+from cardo import worker, wire
 
 FACT = "nvingest.fact"
 
@@ -103,19 +104,17 @@ def ingest(args):
     return {"reset": True}
 
 
-for line in sys.stdin:
-    request = json.loads(line)
-    op = request["op"]
+def tail_op(args):
     try:
-        if op == "worker.activate":
-            result = {"activated": []}
-        elif op == "nvingest.tail":
-            result = ingest(request["args"])
-        else:  # worker lifecycle calls the proof does not use
-            result = {}
-        answer = {"id": request["id"], "ok": True, "result": result}
+        return ingest(args)
     except Exception as error:  # the runtime records it and backs off
-        answer = {"id": request["id"], "ok": False,
-                  "error": {"code": "nvingest_failed", "message": str(error)}}
-    sys.stdout.write(json.dumps(answer) + "\n")
-    sys.stdout.flush()
+        raise wire.Refused(str(error), code="nvingest_failed") from error
+
+
+worker.serve({
+    "worker.runtime_info": lambda args: {},
+    "worker.activate": lambda args: {"activated": []},
+    "worker.deactivate": lambda args: {},
+    "worker.shutdown": lambda args: {},
+    "nvingest.tail": tail_op,
+})

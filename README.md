@@ -25,6 +25,8 @@ cargo run --locked -p cardo-proof -- serve --socket /tmp/proof.sock \
 
 `--program-config-file PATH` instead reads fresh JSON before every spawn. `--alive-ms 0` disables the deadline. `proof.programs` returns the latest process event in `{"programs":[…]}`. The process gates run with `python3 conformance/program_suite.py --binary target/debug/cardo-proof --workdir /tmp/program-proof --prove-red --log-dir /tmp/program-red` and are included in `just conformance`.
 
+A program calls its kernel back with `cardo.wire` (`connect`, `call`, `query`, a `watch` that re-lists after lag or a lost connection, typed `Refused` subclasses; `over` for a child's descriptors). `cardo.worker.serve` is the request loop every Python worker here runs. `cardo/operations.py` is the provider `cardo` table, emitted from the reference host; after changing a built-in, regenerate it with `PYTHONPATH=crates/cardo-execution/python python3 -m cardo.generate --socket /tmp/proof.sock --provider cardo --out crates/cardo-execution/python/cardo/operations.py` against `cardo-proof serve --socket /tmp/proof.sock`. The program suite fails when the committed file differs.
+
 It covers:
 - create and edit;
 - stale refusal on the whole-document fence;

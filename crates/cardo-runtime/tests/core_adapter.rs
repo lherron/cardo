@@ -4,6 +4,7 @@ use cardo_core::schema::{BooleanSchema, ObjectSchema, Schema};
 use cardo_core::{
     Format, NodeTypeDeclaration, OperationDeclaration, OperationKind, ProviderDeclarations, Refusal,
 };
+use cardo_execution::interpreter::Pin;
 use cardo_execution::worker::WorkerConfiguration;
 use cardo_runtime::core_adapter::{CoreAdapter, OperationBinding, OperationResult};
 use cardo_runtime::service::*;
@@ -11,7 +12,7 @@ use crossbeam_channel::Sender;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -170,14 +171,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         .expect("create binding");
     let worker_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
     for provider in ["demo", "crash", "cancel"] {
-        adapter.worker(
-            provider,
-            WorkerConfiguration {
-                executable: "python3".into(),
-                module: "cardo_test_worker".into(),
-                python_path: worker_dir.to_string_lossy().into_owned(),
-            },
-        );
+        adapter.worker(provider, test_worker(&worker_dir));
     }
     let owner = RuntimeOwner::start(
         adapter,
@@ -615,14 +609,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         })
         .unwrap();
     let worker_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
-    adapter.worker(
-        "demo",
-        WorkerConfiguration {
-            executable: "python3".into(),
-            module: "cardo_test_worker".into(),
-            python_path: worker_dir.to_string_lossy().into_owned(),
-        },
-    );
+    adapter.worker("demo", test_worker(&worker_dir));
     let owner = RuntimeOwner::start(
         adapter,
         Arc::new(NoWork),
@@ -1317,4 +1304,11 @@ fn expired_upsert_leaves_another_bindings_node() {
         "the home binding keeps its subtree"
     );
     owner.join().unwrap();
+}
+
+/// The test worker on an explicit `python3`, with the source tree's `cardo`
+/// package first on its path (programs v1 §3, source-tree runs).
+fn test_worker(dir: &Path) -> WorkerConfiguration {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cardo-execution/python");
+    Pin::from_parts("python3", package).worker("cardo_test_worker", &[dir.to_path_buf()])
 }

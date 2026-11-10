@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -32,13 +33,16 @@ def alive(pid):
 
 
 class Host:
-    def __init__(self, suite, mode, deadline=1500, raw=False, binary=None, env=None, blocked_stderr=False):
+    def __init__(self, suite, mode, deadline=1500, raw=False, binary=None, env=None, blocked_stderr=False,
+                 program='probe_program', setup=None):
         self.dir = Path(tempfile.mkdtemp(prefix='run-', dir=suite.work))
         self.socket = self.dir / 'host.sock'
         config = {'mode': mode, 'record': str(self.dir / 'config.json')}
+        # setup(host) runs before the host starts and answers config to add.
+        config.update(setup(self) if setup else {})
         self.log = open(self.dir / 'stderr.log', 'w+')
         args = [str(binary or suite.binary), 'serve', '--socket', str(self.socket),
-                '--program', 'probe_program', '--program-config', json.dumps(config),
+                '--program', program, '--program-config', json.dumps(config),
                 '--program-path', str(suite.work), '--alive-ms', str(deadline), '--grace-ms', '250']
         self.config_path = self.dir / 'next.json'
         self.config_path.write_text(json.dumps(config))
@@ -240,6 +244,426 @@ if __name__ == '__main__':
         finally: h.close()
 
 
+
+WIRE_PROGRAM = r'''import json, os
+from cardo import operations, wire
+
+
+def record(p, **entry):
+    entry['pid'] = os.getpid()
+    with open(p.config['record'] + '.ndjson', 'a') as f:
+        f.write(json.dumps(entry) + '\n')
+
+
+class Missing(wire.Refused):
+    """the hand-written table's class for document_unknown"""
+    code = 'document_unknown'
+
+
+class Table:
+    ERRORS = {'document_unknown': Missing}
+
+
+def over_leg(p, cfg):
+    read_fd = os.open(cfg['to_program'], os.O_RDONLY | os.O_NONBLOCK)
+    write_fd = os.open(cfg['from_program'], os.O_WRONLY)
+    client = wire.over(read_fd, write_fd, program=p, table=Table)
+    session = client.call('document.inspect', {'document_id': cfg['document']})['session']
+    try:
+        client.call('document.inspect', {'document_id': cfg['document'] + '-missing'})
+        refused = None
+    except wire.Refused as e:
+        refused = type(e).__name__
+    record(p, over={'session': session, 'refused': refused})
+    while not os.path.exists(cfg['to_program'] + '.closed'):
+        p.wait(.05)
+    errors = []
+    for _ in range(2):
+        try:
+            client.call('document.inspect', {'document_id': cfg['document']})
+            errors.append(None)
+        except Exception as e:
+            errors.append(type(e).__name__)
+    record(p, over_closed=errors)
+
+
+def connect(p, cfg):
+    # The host spawns its program before it binds its socket.
+    while True:
+        try:
+            return wire.connect(cfg['socket'], program=None if cfg.get('untick') else p,
+                                timeout=cfg.get('timeout', 30))
+        except wire.Disconnected:
+            p.wait(.05)
+
+
+def main(p):
+    cfg = p.config
+    client = connect(p, cfg)
+    if cfg['mode'] == 'held':
+        record(p, calling=True)
+        try:
+            client.call('document.inspect', {'document_id': 'held'})
+            record(p, held='answered')
+        except wire.CallTimeout:
+            record(p, held='CallTimeout')
+        while True:
+            p.wait(1)
+    try:
+        client.call('document.open', {'document_id': cfg['document'],
+                                      'durability': {'mode': 'explicit_save', 'path': cfg['path']}})
+    except operations.DocumentOpen:
+        pass
+    if cfg['mode'] == 'watch':
+        try:
+            client.call('document.inspect', {'document_id': cfg['document'] + '-missing'})
+        except wire.Refused as e:
+            record(p, refused=type(e).__name__, code=e.code, named=type(e) is operations.ERRORS.get(e.code))
+        over_leg(p, cfg)
+    for change in client.watch(cfg['document'], type='metric'):
+        record(p, change=change._asdict())
+        while os.path.exists(cfg['stall']):
+            p.wait(.05)
+'''
+
+
+class Proxy:
+    """The suite's proxy between a program and its host. cut() drops every
+    connection; `hold` stops forwarding replies; `swallow_lag` (G4's break)
+    eats each lag event and keeps the program's side of the connection open."""
+
+    def __init__(self, upstream, listen):
+        self.upstream, self.listen = str(upstream), str(listen)
+        self.hold = self.swallow_lag = False
+        self.pairs = []
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(self.listen)
+        self.server.listen()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                client, _ = self.server.accept()
+            except OSError:
+                return
+            up = socket.socket(socket.AF_UNIX)
+            # The host binds after it spawns its program; wait for it.
+            if not eventually(lambda: up.connect_ex(self.upstream) == 0, 10):
+                client.close()
+                continue
+            self.pairs.append((client, up))
+            threading.Thread(target=self._pump, args=(client, up, False), daemon=True).start()
+            threading.Thread(target=self._pump, args=(up, client, True), daemon=True).start()
+
+    def _pump(self, src, dst, downstream):
+        buf = b''
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                buf += data
+                while b'\n' in buf:
+                    line, buf = buf.split(b'\n', 1)
+                    if downstream and self.hold:
+                        continue
+                    if downstream and self.swallow_lag and b'"event"' in line and b'"lag"' in line:
+                        continue
+                    dst.sendall(line + b'\n')
+        except OSError:
+            pass
+        if downstream and self.swallow_lag:
+            return
+        self._drop(src, dst)
+
+    def _drop(self, *socks):
+        for s in socks:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def cut(self):
+        pairs, self.pairs = self.pairs, []
+        for pair in pairs:
+            self._drop(*pair)
+
+    def close(self):
+        self.server.close()
+        self.cut()
+
+
+class Raw:
+    """The suite's own line client to a host."""
+
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(30)
+        self.sock.connect(str(path))
+        self.file = self.sock.makefile('rw', encoding='utf-8')
+        self.n = 0
+
+    def call(self, op, args=None):
+        self.n += 1
+        self.file.write(json.dumps({'id': self.n, 'op': op, 'args': args or {}}) + '\n')
+        self.file.flush()
+        reply = json.loads(self.file.readline())
+        assert reply.get('id') == self.n, reply
+        return reply
+
+    def ok(self, op, args=None):
+        reply = self.call(op, args)
+        assert reply.get('ok') is True, reply
+        return reply
+
+    def fence(self, doc):
+        head = self.ok('document.inspect', {'document_id': doc})['result']
+        return {'kind': 'whole_document', 'document_id': doc, 'session': head['session'], 'revision': head['revision']}
+
+    def put(self, doc, node_id, value):
+        return self.ok('nonvisual.apply_batch', {
+            'edits': [{'kind': 'nonvisual.put', 'id': node_id, 'family': 'metric', 'value': value}],
+            'target': {'fence': self.fence(doc)}})
+
+    def flood(self, doc, commits):
+        """`commits` pipelined writes, replies read beside them."""
+        fence = self.fence(doc)
+        writer = Raw(self.sock.getpeername())
+        replies = []
+        reader = threading.Thread(target=lambda: replies.extend(
+            json.loads(writer.file.readline()) for _ in range(commits)))
+        reader.start()
+        for i in range(commits):
+            writer.file.write(json.dumps({'id': i, 'op': 'nonvisual.apply_batch', 'args': {
+                'edits': [{'kind': 'nonvisual.put', 'id': 'flood', 'family': 'metric', 'value': i}],
+                'target': {'fence': dict(fence, revision=fence['revision'] + i)}}}) + '\n')
+        writer.file.flush()
+        reader.join()
+        writer.sock.close()
+        return [r for r in replies if not r.get('ok')]
+
+    def query(self, doc):
+        args, rows = {'document_id': doc, 'type': 'metric'}, []
+        while True:
+            result = self.ok('document.query', args)['result']
+            rows += result['rows']
+            if not result.get('next'):
+                return rows, result['fence']
+            args = dict(args, after=result['next'])
+
+
+def records(host):
+    path = host.dir / 'config.json.ndjson'
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def wire_host(suite, mode, deadline=0, proxy=None, **config):
+    """A host running WIRE_PROGRAM, through a suite proxy when `proxy` is a
+    dict of the proxy's flags, set before the program starts."""
+    (suite.work / 'wire_program.py').write_text(WIRE_PROGRAM)
+
+    def setup(host):
+        host.proxy = Proxy(host.socket, host.dir / 'p.sock') if proxy is not None else None
+        for flag, value in (proxy or {}).items():
+            setattr(host.proxy, flag, value)
+        target = host.proxy.listen if proxy else str(host.socket)
+        if mode == 'watch':
+            host.bridge = Bridge(host)
+            config.update(to_program=str(host.bridge.to_program), from_program=str(host.bridge.from_program))
+        return dict(config, socket=target, document=f'{mode}-doc', path=str(host.dir / 'doc.cardo.json'),
+                    stall=str(host.dir / 'stall'))
+    return Host(suite, mode, deadline=deadline, program='wire_program', setup=setup)
+
+
+def close_wire_host(host):
+    if host.proxy:
+        host.proxy.close()
+    host.close()
+
+
+def seen(host, key, after=0, pid=None):
+    """The program's records carrying `key`, from index `after`."""
+    return [r for r in records(host)[after:] if key in r and (pid is None or r['pid'] == pid)]
+
+
+def same_rows(change, raw, doc):
+    rows, fence = raw.query(doc)
+    key = lambda row: json.dumps(row, sort_keys=True)
+    return change['fence'] == fence and sorted(map(key, change['rows'])) == sorted(map(key, rows))
+
+
+class Bridge:
+    """G4's descriptor leg: two FIFOs the program opens, bridged to its own
+    host connection. close() ends it as a caller ending its child would."""
+
+    def __init__(self, host):
+        self.to_program, self.from_program = host.dir / 'to.fifo', host.dir / 'from.fifo'
+        os.mkfifo(self.to_program)
+        os.mkfifo(self.from_program)
+        self.host, self.after_close = host, []
+        self.closed = False
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        out = os.open(self.to_program, os.O_WRONLY)       # waits for the program's reader
+        inp = os.open(self.from_program, os.O_RDONLY)     # waits for the program's writer
+        assert eventually(lambda: self.host.socket.exists(), 10), 'G4 setup: host socket'
+        up = socket.socket(socket.AF_UNIX)
+        up.connect(str(self.host.socket))
+        self.up, self.out = up, out
+
+        def down():
+            while True:
+                try:
+                    data = up.recv(65536)
+                except OSError:
+                    data = b''
+                if not data:
+                    os.close(out)
+                    return
+                os.write(out, data)
+        threading.Thread(target=down, daemon=True).start()
+        while True:
+            data = os.read(inp, 65536)
+            if not data:
+                return
+            if self.closed:
+                self.after_close.append(data)
+                continue
+            up.sendall(data)
+
+    def close(self):
+        self.closed = True
+        self.up.shutdown(socket.SHUT_RDWR)
+
+
+def g4(suite, broken):
+    h = wire_host(suite, 'watch', proxy={'swallow_lag': broken})
+    raw = None
+    try:
+        bridge = h.bridge
+        refused = eventually(lambda: seen(h, 'refused'), 10)
+        assert refused, 'G4 setup: the program made its bad call'
+        assert refused[0]['refused'] == 'DocumentUnknown' and refused[0]['named'], \
+            f'G4 a bad call raises the named Refused subclass: {refused[0]}'
+        over = eventually(lambda: seen(h, 'over'), 10)
+        assert over and over[0]['over']['session'] and over[0]['over']['refused'] == 'Missing', \
+            f'G4 a wire.over client calls and raises the hand table class: {over}'
+        bridge.close()
+        (h.dir / 'to.fifo.closed').touch()
+        closed = eventually(lambda: seen(h, 'over_closed'), 10)
+        assert closed and closed[0]['over_closed'] == ['Disconnected', 'Disconnected'], \
+            f'G4 after the pipe closes a wire.over client raises Disconnected: {closed}'
+        time.sleep(.3)
+        assert len(b''.join(bridge.after_close).splitlines()) <= 1, \
+            f'G4 a closed wire.over client sends nothing more: {bridge.after_close}'
+        first = eventually(lambda: seen(h, 'change'), 10)
+        assert first and first[0]['change']['reset'] and first[0]['change']['rows'] == [], \
+            f'G4 the watch yields the snapshot first: {first}'
+        pid, doc = first[0]['pid'], 'watch-doc'
+        raw = Raw(h.socket)
+        for i in range(3):
+            receipt = raw.put(doc, f'm-{i}', {'n': i})['receipt']['receipt_id']
+            got = eventually(lambda: [r for r in seen(h, 'change', pid=pid)
+                                      if r['change']['receipt_id'] == receipt])
+            assert got and [row['id'] for row in got[0]['change']['upsert']] == [f'm-{i}'] \
+                and not got[0]['change']['reset'], f'G4 each commit yields its diff: {records(h)[-2:]}'
+        (h.dir / 'stall').touch()
+        mark = len(records(h))
+        raw.put(doc, 'trigger', {'n': -1})
+        assert eventually(lambda: seen(h, 'change', mark)), 'G4 setup: the program took the trigger diff'
+        refusals = raw.flood(doc, 3000)
+        assert not refusals, f'G4 setup: the flood lands: {refusals[:1]}'
+        mark = len(records(h))
+        (h.dir / 'stall').unlink()
+        relisted = eventually(lambda: [r for r in seen(h, 'change', mark) if r['change']['reset']], 15)
+        assert relisted and relisted[0]['pid'] == pid and same_rows(relisted[0]['change'], raw, doc), \
+            f'G4 after lag the next reset equals document.query at its fence: {len(seen(h, "change", mark))} changes ' \
+            f'since the flood, resets {[r["change"]["fence"] for r in relisted or []][:1]}'
+        mark = len(records(h))
+        h.proxy.cut()
+        cut = eventually(lambda: seen(h, 'change', mark), 10)
+        assert cut and cut[0]['pid'] == pid and cut[0]['change']['reset'] and same_rows(cut[0]['change'], raw, doc), \
+            f'G4 after a cut the next change is a reset equal to document.query: {cut[:1]}'
+        status = h.status()
+        assert status['restarts'] == 0 and status['pid'] == pid, f'G4 the program ran throughout: {status}'
+    finally:
+        if raw:
+            raw.sock.close()
+        close_wire_host(h)
+
+
+def g2_watch(suite, broken):
+    h = wire_host(suite, 'idle', deadline=1500, untick=broken)
+    try:
+        first = eventually(lambda: seen(h, 'change'), 10)
+        assert first and first[0]['change']['reset'], 'G2-watch setup: the program watches'
+        pid = first[0]['pid']
+        time.sleep(4.5)
+        status = h.status()
+        assert status['state'] == 'running' and status['restarts'] == 0 and status['pid'] == pid, \
+            f'G2-watch a program idle on a quiet watch is not restarted: {status}'
+    finally:
+        close_wire_host(h)
+
+
+def g2_call(suite, broken):
+    h = wire_host(suite, 'held', deadline=1500, proxy={'hold': True}, timeout=4.5, untick=broken)
+    try:
+        calling = eventually(lambda: seen(h, 'calling'), 10)
+        assert calling, 'G2-call setup: the program made its call'
+        pid = calling[0]['pid']
+        held = eventually(lambda: seen(h, 'held'), 8)
+        status = h.status()
+        assert held and held[0] == dict(held[0], pid=pid, held='CallTimeout') and status['restarts'] == 0 \
+            and status['pid'] == pid, \
+            f'G2-call a program waiting on a call held past the deadline is not restarted: {status} {held}'
+    finally:
+        close_wire_host(h)
+
+
+def regenerate(suite):
+    """The committed table for provider cardo is what the reference host,
+    `cardo-proof serve`, answers. Provider cardo's operations follow a
+    host's composition (resource.attach needs an attacher), so the table is
+    graded against the one composition the wire suite grades."""
+    work = Path(tempfile.mkdtemp(prefix='gen-', dir=suite.work))
+    sock = work / 'host.sock'
+    with open(work / 'serve.log', 'w') as log:
+        host = subprocess.Popen([str(suite.binary), 'serve', '--socket', str(sock)], env=suite.env,
+                                stdout=log, stderr=log)
+    try:
+        assert eventually(lambda: sock.exists() or host.poll() is not None), 'generate setup: host socket'
+        out = work / 'operations.py'
+        subprocess.run([sys.executable, '-m', 'cardo.generate', '--socket', str(sock), '--provider', 'cardo',
+                        '--out', str(out)], env=dict(suite.env, PYTHONPATH=suite.env['CARDO_PROOF_PACKAGE_DIR']),
+                       check=True)
+        committed = Path(suite.env['CARDO_PROOF_PACKAGE_DIR']) / 'cardo/operations.py'
+        assert out.read_text() == committed.read_text(), \
+            f'generate: regenerating the provider cardo table against cardo-proof gives the committed file ({out})'
+    finally:
+        host.terminate()
+        host.wait(timeout=12)
+
+
+# What each wire-side gate's red leg breaks.
+WIRE_BREAKS = {
+    'G2-watch': 'the program connects without program=, so its waits write no alive line',
+    'G2-call': 'the program connects without program=, so its waits write no alive line',
+    'G4': 'the proxy swallows the lag event and holds the connection',
+}
+
+# Each wire-side gate's red leg must fail on this claim, not on its setup.
+WIRE_GATES = {
+    'G2-watch': (g2_watch, 'G2-watch a program idle on a quiet watch is not restarted'),
+    'G2-call': (g2_call, 'G2-call a program waiting on a call held past the deadline is not restarted'),
+    'G4': (g4, 'G4 after lag the next reset equals document.query at its fence'),
+}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--binary', required=True)
@@ -249,6 +673,28 @@ def main():
     args = parser.parse_args()
     suite = Suite(args.binary, args.workdir)
     results = {}
+    if args.prove_red:
+        log = Path(args.log_dir or args.workdir)
+        log.mkdir(parents=True, exist_ok=True)
+    regenerate(suite)
+    print('generate PASS', flush=True)
+    results['generate'] = {'green': 'PASS'}
+    for gate, (run, claim) in WIRE_GATES.items():
+        run(suite, False)
+        print(gate, 'PASS', flush=True)
+        results[gate] = {'green': 'PASS'}
+        if args.prove_red:
+            try:
+                run(suite, True)
+            except AssertionError as error:
+                assert str(error).startswith(claim), f'{gate} red failed on {error!r}, not on its claim {claim!r}'
+                (log / (gate + '.red.log')).write_text(json.dumps(
+                    {'gate': gate, 'break': WIRE_BREAKS[gate], 'went_red': True, 'claim': claim,
+                     'failure': str(error)}, indent=2) + '\n')
+                results[gate]['red'] = str(error)
+                print(gate, 'RED:', error, flush=True)
+            else:
+                raise AssertionError(gate + ' break did not fail')
     for gate in ['G1', 'G2', 'G3', 'G5']:
         run = getattr(suite, gate.lower())
         run(False)
