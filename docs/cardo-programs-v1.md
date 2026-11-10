@@ -1,0 +1,128 @@
+# cardo programs v1: hosting Python programs
+
+Status: contract, approved by Daedalus 2026-11-10 (T-13194, spec r3; record `architecture/contracts/cardo-programs-v1.yaml`). Sections 1 to 7 are normative. Not yet implemented: `ProgramProcess`, the interpreter pin and the `cardo` Python package land under T-13194; until then `SourceProcess` is the only supervisor.
+
+## Why
+
+Lance ruled on 2026-11-10: "i am looking for praesidium-kernel owning the python lifecycle using rust native python runtime", "arris has a working python implementation", and "where possible, we should move items from arris down to cardo so we can reuse it in praesidium-kernel."
+
+The praesidium kernel will host long-running Python programs (task T-13193, kernel program host). Each is a CPython child that the kernel spawns, restarts and reaps. The program runs its own loop and calls the kernel back over the kernel's socket. The first program is the mail delivery service, read-only.
+
+Three products now start Python children from a cardo host: arris, foundry and the praesidium kernel. Today each one has its own answer, or none, to four questions: which interpreter, how a child is supervised, what the child's side of the pipe looks like, and how Python talks to a cardo socket. This spec gives cardo one answer to each.
+
+What exists, read at cardo 94d58bb and arris 0b7790cf:
+
+- cardo-execution owns how a Python child is launched (`WorkerConfiguration`, `command_for`) and has two supervisors. `WorkerRuntime` drives a request and response worker. `SourceProcess` supervises a wake-only watcher.
+- `SourceProcess` is wrong for a program in three ways. Its stdout accepts exactly `{"wake":{}}` and restarts the child on any other line. It has no liveness deadline, so a child that hangs with its pipes open is never restarted. Its `stop()` sends SIGKILL at once.
+- cardo has no interpreter pin. cardo-proof and foundry start a bare `python3`. arris records one interpreter at install in `runtime.json`, but falls back to a bare `python3` when the file is missing.
+- cardo has no Python package. The request loop is hand-rolled three times in cardo (`nvext_worker.py`, `nvingest_worker.py`, `cardo_test_worker.py`) and once in foundry. Only arris's copy guards stdout and answers a malformed line.
+- arris has a wire client transport on the standard library, with typed errors and a generated operation table. It has no subscribe. A timeout poisons its session, and it reads its socket path from the environment.
+
+## 1. The program contract
+
+This is what a program relies on and what a host relies on.
+
+1. **Config.** The first line on stdin is one JSON object, the host's config for this start of the program, passed through unchanged. The host supplies it afresh for every start, automatic restarts included (§2). The socket path and whatever identifies the program as a caller travel in it. The shell and the client read nothing from the environment.
+2. **Stop.** Stdin stays open. EOF means exit now. To stop a program, the host closes stdin, waits a grace period the host sets, then kills and reaps. Host death produces the same EOF. The shell enforces the same bound from inside: at EOF it gives the program's thread the grace period to exit, then ends the process itself (§4.1). So a program is gone within the grace period of EOF whether or not a host is alive to kill it.
+3. **Channel.** Before any program code is imported, the shell duplicates fd 1 as the protocol channel and points fd 1 at stderr. `print()` and C-level writes to stdout therefore land in the log. The protocol channel carries one line, `{"alive":{}}`. Any other line on it is a violation: the host kills and restarts the program.
+4. **Liveness.** If the host sets a deadline and no alive line arrives within it, the host kills and restarts the program. The shell writes the first alive line after it reads the config and before it imports the program. After that the line is written only from the program's own thread, at most once a second: by `cardo.wire` inside every wait it makes (a reply, a subscription line, an idle tick, a reconnect backoff), by `program.wait()`, and by an explicit `program.alive()`. No side thread writes it. Every wait in `cardo.wire` is bounded (§4.2), so waiting on the kernel never counts as silence and no wait hides a hang. A host sets the deadline above the longest stretch its program computes between two waits.
+5. **Log.** Stderr is inherited by the host and is free-form.
+6. **Restart.** Any exit restarts the program with backoff, including exit 0. A program has no "finished".
+7. **Kill-safe.** A program must be safe to kill at any instant. The grace period is a courtesy.
+
+The host's, not cardo's: which programs run, what the config holds, watching a program's files and deciding to replace it, the deadline and grace values, and how a program is admitted as a caller.
+
+## 2. `ProgramProcess` (Rust, cardo-execution)
+
+`cardo_execution::program::ProgramProcess` supervises one program. `SourceProcess` keeps its public API and its behaviour exactly. Both become thin entries over one private supervision loop (spawn, config line, held stdin, backoff, kill and reap, event queue), so there is one loop and not two.
+
+- **Start.** `ProgramProcess::start(ProgramSpec)`. The spec holds the `WorkerConfiguration` (from the pin, §3), the entry (`module` or `module:function`, default function `main`), the config factory, `initial_restarts`, `alive_within: Option<Duration>`, `stop_grace: Duration`, and an `updated` notify callback.
+- **Config factory.** The config is a host function, not a value. The supervisor calls it immediately before every spawn, the first start and each automatic restart, and only after the previous child has been reaped. It receives the restart count and returns the config object or an error. An error is a `start_failed` with backoff. A host that admits each incarnation with its own credential mints the new one and revokes the old one here.
+- **Launch.** The child is `<executable> -m cardo.program <entry> --grace-ms <stop_grace>`. The shell, not the program, is the process entry. That is what makes contract item 3 hold for import-time code, and the grace argument is what lets the shell enforce item 2 without the host.
+- **Backoff.** As `SourceProcess` today: 1 s, doubling to 60 s, reset after 60 s of uptime. A start failure, an exit, a violation and a missed deadline all use it.
+- **Events.** `updates()` yields `ProgramEvent {state, pid, restarts, backoff_ms, error, reason}`. `state` is `running` or `restarting`. `reason` is set on `restarting`: `exited`, `violation`, `silent` or `start_failed`. The `updated` callback fires after each queued event.
+- **Stop.** `request_stop()` closes the child's stdin and returns. `stop()` does that, waits up to `stop_grace` for the exit, then kills and reaps; it returns only when the child is reaped. `Drop` calls `stop()`. A host stopping several programs calls `request_stop()` on each, then `stop()` on each, so shutdown costs one grace period and not one per program.
+- **Replace.** There is no replace verb. A host stops the process and starts a new one. `restarts()` returns the current count for a host that wants to carry it into `initial_restarts`.
+
+## 3. Interpreter pin and install (Rust, cardo-execution)
+
+`cardo_execution::interpreter`. A module, not a new crate: this crate already owns the launch command, and a resolved pin is a `WorkerConfiguration`.
+
+- **One file, one shape.** `<prefix>/lib/<product>/runtime.json`: `{"python_executable", "python_version", "python_implementation"}`. Unknown keys are ignored on read, and install takes extra keys to merge in, so arris keeps its `host_api` key.
+- **Install.** `install(lib_dir, interpreter, minimum_version, extra)`. It runs the interpreter and refuses unless it is CPython at or above the minimum (cardo's own floor is 3.11; a product may pass a higher one). It writes the embedded `cardo` package to `<lib_dir>/python/cardo/`, replacing the directory by rename. It writes `runtime.json` last, by rename. The product's install recipe names the interpreter path. cardo provisions nothing.
+- **Resolve.** `resolve(lib_dir, env_override)`. The executable comes from the named environment variable when it is set, otherwise from `runtime.json`. It refuses, with a code, when the file is missing or malformed or the executable does not exist. There is no bare `python3` fallback. `installed_lib(product)` finds `<prefix>/lib/<product>` from the running executable with symlinks resolved.
+- **Use.** `Pin::worker(module, extra_python_path)` returns the `WorkerConfiguration`, with the installed package directory first on the path. `Pin::probe()` runs the interpreter and returns the report a product prints in its own `info`: executable, recorded version, live version, implementation, and where it was resolved from. A difference between recorded and live version is reported, not refused.
+- **Source-tree runs.** `Pin::from_parts(executable, package_dir)` builds a pin with no file, for a host run from a build tree and for tests.
+- **Embedding.** The package source lives in the crate at `crates/cardo-execution/python/cardo/`. A `build.rs` embeds every file under it, so there is no hand-kept file list. The installed Python therefore always matches the cardo rev a product's Cargo.toml pins. There is one pin, no registry, and no need for a cardo checkout on the build machine.
+
+## 4. The `cardo` Python package
+
+Standard library only. No product operation names.
+
+### 4.1 `cardo.program`
+
+The shell for §1. `python -m cardo.program <entry> --grace-ms N` takes the channel, reads the config line, writes the first alive line, starts the stdin thread, imports the entry and calls it with a `Program`.
+
+The stdin thread does two things and never writes the alive line. At EOF it sets the stop flag, which the waits below turn into `Stopped`. It then waits the grace period, and if the process is still running it ends the process with `os._exit`. Between EOF and that exit the thread does no I/O: it writes nothing to stderr or to any other descriptor, so nothing a reader fails to drain can hold the exit back. The exit does not depend on the program's thread reaching a wait, so a program hung in Python code is gone within the grace period of EOF, with a host or without one. Item 7 already requires a program to survive this.
+
+- `program.config`: the config object.
+- `program.alive()`: write the alive line if a second has passed since the last one.
+- `program.wait(seconds)`: sleep, writing alive, and raise `Stopped` at EOF.
+- `program.stopping`: true after EOF.
+- `Stopped` subclasses `SystemExit`, so a program's own `except Exception` does not swallow it and an uncaught one exits 0.
+- An uncaught exception prints its traceback to stderr and exits 1. A return from the entry exits 0. The host restarts either way.
+- Every exit the shell makes is `os._exit`, on the program's thread as well as on the stdin thread. The shell never enters interpreter shutdown, where exit handlers and flushes could block and where the stdin thread could no longer run. So whatever the program's thread is doing or blocked on after EOF, a traceback write included, the stdin thread's exit still fires at the grace period. Exit handlers do not run; item 7 covers that.
+
+### 4.2 `cardo.wire`
+
+`wire.connect(socket_path, program=None, timeout=30.0, transcript=None, table=None)`. The path is an argument. Nothing is read from the environment.
+
+- `client.call(op, args=None, timeout=None)` sends `{"id","op","args"}` and returns `result`. Ids are serial and the reply's id is checked.
+- `client.query(document_id, ...)` runs `document.query` and follows `after` to the last page. It returns the rows and the fence.
+- `client.watch(document_id, type, where, fields)` runs `query.subscribe` on its own connection and yields `Change` values. The first is a reset carrying the full row set. A diff line yields `upsert` and `remove`. A server reset line yields a reset. After a `lag` event, a close or a lost connection, the client subscribes again on a new connection, with backoff from 0.1 s to 5 s, and yields the reply as a reset. That reset is the re-list: the caller replaces its set and has missed no final state.
+- **Refusals.** A refused call raises `Refused` with `code`, `message`, `details` and `request_id`. The codes of cardo's own provider have named subclasses, generated from discovery and committed in the package. A product's table (§4.4) adds its own. An unknown code raises plain `Refused`. A refused subscribe raises too, on the first subscribe and on a re-subscribe; the program exits and the host's backoff is the retry.
+- **Failures.** `CallTimeout`, `Disconnected` and `ProtocolViolation` each close the connection, and the next call opens a new one. Nothing is retried for the caller: a write whose reply was lost has an unknown outcome, and the caller is told so.
+- **Waits.** Every wait is a `select` of at most one second on a buffered socket reader. When `program` is given, each tick writes the alive line and raises `Stopped` at EOF. This is contract item 4's guarantee.
+- **Transcript.** When a directory is given, requests and responses (subscription lines included) are appended to `requests.ndjson` and `responses.ndjson`. Each rotates at 16 MiB and keeps one previous file.
+- With a `table`, a call to an operation the table does not list raises before anything is sent.
+- A client is used from one thread.
+
+### 4.3 `cardo.worker`
+
+`worker.serve(operations)`: the request and response loop that `WorkerRuntime` drives. It takes the channel the same way as §1 item 3, answers a malformed line with `malformed_request` and an unknown operation with `unknown_operation` without ending the loop, and exits on stdin EOF or a broken pipe. It is ported from arris's `arris_worker/__main__.py`. cardo's three hand-rolled loops are replaced by it.
+
+### 4.4 `cardo.generate`
+
+`python -m cardo.generate --socket PATH [--provider NAME ...] --out FILE`. It reads a live kernel's `registry.discover` and emits a module: `OPERATIONS` (name to provider, kind, effect, fences_on, description), one `Refused` subclass per error code with its description, and `ERRORS` (code to class). Reading discovery and emitting are two functions, so a product whose catalogue has more than discovery carries (arris's per-argument prose) supplies its own reader and uses cardo's emitter. The product ships the emitted module; cardo's package carries only the table for provider `cardo`.
+
+## 5. cardo's own hosts
+
+- cardo-proof starts every Python child through the pin. `just install-proof` runs the install. A build-tree run takes `CARDO_PROOF_PYTHON` and the source package directory. No `python3` literal remains in `crates/` outside a test's explicit interpreter argument.
+- cardo-proof gains a program host for the gates: `serve --program <entry>` with its config, deadline and grace, and a host operation `proof.programs` that returns each program's last `ProgramEvent` fields.
+
+## 6. Gates
+
+One suite, `conformance/program_suite.py`, run by `just conformance` against cardo-proof. Each gate names a product claim. Each has one red leg that fails on the gate's own assertion, kept in the suite the way `wire_suite.py` keeps its break modes; the breaks named here may be swapped for another that fails the same assertion.
+
+- **G1, lifecycle.** A program receives its config. Stopping the host ends the program by EOF within the grace period. A raw child that ignores EOF is killed by the host when the grace period ends. Killing the host with SIGKILL leaves no program process within the grace period, both for a program in a wait and for a program hung in a Python loop that reaches no wait. A program that exits is restarted, and `proof.programs` shows `restarting`, reason `exited`, a growing backoff, then a new pid. Red: the hung program started without the shell survives the host's SIGKILL, so "no program process" fails.
+- **G2, liveness.** A program whose loop hangs is restarted with reason `silent`. A program idle on a quiet watch, and a program waiting on a call the suite's proxy holds for longer than the deadline, are not restarted. Red: the same host run with no deadline set.
+- **G3, channel.** A program that calls `print()` and writes raw bytes to fd 1 keeps running, and both appear in the host's stderr. A raw child that writes another line on the protocol channel is restarted with reason `violation`. Red: the same program started without the shell.
+- **G4, watch.** A program's watch yields the snapshot, then a diff for each commit the suite makes. After the suite floods past the subscriber queue while the program stalls, and after the proxy cuts the connection, the next change is a reset whose rows equal `document.query` at that fence. A bad call raises the named `Refused` subclass. Red: the proxy swallows the `lag` event and holds the connection.
+- **G5, pin and install.** After `install` into an empty prefix, the host started from that prefix runs the program on the recorded interpreter (a wrapper interpreter that leaves a marker proves which one ran) with the installed package and no source directory on the path. With `runtime.json` removed, the host refuses to start and names the missing file. The override variable wins over the file. Red: `runtime.json` names the plain interpreter, so the marker is absent.
+
+Regression: `just check` and the existing `just conformance` classes stay green with no edit to their expectations. That is the evidence `SourceProcess` did not change.
+
+## 7. Explicitly unsupported
+
+- Provisioning CPython, virtual environments, or third-party packages. A product's own Python dependencies are the product's.
+- An embedded interpreter, or any language but CPython. arris built both, measured them and adopted the child.
+- A guaranteed graceful exit. Item 7 stands in for it.
+- A program hung in native code that holds the interpreter lock while its host is killed. No Python thread can run then, so the shell cannot end the process. A live host still kills it, at the liveness deadline or at stop.
+- Detecting a program whose loop turns but does the wrong thing, or one that calls `program.alive()` from a loop that makes no progress.
+- Retrying a call for the caller, and exactly-once writes.
+- A client helper for `events.subscribe`. Programs watch with `query.subscribe`.
+- Watching files and replacing a program. Caller identity and admission. Both are the host's.
+- Any program-to-host message on the pipe other than the alive line. Programs talk over the socket.
+- Resource limits or sandboxing. The process boundary is a failure boundary.
+- Verifying installed package files at start. An installed file edited by hand is not detected.
+- Windows.
