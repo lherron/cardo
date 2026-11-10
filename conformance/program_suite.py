@@ -813,6 +813,31 @@ def worker_loop(suite):
         f'worker a product to_error builds the whole error object: {replies[3]} {replies[5]}'
 
 
+def wait_nothing(suite):
+    """A wait that can never return is a programming error, and it would
+    tick alive for ever, so the host would never restart the program. It
+    raises instead. With a timeout it is the loop's sleep and answers None."""
+    code = (
+        "import os, sys\n"
+        "from cardo import wire\n"
+        "r, w = os.pipe()\n"
+        "client = wire.connect(sys.argv[1]) if len(sys.argv) > 1 else wire.over(r, w)\n"
+        "print(client.wait([], timeout=0.05))\n"
+        "try:\n"
+        "    client.wait([])\n"
+        "    print('returned')\n"
+        "except ValueError as error:\n"
+        "    print('ValueError')\n"
+    )
+    env = dict(os.environ, PYTHONPATH=suite.env['CARDO_PROOF_PACKAGE_DIR'])
+    try:
+        out = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, timeout=5).stdout
+    except subprocess.TimeoutExpired:
+        out = 'hung'
+    assert out.split() == ['None', 'ValueError'], \
+        f'wait with a timeout and no watch answers None; with neither it raises ValueError: {out!r}'
+
+
 # What each wire-side gate's red leg breaks.
 WIRE_BREAKS = {
     'G2-watch': 'the program connects without program=, so its waits write no alive line',
@@ -846,6 +871,9 @@ def main():
     worker_loop(suite)
     print('worker PASS', flush=True)
     results['worker'] = {'green': 'PASS'}
+    wait_nothing(suite)
+    print('wait-nothing PASS', flush=True)
+    results['wait-nothing'] = {'green': 'PASS'}
     for gate, (run, claim) in WIRE_GATES.items():
         run(suite, False)
         print(gate, 'PASS', flush=True)

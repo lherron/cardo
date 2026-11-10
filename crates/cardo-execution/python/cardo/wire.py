@@ -475,12 +475,17 @@ class Client:
     def wait(self, watches, timeout=None):
         """Answer (watch, change) for the first watch with a change, or None
         once `timeout` seconds pass with none. Closed watches are skipped.
-        Of several with a change ready, the one served longest ago wins."""
+        Of several with a change ready, the one served longest ago wins.
+        With no open watch, a timeout makes this the loop's sleep; without
+        one it raises ValueError, since it could never return."""
         deadline = None if timeout is None else time.monotonic() + timeout
         span = 0.0  # the first pass polls, so every connection's lines are in
         while True:
             self._waits.tick()
             live = sorted((w for w in watches if not w.closed), key=lambda w: w._served)
+            if not live and deadline is None:
+                # It would tick alive for ever, so no host would restart it.
+                raise ValueError("wait has no open watch and no timeout; it would never return")
             readers = {w._transport.read_fd: w for w in live if w._transport is not None}
             if readers:
                 try:
