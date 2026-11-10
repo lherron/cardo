@@ -42,10 +42,76 @@ class ActivationRefused(Refused):
     code = 'activation_refused'
 
 
+class BindingUnknown(Refused):
+    """the ingest binding is not attached; inspect ingest.status and attach it first"""
+
+    code = 'binding_unknown'
+
+
 class Cancelled(Refused):
     """the command was cancelled before it ran"""
 
     code = 'cancelled'
+
+
+class CodecInvalid(Refused):
+    """the saved document cannot be decoded; supply a valid document in the declared format"""
+
+    code = 'codec_invalid'
+
+
+class CommandCapacity(Refused):
+    """the owner has no command capacity available; wait for accepted work to settle before retrying"""
+
+    code = 'command_capacity'
+
+
+class ConnectionSubscribed(Refused):
+    """this connection already streams a subscription; use another connection for commands"""
+
+    code = 'connection_subscribed'
+
+
+class CrossDocumentBatch(Refused):
+    """the batch addresses more than one document; split it into one batch per document"""
+
+    code = 'cross_document_batch'
+
+
+class DeleteHasChild(Refused):
+    """the node still has a child in a non-cascading hierarchy; remove or relink the child first"""
+
+    code = 'delete_has_child'
+
+
+class DeleteRefused(Refused):
+    """a live reference forbids deleting its target; remove the reference first"""
+
+    code = 'delete_refused'
+
+
+class DocumentIdMismatch(Refused):
+    """the command document differs from the addressed document; use one document id throughout"""
+
+    code = 'document_id_mismatch'
+
+
+class DocumentIdRequired(Refused):
+    """the operation needs a document id; name the document it addresses"""
+
+    code = 'document_id_required'
+
+
+class DocumentMismatch(Refused):
+    """the fence names another document; read the intended document and use its fence"""
+
+    code = 'document_mismatch'
+
+
+class DocumentNotOpen(Refused):
+    """the operation names a document that is not open; open it before calling"""
+
+    code = 'document_not_open'
 
 
 class DocumentOpen(Refused):
@@ -60,6 +126,18 @@ class DocumentUnknown(Refused):
     code = 'document_unknown'
 
 
+class DuplicateId(Refused):
+    """the candidate contains a repeated node id; assign unique ids"""
+
+    code = 'duplicate_id'
+
+
+class DuplicateOperation(Refused):
+    """an operation binding collides with another binding; correct the host composition"""
+
+    code = 'duplicate_operation'
+
+
 class EditRefused(Refused):
     """the node's type is domain_only; details name the type. Use its domain's edit kinds"""
 
@@ -72,10 +150,82 @@ class EditRejected(Refused):
     code = 'edit_rejected'
 
 
+class ExtensionCallbackFailed(Refused):
+    """the extension callback failed; inspect details.extension_code and its traceback before retrying"""
+
+    code = 'extension_callback_failed'
+
+
+class ExtensionCheckMissing(Refused):
+    """the extension check is no longer pending; prepare the operation again"""
+
+    code = 'extension_check_missing'
+
+
+class ExtensionChecksPending(Refused):
+    """the candidate still has pending extension checks; complete them before committing"""
+
+    code = 'extension_checks_pending'
+
+
+class ExtensionContractViolation(Refused):
+    """the extension violated its callback contract; correct the provider using the error details"""
+
+    code = 'extension_contract_violation'
+
+
+class ExtensionValidationRefused(Refused):
+    """an extension refused a candidate check; correct the edits using its validation result"""
+
+    code = 'extension_validation_refused'
+
+
+class FenceRequired(Refused):
+    """wire writes cannot use target current; present a fence obtained from a fresh read"""
+
+    code = 'fence_required'
+
+
+class FormatRequired(Refused):
+    """opening or saving this document requires a format declaration; supply it"""
+
+    code = 'format_required'
+
+
+class FormatUnsupported(Refused):
+    """the saved format name or version differs from the requested format; use a compatible reader"""
+
+    code = 'format_unsupported'
+
+
+class HierarchyCycle(Refused):
+    """the hierarchy would contain a cycle; choose a parent outside the node's subtree"""
+
+    code = 'hierarchy_cycle'
+
+
+class HierarchyMissing(Refused):
+    """a node's declared hierarchy is absent; link it in each required hierarchy"""
+
+    code = 'hierarchy_missing'
+
+
+class HierarchyUnknown(Refused):
+    """the hierarchy is not registered; use a hierarchy from discovery"""
+
+    code = 'hierarchy_unknown'
+
+
 class HistoryUnavailable(Refused):
     """there is nothing to undo or redo"""
 
     code = 'history_unavailable'
+
+
+class IdReissued(Refused):
+    """a previously issued node id is being reused; provision a fresh id"""
+
+    code = 'id_reissued'
 
 
 class IdempotencyInFlight(Refused):
@@ -90,10 +240,22 @@ class IdempotencyUncertain(Refused):
     code = 'idempotency_uncertain'
 
 
+class IdentityMismatch(Refused):
+    """the edited node's identity differs from its map key; preserve the node id"""
+
+    code = 'identity_mismatch'
+
+
 class InputSchema(Refused):
     """the arguments fail the operation's declared input schema"""
 
     code = 'input_schema'
+
+
+class InternalError(Refused):
+    """the host issued an invalid worker request or could not serialize it; report the host fault"""
+
+    code = 'internal_error'
 
 
 class InvalidArgument(Refused):
@@ -120,10 +282,46 @@ class Lag(Refused):
     code = 'lag'
 
 
+class LayerNotObject(Refused):
+    """the edited payload or domain layer is not an object; supply an object before editing its fields"""
+
+    code = 'layer_not_object'
+
+
+class LoadReadFailed(Refused):
+    """the document file could not be read; check its path and read access"""
+
+    code = 'load_read_failed'
+
+
 class MalformedRequest(Refused):
     """the line is not a request object with id, op and args"""
 
     code = 'malformed_request'
+
+
+class NaturalKeyConflict(Refused):
+    """more than one live node has this natural key; use a unique key"""
+
+    code = 'natural_key_conflict'
+
+
+class NaturalKeyMismatch(Refused):
+    """the payload key fields differ from the addressed natural key; keep them consistent"""
+
+    code = 'natural_key_mismatch'
+
+
+class NaturalKeyMissing(Refused):
+    """a natural-key field is absent; supply every declared key field"""
+
+    code = 'natural_key_missing'
+
+
+class NaturalKeyUndeclared(Refused):
+    """the type has no natural key declaration; address it by id instead"""
+
+    code = 'natural_key_undeclared'
 
 
 class NodeMissing(Refused):
@@ -138,10 +336,46 @@ class NodeTypeMismatch(Refused):
     code = 'node_type_mismatch'
 
 
+class NodeUnavailable(Refused):
+    """the node's type or schema version is unavailable; restore its provider before editing"""
+
+    code = 'node_unavailable'
+
+
 class NotAttachable(Refused):
     """resource.attach names a node whose type declares no attachable"""
 
     code = 'not_attachable'
+
+
+class NotRebuildable(Refused):
+    """the document or its types do not meet rebuildable durability requirements; use observation types and the required durability"""
+
+    code = 'not_rebuildable'
+
+
+class OrderBounds(Refused):
+    """the requested order bounds leave no valid position; read the current sibling order again"""
+
+    code = 'order_bounds'
+
+
+class OrderKey(Refused):
+    """an order key is not valid base-62; supply a valid order key"""
+
+    code = 'order_key'
+
+
+class OrderMissing(Refused):
+    """an authored-order hierarchy requires an order key; supply one on the link"""
+
+    code = 'order_missing'
+
+
+class OrderOnUnordered(Refused):
+    """an order key was supplied for an unordered hierarchy; omit the key"""
+
+    code = 'order_on_unordered'
 
 
 class OutputSchema(Refused):
@@ -150,16 +384,130 @@ class OutputSchema(Refused):
     code = 'output_schema'
 
 
+class OwnerLost(Refused):
+    """the runtime owner input disconnected while work was accepted; reconnect and reconcile the outcome before retrying"""
+
+    code = 'owner_lost'
+
+
+class OwnerRequired(Refused):
+    """this connection has no selected owner; call owner.select using owner.list"""
+
+    code = 'owner_required'
+
+
+class OwnerRetired(Refused):
+    """the selected owner was retired; select an available owner on another connection"""
+
+    code = 'owner_retired'
+
+
 class OwnerUnavailable(Refused):
     """the kernel's owner is not accepting work"""
 
     code = 'owner_unavailable'
 
 
+class ParentMissing(Refused):
+    """the hierarchy parent does not exist; create it or choose a live parent"""
+
+    code = 'parent_missing'
+
+
+class ParentNotAllowed(Refused):
+    """the node type does not allow a parent in this hierarchy; use its declared parent relationships"""
+
+    code = 'parent_not_allowed'
+
+
+class ParentType(Refused):
+    """the parent's type is not allowed by the hierarchy declaration; choose a compatible parent"""
+
+    code = 'parent_type'
+
+
+class PortMissing(Refused):
+    """the reference names a port its target does not declare; use a declared port"""
+
+    code = 'port_missing'
+
+
+class ProjectionReadOnly(Refused):
+    """the document accepts writes only from ingest; change its source instead of authoring it directly"""
+
+    code = 'projection_read_only'
+
+
+class ProviderMismatch(Refused):
+    """the operation is bound to a different provider; correct the host binding"""
+
+    code = 'provider_mismatch'
+
+
+class ReferenceMissing(Refused):
+    """a referenced node is absent; create the target or remove the reference"""
+
+    code = 'reference_missing'
+
+
+class ReferenceTarget(Refused):
+    """a reference target does not match its declared target type; choose a compatible node"""
+
+    code = 'reference_target'
+
+
+class RegistryGenerationMoved(Refused):
+    """the registry changed after candidate preparation; prepare again against the current registry"""
+
+    code = 'registry_generation_moved'
+
+
+class RemapIncomplete(Refused):
+    """the clone remapping omits a node in the subtree; provide a fresh id for every cloned node"""
+
+    code = 'remap_incomplete'
+
+
+class RequiredTargetUnavailable(Refused):
+    """a required reference target is unavailable; restore the target's provider before committing"""
+
+    code = 'required_target_unavailable'
+
+
+class ResourceCurrentnessUnavailable(Refused):
+    """the worker call exceeded its currentness deadline; inspect details and reconcile before retrying"""
+
+    code = 'resource_currentness_unavailable'
+
+
 class ResourceUnavailable(Refused):
     """the node is attachable but cannot be attached now; details.reason is ended, remote or no_tty"""
 
     code = 'resource_unavailable'
+
+
+class RevisionRequired(Refused):
+    """a guarded command has no expected revision; supply a whole-document fence or node read predicates"""
+
+    code = 'revision_required'
+
+
+class RootNotAllowed(Refused):
+    """this type cannot be a root in the hierarchy; link it under an allowed parent"""
+
+    code = 'root_not_allowed'
+
+
+class RuntimeTransportFailed(Refused):
+    """the worker protocol or transport failed; replace the worker and reconcile the command outcome"""
+
+    code = 'runtime_transport_failed'
+
+
+class RuntimeUnavailable(Refused):
+    """the provider worker could not start; check its interpreter, configuration and process access"""
+
+    code = 'runtime_unavailable'
 
 
 class SaveMode(Refused):
@@ -174,6 +522,24 @@ class SavePathRequired(Refused):
     code = 'save_path_required'
 
 
+class SchemaRefused(Refused):
+    """values fail a declared schema; correct the fields named in details.violations"""
+
+    code = 'schema_refused'
+
+
+class SessionRequired(Refused):
+    """a guarded command has no session token; use the session returned by a fresh read"""
+
+    code = 'session_required'
+
+
+class ShutdownCancelled(Refused):
+    """owner shutdown cancelled an accepted command; reconnect and reconcile its state before retrying"""
+
+    code = 'shutdown_cancelled'
+
+
 class SourceUnavailable(Refused):
     """the ledger source cannot answer now; subscribe again"""
 
@@ -184,6 +550,18 @@ class SourceUnknown(Refused):
     """events.subscribe names a source discovery does not list"""
 
     code = 'source_unknown'
+
+
+class StaleCandidate(Refused):
+    """the candidate was prepared from an older document state; read and prepare again"""
+
+    code = 'stale_candidate'
+
+
+class StalePage(Refused):
+    """the document changed between query pages; restart the query without its page token"""
+
+    code = 'stale_page'
 
 
 class StaleRead(Refused):
@@ -204,10 +582,40 @@ class StaleSession(Refused):
     code = 'stale_session'
 
 
+class StaleTarget(Refused):
+    """the worker proposal fence differs from the pending target; prepare the operation again"""
+
+    code = 'stale_target'
+
+
+class StoreWriteFailed(Refused):
+    """the durable document write failed; check storage access and capacity before retrying"""
+
+    code = 'store_write_failed'
+
+
 class TargetRequired(Refused):
     """a write presents no fence"""
 
     code = 'target_required'
+
+
+class Unavailable(Refused):
+    """the runtime has closed admission or subscriptions; reconnect after the owner becomes available"""
+
+    code = 'unavailable'
+
+
+class UnexpectedOutcome(Refused):
+    """the runtime returned an outcome the wire cannot serialize; report the host fault with the request"""
+
+    code = 'unexpected_outcome'
+
+
+class UnexpectedWork(Refused):
+    """the pending work id or kind is not recognized; report the host fault and reconcile the command"""
+
+    code = 'unexpected_work'
 
 
 class UnknownDeclaration(Refused):
@@ -216,42 +624,145 @@ class UnknownDeclaration(Refused):
     code = 'unknown_declaration'
 
 
+class UnknownOperation(Refused):
+    """the wire or host router does not answer this operation; use an operation listed in discovery"""
+
+    code = 'unknown_operation'
+
+
 class UnknownTarget(Refused):
     """an upsert's {type, key} target names no live node at that point in the batch"""
 
     code = 'unknown_target'
 
 
+class WorkerConfigurationMissing(Refused):
+    """the provider has no configured worker; configure its worker before activation"""
+
+    code = 'worker_configuration_missing'
+
+
+class WorkerResultInvalid(Refused):
+    """the worker response does not match its protocol; correct the provider worker"""
+
+    code = 'worker_result_invalid'
+
+
+class WorkerTimeout(Refused):
+    """the worker exceeded its call deadline; inspect the worker and reconcile the operation before retrying"""
+
+    code = 'worker_timeout'
+
+
+class WorkerUnknown(Refused):
+    """the provider has no registered worker; correct the host's worker registration"""
+
+    code = 'worker_unknown'
+
+
 ERRORS = {
     'activation_refused': ActivationRefused,
+    'binding_unknown': BindingUnknown,
     'cancelled': Cancelled,
+    'codec_invalid': CodecInvalid,
+    'command_capacity': CommandCapacity,
+    'connection_subscribed': ConnectionSubscribed,
+    'cross_document_batch': CrossDocumentBatch,
+    'delete_has_child': DeleteHasChild,
+    'delete_refused': DeleteRefused,
+    'document_id_mismatch': DocumentIdMismatch,
+    'document_id_required': DocumentIdRequired,
+    'document_mismatch': DocumentMismatch,
+    'document_not_open': DocumentNotOpen,
     'document_open': DocumentOpen,
     'document_unknown': DocumentUnknown,
+    'duplicate_id': DuplicateId,
+    'duplicate_operation': DuplicateOperation,
     'edit_refused': EditRefused,
     'edit_rejected': EditRejected,
+    'extension_callback_failed': ExtensionCallbackFailed,
+    'extension_check_missing': ExtensionCheckMissing,
+    'extension_checks_pending': ExtensionChecksPending,
+    'extension_contract_violation': ExtensionContractViolation,
+    'extension_validation_refused': ExtensionValidationRefused,
+    'fence_required': FenceRequired,
+    'format_required': FormatRequired,
+    'format_unsupported': FormatUnsupported,
+    'hierarchy_cycle': HierarchyCycle,
+    'hierarchy_missing': HierarchyMissing,
+    'hierarchy_unknown': HierarchyUnknown,
     'history_unavailable': HistoryUnavailable,
+    'id_reissued': IdReissued,
     'idempotency_in_flight': IdempotencyInFlight,
     'idempotency_uncertain': IdempotencyUncertain,
+    'identity_mismatch': IdentityMismatch,
     'input_schema': InputSchema,
+    'internal_error': InternalError,
     'invalid_argument': InvalidArgument,
     'invalid_input': InvalidInput,
     'invalid_target': InvalidTarget,
     'lag': Lag,
+    'layer_not_object': LayerNotObject,
+    'load_read_failed': LoadReadFailed,
     'malformed_request': MalformedRequest,
+    'natural_key_conflict': NaturalKeyConflict,
+    'natural_key_mismatch': NaturalKeyMismatch,
+    'natural_key_missing': NaturalKeyMissing,
+    'natural_key_undeclared': NaturalKeyUndeclared,
     'node_missing': NodeMissing,
     'node_type_mismatch': NodeTypeMismatch,
+    'node_unavailable': NodeUnavailable,
     'not_attachable': NotAttachable,
+    'not_rebuildable': NotRebuildable,
+    'order_bounds': OrderBounds,
+    'order_key': OrderKey,
+    'order_missing': OrderMissing,
+    'order_on_unordered': OrderOnUnordered,
     'output_schema': OutputSchema,
+    'owner_lost': OwnerLost,
+    'owner_required': OwnerRequired,
+    'owner_retired': OwnerRetired,
     'owner_unavailable': OwnerUnavailable,
+    'parent_missing': ParentMissing,
+    'parent_not_allowed': ParentNotAllowed,
+    'parent_type': ParentType,
+    'port_missing': PortMissing,
+    'projection_read_only': ProjectionReadOnly,
+    'provider_mismatch': ProviderMismatch,
+    'reference_missing': ReferenceMissing,
+    'reference_target': ReferenceTarget,
+    'registry_generation_moved': RegistryGenerationMoved,
+    'remap_incomplete': RemapIncomplete,
+    'required_target_unavailable': RequiredTargetUnavailable,
+    'resource_currentness_unavailable': ResourceCurrentnessUnavailable,
     'resource_unavailable': ResourceUnavailable,
+    'revision_required': RevisionRequired,
+    'root_not_allowed': RootNotAllowed,
+    'runtime_transport_failed': RuntimeTransportFailed,
+    'runtime_unavailable': RuntimeUnavailable,
     'save_mode': SaveMode,
     'save_path_required': SavePathRequired,
+    'schema_refused': SchemaRefused,
+    'session_required': SessionRequired,
+    'shutdown_cancelled': ShutdownCancelled,
     'source_unavailable': SourceUnavailable,
     'source_unknown': SourceUnknown,
+    'stale_candidate': StaleCandidate,
+    'stale_page': StalePage,
     'stale_read': StaleRead,
     'stale_revision': StaleRevision,
     'stale_session': StaleSession,
+    'stale_target': StaleTarget,
+    'store_write_failed': StoreWriteFailed,
     'target_required': TargetRequired,
+    'unavailable': Unavailable,
+    'unexpected_outcome': UnexpectedOutcome,
+    'unexpected_work': UnexpectedWork,
     'unknown_declaration': UnknownDeclaration,
+    'unknown_operation': UnknownOperation,
     'unknown_target': UnknownTarget,
+    'worker_configuration_missing': WorkerConfigurationMissing,
+    'worker_result_invalid': WorkerResultInvalid,
+    'worker_timeout': WorkerTimeout,
+    'worker_unknown': WorkerUnknown,
 }

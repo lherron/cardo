@@ -82,6 +82,16 @@ def check(holds, claim, evidence=None):
 class Wire:
     """One JSON Lines connection."""
 
+    observed_refusals = set()
+
+    @classmethod
+    def observe(cls, response):
+        if isinstance(response, dict) and response.get("ok") is False:
+            code = (response.get("error") or {}).get("code")
+            if isinstance(code, str):
+                cls.observed_refusals.add(code)
+        return response
+
     def __init__(self, path):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(60)
@@ -102,7 +112,7 @@ class Wire:
         answer = self.file.readline()
         if not answer:
             raise Red(f"the host closed the connection after {text[:200]!r}")
-        return json.loads(answer)
+        return self.observe(json.loads(answer))
 
     def call(self, op, args=None):
         self.next_id += 1
@@ -170,7 +180,7 @@ class Profile:
 
         def replies():
             for _ in range(commits):
-                answer = json.loads(writer.file.readline())
+                answer = Wire.observe(json.loads(writer.file.readline()))
                 if not answer.get("ok"):
                     refused.append(answer)
         reader = threading.Thread(target=replies)
@@ -1254,6 +1264,8 @@ def envelope(run):
 
 
 def discovery(run):
+    if run.p.WIRE == 2:
+        run.wire.line("{")  # exercise the envelope refusal even in an isolated red leg
     if run.p.WIRE == 2:  # first, so its break shows the v2 checks going red
         _discovery_v2(run)
     if run.p.name in ("cardo", "cardo-ui"):
@@ -1268,6 +1280,9 @@ def discovery(run):
     schema = dict(entries).get(run.p.write_op)
     check(isinstance(schema, (dict, str)) and schema, "the write operation is discoverable with its input declaration",
           {"write_op": run.p.write_op, "names": names})
+
+    if run.p.WIRE == 2:
+        _observed_errors_declared(run)
 
 
 # --- discovery, wire v2 §1 -------------------------------------------------------------
@@ -1324,6 +1339,12 @@ def _named(entries, key="name"):
 def _probe_names(result):
     return {(family, entry.get("name")) for family in ("operations", "node_types", "edit_kinds", "hierarchies")
             for entry in result.get(family, []) if entry.get("provider") == PROBE["provider"]}
+
+
+def _observed_errors_declared(run):
+    errors = _named(_discover(run)["errors"], "code")
+    missing = sorted(Wire.observed_refusals - set(errors))
+    check(not missing, "every observed refusal code is declared in discovery", missing)
 
 
 def _discovery_v2(run):
@@ -3041,7 +3062,7 @@ class Stream:
         def drain():
             try:
                 for text in self.wire.file:
-                    self.events.append((now_ms(), json.loads(text)))
+                    self.events.append((now_ms(), Wire.observe(json.loads(text))))
             except (OSError, ValueError):
                 pass
             self.closed = True
@@ -3266,7 +3287,7 @@ def pipelined_after_subscribe(ing):
     raw.sendall("".join(json.dumps({**ATTRIBUTION, **line}) + "\n" for line in lines).encode())
     answers = []
     while len(answers) < 4:
-        answer = json.loads(reader.readline())
+        answer = Wire.observe(json.loads(reader.readline()))
         if "event" not in answer:
             answers.append(answer)
     raw.close()
@@ -3355,7 +3376,7 @@ def burst(ing):
             wire.file.writelines(json.dumps(request) + "\n" for request in requests)
             wire.file.flush()
             for request in requests:
-                response = json.loads(wire.file.readline())
+                response = Wire.observe(json.loads(wire.file.readline()))
                 check(response.get("id") == request["id"] and response.get("ok") is True,
                       "every pipelined burst wake succeeds in order", response)
         finally:
@@ -3521,7 +3542,7 @@ def lag_recovery(ing, commits=3000):
 
     def replies():
         for _ in range(commits):
-            answer = json.loads(writer.file.readline())
+            answer = Wire.observe(json.loads(writer.file.readline()))
             if not answer.get("ok"):
                 refused.append(answer)
     reader = threading.Thread(target=replies)
@@ -4309,6 +4330,8 @@ V2_CLASSES.extend([rebuild_live, bootstrapping])
 RED_CLASSES.extend(["rebuild_live", "bootstrapping"])
 # A red class with several breaks: (mode, the class assertion it must fail on).
 RED_LEGS = {
+    "discovery": [("discovery", ""),
+                  ("discovery_errors", "every observed refusal code is declared in discovery")],
     "rebuild_live": [("skip_sweep", "F2 main leg"), ("no_resync", "F2 deleted-unread leg"),
                      ("snapshot_pages", "F2 interleaving leg")],
     "bootstrapping": [("more_means_caught_up", "the flag clears once the cursor reaches the catch-up target")],
@@ -5045,11 +5068,11 @@ def routing(run):
                     rw.refused("owner.select", {"name": "missing"}, "owner_unknown", "failed subscribed selection")
                     closed = rw.line(json.dumps({"id": "rebind", "op": "owner.select", "args": {"name": "b"}}))
                     check(closed == {"event": {"kind": "closed"}}, "old stream closes before select reply", closed)
-                    reply = json.loads(rw.file.readline())
+                    reply = Wire.observe(json.loads(rw.file.readline()))
                     check(reply == {"id": "rebind", "ok": True, "result": {"name": "b"}}, "rebind answers after closure", reply)
                     rw.ok("events.subscribe", {"kinds": ["receipt"]})
                     rb.commit(db, "after-rebind")
-                    event = json.loads(rw.file.readline())
+                    event = Wire.observe(json.loads(rw.file.readline()))
                     check(event.get("event", {}).get("detail", {}).get("revision_after") == db["revision"],
                           "new subscription observes selected owner after rebind", event)
 
@@ -5084,7 +5107,7 @@ def routing(run):
                     retiring.wire.sock.settimeout(3)
                     host_wire.ok("routed.retire", {"name": "b"})
                     try:
-                        closed = json.loads(retiring.wire.file.readline())
+                        closed = Wire.observe(json.loads(retiring.wire.file.readline()))
                     except (OSError, ValueError):
                         closed = None
                     retired = b.call("resync")
@@ -5273,8 +5296,11 @@ def main():
 
 
 def grade(args, profile, workdir):
+    Wire.observed_refusals.clear()
     classes = CLASSES + (V2_CLASSES if profile.WIRE == 2 else [])
     checks = [(f.__name__, f) for f in classes] + [(name, globals()[name]) for name in profile.EXTRA + profile.CELLS]
+    # Discovery grades last, including profile extras and cells.
+    checks = [row for row in checks if row[0] != "discovery"] + [("discovery", discovery)]
     wire = Wire(args.socket)
     try:
         profile.setup(wire)

@@ -86,7 +86,14 @@ fn workers(socket: &Path) -> std::path::PathBuf {
 }
 
 fn enable(client: &cardo_runtime::service::KernelClient) {
+    let mut host = cardo_core::ProviderDeclarations::new("cardo-proof", "1");
+    host.errors.push(cardo_core::ErrorDeclaration {
+        code: "owner_unknown".into(),
+        description: "the reference host has no owner with this name; choose one from owner.list"
+            .into(),
+    });
     for declarations in [
+        host.to_json(),
         nvext_declarations().to_json(),
         nvingest_declarations().to_json(),
         crate::terminal::declarations(),

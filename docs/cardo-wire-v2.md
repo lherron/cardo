@@ -109,8 +109,9 @@ The `discovery` function keeps v1's three checks (names non-empty, unique, write
 6. `errors` contains the profile's stale codes (`stale_revision`, `stale_session`, `stale_read`) and `lag`, each with a non-empty description.
 7. `ring.events ≥ 1` and `ring.bytes ≥ 1`, and both equal what the `replay` class observes (§3.3 cross-checks the declared bound).
 8. Disabling the write op's provider (`generation` class machinery) removes its node types and edit kinds as well as its operations; enabling restores them.
+9. Every refusal code observed by the suite is in discovery's `errors`. `Wire` collects replies across connections and classes, including subscription and pipelined replies; discovery grades last to check the whole run.
 
-Break: `--mode discovery` removes the write op from `operations` (v1 behaviour, now against `result.operations`) and sets `node_types` to `[]`. Checks 3, 4 and 5 go red.
+Break: `--mode discovery` removes the write op from `operations` (v1 behaviour, now against `result.operations`) and sets `node_types` to `[]`. Checks 3, 4 and 5 go red. A second leg, `--mode discovery_errors`, removes `malformed_request` from `errors` while leaving its wire refusal intact; check 9 goes red even when discovery runs alone.
 
 ### 1.3 Implementation notes (not contract)
 

@@ -143,6 +143,9 @@ def broken(mode, write_op, upstream, text):
         for entry in result.get("operations") or []:
             if isinstance(entry, dict) and isinstance(entry.get("idempotency"), dict):
                 KEY_FIELDS[entry["name"]] = entry["idempotency"]["field"]
+    if mode == "discovery_errors" and ok and op == "registry.discover" and isinstance(result, dict):
+        result["errors"] = [entry for entry in result.get("errors", [])
+                            if entry.get("code") != "malformed_request"]
     if mode == "discovery":
         entries = result.get("operations") if isinstance(result, dict) else result
         if isinstance(entries, list):
@@ -319,7 +322,7 @@ def main():
     parser.add_argument("--listen", required=True)
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
-        "envelope", "discovery", "fence", "revision", "atomicity", "persistence", "generation", "cells",
+        "envelope", "discovery", "discovery_errors", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
         "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach"])
