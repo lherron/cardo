@@ -462,7 +462,9 @@ class FoundryProfile(CardoProfile):
     idempotent_op = None
     host_binary = None
     read_op = "situation.read"
-    write_op = "foundry_wrkp.ingest"
+    # Foundry's fleet kernel declares one ingest operation per shard
+    # (foundry_wrkp_0 to foundry_wrkp_3); the suite writes through the first.
+    write_op = "foundry_wrkp_0.ingest"
     edit_kinds = ["upsert", "remove_by_key"]
     BINDING = "wiresuite"
     AT = "2026-10-15T00:00:00Z"
@@ -591,9 +593,11 @@ class FoundryProfile(CardoProfile):
     attach_type = "work.seat"
 
     def _seat_edit(self, seat, window, generation):
+        # `project` names the kernel's opened project: the fleet kernel routes
+        # a seat record to that project's host link.
         return {"kind": "upsert", "type": "work.seat", "key": {"seat": seat},
-                "payload": {"seat": seat, "window": window, "generation": generation, "session": seat,
-                            "status": "started"},
+                "payload": {"project": "foundry", "seat": seat, "window": window, "generation": generation,
+                            "session": seat, "status": "started"},
                 "domain": {"observed_at": self.AT, "writer_scope": ""}}
 
     def _node_id(self, run, doc, node_type, field, value):
