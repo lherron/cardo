@@ -44,6 +44,7 @@ It writes `transcript.jsonl` and the saved documents under `DIR` (default `~/pra
 
 ```sh
 just conformance    # serves cardo-proof on a socket (`cardo-proof serve --socket PATH`) and runs the suite
+just conformance-live   # grades other projects' installed kernels (aspd's raspd, the praesidium kernel); a report, not cardo's gate
 ```
 
 arris runs the same suite against its installed `arris serve` with `just wire-conformance` in the arris repo.

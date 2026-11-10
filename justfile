@@ -69,15 +69,28 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent-red" \
         --prove-red --log-dir "{{red_logs}}"
     python3 conformance/program_suite.py --binary ./target/debug/cardo-proof --workdir "$work/programs" --prove-red --log-dir var/program-red
+
+# Grade other projects' installed kernels against this checkout's suite. They
+# trail cardo by a pin, so a class assertion added here can turn one red until
+# its owner bumps. That is a report to route to the owning project, not
+# cardo's own gate, so it is not part of `conformance`. Every leg runs; the
+# exit status is red if any leg is.
+conformance-live wire_red_logs="var/wire-red":
+    #!/usr/bin/env bash
+    set -uo pipefail
+    work=$(mktemp -d /tmp/cardo-live.XXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    status=0
     # aspd's raspd kernel (agent-spaces T-11835): the system aspd namespace's
     # selected release's raspd on a private socket over a fake Bun aspd;
     # skips, saying why, where that release carries no raspd.
-    python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs"
+    python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs" || status=1
     python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs-red" \
-        --prove-red --log-dir "{{wire_red_logs}}/aspd"
+        --prove-red --log-dir "{{wire_red_logs}}/aspd" || status=1
     # HRC's projection moved to the praesidium kernel (P-00919, T-12361).
     # Read-only live profile; no scratch mutation or red-break fixture.
-    python3 conformance/wire_suite.py --target praesidium --workdir "$work/praesidium-docs"
+    python3 conformance/wire_suite.py --target praesidium --workdir "$work/praesidium-docs" || status=1
+    exit $status
 
 # Red-prove cardo-store's guards (docs/cardo-subscriptions-v1.md §10). Runs the
 # guard tests green with the `redproof` feature built in, then each break
