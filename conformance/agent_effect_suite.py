@@ -28,7 +28,9 @@ import threading
 import time
 import traceback
 
+import harness
 from attribution import identify
+from harness import Red, check, wait_for
 
 ATTRIBUTION = identify("cardo-effect-suite", "cardo-effect-suite")
 
@@ -44,66 +46,12 @@ RESIDENT = {
 }
 
 
-class Red(Exception):
-    """An assertion that does not hold."""
-
-
-def check(holds, claim, evidence=None):
-    if not holds:
-        raise Red(f"{claim}; evidence: {json.dumps(evidence, sort_keys=True, default=str)[:900]}")
-
-
 def caller(**resident):
     return dict({"workspace_id": WORKSPACE, "caller_id": "caller:suite", "steering_generation": 0}, **resident)
 
 
-class Wire:
-    """One JSON Lines connection."""
-
-    def __init__(self, path, timeout=60):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(timeout)
-        self.sock.connect(path)
-        self.file = self.sock.makefile("rw", encoding="utf-8")
-        self.next_id = 0
-
-    def line(self, text):
-        try:
-            value = json.loads(text)
-            if isinstance(value, dict):
-                text = json.dumps({**ATTRIBUTION, **value})
-        except ValueError:
-            pass
-        self.file.write(text + "\n")
-        self.file.flush()
-        answer = self.file.readline()
-        if not answer:
-            raise Red(f"the host closed the connection after {text[:200]!r}")
-        return json.loads(answer)
-
-    def call(self, op, args=None):
-        self.next_id += 1
-        request_id = f"r-{self.next_id}"
-        response = self.line(json.dumps({"id": request_id, "op": op, "args": {} if args is None else args}))
-        check(response.get("id") == request_id, f"{op}: the response echoes the request id", response)
-        return response
-
-    def ok(self, op, args=None):
-        response = self.call(op, args)
-        check(response.get("ok") is True, f"{op} succeeds", response)
-        return response["result"]
-
-    def refused(self, op, args, code, claim):
-        response = self.call(op, args)
-        check(response.get("ok") is False and (response.get("error") or {}).get("code") == code,
-              f"{claim}: {op} refuses {code}", response)
-        return response["error"]
-
-    def close(self):
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+class Wire(harness.Wire):
+    attribution = ATTRIBUTION
 
 
 class Host:
@@ -195,16 +143,6 @@ def connectable(path):
         probe.close()
 
 
-def wait_for(probe, timeout, claim, evidence=None):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        value = probe()
-        if value:
-            return value
-        time.sleep(0.05)
-    raise Red(f"timed out: {claim}; evidence: {json.dumps(evidence, default=str)[:400]}")
-
-
 # --- request builders --------------------------------------------------------------
 
 
@@ -264,7 +202,7 @@ def hold_host(host, wire, name, key, pause):
 
 
 def delegated(wire, capability, content, correlation=None):
-    result = wire.ok("action.propose", propose(capability, {"content": content}, "delegated", correlation))
+    result = wire.result("action.propose", propose(capability, {"content": content}, "delegated", correlation))
     check(result.get("disposition") == "proceed" and "authorization" in result,
           "a delegated proposal proceeds with an authorization", result)
     return result
@@ -318,15 +256,15 @@ def direct_only(host):
         check(host.kernel_effects(f"resident-{field}") == 0, f"a resident proposal ({field}) has no effect")
     wire.refused("action.propose", propose(KERNEL, {"key": "complete"}, "host", None, caller(**RESIDENT)),
                  "resident_caller_in_process_only", "a complete resident context")
-    check(wire.ok("action.unresolved")["records"] == [], "nothing was admitted", None)
-    result = wire.ok("action.propose", propose(KERNEL, {"key": "direct"}, "host"))
+    check(wire.result("action.unresolved")["records"] == [], "nothing was admitted", None)
+    result = wire.result("action.propose", propose(KERNEL, {"key": "direct"}, "host"))
     check(result["record"]["status"] == "delivery_pending", "a direct caller is served", result)
 
 
 def admission_refusal(host):
     wire = host.wire()
     correlation = corr("refused-host")
-    result = wire.ok("action.propose", propose(KERNEL, {"key": "refuse"}, "host", correlation))
+    result = wire.result("action.propose", propose(KERNEL, {"key": "refuse"}, "host", correlation))
     check(result.get("disposition") == "refuse" and (result.get("refusal") or {}).get("code") == "proof_refused",
           "a refused route-host proposal answers disposition refuse with the refusal", result)
     record = lookup(wire, action_id=result["action_id"])["record"]
@@ -335,7 +273,7 @@ def admission_refusal(host):
     check(record["facts"]["accepted"] is False and not record.get("provider_outcome"),
           "a refused action was never accepted or executed", record)
     check(host.kernel_effects("refuse") == 0, "a refused proposal has no effect", host.kernel_effects("refuse"))
-    result = wire.ok("action.propose", propose(SERIAL, {"content": "refuse"}, "delegated"))
+    result = wire.result("action.propose", propose(SERIAL, {"content": "refuse"}, "delegated"))
     check(result.get("disposition") == "refuse" and "authorization" not in result
           and (result.get("refusal") or {}).get("code") == "proof_refused",
           "a refused delegated proposal gets no authorization", result)
@@ -352,7 +290,7 @@ def one_use(host):
     for capability in (SERIAL, CONCURRENT):
         granted = delegated(wire, capability, "once")
         authorization = granted["authorization"]
-        check(wire.ok("action.consume", {"authorization": authorization})["final_input"] == {"content": "once"},
+        check(wire.result("action.consume", {"authorization": authorization})["final_input"] == {"content": "once"},
               "consume returns the final input", None)
         wire.refused("action.consume", {"authorization": authorization}, "dispatch_token_spent",
                      f"a second consume ({capability['name']})")
@@ -372,22 +310,22 @@ def correlation_idempotency(host):
     wire = host.wire()
     # No crash: the re-propose answers from the record.
     correlation = corr("plain", turn="turn-1")
-    first = wire.ok("action.propose", propose(KERNEL, {"key": "plain"}, "host", correlation))
-    again = wire.ok("action.propose", propose(KERNEL, {"key": "plain"}, "host", correlation))
+    first = wire.result("action.propose", propose(KERNEL, {"key": "plain"}, "host", correlation))
+    again = wire.result("action.propose", propose(KERNEL, {"key": "plain"}, "host", correlation))
     check(again.get("action_id") == first.get("action_id"), "a re-propose returns the same action_id",
           {"first": first.get("action_id"), "again": again})
     check(again.get("projection") == first.get("projection") and again.get("outcome_sequence")
           == first.get("outcome_sequence"), "a settled re-propose returns the recorded projection and sequence", again)
     check(host.kernel_effects("plain") == 1, "a re-propose adds no effect", host.kernel_effects("plain"))
     # Without a turn the key is (conversation, call); a different turn is a different key.
-    other = wire.ok("action.propose", propose(KERNEL, {"key": "plain-other"}, "host", corr("plain", turn="turn-2")))
+    other = wire.result("action.propose", propose(KERNEL, {"key": "plain-other"}, "host", corr("plain", turn="turn-2")))
     check(other["action_id"] != first["action_id"], "the turn is part of the key", other)
     # In flight: Running mid-provider, and OutcomeKnown before projection.
     running, running_id = hold_host(host, wire, "running", "running", "provider")
     known, known_id = hold_host(host, wire, "known", "known", "projection")
     proposed, proposed_id = hold_host(host, wire, "proposed", "proposed", "admission")
     for correlation, action_id, key in ((running, running_id, "running"), (known, known_id, "known")):
-        answer = wire.ok("action.propose", propose(KERNEL, {"key": key}, "host", correlation))
+        answer = wire.result("action.propose", propose(KERNEL, {"key": key}, "host", correlation))
         check(answer == {"action_id": action_id, "in_flight": True},
               f"a re-propose while {key} is in flight answers in_flight", answer)
         check(host.kernel_effects(key) == 1, f"the in-flight re-propose ({key}) adds no effect")
@@ -397,23 +335,23 @@ def correlation_idempotency(host):
     expected = {"proposed": (proposed, proposed_id, 0), "running": (running, running_id, 1),
                 "known": (known, known_id, 1)}
     for key, (correlation, action_id, effects) in expected.items():
-        answer = wire.ok("action.propose", propose(KERNEL, {"key": key}, "host", correlation))
+        answer = wire.result("action.propose", propose(KERNEL, {"key": key}, "host", correlation))
         check(answer.get("action_id") == action_id, f"after SIGKILL at {key}, the re-propose returns the same action",
               answer)
         check(host.kernel_effects(key) == effects, f"after SIGKILL at {key}, the effect count is {effects}",
               {"count": host.kernel_effects(key), "answer": answer})
-    answer = wire.ok("action.propose", propose(KERNEL, {"key": "proposed"}, "host", proposed))
+    answer = wire.result("action.propose", propose(KERNEL, {"key": "proposed"}, "host", proposed))
     check(answer.get("disposition") == "refuse"
           and (answer.get("refusal") or {}).get("code") == "abandoned_before_decision",
           "a correlation killed at Proposed answers its Refused record, not a new admission", answer)
     for key in ("running", "known"):
-        answer = wire.ok("action.propose", propose(KERNEL, {"key": key}, "host", expected[key][0]))
+        answer = wire.result("action.propose", propose(KERNEL, {"key": key}, "host", expected[key][0]))
         check(answer.get("projection", {}).get("value", {}).get("node", "").startswith("e-"),
               f"the recovered {key} action answers its projection", answer)
     # A delegated re-propose never issues a second authorization.
     correlation = corr("delegated")
     granted = delegated(wire, CONCURRENT, "d", correlation)
-    answer = wire.ok("action.propose", propose(CONCURRENT, {"content": "d"}, "delegated", correlation))
+    answer = wire.result("action.propose", propose(CONCURRENT, {"content": "d"}, "delegated", correlation))
     check(answer.get("action_id") == granted["action_id"] and "authorization" not in answer,
           "a delegated re-propose answers the record without an authorization", answer)
 
@@ -469,10 +407,10 @@ def uncertain_no_replay(host):
     record = lookup(wire, action_id=granted["action_id"])["record"]
     check(record["status"] == "outcome_uncertain", "SIGKILL while Running reopens OutcomeUncertain", record)
     check(host.scratch_effects(granted["action_id"]) == 1, "the uncertain effect count is 1")
-    answer = wire.ok("action.propose", propose(SERIAL, {"content": "uncertain"}, "delegated", correlation))
+    answer = wire.result("action.propose", propose(SERIAL, {"content": "uncertain"}, "delegated", correlation))
     check(answer == {"action_id": granted["action_id"], "uncertain": True},
           "a re-propose of an uncertain action answers uncertain and never replays", answer)
-    listed = {entry["action_id"]: entry["status"] for entry in wire.ok("action.unresolved")["records"]}
+    listed = {entry["action_id"]: entry["status"] for entry in wire.result("action.unresolved")["records"]}
     check(listed.get(granted["action_id"]) == "outcome_uncertain", "the uncertain action stays listed", listed)
     response = wire.call("action.complete", {"authorization": granted["authorization"],
                                              "outcome": {"kind": "known", "result": {"written": "late"}}})
@@ -488,12 +426,12 @@ def reconcile(host):
     wire = host.wire()
     # The provider commits its effect (the receipt) and then panics: the host
     # terminalizes the action OutcomeUncertain live, with the receipt present.
-    result = wire.ok("action.propose", propose(KERNEL, {"key": "panic", "pause": "panic"}, "host"))
+    result = wire.result("action.propose", propose(KERNEL, {"key": "panic", "pause": "panic"}, "host"))
     action_id = result["action_id"]
     check(result["record"]["status"] == "outcome_uncertain" and "outcome_sequence" not in result,
           "a provider that fails after its effect leaves the record OutcomeUncertain", result)
     check(host.kernel_effects("panic") == 1, "its receipt exists")
-    reconciled = wire.ok("action.reconcile", {"action_id": action_id})
+    reconciled = wire.result("action.reconcile", {"action_id": action_id})
     record = reconciled["record"]
     check(record["status"] == "delivery_pending" and reconciled.get("outcome_sequence"),
           "action.reconcile confirms it: OutcomeKnown then DeliveryPending, with an outcome_sequence", reconciled)
@@ -501,7 +439,7 @@ def reconcile(host):
           "the reconciled effect fact comes from the descriptor (NativeMutation -> committed)", record["facts"])
     check(host.kernel_effects("panic") == 1, "reconciliation never re-executes")
     wire.refused("action.reconcile", {"action_id": action_id}, "not_uncertain", "a settled record")
-    delivered = wire.ok("action.delivered", {"action_id": action_id,
+    delivered = wire.result("action.delivered", {"action_id": action_id,
                                              "outcome_sequence": reconciled["outcome_sequence"]})
     check(delivered["record"]["status"] == "delivered", "the reconciled outcome delivers", delivered)
     # A capability with no reconciliation declared is never handed to receipt lookup.
@@ -518,9 +456,9 @@ def _delegated_recovery(host, capability):
     second = delegated(first, capability, "running") if capability == CONCURRENT else None
     first.close()  # the executor "restarts": its authorizations are gone
     wire = host.wire()
-    listed = {entry["action_id"] for entry in wire.ok("action.unresolved")["records"]}
+    listed = {entry["action_id"] for entry in wire.result("action.unresolved")["records"]}
     check(prepared["action_id"] in listed, "the lost DispatchPrepared action is listed", listed)
-    record = wire.ok("action.abandon", {"action_id": prepared["action_id"], "reason": "not_dispatched"})["record"]
+    record = wire.result("action.abandon", {"action_id": prepared["action_id"], "reason": "not_dispatched"})["record"]
     check(record["status"] == "refused" and refusal_code(record) == "abandoned_before_dispatch",
           "abandon(not_dispatched) settles DispatchPrepared to Refused", record)
     response = wire.call("action.consume", {"authorization": prepared["authorization"]})
@@ -530,14 +468,14 @@ def _delegated_recovery(host, capability):
     if second is None:
         wire.close()
         wire = host.wire()
-    record = wire.ok("action.abandon", {"action_id": running["action_id"], "reason": "dispatch_uncertain"})["record"]
+    record = wire.result("action.abandon", {"action_id": running["action_id"], "reason": "dispatch_uncertain"})["record"]
     check(record["status"] == "outcome_uncertain", "abandon(dispatch_uncertain) settles Running to OutcomeUncertain",
           record)
     started = time.time()
     following = delegated(wire, capability, "following")
     check(time.time() - started < 5, "a following delegated proposal gets the slot at once", time.time() - started)
     wire.ok("action.consume", {"authorization": following["authorization"]})
-    ack = wire.ok("action.complete", {"authorization": following["authorization"],
+    ack = wire.result("action.complete", {"authorization": following["authorization"],
                                       "outcome": {"kind": "known", "result": {"written": "following"}}})
     check(ack["record"]["status"] == "delivery_pending", "the following action completes normally", ack)
 
@@ -557,7 +495,7 @@ def concurrent_delegated(host):
         wire.ok("action.consume", {"authorization": granted["authorization"]})
     for granted in (second, first):
         host.scratch_write(granted["action_id"], "x")
-        ack = wire.ok("action.complete", {"authorization": granted["authorization"],
+        ack = wire.result("action.complete", {"authorization": granted["authorization"],
                                           "outcome": {"kind": "known", "result": {"written": "x"}}})
         check(ack["record"]["status"] == "delivery_pending" and ack.get("outcome_sequence"),
               "each concurrent authorization completes on its own", ack)
@@ -579,34 +517,34 @@ def delivery_ack(host):
     events = host.wire()
     events.ok("events.subscribe")
     wire = host.wire()
-    result = wire.ok("action.propose", propose(KERNEL, {"key": "ack"}, "host"))
+    result = wire.result("action.propose", propose(KERNEL, {"key": "ack"}, "host"))
     action_id, sequence = result["action_id"], result.get("outcome_sequence")
     check(result["record"]["status"] == "delivery_pending" and isinstance(sequence, int),
           "a route-host result is DeliveryPending with an outcome_sequence", result)
     check(lookup(wire, action_id=action_id).get("outcome_sequence") == sequence,
           "lookup returns the same outcome_sequence", lookup(wire, action_id=action_id))
-    listed = {entry["action_id"] for entry in wire.ok("action.unresolved")["records"]}
+    listed = {entry["action_id"] for entry in wire.result("action.unresolved")["records"]}
     check(action_id in listed, "an unacknowledged record is unresolved", listed)
     wire.refused("action.delivered", {"action_id": action_id, "outcome_sequence": sequence + 1000},
                  "stale_outcome_sequence", "a sequence that is not this action's")
-    record = wire.ok("action.delivered", {"action_id": action_id, "outcome_sequence": sequence})["record"]
+    record = wire.result("action.delivered", {"action_id": action_id, "outcome_sequence": sequence})["record"]
     check(record["status"] == "delivered" and record["facts"]["delivered"] is True,
           "delivered with the propose sequence marks Delivered", record)
-    listed = {entry["action_id"] for entry in wire.ok("action.unresolved")["records"]}
+    listed = {entry["action_id"] for entry in wire.result("action.unresolved")["records"]}
     check(action_id not in listed, "a delivered record is resolved", listed)
     # The delegated route: complete's sequence is accepted.
     granted = delegated(wire, SERIAL, "ack")
     wire.ok("action.consume", {"authorization": granted["authorization"]})
-    ack = wire.ok("action.complete", {"authorization": granted["authorization"],
+    ack = wire.result("action.complete", {"authorization": granted["authorization"],
                                       "outcome": {"kind": "known", "result": {"written": "ack"}}})
     check(ack.get("projection", {}).get("value") == {"written": "ack"}, "complete returns the projection", ack)
-    record = wire.ok("action.delivered", {"action_id": granted["action_id"],
+    record = wire.result("action.delivered", {"action_id": granted["action_id"],
                                           "outcome_sequence": ack["outcome_sequence"]})["record"]
     check(record["status"] == "delivered", "delivered with the complete sequence marks Delivered", record)
     # A caller that never acknowledges leaves the record DeliveryPending and listed.
-    silent = wire.ok("action.propose", propose(KERNEL, {"key": "silent"}, "host"))
+    silent = wire.result("action.propose", propose(KERNEL, {"key": "silent"}, "host"))
     time.sleep(0.3)
-    listed = {entry["action_id"]: entry["status"] for entry in wire.ok("action.unresolved")["records"]}
+    listed = {entry["action_id"]: entry["status"] for entry in wire.result("action.unresolved")["records"]}
     check(listed.get(silent["action_id"]) == "delivery_pending", "an unacknowledged record stays unresolved", listed)
     # The event stream carried the durable transitions, Delivered included.
     seen = []
@@ -624,11 +562,11 @@ def delivery_ack(host):
 
 def unresolved_exact(host):
     wire = host.wire()
-    delivered = wire.ok("action.propose", propose(KERNEL, {"key": "delivered"}, "host"))
+    delivered = wire.result("action.propose", propose(KERNEL, {"key": "delivered"}, "host"))
     wire.ok("action.delivered", {"action_id": delivered["action_id"],
                                  "outcome_sequence": delivered["outcome_sequence"]})
-    refused = wire.ok("action.propose", propose(KERNEL, {"key": "refuse"}, "host"))["action_id"]
-    pending = wire.ok("action.propose", propose(KERNEL, {"key": "pending"}, "host"))["action_id"]
+    refused = wire.result("action.propose", propose(KERNEL, {"key": "refuse"}, "host"))["action_id"]
+    pending = wire.result("action.propose", propose(KERNEL, {"key": "pending"}, "host"))["action_id"]
     prepared = delegated(wire, SERIAL, "prepared")["action_id"]
     consumed = delegated(wire, CONCURRENT, "consumed")
     wire.ok("action.consume", {"authorization": consumed["authorization"]})
@@ -636,7 +574,7 @@ def unresolved_exact(host):
     _, known = hold_host(host, wire, "known", "known", "projection")
 
     def listed():
-        return {entry["action_id"]: entry["status"] for entry in wire.ok("action.unresolved")["records"]}
+        return {entry["action_id"]: entry["status"] for entry in wire.result("action.unresolved")["records"]}
     expected = {pending: "delivery_pending", prepared: "dispatch_prepared", consumed["action_id"]: "running",
                 proposed: "proposed", known: "outcome_known"}
     check(listed() == expected, "unresolved is exactly every non-terminal record", {"listed": listed(),

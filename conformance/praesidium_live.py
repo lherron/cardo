@@ -24,12 +24,20 @@ import os
 import socket
 import time
 
+import harness
+from attribution import identify
+from harness import Red, check
+
 
 LIVE = os.path.expanduser("~/praesidium/var/run/praesidium/kernel.sock")
 DOCUMENT = "praesidium"
 
 
-def grade(args, Wire, check, Red):
+class Wire(harness.Wire):
+    attribution = identify("cardo-wire-suite", "cardo-wire-suite")
+
+
+def grade(args):
     """Use only reads and an intentionally malformed, fenced refusal probe.
 
     The probe cannot edit a writable document either: it supplies none of

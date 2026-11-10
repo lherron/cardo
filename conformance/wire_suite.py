@@ -62,75 +62,18 @@ import traceback
 import uuid
 
 import aspd_fake
+import harness
 import praesidium_live
 from attribution import identify
+from harness import Red, check, wait_for
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 ATTRIBUTION = identify("cardo-wire-suite", "cardo-wire-suite")
 
 
-class Red(Exception):
-    """An assertion that does not hold."""
-
-
-def check(holds, claim, evidence=None):
-    if not holds:
-        raise Red(f"{claim}; evidence: {json.dumps(evidence, sort_keys=True, default=str)[:900]}")
-
-
-class Wire:
-    """One JSON Lines connection."""
-
-    observed_refusals = set()
-
-    @classmethod
-    def observe(cls, response):
-        if isinstance(response, dict) and response.get("ok") is False:
-            code = (response.get("error") or {}).get("code")
-            if isinstance(code, str):
-                cls.observed_refusals.add(code)
-        return response
-
-    def __init__(self, path):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(60)
-        self.sock.connect(path)
-        self.path = path
-        self.file = self.sock.makefile("rw", encoding="utf-8")
-        self.next_id = 0
-
-    def line(self, text):
-        try:
-            value = json.loads(text)
-            if isinstance(value, dict):
-                text = json.dumps({**ATTRIBUTION, **value})
-        except ValueError:
-            pass
-        self.file.write(text + "\n")
-        self.file.flush()
-        answer = self.file.readline()
-        if not answer:
-            raise Red(f"the host closed the connection after {text[:200]!r}")
-        return self.observe(json.loads(answer))
-
-    def call(self, op, args=None):
-        self.next_id += 1
-        request_id = f"r-{self.next_id}"
-        response = self.line(json.dumps({"id": request_id, "op": op, "args": args or {}}))
-        check(response.get("id") == request_id, f"{op}: the response echoes the request id", response)
-        return response
-
-    def ok(self, op, args=None):
-        response = self.call(op, args)
-        check(response.get("ok") is True, f"{op} succeeds", response)
-        return response
-
-    def refused(self, op, args, code, claim):
-        response = self.call(op, args)
-        check(response.get("ok") is False, f"{claim}: {op} is refused", response)
-        check(response["error"].get("code") == code, f"{claim}: refused {code}", response)
-        return response["error"]
+class Wire(harness.Wire):
+    attribution = ATTRIBUTION
 
 
 # --- profiles -------------------------------------------------------------------
@@ -3085,18 +3028,6 @@ def now_ms():
     return time.time() * 1000.0
 
 
-def wait_for(probe, timeout, claim, evidence=None):
-    """Poll probe() until it answers truthy; red after timeout seconds."""
-    deadline = time.time() + timeout
-    while True:
-        value = probe()
-        if value:
-            return value
-        if time.time() > deadline:
-            check(False, f"{claim} within {timeout} s", evidence() if callable(evidence) else evidence)
-        time.sleep(0.02)
-
-
 def up(key, value=None, **extra):
     line = {"op": "upsert", "key": key, **extra}
     if value is not None:
@@ -5270,7 +5201,7 @@ def main():
     if args.target == "praesidium":
         if args.prove_red:
             parser.error("the live read-only suite has no scratch mutation/break fixture")
-        return praesidium_live.grade(args, Wire, check, Red)
+        return praesidium_live.grade(args)
     if args.target == "foundry":
         if not args.fixture:
             parser.error("--target foundry needs --fixture (the kernel's FOUNDRY_WRKP_FIXTURE)")
