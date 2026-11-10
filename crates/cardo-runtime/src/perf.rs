@@ -3,11 +3,12 @@
 //! the process started and nothing resets it, so several readers can each
 //! window it by diffing two snapshots.
 
+use crate::clock::now_ms;
 use crate::redproof::broken;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Default)]
 struct Span {
@@ -249,12 +250,6 @@ pub fn snapshot() -> Value {
         "spans": spans,
         "ticks": {},
     })
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// User plus system CPU of the whole process, and its peak resident set.

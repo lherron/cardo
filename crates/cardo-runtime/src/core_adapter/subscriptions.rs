@@ -10,7 +10,7 @@ use cardo_store::Cursor;
 use cardo_store::subscribe::{Dormant, Entry, Fence, SubscriptionRegistry, SubscriptionStatus};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// The built-in a kernel gains with a subscription registry.
 pub(super) const STATUS: &str = "subscriptions.status";
@@ -154,27 +154,7 @@ fn cursor(cursor: &Cursor) -> Value {
 
 /// `at` in the form SQLite writes `updated_at`: `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 fn utc(at: SystemTime) -> String {
-    let millis = at
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as i64);
-    let (days, ms) = (millis.div_euclid(86_400_000), millis.rem_euclid(86_400_000));
-    // Civil from days (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        ms / 3_600_000,
-        ms / 60_000 % 60,
-        ms / 1000 % 60,
-        ms % 1000
-    )
+    crate::clock::format_rfc3339(crate::clock::millis(at))
 }
 
 #[cfg(test)]

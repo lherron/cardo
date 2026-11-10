@@ -10,11 +10,12 @@ mod ledger;
 
 pub use ledger::{Applied, BootstrapPage, LedgerIngest, Projector, ProjectorError, forward_wake};
 
+use crate::clock::now_ms;
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// The most edits one ingest call may return; `more` asks for another run.
 pub const INGEST_LIMIT: usize = 1000;
@@ -789,10 +790,4 @@ impl Binding {
         self.resync_due
             .filter(|_| self.pass.is_none() && (!self.reports_catch_up || self.caught_up))
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }

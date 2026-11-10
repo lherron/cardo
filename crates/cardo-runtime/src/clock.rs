@@ -14,6 +14,13 @@ pub fn system() -> Clock {
     Arc::new(SystemTime::now)
 }
 
+/// Wall-clock milliseconds since the Unix epoch; zero before it.
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
 /// Milliseconds since the Unix epoch; negative before it.
 pub fn millis(time: SystemTime) -> i64 {
     match time.duration_since(UNIX_EPOCH) {
