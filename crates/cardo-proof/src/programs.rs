@@ -102,7 +102,7 @@ impl OwnerRouter for Router {
             // watch and the supervisor all remain free to make progress.
             return Ok(match rx.recv().expect("supervisor call outcome") {
                 Ok(result) => json!({"ok":true,"result":result}),
-                Err(error) => json!({"ok":false,"error":error}),
+                Err(error) => json!({"ok":false,"error":error.into_object()}),
             });
         }
         Ok(json!({"programs":[self.status.lock().unwrap().read()]}))

@@ -1,4 +1,5 @@
 //! Long-running programs with EOF stop and progress-based liveness.
+use crate::codes;
 use crate::supervisor::{Spec, Supervisor};
 use crate::worker::WorkerConfiguration;
 use serde_json::Value;
@@ -16,9 +17,30 @@ pub struct ProgramSpec {
     pub stop_grace: Duration,
     pub updated: Arc<dyn Fn() + Send + Sync>,
 }
-/// A result or the program's unchanged JSON error object. Supervisor errors
-/// carry one of `codes::PROGRAM_UNAVAILABLE` and `codes::CALL_TIMEOUT`.
-pub type CallOutcome = Result<Value, Value>;
+/// Why a call did not return a result.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallError {
+    /// No running child when the call was made, or the child ended before
+    /// it replied.
+    Unavailable,
+    /// The call passed its deadline; the program is being restarted.
+    Timeout,
+    /// The handler answered an error: its error object, unchanged. Its
+    /// `code` is the program's own and may be any string.
+    Handler(Value),
+}
+impl CallError {
+    /// The error object a host forwards: the supervisor's own code for
+    /// `Unavailable` and `Timeout`, the handler's object for `Handler`.
+    pub fn into_object(self) -> Value {
+        match self {
+            Self::Unavailable => serde_json::json!({"code": codes::PROGRAM_UNAVAILABLE}),
+            Self::Timeout => serde_json::json!({"code": codes::CALL_TIMEOUT}),
+            Self::Handler(error) => error,
+        }
+    }
+}
+pub type CallOutcome = Result<Value, CallError>;
 pub struct ProgramProcess(Supervisor);
 impl ProgramProcess {
     pub fn start(spec: ProgramSpec) -> Self {

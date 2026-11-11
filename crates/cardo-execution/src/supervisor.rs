@@ -1,5 +1,6 @@
 //! Shared child lifecycle for sources and programs.
-use crate::{codes, program::CallOutcome, worker::WorkerConfiguration};
+use crate::program::{CallError, CallOutcome};
+use crate::worker::WorkerConfiguration;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -59,7 +60,7 @@ struct Calls {
     queued: VecDeque<Call>,
 }
 fn unavailable(call: Call) {
-    (call.done)(Err(json!({"code": codes::PROGRAM_UNAVAILABLE})));
+    (call.done)(Err(CallError::Unavailable));
 }
 fn reject_calls(control: &Control) {
     let queued = std::mem::take(&mut control.calls.lock().unwrap().queued);
@@ -345,7 +346,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
             if !expired.is_empty() && !control.stopped.load(Ordering::SeqCst) {
                 for id in expired {
                     let call = pending.remove(&id).unwrap();
-                    (call.done)(Err(json!({"code": codes::CALL_TIMEOUT})));
+                    (call.done)(Err(CallError::Timeout));
                 }
                 break ("call_timeout", Some("child call deadline elapsed".into()));
             }
@@ -403,7 +404,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                         let call = pending.remove(&id).unwrap();
                         // A line dequeued after its deadline is still late.
                         if Instant::now() >= call.until {
-                            (call.done)(Err(json!({"code": codes::CALL_TIMEOUT})));
+                            (call.done)(Err(CallError::Timeout));
                             break ("call_timeout", Some("child call deadline elapsed".into()));
                         }
                         (call.done)(outcome);
@@ -502,10 +503,12 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
 fn reply_outcome(reply: &Value) -> Option<CallOutcome> {
     match reply.get("ok")?.as_bool()? {
         true => Some(Ok(reply.get("result")?.clone())),
-        false => Some(Err(reply
-            .get("error")?
-            .as_object()
-            .map(|_| reply["error"].clone())?)),
+        false => Some(Err(CallError::Handler(
+            reply
+                .get("error")
+                .filter(|error| error.is_object())?
+                .clone(),
+        ))),
     }
 }
 fn wait_backoff(delay: Duration, control: &Control) {

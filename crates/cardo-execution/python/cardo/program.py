@@ -67,12 +67,16 @@ class Program:
 
 
 def _stdin(program, grace):
-    for line in sys.stdin:
-        program._requests.put(line)
-    program._stop.set()
-    # No I/O after EOF. This must work with blocked stderr and a hung main.
-    time.sleep(grace)
-    os._exit(0)
+    # Bytes, so no input can raise here: this thread must reach EOF, or a
+    # program whose host died would never be told to stop.
+    try:
+        for line in sys.stdin.buffer:
+            program._requests.put(line)
+    finally:
+        program._stop.set()
+        # No I/O after EOF. This must work with blocked stderr and a hung main.
+        time.sleep(grace)
+        os._exit(0)
 
 
 def _serve(program):
@@ -93,7 +97,7 @@ def main():
         if flag != '--grace-ms':
             raise ValueError('expected --grace-ms')
         grace = max(0, int(grace_ms)) / 1000
-        config = json.loads(sys.stdin.readline())
+        config = json.loads(sys.stdin.buffer.readline())
         if not isinstance(config, dict):
             raise ValueError('config must be an object')
         program = Program(config, channel)
