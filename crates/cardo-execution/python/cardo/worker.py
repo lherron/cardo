@@ -107,32 +107,38 @@ def serve(operations, to_error=None):
     request's args) until stdin closes. `to_error(exc)` builds the error
     object for a handler that raised; the default is `error_object`."""
     channel = _take_channel()
-    to_error = to_error or error_object
     for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            request = json.loads(line)
-            if not isinstance(request, dict):
-                raise ValueError("request must be a JSON object")
-        except ValueError as exc:
-            _write(channel, _error(None, "malformed_request", str(exc), {"bytes": len(line)}))
-            continue
-        request_id = request.get("id")
-        name = request.get("op")
-        handler = operations.get(name) if isinstance(name, str) else None
-        if handler is None:
-            _write(channel, _error(request_id, "unknown_operation", f"unknown worker operation {name!r}",
-                                   {"known": sorted(operations)}))
-            continue
-        try:
-            result = handler(request.get("args") or {})
-            try:
-                text = _strict({"id": request_id, "ok": True, "result": result})
-            except (TypeError, ValueError) as exc:
-                raise InvalidResult(f"the result is not strict JSON: {exc}") from exc
-        except Exception as exc:  # noqa: BLE001 - the reply carries it
-            text = _failed(request_id, exc, to_error)
-        _send(channel, text)
+        text = reply(line, operations, to_error)
+        if text is not None:
+            _send(channel, text)
     return 0
+
+
+def reply(line, operations, to_error=None):
+    """Parse one request, run its handler, and build the strict JSON reply.
+    Channel ownership and process exit belong to the caller."""
+    to_error = to_error or error_object
+    line = line.strip()
+    if not line:
+        return None
+    try:
+        request = json.loads(line)
+        if not isinstance(request, dict):
+            raise ValueError("request must be a JSON object")
+    except ValueError as exc:
+        return _strict(_error(None, "malformed_request", str(exc), {"bytes": len(line)}))
+    request_id = request.get("id")
+    name = request.get("op")
+    handler = operations.get(name) if isinstance(name, str) else None
+    if handler is None:
+        return _strict(_error(request_id, "unknown_operation", f"unknown worker operation {name!r}",
+                              {"known": sorted(operations)}))
+    try:
+        result = handler(request.get("args") or {})
+        try:
+            text = _strict({"id": request_id, "ok": True, "result": result})
+        except (TypeError, ValueError) as exc:
+            raise InvalidResult(f"the result is not strict JSON: {exc}") from exc
+    except Exception as exc:  # noqa: BLE001 - the reply carries it
+        text = _failed(request_id, exc, to_error)
+    return text

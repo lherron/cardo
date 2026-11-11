@@ -2,12 +2,13 @@
 import importlib
 import json
 import os
+import queue
 import sys
 import threading
 import time
 import traceback
 
-from cardo import Stopped
+from cardo import Stopped, worker
 
 
 class Program:
@@ -15,16 +16,42 @@ class Program:
         self.config = config
         self._channel = channel
         self._stop = threading.Event()
+        self._thread = threading.get_ident()
+        self._channel_lock = threading.Lock()
+        self._requests = queue.Queue()
+        self._registered = threading.Event()
+        self._registration_lock = threading.Lock()
+        self._operations = None
+        self._to_error = None
         self._last_alive = float('-inf')
 
     @property
     def stopping(self):
         return self._stop.is_set()
 
+    def _write(self, line):
+        data = (line + '\n').encode('utf-8')
+        with self._channel_lock:
+            try:
+                while data:
+                    data = data[os.write(self._channel, data):]
+            except OSError:
+                os._exit(0)
+
+    def serve(self, operations, to_error=None):
+        with self._registration_lock:
+            if self._operations is not None:
+                raise RuntimeError('program.serve may be called once')
+            self._operations = dict(operations)
+            self._to_error = to_error
+            self._registered.set()
+
     def alive(self):
+        if threading.get_ident() != self._thread:
+            return
         now = time.monotonic()
         if now - self._last_alive >= 1:
-            os.write(self._channel, b'{"alive":{}}\n')
+            self._write('{"alive":{}}')
             self._last_alive = now
 
     def wait(self, seconds):
@@ -40,13 +67,21 @@ class Program:
 
 
 def _stdin(program, grace):
-    # Ignore further input. Only EOF is a control message.
-    while sys.stdin.buffer.read(4096):
-        pass
+    for line in sys.stdin:
+        program._requests.put(line)
     program._stop.set()
     # No I/O after EOF. This must work with blocked stderr and a hung main.
     time.sleep(grace)
     os._exit(0)
+
+
+def _serve(program):
+    program._registered.wait()
+    while True:
+        line = program._requests.get()
+        text = worker.reply(line, program._operations, program._to_error)
+        if text is not None:
+            program._write(text)
 
 
 def main():
@@ -58,12 +93,13 @@ def main():
         if flag != '--grace-ms':
             raise ValueError('expected --grace-ms')
         grace = max(0, int(grace_ms)) / 1000
-        config = json.loads(sys.stdin.buffer.readline())
+        config = json.loads(sys.stdin.readline())
         if not isinstance(config, dict):
             raise ValueError('config must be an object')
         program = Program(config, channel)
         program.alive()
         threading.Thread(target=_stdin, args=(program, grace), daemon=True).start()
+        threading.Thread(target=_serve, args=(program,), daemon=True).start()
         module, _, function = entry.partition(':')
         getattr(importlib.import_module(module), function or 'main')(program)
     except Stopped:

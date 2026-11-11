@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 /// those travel as data and are never interpreted here beyond the transport
 /// predicate below.
 pub mod codes {
+    pub const PROGRAM_UNAVAILABLE: &str = "program_unavailable";
+    pub const CALL_TIMEOUT: &str = "call_timeout";
     pub const MALFORMED_REQUEST: &str = "malformed_request";
     pub const INVALID_ARGUMENT: &str = "invalid_argument";
     pub const NOT_IMPLEMENTED: &str = "not_implemented";

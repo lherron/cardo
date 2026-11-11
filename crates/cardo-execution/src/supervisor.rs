@@ -1,6 +1,7 @@
 //! Shared child lifecycle for sources and programs.
-use crate::worker::WorkerConfiguration;
+use crate::{codes, program::CallOutcome, worker::WorkerConfiguration};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -36,6 +37,7 @@ enum Message {
     ReadFailed(String),
     Closed,
     Stop,
+    Calls,
 }
 /// How often a program's exit is checked apart from its closed stdout, for a
 /// program whose pipe outlives it. A healthy program's alive line wakes the
@@ -43,8 +45,34 @@ enum Message {
 const PROGRAM_TICK: Duration = Duration::from_secs(1);
 /// The same check while a stop waits out its grace period.
 const STOP_TICK: Duration = Duration::from_millis(50);
+type Done = Box<dyn FnOnce(CallOutcome) + Send>;
+struct Call {
+    generation: Option<u64>,
+    op: String,
+    args: Value,
+    until: Instant,
+    done: Done,
+}
+#[derive(Default)]
+struct Calls {
+    generation: Option<u64>,
+    queued: VecDeque<Call>,
+}
+fn unavailable(call: Call) {
+    (call.done)(Err(json!({"code": codes::PROGRAM_UNAVAILABLE})));
+}
+fn reject_calls(control: &Control) {
+    let queued = std::mem::take(&mut control.calls.lock().unwrap().queued);
+    for call in queued {
+        unavailable(call);
+    }
+}
 struct Control {
     stopped: AtomicBool,
+    finished: AtomicBool,
+    shutdown: AtomicBool,
+    calls: Mutex<Calls>,
+    writer: Mutex<Option<mpsc::Sender<String>>>,
     stdin: Mutex<Option<ChildStdin>>,
     /// The current child's message queue, so a stop wakes the blocked thread.
     wake: Mutex<Option<mpsc::SyncSender<Message>>>,
@@ -55,11 +83,16 @@ pub(crate) struct Supervisor {
     control: Arc<Control>,
     pub events: mpsc::Receiver<Event>,
     thread: Option<JoinHandle<()>>,
+    program: bool,
 }
 impl Supervisor {
     pub fn start(spec: Spec) -> Self {
         let control = Arc::new(Control {
             stopped: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            shutdown: AtomicBool::new(false),
+            calls: Mutex::new(Calls::default()),
+            writer: Mutex::new(None),
             stdin: Mutex::new(None),
             wake: Mutex::new(None),
             requested: Mutex::new(None),
@@ -67,11 +100,44 @@ impl Supervisor {
         });
         let (sender, events) = mpsc::channel();
         let live = control.clone();
-        let thread = thread::spawn(move || supervise(spec, live, sender));
+        let program = spec.program;
+        let thread = thread::spawn(move || {
+            supervise(spec, live.clone(), sender);
+            live.finished.store(true, Ordering::SeqCst);
+            // Keep the program's supervisor available to answer calls made
+            // after stop, on this same thread. Drop closes this last door.
+            if program {
+                while !live.shutdown.load(Ordering::SeqCst) {
+                    reject_calls(&live);
+                    thread::park();
+                }
+                reject_calls(&live);
+            }
+        });
         Self {
             control,
             events,
             thread: Some(thread),
+            program,
+        }
+    }
+    pub fn call(&self, op: String, args: Value, deadline: Duration, done: Done) {
+        let until = Instant::now() + deadline;
+        let mut calls = self.control.calls.lock().unwrap();
+        let generation = calls.generation;
+        calls.queued.push_back(Call {
+            generation,
+            op,
+            args,
+            until,
+            done,
+        });
+        drop(calls);
+        if let Some(wake) = self.control.wake.lock().unwrap().as_ref() {
+            let _ = wake.try_send(Message::Calls);
+        }
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
         }
     }
     pub fn request_stop(&self) {
@@ -81,6 +147,8 @@ impl Supervisor {
             *requested = Some(Instant::now());
         }
         self.control.stopped.store(true, Ordering::SeqCst);
+        self.control.calls.lock().unwrap().generation = None;
+        self.control.writer.lock().unwrap().take();
         self.control.stdin.lock().unwrap().take();
         // A full queue needs no wake: the thread is draining it and rereads
         // `stopped` after every message.
@@ -90,7 +158,11 @@ impl Supervisor {
     }
     pub fn stop(&mut self) {
         self.request_stop();
-        if let Some(thread) = self.thread.take() {
+        if self.program {
+            while !self.control.finished.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(2));
+            }
+        } else if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
@@ -101,6 +173,11 @@ impl Supervisor {
 impl Drop for Supervisor {
     fn drop(&mut self) {
         self.stop();
+        self.control.shutdown.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            let _ = thread.join();
+        }
     }
 }
 
@@ -139,6 +216,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         (spec.updated)();
     };
     while !control.stopped.load(Ordering::SeqCst) {
+        reject_calls(&control);
         // No previous child exists here: all paths below reap before returning.
         let result = (spec.config)(attempts).and_then(|config| {
             if spec.program && !config.is_object() {
@@ -165,17 +243,38 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 });
                 attempts += 1;
                 control.restarts.store(attempts, Ordering::SeqCst);
-                wait_backoff(delay, &control.stopped);
+                wait_backoff(delay, &control);
                 delay = (delay * 2).min(Duration::from_secs(60));
                 continue;
             }
         };
         let (lines_tx, lines) = mpsc::sync_channel(16);
+        let mut writer = None;
         {
             let _requested = control.requested.lock().unwrap();
             let stdin = child.stdin.take();
             if !control.stopped.load(Ordering::SeqCst) {
-                *control.stdin.lock().unwrap() = stdin;
+                if spec.program {
+                    let (tx, rx) = mpsc::channel::<String>();
+                    *control.writer.lock().unwrap() = Some(tx);
+                    control.calls.lock().unwrap().generation = Some(attempts);
+                    // The writer alone owns stdin. A blocked write holds no
+                    // supervisor lock, so stop and deadline teardown can kill
+                    // the child, freeing the writer before it is joined.
+                    let live = control.clone();
+                    writer = Some(thread::spawn(move || {
+                        let mut stdin = stdin.expect("piped stdin");
+                        while let Ok(line) = rx.recv() {
+                            if live.stopped.load(Ordering::SeqCst)
+                                || stdin.write_all(line.as_bytes()).is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }));
+                } else {
+                    *control.stdin.lock().unwrap() = stdin;
+                }
                 *control.wake.lock().unwrap() = Some(lines_tx.clone());
             }
         }
@@ -214,7 +313,42 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
             Err(e) => Some(e.to_string()),
             Ok(None) => None,
         };
+        let mut pending: BTreeMap<u64, Call> = BTreeMap::new();
+        let mut next_id = 0u64;
         let (reason, error) = loop {
+            let queued = std::mem::take(&mut control.calls.lock().unwrap().queued);
+            for call in queued {
+                if call.generation != Some(attempts) || control.stopped.load(Ordering::SeqCst) {
+                    unavailable(call);
+                    continue;
+                }
+                next_id += 1;
+                let line = format!("{}\n", json!({"id":next_id,"op":call.op,"args":call.args}));
+                let sent = control
+                    .writer
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|writer| writer.send(line).is_ok());
+                if sent {
+                    pending.insert(next_id, call);
+                } else {
+                    unavailable(call);
+                }
+            }
+            let now = Instant::now();
+            let expired: Vec<_> = pending
+                .iter()
+                .filter(|(_, call)| now >= call.until)
+                .map(|(id, _)| *id)
+                .collect();
+            if !expired.is_empty() && !control.stopped.load(Ordering::SeqCst) {
+                for id in expired {
+                    let call = pending.remove(&id).unwrap();
+                    (call.done)(Err(json!({"code": codes::CALL_TIMEOUT})));
+                }
+                break ("call_timeout", Some("child call deadline elapsed".into()));
+            }
             if control.stopped.load(Ordering::SeqCst) {
                 let requested = control.requested.lock().unwrap().expect("stop instant");
                 let left = spec.grace.saturating_sub(requested.elapsed());
@@ -235,11 +369,14 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
             // A source blocks until it speaks, exits or is stopped. A program
             // also wakes for its deadline and for the exit tick.
             let message = if spec.program {
-                let wait = spec.alive_within.map_or(PROGRAM_TICK, |deadline| {
+                let mut wait = spec.alive_within.map_or(PROGRAM_TICK, |deadline| {
                     deadline
                         .saturating_sub(last_alive.elapsed())
                         .min(PROGRAM_TICK)
                 });
+                if let Some(until) = pending.values().map(|call| call.until).min() {
+                    wait = wait.min(until.saturating_duration_since(Instant::now()));
+                }
                 match lines.recv_timeout(wait) {
                     Ok(message) => Some(message),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -255,7 +392,22 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                     } else {
                         json!({"wake":{}})
                     };
-                    if serde_json::from_str::<Value>(&line).ok() != Some(expected) {
+                    let value = serde_json::from_str::<Value>(&line).ok();
+                    if spec.program
+                        && value.as_ref() != Some(&expected)
+                        && let Some(reply) = value.as_ref()
+                        && let Some(id) = reply.get("id").and_then(Value::as_u64)
+                        && pending.contains_key(&id)
+                        && let Some(outcome) = reply_outcome(reply)
+                    {
+                        let call = pending.remove(&id).unwrap();
+                        // A line dequeued after its deadline is still late.
+                        if Instant::now() >= call.until {
+                            (call.done)(Err(json!({"code": codes::CALL_TIMEOUT})));
+                            break ("call_timeout", Some("child call deadline elapsed".into()));
+                        }
+                        (call.done)(outcome);
+                    } else if value != Some(expected) {
                         break (
                             "violation",
                             Some(format!(
@@ -263,10 +415,11 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                                 line.trim().chars().take(200).collect::<String>()
                             )),
                         );
-                    }
-                    last_alive = Instant::now();
-                    if !spec.program {
-                        (spec.wake)();
+                    } else {
+                        last_alive = Instant::now();
+                        if !spec.program {
+                            (spec.wake)();
+                        }
                     }
                 }
                 Some(Message::ReadFailed(e)) => {
@@ -291,7 +444,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                         Some(status.unwrap_or_else(|| "child stdout closed".into())),
                     );
                 }
-                Some(Message::Stop) | None => {}
+                Some(Message::Stop | Message::Calls) | None => {}
             }
             if spec.program
                 && let Some(status) = exited(&mut child)
@@ -305,10 +458,19 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 break ("silent", Some("child liveness deadline elapsed".into()));
             }
         };
+        control.calls.lock().unwrap().generation = None;
+        control.writer.lock().unwrap().take();
+        for (_, call) in pending {
+            unavailable(call);
+        }
+        reject_calls(&control);
         control.wake.lock().unwrap().take();
         control.stdin.lock().unwrap().take();
         let _ = child.kill();
         let exit = child.wait();
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
         let error = if !spec.program && reason == "exited" {
             Some(format!("source exited: {exit:?}"))
         } else {
@@ -333,13 +495,23 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         });
         attempts += 1;
         control.restarts.store(attempts, Ordering::SeqCst);
-        wait_backoff(delay, &control.stopped);
+        wait_backoff(delay, &control);
         delay = (delay * 2).min(Duration::from_secs(60));
     }
 }
-fn wait_backoff(delay: Duration, stopped: &AtomicBool) {
+fn reply_outcome(reply: &Value) -> Option<CallOutcome> {
+    match reply.get("ok")?.as_bool()? {
+        true => Some(Ok(reply.get("result")?.clone())),
+        false => Some(Err(reply
+            .get("error")?
+            .as_object()
+            .map(|_| reply["error"].clone())?)),
+    }
+}
+fn wait_backoff(delay: Duration, control: &Control) {
     let until = Instant::now() + delay;
-    while !stopped.load(Ordering::SeqCst) && Instant::now() < until {
+    while !control.stopped.load(Ordering::SeqCst) && Instant::now() < until {
+        reject_calls(control);
         thread::sleep(
             Duration::from_millis(20).min(until.saturating_duration_since(Instant::now())),
         );

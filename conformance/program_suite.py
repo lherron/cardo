@@ -838,8 +838,173 @@ def wait_nothing(suite):
         f'wait with a timeout and no watch answers None; with neither it raises ValueError: {out!r}'
 
 
+CALL_PROGRAM = r'''import os, time
+from cardo import wire, operations
+from wire_program import record, connect
+
+
+def main(p):
+    cfg = p.config
+    client = connect(p, cfg)
+    try:
+        client.call('document.open', {'document_id': cfg['document'],
+                                    'durability': {'mode': 'explicit_save', 'path': cfg['path']}})
+    except operations.DocumentOpen:
+        pass
+    def echo(args):
+        return {'args': args, 'pid': os.getpid()}
+    def boom(args):
+        raise ValueError('handler error')
+    def sleep(args):
+        record(p, sleeping=True)
+        time.sleep(args['seconds'])
+        return 'late'
+    def inspect(args):
+        # This is a separate client owned by the serve thread. Its waits
+        # must not write alive, even with program=p.
+        with wire.connect(cfg['socket'], program=p) as own:
+            return own.call('document.inspect', {'document_id': cfg['document']})
+    if cfg['mode'] == 'late':
+        record(p, before_serve=True)
+        while not os.path.exists(cfg['release']): p.wait(.02)
+    p.serve({'echo': echo, 'boom': boom, 'sleep': sleep, 'inspect': inspect},
+            to_error=lambda exc: {'code': 'handler_own_code', 'message': str(exc),
+                                  'details': {'kept': [1, None]}, 'extra': True})
+    record(p, served=True)
+    if cfg['mode'] == 'hang':
+        while True: time.sleep(.02)
+    for change in client.watch(cfg['document'], type='metric'):
+        record(p, change=change._asdict())
+'''
+
+
+def call_host(suite, mode='watch', deadline=1500):
+    (suite.work / 'wire_program.py').write_text(WIRE_PROGRAM)
+    (suite.work / 'call_program.py').write_text(CALL_PROGRAM)
+    return Host(suite, mode, deadline=deadline, program='call_program', setup=lambda h: {
+        'socket': str(h.socket), 'document': 'call-doc', 'path': str(h.dir / 'doc.cardo.json'),
+        'release': str(h.dir / 'release')})
+
+
+def served_call(h, op, args=None, deadline=1000):
+    raw = Raw(h.socket)
+    try:
+        reply = raw.call('proof.program_call', {'op': op, 'args': args or {}, 'deadline_ms': deadline})
+        assert reply.get('ok'), f'G6 call host operation answers an outcome: {reply}'
+        return reply['result']
+    finally:
+        raw.file.close()
+        raw.sock.close()
+
+
+def g6_result(suite, broken=False):
+    h = call_host(suite)
+    try:
+        assert h.running(), 'G6 call program running'
+        reply = served_call(h, 'echo', {'n': [1, None]})
+        assert reply == {'ok': True, 'result': {'args': {'n': [1, None]}, 'pid': h.status()['pid']}}, \
+            f'G6 served result: {reply}'
+        reply = served_call(h, 'boom')
+        assert reply == {'ok': False, 'error': {'code': 'handler_own_code', 'message': 'handler error',
+                         'details': {'kept': [1, None]}, 'extra': True}}, f'G6 handler error unchanged: {reply}'
+        reply = served_call(h, 'missing')
+        assert not reply['ok'] and reply['error']['code'] == 'unknown_operation', f'G6 unknown operation: {reply}'
+    finally: h.close()
+
+
+def g6_early(suite, broken=False):
+    h = call_host(suite, 'late')
+    replies = []
+    def call():
+        try: replies.append(served_call(h, 'echo', {'early': True}, deadline=3000))
+        except BaseException as exc: replies.append(exc)
+    thread = threading.Thread(target=call)
+    try:
+        assert h.running(), 'G6 early program running'
+        thread.start()
+        time.sleep(.3)
+        assert not replies, f'G6 request before serve waits: {replies}'
+        (h.dir / 'release').touch()
+        thread.join(5)
+        assert replies and isinstance(replies[0], dict) and replies[0].get('ok') \
+            and replies[0]['result']['args'] == {'early': True}, f'G6 request before serve answered: {replies}'
+    finally:
+        (h.dir / 'release').touch()
+        h.close()
+        if thread.ident: thread.join(5)
+
+
+def g6_timeout(suite, broken=False):
+    h = call_host(suite)
+    replies = []
+    thread = threading.Thread(target=lambda: replies.append(served_call(h, 'sleep', {'seconds': 5}, deadline=1200)))
+    raw = None
+    try:
+        assert h.running(), 'G6 timeout program running'
+        assert eventually(lambda: seen(h, 'change')), 'G6 program watching before handler sleep'
+        thread.start()
+        sleeping = eventually(lambda: seen(h, 'sleeping'))
+        assert sleeping, f'G6 sleeping handler starts: {replies}'
+        raw = Raw(h.socket)
+        receipt = raw.put('call-doc', 'during-sleep', {'n': 1})['receipt']['receipt_id']
+        change = eventually(lambda: [r for r in seen(h, 'change', pid=sleeping[0]['pid'])
+                                    if r['change']['receipt_id'] == receipt], 1)
+        assert change, 'G6 watch delivers commit during handler sleep'
+        thread.join(4)
+        assert replies == [{'ok': False, 'error': {'code': 'call_timeout'}}], f'G6 call deadline: {replies}'
+        assert eventually(lambda: h.status()['reason'] == 'call_timeout', .5), 'G6 timeout restarts with call_timeout'
+    finally:
+        if raw: raw.file.close(); raw.sock.close()
+        h.close()
+        if thread.ident: thread.join(5)
+
+
+def g6_restart(suite, broken=False):
+    h = call_host(suite)
+    try:
+        first = h.running()
+        assert first, 'G6 restart program running'
+        reply = served_call(h, 'sleep', {'seconds': 5}, deadline=200)
+        assert reply == {'ok': False, 'error': {'code': 'call_timeout'}}, f'G6 timeout before backoff: {reply}'
+        reply = served_call(h, 'echo')
+        assert reply == {'ok': False, 'error': {'code': 'program_unavailable'}}, f'G6 unavailable in backoff: {reply}'
+        second = eventually(lambda: s if (s := h.status())['state'] == 'running'
+                            and s['pid'] != first['pid'] else None)
+        assert second, 'G6 new child running'
+        reply = served_call(h, 'echo')
+        assert reply == {'ok': True, 'result': {'args': {}, 'pid': second['pid']}}, f'G6 new child answers: {reply}'
+    finally: h.close()
+
+
+def g6_silent(suite, broken=False):
+    # Red deliberately disables liveness. Everything else, including the
+    # served wire calls, still runs; the final G6 assertion must fail.
+    h = call_host(suite, 'hang', deadline=0 if broken else 1500)
+    try:
+        assert h.running(), 'G6 silence program running'
+        replies = []
+        end = time.monotonic() + 2.6
+        while time.monotonic() < end:
+            reply = served_call(h, 'inspect', deadline=500)
+            replies.append(reply)
+            if h.status()['reason'] == 'silent': break
+            time.sleep(.04)
+        assert any(r.get('ok') for r in replies), 'G6 handler wire client answered while main hung'
+        assert eventually(lambda: h.status()['reason'] == 'silent', .3), 'G6 handler replies cannot hide silent loop'
+    finally: h.close()
+
+
+def g6(suite, broken):
+    if broken:
+        return g6_silent(suite, True)
+    for claim in (g6_result, g6_early, g6_timeout, g6_restart, g6_silent):
+        claim(suite)
+        print(claim.__name__, 'PASS', flush=True)
+
+
 # What each wire-side gate's red leg breaks.
 WIRE_BREAKS = {
+    'G6': 'disable the host liveness deadline while handlers keep answering',
     'G2-watch': 'the program connects without program=, so its waits write no alive line',
     'G2-call': 'the program connects without program=, so its waits write no alive line',
     'G4': 'the proxy swallows the lag event and holds the connection',
@@ -847,6 +1012,7 @@ WIRE_BREAKS = {
 
 # Each wire-side gate's red leg must fail on this claim, not on its setup.
 WIRE_GATES = {
+    'G6': (g6, 'G6 handler replies cannot hide silent loop'),
     'G2-watch': (g2_watch, 'G2-watch a program idle on a quiet watch is not restarted'),
     'G2-call': (g2_call, 'G2-call a program waiting on a call held past the deadline is not restarted'),
     'G4': (g4, 'G4 after lag the next reset equals document.query at its fence'),

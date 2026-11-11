@@ -10,7 +10,7 @@ use cardo_runtime::{
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 
@@ -77,9 +77,34 @@ impl OwnerRouter for Router {
         Some("proof".into())
     }
     fn host_operations(&self) -> Vec<cardo_core::OperationDeclaration> {
-        vec![serde_json::from_value(json!({"name":"proof.programs","input":{"kind":"object","fields":{}},"output":{"kind":"json"},"effect":"read","fences":"none"})).unwrap()]
+        vec![
+            serde_json::from_value(json!({"name":"proof.programs","input":{"kind":"object","fields":{}},"output":{"kind":"json"},"effect":"read","fences":"none"})).unwrap(),
+            serde_json::from_value(json!({"name":"proof.program_call","input":{"kind":"json"},"output":{"kind":"json"},"effect":"read","fences":"none"})).unwrap(),
+        ]
     }
-    fn host_op(&self, _: wire::ConnectionId, _: &str, _: &Value) -> Result<Value, wire::Refusal> {
+    fn host_op(
+        &self,
+        _: wire::ConnectionId,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, wire::Refusal> {
+        if name == "proof.program_call" {
+            let (tx, rx) = mpsc::channel();
+            self.status.lock().unwrap().process.call(
+                args["op"].as_str().unwrap_or(""),
+                args.get("args").cloned().unwrap_or(json!({})),
+                Duration::from_millis(args["deadline_ms"].as_u64().unwrap_or(1000)),
+                move |outcome| {
+                    let _ = tx.send(outcome);
+                },
+            );
+            // No status lock while waiting: other connections, the program's
+            // watch and the supervisor all remain free to make progress.
+            return Ok(match rx.recv().expect("supervisor call outcome") {
+                Ok(result) => json!({"ok":true,"result":result}),
+                Err(error) => json!({"ok":false,"error":error}),
+            });
+        }
         Ok(json!({"programs":[self.status.lock().unwrap().read()]}))
     }
 }
