@@ -47,6 +47,22 @@ amendments:
       Extends G4 with the submitted two-type leg. The artifact's final
       section about other landed changes is provenance, not this ruling.
 
+  - id: A3
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-11
+    task: T-13344
+    submission: EN-51490
+    source: ../praesidium-kernel/docs/proposals/kernel-modules.md
+    source_revision: c39436c
+    normative_sections: "3.1 (kernel-modules r2, producer-owned replacement from EN-51484)"
+    scope: >-
+      Adds host calls into a running ProgramProcess, startup queuing, one
+      serving thread, shared worker request/reply construction, unchanged
+      handler error objects, program-thread-only liveness, deadline-triggered
+      restart and G6. SourceProcess and worker.serve wire behavior are
+      unchanged. This review also covers the kernel consumer on T-13344.
+
 scope: >-
   Approves the submitted Python program hosting design, not its
   implementation. Freezes the program, supervisor, interpreter installation
@@ -70,13 +86,16 @@ boundaries:
     expose running/restarting, pid, restarts, backoff_ms, error and reason.
   - >-
     Before importing program code, the shell duplicates fd 1 for protocol
-    and repoints fd 1 to stderr. Only the alive line is permitted on the
-    protocol channel. The first alive precedes program import; subsequent
+    and repoints fd 1 to stderr. The alive line and, under A3, a correlated
+    whole reply are permitted on the protocol channel. Replies never count
+    as liveness. The first alive precedes program import; subsequent
     alive lines come from the program's own thread through the specified
-    helpers and bounded wire waits, at most once per second. Protocol
+    helpers and bounded wire waits, at most once per second. Under A3,
+    program.alive() does nothing on every other thread. Protocol
     violations and missed configured deadlines cause kill and restart.
   - >-
-    EOF signals stop. The stdin thread sets the stop flag, waits the
+    EOF signals stop. Under A3 the stdin thread only reads and queues
+    request lines, writing nothing. At EOF it sets the stop flag, waits the
     supplied grace period and calls os._exit without intervening I/O.
     Every shell exit uses os._exit and avoids interpreter shutdown.
     Programs must be safe to kill at any instant; graceful completion is
@@ -132,7 +151,34 @@ boundaries:
     registry.discover and emits operation/error tables, with separable
     reading and emission for product catalogues. cardo-proof consumes the
     pin and exposes the program host used for the submitted gates. All
-    section 7 exclusions remain part of the approved scope.
+    section 7 exclusions, except as amended by A3 below, remain part of
+    the approved scope.
+
+  - >-
+    A3 extends only ProgramProcess with call(op, args, deadline, done).
+    After config, stdin carries {id, op, args}, with serial ids per child.
+    Replies use worker.serve's {id, ok, result} or {id, ok, error} envelope.
+    A host that never calls and a program that never serves behave as before.
+    The shell starts one serve thread before import. program.serve(operations,
+    to_error=None) registers once and returns; earlier requests wait for it.
+    Handlers run serially in arrival order beside the program's own loop;
+    shared state is the program's to guard. A handler uses its own wire
+    client. Reply and alive writes are whole lines under one lock. Broken
+    shell channels terminate via os._exit. Worker parsing, dispatch and
+    reply construction are one shared function; channel handling is separate.
+  - >-
+    A3's done callback runs exactly once on the supervisor thread and may
+    precede call's return. It must not block or call the ProgramProcess.
+    It receives the result, the handler's unchanged error object,
+    program_unavailable or call_timeout. No running child, or child loss
+    before reply for any reason, means program_unavailable. The deadline
+    starts at call and includes startup and queue wait. Expiry answers
+    call_timeout and kills/restarts with reason call_timeout and normal
+    backoff; other pending calls lose their child. An unmatched reply id,
+    including the null-id malformed-request answer, is a violation.
+    Concurrent handlers, partial/streaming replies, host retries,
+    cancellation, queue-excluding deadlines, calls into SourceProcess and
+    program-to-host calls on these pipes remain unsupported.
 
 acceptance:
   source: T-13194 r3 section 6
@@ -149,6 +195,15 @@ acceptance:
     yields its watch's diff, an idle timeout returns None without restart,
     and cutting every connection produces each watch's own reset matching
     document.query for that type. The existing G4 red leg is retained.
+  amendment_A3: >-
+    G6 in conformance/program_suite.py runs against cardo-proof with a host
+    operation that calls a program, and includes one assertion-failing red
+    leg. It covers served success and unchanged handler error codes;
+    a pre-registration request answered after serve; a sleeping handler's
+    call_timeout while a main-loop watch receives a commit, followed by
+    restart with reason call_timeout; unavailable during restart and success
+    on the next running child; and silent restart of a hung main loop even
+    while handlers answer through a wire client given program.
   regression: >-
     The requester supplies just check and existing just conformance
     evidence with their expectations unchanged, including SourceProcess
@@ -170,6 +225,12 @@ review_disposition:
     Multiplexed waits preserve per-watch stream recovery and program-thread
     liveness without changing query.subscribe or promising cross-watch
     ordering. The original single-watch API shares the same mechanism.
+  A3: >-
+    The producer-owned replacement submitted on the kernel task preserves
+    EOF enforcement and program-thread liveness while serving requests on
+    a separate thread. Startup requests wait for registration; handler codes
+    and callback restrictions are explicit. Kernel admission and attribution
+    remain consumer policy, outside this producer contract.
 
 verification:
   method: Submitted-specification diffs, source and active-contract reading.
@@ -217,6 +278,23 @@ verification:
       - crates/cardo-runtime/src/wire.rs:1117-1153
       - crates/cardo-runtime/src/wire.rs:1246-1292
       - conformance/program_suite.py:543-592
+  amendment_A3_evidence:
+    method: Producer replacement, consumer proposal and current source reading.
+    source_revision: 102c022
+    submitted_consumer_revision: c39436c
+    gates_run: []
+    evidence:
+      - EN-51484
+      - EN-51490
+      - ../praesidium-kernel/docs/proposals/kernel-modules.md:51
+      - crates/cardo-execution/src/supervisor.rs:77
+      - crates/cardo-execution/src/supervisor.rs:173
+      - crates/cardo-execution/src/supervisor.rs:217
+      - crates/cardo-execution/python/cardo/program.py:13
+      - crates/cardo-execution/python/cardo/worker.py:53
+      - crates/cardo-execution/python/cardo/wire.py:108
+      - crates/cardo-execution/python/cardo/wire.py:399
+    implementation_grade: Not assessed; no gate was run.
   prior_revision_probe:
     purpose: Verify r2's stack output can block its subsequent hard exit.
     script: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe.py
@@ -227,7 +305,9 @@ verification:
 law_disposition: >-
   Creates cardo.programs-v1 at r3 and amends its section 4.2 and G4 acceptance
   through A1 for descriptor clients and the refusal class contract, and
-  A2 for multiplexed watches and their G4 acceptance leg.
+  A2 for multiplexed watches and their G4 acceptance leg, and A3 for host
+  calls into programs and G6 as submitted in kernel-modules r2 section 3.1.
+  A3 supersedes the alive-only protocol restriction for correlated replies.
   Existing ecosystem, subscription, wire and projection contracts remain
   unchanged. No repository-wide governance adoption, separate risk exception
   or implementation validation is asserted.
