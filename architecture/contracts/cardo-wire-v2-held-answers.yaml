@@ -1,0 +1,115 @@
+id: cardo.wire-v2-held-answers
+kind: contract
+status: active
+owner: cardo
+title: Wire v2 held operations answered by id
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-11-12
+task: T-13445
+task_slug: wire-held-answers
+
+approved_source:
+  base_revision: 716cfce0e07320903ecbaddd291fadebcc90842b
+  draft: r1
+  source_state: Working-tree amendment reviewed before implementation.
+  contract: docs/cardo-wire-v2.md
+  normative_sections: "17, including H10's amendment to wire v1 section 1"
+  submission: EN-52657
+
+scope: >-
+  Approves declared held command operations, discovery, connection-local
+  outstanding calls, response ordering, back-pressure, selection refusal,
+  disconnect cancellation and the held_answers conformance class. This is
+  a design ruling, not an implementation grade or consumer adoption.
+
+boundaries:
+  - >-
+    OperationDeclaration gains optional holds, default false. Only an
+    owner-served command operation may declare true, independently of
+    effect and fences_on. Enable and reload refuse an ingest declaration
+    with activation_refused and rule holds_kind. bind_routed refuses a
+    router host declaration with holds true. Discovery always reports a
+    boolean holds on every operation; built-ins report false.
+  - >-
+    Parsing, routing, fences and KernelClient::request remain in request
+    line order through admission. Admission refusals remain in line.
+    An admitted operation whose current declaration has holds true leaves
+    the line on an unsubscribed connection. Its ordinary v1 reply envelope,
+    including id, result, receipt or error, is written when available.
+    All output is serialized as whole JSON lines.
+  - >-
+    Non-held answers retain request order. Held answers have no fixed
+    order relative to other answers after admission. Clients correlate
+    by id and must use distinct ids for outstanding calls; the wire does
+    not enforce uniqueness. Wire v1 section 1 is amended only for the
+    response order of declared held operations. The wire version stays 2.
+  - >-
+    Each connection has at most 16 outstanding held calls. At capacity
+    it stops reading requests until one is answered, without refusal.
+    Runtime command_capacity remains an independent global admission
+    bound and may refuse in line. The bound is a constant.
+  - >-
+    While calls are outstanding, owner.select refuses calls_outstanding
+    with details.outstanding before invoking the router. This exception
+    to cardo.wire-v2-owner-routing leaves the existing binding and presence
+    attachment unchanged. The first-request subscription rule and this
+    refusal keep outstanding held replies off subscribed connections.
+  - >-
+    EOF, failed output or session.shutdown ends the connection, requests
+    KernelClient::cancel for every outstanding command and discards its
+    reply. session.shutdown retains its detached true answer. Hang-up
+    observation does not wait for a held reply. Runtime and operation
+    cancellation semantics remain unchanged. Retirement and owner loss
+    deliver whatever the outstanding reply channel yields, by id.
+  - >-
+    No wire cancellation verb, hold deadline, late-answer opt-out,
+    partial or streamed answer, held call on a subscribed connection,
+    configurable bound or fairness guarantee is introduced. A client
+    may continue using a dedicated connection for a held call.
+
+required_tests:
+  source: docs/cardo-wire-v2.md section 17 amendment r1, EN-52657
+  held_answers: >-
+    Preserve the submitted cardo-proof nvext.wait worker fixture and
+    discovery assertions, a fast discovery answer passing a held answer,
+    three undeclared document.query answers retaining order, hang-up
+    producing the cancelled settlement before the fixture hold finishes,
+    and routed selection refusing while outstanding then succeeding
+    after the held answer. Targets without a declared held operation
+    report N/A.
+  red_proof: >-
+    The held proxy withholds requests behind a discovered held operation
+    until its reply passes. The fast-call-before-held-call assertion
+    must fail against that v1 behavior.
+
+verification:
+  method: Source, submitted amendment, producer contracts and room-history reading.
+  source_revision: 716cfce0e07320903ecbaddd291fadebcc90842b
+  gates_run: []
+  implementation_grade: Not assessed by this ruling.
+  evidence:
+    - EN-52657
+    - EN-52660
+    - EN-52661
+    - docs/cardo-wire-v2.md section 17 amendment r1, working tree
+    - docs/cardo-wire-v1.md section 1, working tree
+    - docs/cardo-runtime-v1.md
+    - crates/cardo-runtime/src/wire.rs
+    - crates/cardo-runtime/src/service/mod.rs
+    - crates/cardo-runtime/src/service/contracts.rs
+    - crates/cardo-core/src/registry.rs
+    - conformance/wire_suite.py
+    - architecture/contracts/cardo-wire-v2-owner-routing.yaml
+    - architecture/contracts/cardo-wire-v2-idempotency.yaml
+    - architecture/contracts/cardo-ecosystem-v1.yaml
+
+law_disposition: >-
+  Creates cardo.wire-v2-held-answers as the approved producer contract.
+  Amends cardo.wire-v2-owner-routing with the pre-router calls_outstanding
+  selection refusal; all other routing boundaries remain unchanged.
+  Changes wire response order only for declared held operations. Existing
+  admission, fence, receipt, cancellation and owner-local boundaries
+  remain unchanged. No accepted risk is created or retired. This record
+  does not adopt repository-wide architecture record governance or claim
+  any gate passed.

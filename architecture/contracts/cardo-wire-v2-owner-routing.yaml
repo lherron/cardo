@@ -79,6 +79,9 @@ boundaries:
     Router selection refusal details pass through unchanged.
   - >-
     Failed selection preserves the previous binding and subscriptions.
+    cardo.wire-v2-held-answers (T-13445) adds a pre-router exception:
+    owner.select with outstanding held calls refuses calls_outstanding
+    and preserves the presence attachment as well as the binding.
     On a rebind attempt, including the same name, release(conn) releases
     the old presence attachment before select attaches the new one. A
     refused attempt retains the old endpoint and subscriptions but has
