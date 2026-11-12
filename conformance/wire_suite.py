@@ -371,6 +371,9 @@ class CardoProfile(Profile):
     # resources (phase 3 §1): cardo-proof's attachable probe type, whose node
     # names a window on a tmux server the suite starts.
     attach_type = "wiresuite.terminal"
+    # Whether the suite can start, respawn and end the terminal an attachable
+    # node names. False where the product's terminals are another owner's.
+    owns_terminal = True
 
     def attach_node(self, run, doc, node_id, socket_path, session, window):
         """Commits an attachable node for the live window; answers its id."""
@@ -542,21 +545,13 @@ class FoundryProfile(CardoProfile):
     def provider_declared(self, wire):
         return any(t["name"] == "wiresuite.gen" for t in wire.ok(self.discover_op)["result"]["node_types"])
 
-    # resources (phase 3 §2, amended EN-30664): a work.seat row is a seat's
-    # window on its host's tmux, one row per seat across respawns. The kernel
-    # reads the host descriptor at its --host-descriptor, which
-    # scripts/wire_conformance.py puts beside the fixture; the profile
-    # publishes the suite's tmux server there as the host's, with this process
-    # as the live host.
+    # resources (phase 3 §2, amended EN-30664 and 2026-11-12): a work.seat row
+    # is a seat as HRC last reported it, one row per seat across births. HRC
+    # starts the seat's terminal and Foundry forwards HRC's attach descriptor,
+    # so no fixture can put a terminal behind a row the suite ingests.
     attach_type = "work.seat"
-
-    def _seat_edit(self, seat, window, generation):
-        # `project` names the kernel's opened project: the fleet kernel routes
-        # a seat record to that project's host link.
-        return {"kind": "upsert", "type": "work.seat", "key": {"seat": seat},
-                "payload": {"project": "foundry", "seat": seat, "window": window, "generation": generation,
-                            "session": seat, "status": "started"},
-                "domain": {"observed_at": self.AT, "writer_scope": ""}}
+    owns_terminal = False
+    NO_TERMINAL = "HRC owns a Foundry seat's terminal; its descriptor is graded by praesidium_live.py"
 
     def _node_id(self, run, doc, node_type, field, value):
         ids = [node_id for node_id, node in _nodes(run, doc)[2].items()
@@ -565,18 +560,13 @@ class FoundryProfile(CardoProfile):
         return ids[0]
 
     def attach_node(self, run, doc, node_id, socket_path, session, window):
-        host = {"hostPid": os.getpid(), "project": "wiresuite", "tmuxSocket": socket_path, "tmuxSession": session,
-                "seats": [{"seatId": node_id, "window": window, "hostSessionId": node_id}]}
-        with open(os.path.join(os.path.dirname(self.fixture), "foundry-host.json"), "w") as handle:
-            json.dump(host, handle)
-        receipt = self.write(run, doc, [self._seat_edit(node_id, window, 1)])["receipt"]
-        doc["revision"] = receipt["revision_after"]
-        return self._node_id(run, doc, "work.seat", "seat", node_id)
-
-    def attach_respawn(self, run, doc, node_id):
-        node = _nodes(run, doc)[2][node_id]["payload"]
-        edit = self._seat_edit(node["seat"], node["window"], node["generation"] + 1)
+        # `project` names the kernel's opened project.
+        edit = {"kind": "upsert", "type": "work.seat", "key": {"seat": node_id},
+                "payload": {"project": "foundry", "seat": node_id, "generation": 1,
+                            "session": node_id, "status": "started"},
+                "domain": {"observed_at": self.AT, "writer_scope": ""}}
         doc["revision"] = self.write(run, doc, [edit])["receipt"]["revision_after"]
+        return self._node_id(run, doc, "work.seat", "seat", node_id)
 
     def plain_node(self, run, doc):
         response = self.write(run, doc, [self.put_edit("plain-1", self.query_types["metric"], 1)])
@@ -2782,6 +2772,12 @@ def _attach(run, doc, node_id, **extra):
     return response["result"]
 
 
+def _not_attachable(run, doc):
+    plain = run.p.plain_node(run, doc)
+    run.wire.refused("resource.attach", {"document_id": doc["id"], "id": plain}, "not_attachable",
+                     "resource.attach on a type that declares no attachable")
+
+
 def resources(run):
     p, wire = run.p, run.wire
     # 1. discovery: the attachable declaration, the built-in and its errors
@@ -2809,6 +2805,19 @@ def resources(run):
     error = wire.refused("registry.enable", canvas, "activation_refused", "a canvas-stream attachable")
     check("transport_unsupported" in json.dumps(error), "the refusal names rule transport_unsupported", error)
 
+    if not p.owns_terminal:
+        # The steps that need no terminal: an attachable row with nothing
+        # behind it is unavailable, and a plain node is not attachable.
+        doc = run.doc("resources")
+        node_id = p.attach_node(run, doc, "term-1", None, None, None)
+        before = _nodes(run, doc)
+        error = wire.refused("resource.attach", {"document_id": doc["id"], "id": node_id}, "resource_unavailable",
+                             "resource.attach on an attachable row with no terminal behind it")
+        check(error["details"].get("reason") == "ended", "resource_unavailable's details.reason is ended", error)
+        check(_nodes(run, doc) == before, "resource.attach changes nothing (session, revision, nodes)", None)
+        _not_attachable(run, doc)
+        print(f"      {p.name} resources: descriptor, modes, respawn revision and ended window skipped: {p.NO_TERMINAL}")
+        return
     tmux = shutil.which("tmux")
     check(tmux is not None, "tmux is on the suite's PATH (the class starts its own server)", None)
     # Short, under the AF_UNIX path limit whatever the workdir.
@@ -2857,9 +2866,7 @@ def resources(run):
               {"first": answer["revision"], "again": again["revision"], "document": doc["revision"]})
         check_descriptor(again["descriptor"])
         # 4. a node of a type with no attachable refuses not_attachable
-        plain = p.plain_node(run, doc)
-        wire.refused("resource.attach", {"document_id": doc["id"], "id": plain}, "not_attachable",
-                     "resource.attach on a type that declares no attachable")
+        _not_attachable(run, doc)
         # 5. an ended window refuses resource_unavailable {reason: ended}
         ended_socket, ended_target = p.attach_window(run, doc, node_id, socket_path, session, window)
         _tmux(tmux, ended_socket, "kill-session", "-t", ended_target.partition(":")[0])
