@@ -15,6 +15,10 @@ pub const WIRE: u64 = 2;
 /// with, whatever the domain.
 const ERRORS: &[(&str, &str)] = &[
     (
+        "calls_outstanding",
+        "answer outstanding calls before selecting an owner",
+    ),
+    (
         "malformed_request",
         "the line is not a request object with id, op and args",
     ),
@@ -981,7 +985,7 @@ pub(crate) fn operation(provider: &str, d: &OperationDeclaration) -> Value {
         "name": d.name, "provider": provider, "kind": tag(d.kind),
         "fences_on": tag(d.fences), "effect": tag(d.effect), "description": d.description,
         "input": d.input, "output": d.output, "idempotency": d.idempotency,
-        "reports_catch_up": d.reports_catch_up,
+        "reports_catch_up": d.reports_catch_up, "holds": d.holds,
     })
 }
 
@@ -1023,7 +1027,7 @@ pub(super) fn project_with(
                 "fences_on": tag(built_in.fences_on), "effect": tag(built_in.effect),
                 "description": built_in.description,
                 "input": built_in.input, "output": built_in.output, "idempotency": null,
-                "reports_catch_up": false,
+                "reports_catch_up": false, "holds": false,
             })
         })
         .collect();

@@ -214,6 +214,8 @@ pub struct CorrelatedReply {
 }
 
 pub struct SubmissionReceipt {
+    /// Captured from the current declaration at admission (wire v2 §17).
+    pub holds: bool,
     pub command_id: CommandId,
     pub reply: ReplyWaiter,
 }
@@ -413,6 +415,10 @@ pub struct AdapterCancelReport {
     pub changes: Vec<AdapterChange>,
 }
 pub trait DispatchAdapter: Send + 'static {
+    /// Whether this admitted command may answer after later wire requests.
+    fn holds(&self, _command: &KernelCommand) -> bool {
+        false
+    }
     /// Called once with the owner's configuration, before any dispatch.
     fn configure(&mut self, _config: &RuntimeConfig) {}
     /// Installed once before the owner loop starts. Signal after publishing

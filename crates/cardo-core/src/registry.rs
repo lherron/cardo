@@ -247,6 +247,9 @@ pub struct EditKindDeclaration {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationDeclaration {
+    /// The wire may answer this command after later requests (wire v2 §17).
+    #[serde(default)]
+    pub holds: bool,
     pub name: String,
     /// For an ingest operation, the binding configuration's schema.
     pub input: Schema,
@@ -967,6 +970,13 @@ impl RegistrySnapshot {
         }
         for (name, entry) in &snapshot.operations {
             snapshot.check_ingest_writes(name, &entry.declaration, &mut out);
+            if entry.declaration.holds && !entry.declaration.kind.is_command() {
+                out.push(violation(
+                    &format!("operation:{name}.holds"),
+                    "holds_kind",
+                    "only a command operation may hold its answer",
+                ));
+            }
             check_idempotency(name, &entry.declaration, &mut out);
         }
         if out.is_empty() {

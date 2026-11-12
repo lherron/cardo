@@ -703,6 +703,7 @@ fn operations() -> Vec<OperationDeclaration> {
     vec![OperationDeclaration {
         idempotency: None,
         reports_catch_up: false,
+        holds: false,
         name: "ui.apply_batch".into(),
         kind: OperationKind::Command,
         writes: Vec::new(),

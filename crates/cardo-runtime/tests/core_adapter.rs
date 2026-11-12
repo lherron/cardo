@@ -211,6 +211,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -224,6 +225,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -240,6 +242,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -253,6 +256,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -269,6 +273,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     crash.operations.push(OperationDeclaration {
         idempotency: None,
         reports_catch_up: false,
+        holds: false,
         effect: Default::default(),
         fences: Default::default(),
         description: String::new(),
@@ -284,6 +289,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     cancel_provider.operations.push(OperationDeclaration {
         idempotency: None,
         reports_catch_up: false,
+        holds: false,
         effect: Default::default(),
         fences: Default::default(),
         description: String::new(),
@@ -651,6 +657,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -664,6 +671,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -680,6 +688,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
         OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),

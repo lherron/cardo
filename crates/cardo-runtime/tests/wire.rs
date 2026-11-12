@@ -73,6 +73,7 @@ fn demo_provider() -> ProviderDeclarations {
         provider.operations.push(OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),

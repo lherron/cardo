@@ -65,6 +65,8 @@ Modes (the class each one breaks):
   unowned_detach
                refuses session.shutdown owner_required on an unselected routed
                connection, as a wire that routes the detach to an owner would
+  held         withholds requests behind a declared held operation until its
+               answer has passed, learning holds from forwarded discovery
   cause        a kernel without D2: strips cause from every request envelope,
                reply receipt and receipt result, and from every receipt and
                ingest.settled event's detail (wire v2 §12)
@@ -80,6 +82,7 @@ STALE = {"stale_revision", "stale_session", "revision_conflict", "session_mismat
 # --mode idempotency: operation -> its declared key field, shared by every
 # connection, learned from discovery replies.
 KEY_FIELDS = {}
+HOLD_OPS = set()
 
 
 class Upstream:
@@ -291,7 +294,68 @@ def subscribed(client, reader, upstream, first, mode):
         upstream.file.flush()
 
 
+def serve_held(client, args):
+    """Forward freely until a declared held call; serialize behind its answer."""
+    upstream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    upstream.connect(args.upstream)
+    condition = threading.Condition()
+    pending = set()
+    closed = False
+
+    def answers():
+        nonlocal closed
+        try:
+            with upstream.makefile("r", encoding="utf-8") as reader:
+                for line in reader:
+                    response = json.loads(line)
+                    result = response.get("result")
+                    if isinstance(result, dict):
+                        for op in result.get("operations", []):
+                            if op.get("holds") is True:
+                                HOLD_OPS.add(op["name"])
+                    client.sendall(line.encode())
+                    with condition:
+                        pending.discard(response.get("id"))
+                        condition.notify_all()
+        except OSError:
+            pass
+        finally:
+            with condition:
+                closed = True
+                condition.notify_all()
+            try:
+                client.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    threading.Thread(target=answers, daemon=True).start()
+    try:
+        with client.makefile("r", encoding="utf-8") as reader:
+            for line in reader:
+                try:
+                    request = json.loads(line)
+                except ValueError:
+                    request = {}
+                with condition:
+                    condition.wait_for(lambda: not pending or closed)
+                    if closed:
+                        break
+                    if isinstance(request, dict) and request.get("op") in HOLD_OPS:
+                        pending.add(request.get("id"))
+                upstream.sendall(line.encode())
+    finally:
+        try:
+            upstream.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        upstream.close()
+        client.close()
+
+
 def serve_client(client, args):
+    if args.mode == "held":
+        serve_held(client, args)
+        return
     upstream = Upstream(args.upstream)
     reader = client.makefile("r", encoding="utf-8")
     for line in reader:
@@ -322,7 +386,7 @@ def main():
     parser.add_argument("--listen", required=True)
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--mode", required=True, choices=[
-        "envelope", "discovery", "discovery_errors", "fence", "revision", "atomicity", "persistence", "generation", "cells",
+        "held", "envelope", "discovery", "discovery_errors", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
         "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach"])

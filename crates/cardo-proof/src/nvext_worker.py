@@ -46,6 +46,17 @@ def stamp(args):
     }
 
 
+def wait(args):
+    arguments = args["arguments"]
+    if arguments.get("marker"):
+        with open(arguments["marker"] + ".tmp", "w") as marker:
+            json.dump({"caller": os.environ.get("PRAESIDIUM_CALLER")}, marker)
+        os.replace(arguments["marker"] + ".tmp", arguments["marker"])
+    time.sleep(arguments.get("hold_ms", 0) / 1000)
+    return {"fence": {"kind": "whole_document", **args["snapshot"]["fence"]},
+            "generation": args["snapshot"]["generation"], "edits": [], "value": {}}
+
+
 worker.serve({
     "worker.runtime_info": lambda args: {},
     "worker.activate": lambda args: {"activated": []},
@@ -53,4 +64,5 @@ worker.serve({
     "worker.shutdown": lambda args: {},
     "document.inspect": inspect,
     "nvext.stamp": stamp,
+    "nvext.wait": wait,
 })

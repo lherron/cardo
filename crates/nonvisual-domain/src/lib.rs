@@ -391,6 +391,7 @@ fn operations() -> Vec<OperationDeclaration> {
         OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: OperationEffect::Read,
             fences: OperationFences::Document,
             description: "read every record in the document".into(),
@@ -404,6 +405,7 @@ fn operations() -> Vec<OperationDeclaration> {
         OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: OperationEffect::Write,
             fences: OperationFences::Document,
             description: "apply a batch of nonvisual edits".into(),
@@ -420,6 +422,7 @@ fn operations() -> Vec<OperationDeclaration> {
         OperationDeclaration {
             idempotency: None,
             reports_catch_up: false,
+            holds: false,
             effect: OperationEffect::Read,
             fences: OperationFences::Document,
             description: "count the document's records by family".into(),

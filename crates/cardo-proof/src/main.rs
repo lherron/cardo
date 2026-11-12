@@ -231,6 +231,7 @@ fn nvext_declarations() -> ProviderDeclarations {
         // The idempotency class (wire v2 §10) keys calls by `request_id`.
         idempotency: Some(IdempotencyDeclaration::new("request_id")),
         reports_catch_up: false,
+        holds: false,
         effect: Default::default(),
         fences: Default::default(),
         description: "increment a stamp node through the nvext worker".into(),
@@ -256,6 +257,26 @@ fn nvext_declarations() -> ProviderDeclarations {
             &["id"],
         ),
         output: object(vec![("count", count())], &["count"]),
+    });
+    provider.operations.push(OperationDeclaration {
+        name: "nvext.wait".into(),
+        holds: true,
+        kind: OperationKind::Command,
+        effect: cardo_core::OperationEffect::Read,
+        fences: cardo_core::OperationFences::Document,
+        description: "hold a read answer in the nvext worker".into(),
+        input: object(
+            vec![
+                ("hold_ms", count()),
+                ("marker", Schema::String(StringSchema::default())),
+            ],
+            &[],
+        ),
+        output: object(vec![], &[]),
+        writes: Vec::new(),
+        source: None,
+        idempotency: None,
+        reports_catch_up: false,
     });
     provider
 }
@@ -310,6 +331,7 @@ fn nvingest_declarations() -> ProviderDeclarations {
     provider.operations.push(OperationDeclaration {
         idempotency: None,
         reports_catch_up: false,
+        holds: false,
         effect: Default::default(),
         fences: Default::default(),
         description: "tail a JSON Lines file into nvingest.fact observations".into(),

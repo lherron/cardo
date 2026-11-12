@@ -40,6 +40,9 @@ pub struct ReplyWaiter {
     receiver: Receiver<CorrelatedReply>,
 }
 impl ReplyWaiter {
+    pub(crate) fn into_receiver(self) -> Receiver<CorrelatedReply> {
+        self.receiver
+    }
     pub fn recv(self) -> Result<CorrelatedReply, crossbeam_channel::RecvError> {
         self.receiver.recv()
     }
@@ -915,7 +918,14 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             .lock()
             .expect("active clients lock")
             .insert(command_id, client);
+        let holds = match request {
+            Request::Command(
+                CommandRequest::Guarded { command, .. } | CommandRequest::Unguarded(command),
+            ) => self.adapter.holds(command),
+            _ => false,
+        };
         let receipt = SubmissionReceipt {
+            holds,
             command_id,
             reply: ReplyWaiter { receiver: reply_rx },
         };

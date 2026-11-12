@@ -48,6 +48,12 @@ class BindingUnknown(Refused):
     code = 'binding_unknown'
 
 
+class CallsOutstanding(Refused):
+    """answer outstanding calls before selecting an owner"""
+
+    code = 'calls_outstanding'
+
+
 class Cancelled(Refused):
     """the command was cancelled before it ran"""
 
@@ -663,6 +669,7 @@ class WorkerUnknown(Refused):
 ERRORS = {
     'activation_refused': ActivationRefused,
     'binding_unknown': BindingUnknown,
+    'calls_outstanding': CallsOutstanding,
     'cancelled': Cancelled,
     'codec_invalid': CodecInvalid,
     'command_capacity': CommandCapacity,

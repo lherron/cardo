@@ -394,6 +394,9 @@ pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Res
         .collect();
     names.extend(["owner.list", "owner.select"].map(str::to_owned));
     for op in &operations {
+        if op.holds {
+            return Err(io::Error::other(format!("holds_host: {}", op.name)));
+        }
         if !names.insert(op.name.clone()) {
             return Err(io::Error::other(format!(
                 "duplicate_operation: {}",
@@ -642,6 +645,129 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// One per-connection completer owns the pending reply channels. Its stop
+/// message drops every waiter and cancels through the command's original owner.
+struct HeldCall {
+    id: Value,
+    client: KernelClient,
+    command_id: CommandId,
+    reply: crossbeam_channel::Receiver<CorrelatedReply>,
+    request_log: RequestLog,
+    started: std::time::Instant,
+    operation: String,
+}
+
+struct HeldCalls {
+    sender: crossbeam_channel::Sender<Option<HeldCall>>,
+    outstanding: Arc<std::sync::atomic::AtomicUsize>,
+    completed: crossbeam_channel::Receiver<()>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl HeldCalls {
+    fn new(writer: Arc<Mutex<Socket>>) -> Self {
+        let (sender, incoming) = crossbeam_channel::unbounded::<Option<HeldCall>>();
+        let (done, completed) = crossbeam_channel::bounded(1);
+        let outstanding = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = outstanding.clone();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopping = stopped.clone();
+        std::thread::spawn(move || {
+            let mut calls: Vec<HeldCall> = Vec::new();
+            let mut failed_write = false;
+            loop {
+                let mut select = crossbeam_channel::Select::new();
+                select.recv(&incoming);
+                for call in &calls {
+                    select.recv(&call.reply);
+                }
+                let ready = select.select();
+                let index = ready.index();
+                if index == 0 {
+                    match ready.recv(&incoming) {
+                        Ok(Some(call)) => calls.push(call),
+                        _ => break,
+                    }
+                } else {
+                    let reply = ready.recv(&calls[index - 1].reply);
+                    let mut call = calls.swap_remove(index - 1);
+                    let mut socket = lock(&writer);
+                    if stopping.load(Ordering::Acquire) {
+                        drop(socket);
+                        let _ = call.client.cancel(call.command_id);
+                        call.request_log
+                            .reply(&error(call.id, "cancelled", "connection ended"));
+                        count.fetch_sub(1, Ordering::AcqRel);
+                        let _ = done.try_send(());
+                        continue;
+                    }
+                    let answer = command_answer(call.id, reply);
+                    call.request_log.reply(&answer);
+                    let sent = write_line(&mut socket, &answer);
+                    drop(socket);
+                    perf::record(&format!("op.{}", call.operation), call.started.elapsed());
+                    count.fetch_sub(1, Ordering::AcqRel);
+                    let _ = done.try_send(());
+                    if sent.is_err() {
+                        let _ = call.client.cancel(call.command_id);
+                        let _ = lock(&writer).shutdown(Shutdown::Both);
+                        failed_write = true;
+                        break;
+                    }
+                }
+            }
+            for mut call in calls {
+                let _ = call.client.cancel(call.command_id);
+                call.request_log
+                    .reply(&error(call.id, "cancelled", "connection ended"));
+            }
+            // Shutdown wakes the reader. Until its stop message arrives, a
+            // submission racing the failed write is still ours to cancel.
+            if failed_write {
+                while let Ok(Some(mut call)) = incoming.recv() {
+                    let _ = call.client.cancel(call.command_id);
+                    call.request_log
+                        .reply(&error(call.id, "cancelled", "connection ended"));
+                }
+            }
+        });
+        Self {
+            sender,
+            outstanding,
+            completed,
+            stopped,
+        }
+    }
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+    fn len(&self) -> usize {
+        self.outstanding.load(Ordering::Acquire)
+    }
+    fn capacity(&self) {
+        while self.len() >= 16 {
+            if self.completed.recv().is_err() {
+                break;
+            }
+        }
+    }
+    fn submit(&self, call: HeldCall) {
+        self.outstanding.fetch_add(1, Ordering::AcqRel);
+        if let Err(failed) = self.sender.send(Some(call)) {
+            self.outstanding.fetch_sub(1, Ordering::AcqRel);
+            if let Some(call) = failed.0 {
+                let _ = call.client.cancel(call.command_id);
+            }
+        }
+    }
+}
+impl Drop for HeldCalls {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = self.sender.send(None);
+    }
+}
+
 fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Routes>) {
     let attachment = routed.map(|routes| {
         let conn = ConnectionId(routes.next.fetch_add(1, Ordering::Relaxed));
@@ -650,9 +776,14 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
     });
     let context = attachment.as_ref().map(|a| (a.routes, a.conn));
     let mut reader = BufReader::new(stream.clone());
-    let mut writer = stream;
+    let writer = Arc::new(Mutex::new(stream));
+    let held = HeldCalls::new(writer.clone());
     let mut first = true;
-    while let Some(line) = read_line(&mut reader) {
+    loop {
+        held.capacity();
+        let Some(line) = read_line(&mut reader) else {
+            break;
+        };
         let started = perf::Timer::start();
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
@@ -662,7 +793,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
             first = false;
             let answer = error(Value::Null, "malformed_request", "the line is not UTF-8");
             request_log.reply(&answer);
-            if write_line(&mut writer, &answer).is_err() {
+            if write_line(&mut lock(&writer), &answer).is_err() {
                 break;
             }
             continue;
@@ -694,7 +825,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                             .unwrap_or(Value::Null);
                         let reply = refused(id, failure);
                         request_log.reply(&reply);
-                        if write_line(&mut writer, &reply).is_err() {
+                        if write_line(&mut lock(&writer), &reply).is_err() {
                             return;
                         }
                         continue;
@@ -710,8 +841,29 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
             {
                 let reply = json!({"id": id, "ok": true, "result": {"detached": true}});
                 request_log.reply(&reply);
-                let _ = write_line(&mut writer, &reply);
+                let _ = write_line(&mut lock(&writer), &reply);
                 return;
+            }
+            let outstanding = held.len();
+            if let Ok((id, op, _, _)) = parse_request(&line)
+                && op == "owner.select"
+                && outstanding > 0
+            {
+                let reply = refused(
+                    id,
+                    refusal(
+                        "calls_outstanding",
+                        "calls are outstanding",
+                        json!({"outstanding": outstanding}),
+                    ),
+                );
+                request_log.reply(&reply);
+                let sent = write_line(&mut lock(&writer), &reply);
+                op_span(Some(&op), started);
+                if sent.is_err() {
+                    return;
+                }
+                continue;
             }
             if let Some((reply, selected)) = routes.request(&line, conn, endpoint.as_ref()) {
                 if let Some(selected) = selected {
@@ -722,7 +874,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                     first = false;
                 }
                 request_log.reply(&reply);
-                let sent = write_line(&mut writer, &reply);
+                let sent = write_line(&mut lock(&writer), &reply);
                 let op = serde_json::from_str::<Value>(&line).ok();
                 op_span(op.as_ref().and_then(|value| value["op"].as_str()), started);
                 if sent.is_err() {
@@ -768,7 +920,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                             },
                         };
                         request_log.reply(&reply);
-                        if write_line(&mut writer, &reply).is_err() {
+                        if write_line(&mut lock(&writer), &reply).is_err() {
                             return;
                         }
                         continue;
@@ -790,20 +942,20 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
             match ledger::admit(ledger, &line, client.host_incarnation()) {
                 Ok((reply, admitted)) => {
                     request_log.reply(&reply);
-                    let sent = write_line(&mut writer, &reply);
+                    let sent = write_line(&mut lock(&writer), &reply);
                     op_span(subscribe, started);
                     if sent.is_ok() {
                         request_log.open(&reply);
                         let rebound = ledger::stream_until(
                             &mut reader,
-                            writer.clone(),
+                            lock(&writer).clone(),
                             admitted,
                             |reader, writer| subscribed_requests(reader, writer, context),
                         );
                         if let Some((selected, reply)) = rebound {
                             endpoint = selected;
                             first = true;
-                            if finish_rebind(&mut writer, &reply).is_err() {
+                            if finish_rebind(&mut lock(&writer), &reply).is_err() {
                                 return;
                             }
                             continue;
@@ -813,7 +965,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                 }
                 Err(answer) => {
                     request_log.reply(&answer);
-                    let sent = write_line(&mut writer, &answer);
+                    let sent = write_line(&mut lock(&writer), &answer);
                     op_span(subscribe, started);
                     if sent.is_err() {
                         return;
@@ -834,22 +986,29 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                     // Replayed lines go out before any live event: the
                     // subscription was taken with the ring read.
                     request_log.reply(&reply);
-                    let mut sent = write_line(&mut writer, &reply);
+                    let mut sent = write_line(&mut lock(&writer), &reply);
                     for line in &replay {
-                        sent = sent
-                            .and_then(|()| writer.write_all(format!("{}\n", line.line).as_bytes()));
+                        sent = sent.and_then(|()| {
+                            lock(&writer).write_all(format!("{}\n", line.line).as_bytes())
+                        });
                     }
                     op_span(subscribe, started);
                     if sent.is_ok() {
                         request_log.open(&reply);
                     }
+                    let subscription_writer = lock(&writer).clone();
                     if sent.is_ok()
-                        && let Some((selected, reply)) =
-                            subscribed(&mut reader, writer.clone(), subscription, render, context)
+                        && let Some((selected, reply)) = subscribed(
+                            &mut reader,
+                            subscription_writer,
+                            subscription,
+                            render,
+                            context,
+                        )
                     {
                         endpoint = selected;
                         first = true;
-                        if finish_rebind(&mut writer, &reply).is_err() {
+                        if finish_rebind(&mut lock(&writer), &reply).is_err() {
                             return;
                         }
                         continue;
@@ -858,7 +1017,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                 }
                 Err(answer) => {
                     request_log.reply(&answer);
-                    let sent = write_line(&mut writer, &answer);
+                    let sent = write_line(&mut lock(&writer), &answer);
                     op_span(subscribe, started);
                     if sent.is_err() {
                         return;
@@ -869,9 +1028,25 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
             }
         }
         first = false;
-        let (answer, detach, operation) = answer(client, current, &line);
+        let mut pending = None;
+        let (answer, detach, operation) = answer(client, current, &line, &mut pending);
+        if let Some((id, submitted)) = pending {
+            held.submit(HeldCall {
+                id,
+                client: client.clone(),
+                command_id: submitted.command_id,
+                reply: submitted.reply.into_receiver(),
+                request_log,
+                started: std::time::Instant::now() - started.elapsed().wall,
+                operation: operation.unwrap_or_default(),
+            });
+            continue;
+        }
+        if detach {
+            held.stop();
+        }
         request_log.reply(&answer);
-        let sent = write_line(&mut writer, &answer);
+        let sent = write_line(&mut lock(&writer), &answer);
         op_span(operation.as_deref(), started);
         if sent.is_err() || detach {
             break;
@@ -1422,12 +1597,21 @@ fn answer(
     client: &KernelClient,
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
     line: &str,
+    pending: &mut Option<(Value, SubmissionReceipt)>,
 ) -> (Value, bool, Option<String>) {
     let (id, operation, arguments, cause) = match parse_request(line) {
         Ok(request) => request,
         Err(reply) => return (reply, false, None),
     };
-    let (line, detach) = dispatch(client, current, id, &operation, arguments, cause);
+    let (line, detach) = dispatch_inner(
+        client,
+        current,
+        id,
+        &operation,
+        arguments,
+        cause,
+        Some(pending),
+    );
     (line, detach, Some(operation.to_owned()))
 }
 
@@ -1478,8 +1662,20 @@ fn dispatch(
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
     id: Value,
     operation: &str,
+    arguments: Value,
+    cause: Option<Value>,
+) -> (Value, bool) {
+    dispatch_inner(client, current, id, operation, arguments, cause, None)
+}
+
+fn dispatch_inner(
+    client: &KernelClient,
+    current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
+    id: Value,
+    operation: &str,
     mut arguments: Value,
     cause: Option<Value>,
+    pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
 ) -> (Value, bool) {
     // Only document.inspect may use an owner's declared dialect. Read the
     // owner's discovery each time so provider enable/reload/disable applies.
@@ -1563,11 +1759,25 @@ fn dispatch(
         Ok(submitted) => submitted,
         Err(refusal) => return (error(id, &refusal.code, &refusal.message), false),
     };
-    let (outcome, receipt) = match submitted.reply.recv() {
+    if submitted.holds
+        && let Some(pending) = pending
+    {
+        *pending = Some((id, submitted));
+        return (Value::Null, false);
+    }
+    (command_answer(id, submitted.reply.recv()), false)
+}
+
+/// Both completion paths preserve exactly the same correlated envelope.
+fn command_answer(
+    id: Value,
+    reply: Result<CorrelatedReply, crossbeam_channel::RecvError>,
+) -> Value {
+    let (outcome, receipt) = match reply {
         Ok(reply) => (Ok(reply.outcome), reply.receipt),
         Err(error) => (Err(error), None),
     };
-    let line = match outcome {
+    match outcome {
         Ok(RequestOutcome::Command(CommandOutcome::Succeeded { value })) => {
             let mut line = json!({"id": id, "ok": true, "result": value});
             if let Some(receipt) = receipt {
@@ -1582,8 +1792,7 @@ fn dispatch(
         )) => json!({"id": id, "ok": false, "error": {
             "code": failure.code, "message": failure.message, "details": failure.details}}),
         other => error(id, "unexpected_outcome", &format!("{other:?}")),
-    };
-    (line, false)
+    }
 }
 
 /// The wire fence: `args.target` is a tagged whole-document or node-scoped

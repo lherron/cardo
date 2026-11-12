@@ -1381,6 +1381,13 @@ where
     fn live_subscribers(&mut self, count: usize) {
         self.live_subscribers = count;
     }
+    fn holds(&self, command: &KernelCommand) -> bool {
+        self.registry
+            .snapshot()
+            .operations()
+            .get(&command.operation)
+            .is_some_and(|entry| entry.declaration.holds)
+    }
     fn idempotency(&self, command: &KernelCommand) -> Option<IdempotencyKey> {
         let snapshot = self.registry.snapshot();
         let declared = snapshot

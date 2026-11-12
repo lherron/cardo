@@ -295,6 +295,11 @@ class CardoProfile(Profile):
                         "required": ["count"]},
         }],
         "operations": [{
+            "name": "nvext.wait", "holds": True, "effect": "read", "fences": "document",
+            "input": {"kind": "object", "fields": {
+                "marker": {"kind": "string"}, "hold_ms": {"kind": "integer", "minimum": 0.0}}},
+            "output": {"kind": "object", "fields": {}},
+        }, {
             "name": "nvext.stamp",
             "idempotency": {"field": "request_id"},
             "input": {"kind": "object", "required": ["id"], "fields": {
@@ -324,7 +329,7 @@ class CardoProfile(Profile):
         """Reloads the keyed op's provider, optionally with another horizon."""
         declarations = copy.deepcopy(self.NVEXT)
         if horizon_s is not None:
-            declarations["operations"][0]["idempotency"]["horizon_s"] = horizon_s
+            next(op for op in declarations["operations"] if op["name"] == "nvext.stamp")["idempotency"]["horizon_s"] = horizon_s
         return wire.ok("registry.reload", declarations)
 
     def provider_off(self, wire):
@@ -5104,6 +5109,116 @@ RED_LEGS["routing"] = [("routing", "routing owner retirement:"),
                        ("unowned_detach", "routing detach: session.shutdown needs no owner")]
 
 
+def held_ops(run):
+    return [op for op in _discover(run)["operations"]
+            if op.get("provider") != "cardo" and op.get("holds") is True]
+
+
+def held_answers(run):
+    """§17's five assertions, reading pipelined answers in arrival order."""
+    catalog = _discover(run)
+    for op in catalog["operations"]:
+        check(op.get("holds") is (op["name"] == "nvext.wait"),
+              "held discovery: nvext.wait holds and every other operation does not", op)
+    check(any(op["name"] == "nvext.wait" for op in catalog["operations"]),
+          "held discovery: nvext.wait is declared", catalog["operations"])
+    check(any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
+          "held discovery: calls_outstanding is a base error", catalog["errors"])
+
+    with contextlib.ExitStack() as stack:
+        def connection(path):
+            w = Wire(path)
+            stack.callback(w.sock.close)
+            stack.callback(w.file.close)
+            return w
+
+        def send(w, request_id, op, args=None):
+            w.file.write(json.dumps({**ATTRIBUTION, "id": request_id, "op": op, "args": args or {}}) + "\n")
+            w.file.flush()
+
+        def receive(w):
+            return Wire.observe(json.loads(w.file.readline()))
+
+        def hold(w, stem):
+            marker = run.path(f"held-{stem}-{uuid.uuid4()}.marker")
+            doc = run.p.open(w, f"held-{uuid.uuid4()}")
+            sent = time.monotonic()
+            send(w, "h1", "nvext.wait", run.p.fenced(doc, {"hold_ms": 2000, "marker": marker}))
+            wait_for(lambda: os.path.exists(marker), 10, "the declared held worker starts")
+            return sent
+
+        # 2. This first read is deliberately raw: matching by id would hide order.
+        w = connection(run.socket_path)
+        w.ok("registry.discover")  # also teaches --mode held the declaration
+        sent = hold(w, "fast")
+        send(w, "f1", "registry.discover")
+        fast = receive(w)
+        check(fast.get("id") == "f1", "the fast call answers before the held call", fast)
+        held = receive(w)
+        elapsed = time.monotonic() - sent
+        check(held.get("id") == "h1" and held.get("ok") is True and elapsed >= 2,
+              "the held call answers successfully by id no sooner than 2 s", [held, elapsed])
+
+        # 3. Non-held calls retain their order behind the outstanding call.
+        doc = run.doc("held-query")
+        hold(w, "ordered")
+        for i in range(3):
+            send(w, f"q{i}", "document.query", {"document_id": doc["id"]})
+        answers = [receive(w) for _ in range(3)]
+        check([a.get("id") for a in answers] == ["q0", "q1", "q2"]
+              and all(a.get("ok") is True for a in answers),
+              "undeclared operations answer in request order behind a held call", answers)
+        check(receive(w).get("id") == "h1", "the outstanding call retains its id")
+
+        # 4. The real result.settled event proves cancellation before the hold ends.
+        stream = Stream(run.socket_path)
+        stack.callback(stream.wire.file.close)
+        stack.callback(stream.wire.sock.close)
+        cancelled = connection(run.socket_path)
+        hold(cancelled, "cancel")
+        closed = now_ms()
+        cancelled.sock.shutdown(socket.SHUT_RDWR)
+        cancelled.file.close()
+        cancelled.sock.close()
+        def cancellation():
+            return [(at, event) for at, event in stream.of("result.settled")
+                    if at >= closed and event.get("detail", {}).get("Command", {})
+                    .get("Refused", {}).get("failure", {}).get("code") == "cancelled"]
+        settled = wait_for(cancellation, 1, "hang-up settles the outstanding command as cancelled")
+        check(settled[0][0] - closed < 1000, "cancellation settles within 1 s of hang-up", settled)
+        stream.wire.sock.shutdown(socket.SHUT_RDWR)
+        # Cancellation may fence the worker transport (H8 deliberately keeps
+        # that existing behavior). Restore this fixture before other classes
+        # reuse nvext; no later probe should inherit our cancelled worker.
+        run.p.idempotent_reload(run.wire)
+
+        # 5. A real routed fixture proves both refusal and the subsequent selection.
+        binary = os.path.join(REPO, "target", "debug", "cardo-proof")
+        with tempfile.TemporaryDirectory(prefix="ch-", dir="/tmp") as work:
+            upstream = os.path.join(work, "h.sock")
+            host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
+            try:
+                with run.front(upstream) as path:
+                    routed = connection(path)
+                    routed.ok("owner.select", {"name": "a"})
+                    hold(routed, "select")
+                    send(routed, "s1", "owner.select", {"name": "b"})
+                    refused = receive(routed)
+                    check(refused.get("id") == "s1" and refused.get("error", {}).get("code") == "calls_outstanding"
+                          and refused["error"]["details"] == {"outstanding": 1},
+                          "selection refuses calls_outstanding before changing the binding", refused)
+                    check(receive(routed).get("id") == "h1", "the old owner's held answer follows selection refusal")
+                    routed.ok("owner.select", {"name": "b"})
+            finally:
+                host.kill()
+
+
+V2_CLASSES.append(held_answers)
+RED_CLASSES.append("held_answers")
+RED_BREAKS["held_answers"] = "held"
+RED_CLAIMS["held_answers"] = "the fast call answers before the held call"
+
+
 def prove_red(args, profile, workdir):
     """Each RED_CLASSES class behind its break must go red on a class
     assertion. A crash is not red, and a proxy that never serves is a harness
@@ -5113,6 +5228,8 @@ def prove_red(args, profile, workdir):
         selected = [name for name in selected if name != "routing"]
     wire = Wire(args.socket)
     try:
+        if not held_ops(Run(wire, profile, workdir)):
+            selected = [name for name in selected if name != "held_answers"]
         if not generic_types(Run(wire, profile, workdir)):  # N/A here, so nothing to prove red
             selected = [name for name in selected if name not in GENERIC_CLASSES]
         if profile.WIRE == 2 and not refusal_details_supported(Run(wire, profile, workdir)):
@@ -5241,11 +5358,16 @@ def grade(args, profile, workdir):
         attachable = attachable_types(Run(wire, profile, workdir)) if profile.WIRE == 2 else []
         refusal_details = refusal_details_supported(Run(wire, profile, workdir)) if profile.WIRE == 2 else False
         idempotent = idempotent_ops(Run(wire, profile, workdir)) if profile.WIRE == 2 else {}
+        held = held_ops(Run(wire, profile, workdir)) if profile.WIRE == 2 else []
     finally:
         wire.sock.close()
     red = na = 0
     for name, run_check in checks:
         if args.only and name not in args.only:
+            continue
+        if name == "held_answers" and not held:
+            na += 1
+            print(f"N/A {args.target} held_answers: no operation declares holds")
             continue
         if name in CLIENT_WRITE_CLASSES and not writes:
             na += 1
