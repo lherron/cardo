@@ -13,7 +13,7 @@ python3 conformance/wire_suite.py --target arris --socket PATH --workdir DIR   #
 
 ## 1. Transport and envelope (class `envelope`)
 
-- The transport is a Unix socket carrying JSON Lines: one JSON object per line in each direction, one response per request, in order.
+- The transport is a Unix socket carrying JSON Lines: one JSON object per line in each direction, one response per request; responses are in request order, except that the response to an operation whose discovery entry has `holds: true` may arrive after the responses to later requests (wire v2 §17).
 - A request is `{"id", "op", "args"}`. `id` is any JSON value and is echoed verbatim. `args` defaults to `{}`. Optional top-level `client` (`<name>/<version>`) and `caller` attribute the request, including subscriptions. They never change admission or operation semantics. Missing names log `unknown`; a present caller outside `[A-Za-z0-9._:@/+-]{1,128}` logs `invalid` and is still served.
 - A success is `{"id", "ok": true, "result"}`.
   - A command that committed may add `"receipt"` beside `result`. The operation's declared output stays in `result`, and the receipt stays outside it.
