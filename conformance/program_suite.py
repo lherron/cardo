@@ -34,7 +34,7 @@ def alive(pid):
 
 class Host:
     def __init__(self, suite, mode, deadline=1500, raw=False, binary=None, env=None, blocked_stderr=False,
-                 program='probe_program', setup=None):
+                 program='probe_program', setup=None, ledger=None):
         self.dir = Path(tempfile.mkdtemp(prefix='run-', dir=suite.work))
         self.socket = self.dir / 'host.sock'
         config = {'mode': mode, 'record': str(self.dir / 'config.json')}
@@ -44,6 +44,8 @@ class Host:
         args = [str(binary or suite.binary), 'serve', '--socket', str(self.socket),
                 '--program', program, '--program-config', json.dumps(config),
                 '--program-path', str(suite.work), '--alive-ms', str(deadline), '--grace-ms', '250']
+        if ledger is not None:
+            args += ['--ledger', str(ledger)]
         self.config_path = self.dir / 'next.json'
         self.config_path.write_text(json.dumps(config))
         args += ['--program-config-file', str(self.config_path)]
@@ -339,6 +341,23 @@ def main(p):
             record(p, unlisted={'code': e.code, 'request_id': e.request_id})
         listed.close()
         over_leg(p, cfg)
+    if cfg['mode'] == 'follow':
+        follow = client.open_follow('proof', filter=cfg.get('filter'), after=cfg.get('after'))
+        watch = client.open_watch(cfg['document'], type='metric')
+        missing = client.open_follow('nope')
+        try:
+            client.wait([missing])
+        except wire.Refused as error:
+            record(p, source_unknown={'code': error.code, 'named': type(error) is operations.ERRORS.get(error.code)})
+        finally:
+            missing.close()
+        while True:
+            while os.path.exists(cfg['stall']):
+                record(p, stalled=True)
+                while os.path.exists(cfg['stall']): p.wait(.05)
+            stream, value = client.wait([follow, watch])
+            record(p, stream='follow' if stream is follow else 'watch', value=value._asdict(),
+                   cursor=follow.cursor)
     if cfg['mode'] == 'multi':
         watches = {name: client.open_watch(cfg['document'], type=name) for name in ('metric', 'ledger')}
         names = {id(w): name for name, w in watches.items()}
@@ -363,7 +382,7 @@ class Proxy:
 
     def __init__(self, upstream, listen):
         self.upstream, self.listen = str(upstream), str(listen)
-        self.hold = self.swallow_lag = False
+        self.hold = self.swallow_lag = self.lag_resume = False
         self.pairs = []
         self.server = socket.socket(socket.AF_UNIX)
         self.server.bind(self.listen)
@@ -399,6 +418,16 @@ class Proxy:
                         continue
                     if downstream and self.swallow_lag and b'"event"' in line and b'"lag"' in line:
                         continue
+                    if not downstream and self.lag_resume:
+                        request = json.loads(line)
+                        args = request.get('args') or {}
+                        if request.get('op') == 'events.subscribe' and 'after' in args:
+                            # The real wire's retention refusal shape. Never forward it.
+                            src.sendall((json.dumps({'id': request['id'], 'ok': False, 'error': {
+                                'code': 'lag', 'message': 'resume cursor was pruned', 'details': {
+                                    'source': args['source'], 'after': args['after'],
+                                    'floor': args['after'] + 1}}}) + '\n').encode())
+                            continue
                     dst.sendall(line + b'\n')
         except OSError:
             pass
@@ -691,6 +720,170 @@ def g4_several(suite):
         if raw:
             raw.sock.close()
         close_wire_host(h)
+
+
+def ledger_command(suite, ledger, verb, count):
+    result = subprocess.run([str(suite.binary), 'ledger', '--ledger', str(ledger), verb, str(count)],
+                            env=suite.env, capture_output=True, text=True, check=True)
+    return json.loads(result.stdout)
+
+
+def follow_host(suite, ledger, after=None, broken=False):
+    (suite.work / 'wire_program.py').write_text(WIRE_PROGRAM)
+    def setup(h):
+        h.proxy = Proxy(h.socket, h.dir / 'p.sock')
+        h.proxy.lag_resume = broken
+        return {'socket': h.proxy.listen, 'document': 'follow-doc', 'path': str(h.dir / 'doc.cardo.json'),
+                'stall': str(h.dir / 'stall'), 'after': after}
+    return Host(suite, 'follow', program='wire_program', setup=setup, ledger=ledger)
+
+
+def follow_values(h, mark=0):
+    return [r['value'] for r in records(h)[mark:] if r.get('stream') == 'follow']
+
+
+def followed_rows(h, mark=0):
+    return [e['cursor']['seq'] for e in follow_values(h, mark) if e['kind'] == 'row']
+
+
+def caught_up(h, mark=0):
+    return any(e['kind'] == 'caught_up' for e in follow_values(h, mark))
+
+
+def follow_start(suite):
+    ledger = Path(tempfile.mkdtemp(prefix='g7-', dir=suite.work)) / 'ledger.sqlite'
+    # Boot on an empty source to obtain a real c0, then start the replaying program.
+    first = follow_host(suite, ledger)
+    try:
+        assert eventually(lambda: caught_up(first)), 'G7 setup: empty follow caught up'
+        c0 = follow_values(first)[-1]['cursor']
+    finally:
+        close_wire_host(first)
+    seqs = ledger_command(suite, ledger, 'append', 4)['seqs']
+    h = follow_host(suite, ledger, c0)
+    return h, ledger, seqs
+
+
+def g7_replay(suite, h, ledger, seqs):
+    assert eventually(lambda: caught_up(h)), 'G7 replay: caught up after replay'
+    values = follow_values(h)
+    assert followed_rows(h) == seqs and [e['kind'] for e in values] == ['row'] * len(seqs) + ['caught_up'], \
+        f'G7 replay: N rows once in seq order, then one caught_up: {values}'
+    assert all(e['source'] == 'proof' and e['row'] == {
+        'kind': 'proof.row', 'identity': {'n': i}, 'payload': {'n': i}}
+        for i, e in enumerate(values[:-1])), f'G7 replay: source and complete ledger rows: {values}'
+    assert eventually(lambda: any(r.get('stream') == 'watch' for r in records(h))), 'G7 replay: watch snapshot'
+    unknown = seen(h, 'source_unknown')
+    assert unknown and unknown[0]['source_unknown'] == {'code': 'source_unknown', 'named': True}, \
+        f'G7 source_unknown: first wait raises the named subclass: {unknown}'
+    seqs += ledger_command(suite, ledger, 'append', 1)['seqs']
+    assert eventually(lambda: followed_rows(h) == seqs), 'G7 replay: next row arrives live'
+    raw = Raw(h.socket)
+    try:
+        receipt = raw.put('follow-doc', 'mixed', {'n': 1})['receipt']['receipt_id']
+        assert eventually(lambda: any(r.get('stream') == 'watch' and
+                          r['value']['receipt_id'] == receipt and not r['value']['reset'] for r in records(h))), \
+            'G7 replay: document diff from the same mixed wait'
+    finally:
+        raw.file.close()
+        raw.sock.close()
+    print('G7 leg 1 replay and mixed wait PASS', flush=True)
+
+
+def g7_connection(suite, broken):
+    h, ledger, seqs = follow_start(suite)
+    try:
+        g7_replay(suite, h, ledger, seqs)
+        # Stall the loop at an acknowledged boundary; append while disconnected.
+        stall = h.dir / 'stall'
+        stall.touch()
+        ledger_command(suite, ledger, 'append', 1)
+        assert eventually(lambda: seen(h, 'stalled')), 'G7 loss setup: loop stalled'
+        mark = len(records(h))
+        pid = h.status()['pid']
+        h.proxy.lag_resume = broken
+        h.proxy.cut()
+        expected = ledger_command(suite, ledger, 'append', 3)['seqs']
+        stall.unlink()
+        assert eventually(lambda: caught_up(h, mark)), 'G7 loss setup: reconnected and caught up'
+        events = follow_values(h, mark)
+        assert not any(e['kind'] == 'reset' for e in events), f'G7 leg 2 no reset after connection loss: {events}'
+        assert followed_rows(h, mark) == expected, f'G7 loss: exactly M rows, no repeats: {events}'
+        assert eventually(lambda: any(r.get('stream') == 'watch' and r['value']['reset']
+                                     for r in records(h)[mark:])), 'G7 loss: watch resets beside resumed follow'
+        assert h.status()['pid'] == pid and h.status()['restarts'] == 0, 'G7 loss: same program stays alive'
+        assert followed_rows(h) == seqs + [expected[0] - 1] + expected, 'G7 loss: no row repeated across cut'
+        print('G7 leg 2 connection resume PASS', flush=True)
+    finally:
+        close_wire_host(h)
+
+
+def g7_restart(suite, broken):
+    h, ledger, seqs = follow_start(suite)
+    try:
+        assert eventually(lambda: caught_up(h)), 'G7 restart setup: first program caught up'
+        assert followed_rows(h) == seqs, 'G7 restart setup: first program replayed'
+        # This is the cursor actually recorded by the old hosted program.
+        stored = [r['cursor'] for r in records(h) if r.get('stream') == 'follow'][-1]
+        saved = h.dir / 'stored-cursor.json'
+        saved.write_text(json.dumps(stored))
+    finally:
+        close_wire_host(h)
+    expected = ledger_command(suite, ledger, 'append', 3)['seqs']
+    h = follow_host(suite, ledger, json.loads(saved.read_text()), broken)
+    try:
+        assert eventually(lambda: caught_up(h)), 'G7 restart setup: new program caught up'
+        events = follow_values(h)
+        assert not any(e['kind'] == 'reset' for e in events), f'G7 leg 3 no reset after kernel restart: {events}'
+        assert followed_rows(h) == expected, f'G7 restart: exactly K rows after stored cursor: {events}'
+        assert events[-1]['cursor']['incarnation'] == stored['incarnation'], 'G7 restart: ledger incarnation survives'
+        print('G7 leg 3 stored cursor restart PASS', flush=True)
+    finally:
+        close_wire_host(h)
+
+
+def g7_lag(suite):
+    h, ledger, seqs = follow_start(suite)
+    try:
+        assert eventually(lambda: caught_up(h)), 'G7 lag setup: replay caught up'
+        stall = h.dir / 'stall'
+        stall.touch()
+        ledger_command(suite, ledger, 'append', 1)
+        assert eventually(lambda: seen(h, 'stalled')), 'G7 lag setup: loop stalled'
+        mark = len(records(h))
+        h.proxy.cut()
+        floor = ledger_command(suite, ledger, 'append', 3)['seqs'][-1]
+        ledger_command(suite, ledger, 'prune', floor)
+        stall.unlink()
+        assert eventually(lambda: caught_up(h, mark)), 'G7 lag: fresh subscription catches up'
+        events = follow_values(h, mark)
+        resets = [e for e in events if e['kind'] == 'reset']
+        assert len(resets) == 1 and resets[0]['details']['floor'] == floor and resets[0]['row'] is None \
+            and resets[0]['cursor']['seq'] == floor, f'G7 lag: one reset with floor and fresh cursor: {events}'
+        expected = ledger_command(suite, ledger, 'append', 1)['seqs']
+        assert eventually(lambda: followed_rows(h, mark) == expected), 'G7 lag: every row after reset cursor arrives'
+        assert len([e for e in follow_values(h, mark) if e['kind'] == 'reset']) == 1, 'G7 lag: reset emitted once'
+        print('G7 leg 4 lag reset and source_unknown PASS', flush=True)
+    finally:
+        close_wire_host(h)
+
+
+def g7(suite, broken):
+    if not broken:
+        g7_connection(suite, False)
+        g7_restart(suite, False)
+        g7_lag(suite)
+        return
+    failures = []
+    for run, claim in ((g7_connection, 'G7 leg 2 no reset'), (g7_restart, 'G7 leg 3 no reset')):
+        try:
+            run(suite, True)
+        except AssertionError as error:
+            assert str(error).startswith(claim), f'G7 lag_resume failed during setup, not {claim}: {error}'
+            failures.append(str(error))
+        else:
+            raise AssertionError(f'G7 lag_resume did not break {claim}')
+    raise AssertionError('G7 no reset: ' + '; '.join(failures))
 
 
 def g2_watch(suite, broken):
@@ -1004,6 +1197,7 @@ def g6(suite, broken):
 
 # What each wire-side gate's red leg breaks.
 WIRE_BREAKS = {
+    'G7': 'lag_resume refuses every ledger subscribe carrying after; legs 2 and 3 must fail no reset',
     'G6': 'disable the host liveness deadline while handlers keep answering',
     'G2-watch': 'the program connects without program=, so its waits write no alive line',
     'G2-call': 'the program connects without program=, so its waits write no alive line',
@@ -1012,6 +1206,7 @@ WIRE_BREAKS = {
 
 # Each wire-side gate's red leg must fail on this claim, not on its setup.
 WIRE_GATES = {
+    'G7': (g7, 'G7 no reset:'),
     'G6': (g6, 'G6 handler replies cannot hide silent loop'),
     'G2-watch': (g2_watch, 'G2-watch a program idle on a quiet watch is not restarted'),
     'G2-call': (g2_call, 'G2-call a program waiting on a call held past the deadline is not restarted'),

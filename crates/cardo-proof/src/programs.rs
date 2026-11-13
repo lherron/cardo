@@ -47,6 +47,7 @@ impl Status {
 }
 struct Router {
     client: KernelClient,
+    sources: cardo_runtime::ledger::LedgerSources,
     status: Arc<Mutex<Status>>,
 }
 impl OwnerRouter for Router {
@@ -72,6 +73,9 @@ impl OwnerRouter for Router {
                 details: json!({}),
             })
         }
+    }
+    fn ledger_sources(&self, _: &str) -> cardo_runtime::ledger::LedgerSources {
+        self.sources.clone()
     }
     fn default(&self) -> Option<String> {
         Some("proof".into())
@@ -108,7 +112,7 @@ impl OwnerRouter for Router {
         Ok(json!({"programs":[self.status.lock().unwrap().read()]}))
     }
 }
-pub fn serve(socket: &Path, args: &[String]) {
+pub fn serve(socket: &Path, args: &[String], ledger: Option<&Path>) {
     let get = |key: &str| {
         args.windows(2)
             .find(|pair| pair[0] == key)
@@ -151,10 +155,19 @@ pub fn serve(socket: &Path, args: &[String]) {
         process,
         last: json!({"state":"starting", "reason":null}),
     }));
-    let (owner, client) = crate::start_runtime(None, false);
+    let sources = ledger.map(crate::ledger::sources).unwrap_or_default();
+    let (owner, client) = crate::start_runtime_with(
+        None,
+        false,
+        sources.clone(),
+        None,
+        None,
+        cardo_runtime::clock::system(),
+    );
     let server = wire::bind_routed(
         Router {
             client,
+            sources,
             status: status.clone(),
         },
         socket,

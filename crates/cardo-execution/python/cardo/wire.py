@@ -7,7 +7,8 @@
         ...
     metrics = client.open_watch("d-1", type="metric")
     ledgers = client.open_watch("d-1", type="ledger")
-    got = client.wait([metrics, ledgers], timeout=30)   # (watch, change) or None
+    events = client.open_follow("mail.events", after=stored_cursor)
+    got = client.wait([metrics, ledgers, events], timeout=30)   # (stream, value) or None
     child = wire.over(child_stdout_fd, child_stdin_fd)   # no reconnect, no watch
 
 `client` and `caller` are the wire's attribution labels: when given, every
@@ -27,9 +28,10 @@ import select
 import socket
 import time
 from collections import namedtuple
+from collections.abc import Mapping
 
 __all__ = [
-    "connect", "over", "Client", "Watch", "Change", "Rows",
+    "connect", "over", "Client", "Watch", "Follow", "Change", "Event", "Rows",
     "Refused", "CallTimeout", "Disconnected", "ProtocolViolation",
 ]
 
@@ -70,6 +72,7 @@ class ProtocolViolation(Exception):
 
 
 Rows = namedtuple("Rows", "rows fence")
+Event = namedtuple("Event", "kind source cursor row details")
 
 
 class Change(namedtuple("Change", "reset rows upsert remove fence cursor receipt_id cause")):
@@ -460,32 +463,50 @@ class Client:
                 args[key] = value
         return Watch(self, args)
 
+    def open_follow(self, source, filter=None, after=None):
+        """A lazy ledger subscription, resuming from its durable cursor."""
+        if source == "kernel":
+            raise ValueError("kernel is not a ledger source; use open_watch for document state")
+        if after is not None and not (
+                isinstance(after, Mapping) and set(after) == {"incarnation", "seq"}
+                and isinstance(after["incarnation"], str) and type(after["seq"]) is int):
+            raise ValueError("after must be {incarnation: string, seq: integer}")
+        if not self._opener.reconnects:
+            raise Disconnected("follow needs a connection of its own; this client has one")
+        args = {"source": source}
+        if filter is not None:
+            args["filter"] = filter
+        return Follow(self, args, after)
+
+    def follow(self, source, filter=None, after=None):
+        """open_follow plus wait on that follow, yielding Event values."""
+        return self._follow(self.open_follow(source, filter, after))
+
     def watch(self, document_id, type=None, where=None, fields=None):
         """open_watch plus wait() on that one watch: yields Change values,
         a reset first, and a reset again after every re-subscribe."""
         return self._follow(self.open_watch(document_id, type, where, fields))
 
-    def _follow(self, watch):
+    def _follow(self, stream):
         try:
             while True:
-                yield self.wait([watch])[1]
+                yield self.wait([stream])[1]
         finally:
-            watch.close()
+            stream.close()
 
-    def wait(self, watches, timeout=None):
-        """Answer (watch, change) for the first watch with a change, or None
-        once `timeout` seconds pass with none. Closed watches are skipped.
-        Of several with a change ready, the one served longest ago wins.
-        With no open watch, a timeout makes this the loop's sleep; without
+    def wait(self, streams, timeout=None):
+        """Answer (stream, value) for a Watch or Follow, or None on timeout.
+        Closed streams are skipped. Of several with a value ready, the one
+        served longest ago wins. With no open stream, a timeout sleeps; without
         one it raises ValueError, since it could never return."""
         deadline = None if timeout is None else time.monotonic() + timeout
         span = 0.0  # the first pass polls, so every connection's lines are in
         while True:
             self._waits.tick()
-            live = sorted((w for w in watches if not w.closed), key=lambda w: w._served)
+            live = sorted((w for w in streams if not w.closed), key=lambda w: w._served)
             if not live and deadline is None:
                 # It would tick alive for ever, so no host would restart it.
-                raise ValueError("wait has no open watch and no timeout; it would never return")
+                raise ValueError("wait has no open stream and no timeout; it would never return")
             readers = {w._transport.read_fd: w for w in live if w._transport is not None}
             if readers:
                 try:
@@ -512,9 +533,8 @@ class Client:
             span = self._waits.span(span)
 
 
-class Watch:
-    """One query.subscribe, driven by Client.wait. Its own connection, reset,
-    backoff and next try; it never blocks the wait for another watch."""
+class _Stream:
+    """Shared connection, reply deadline, backoff and nonblocking step loop."""
 
     def __init__(self, client, args):
         self._client, self._args = client, args
@@ -527,7 +547,7 @@ class Watch:
         self.closed = False
 
     def close(self):
-        """End this watch; a wait skips it from now on."""
+        """End this stream; a wait skips it from now on."""
         self.closed = True
         self._drop()
         self._due = None
@@ -541,7 +561,7 @@ class Watch:
 
     def _lost(self, now):
         """A lag, a close, a lost connection or a subscribe that went
-        unanswered: re-subscribe after this watch's backoff."""
+        unanswered: re-subscribe after this stream's backoff."""
         self._drop()
         self._due = now + self._backoff
         self._backoff = min(self._backoff * 2, BACKOFF_MAX)
@@ -551,15 +571,15 @@ class Watch:
             self._eof = True
 
     def _step(self, now):
-        """Advance without blocking; answers a Change or None."""
+        """Advance without blocking; answers a decoded value or None."""
         client = self._client
         if self._transport is None:
             if now < self._due:
                 return None
             try:
                 self._transport = client._opener(client._waits)
-                self._request_id = client._request(self._transport, "query.subscribe", self._args,
-                                                   now + client.timeout)
+                op, args = self._subscribe()
+                self._request_id = client._request(self._transport, op, args, now + client.timeout)
             except (Disconnected, _Expired):
                 self._lost(now)
                 return None
@@ -577,19 +597,100 @@ class Watch:
             try:
                 value = client._decode(line)
                 if self._request_id is not None:
-                    reply = client._answer("query.subscribe", value, self._request_id)
+                    reply = client._answer(self._subscribe()[0], value, self._request_id)
                     self._request_id, self._due = None, None
                     self._backoff = BACKOFF_FIRST
-                    return _reset(reply.get("result") or {})
-                if isinstance(value.get("diff"), dict):
-                    return _diff(value["diff"])
-                if isinstance(value.get("event"), dict) and value["event"].get("kind") == "lag":
-                    self._lost(now)
+                    result = self._reply(reply.get("result") or {})
+                else:
+                    result = self._line(value, now)
+                if result is not None:
+                    return result
+                if self._transport is None:
                     return None
-                raise ProtocolViolation(f"not a subscription line: {value!r}"[:300])
+            except Refused as error:
+                self._lost(now)
+                if not self._retry(error):
+                    raise
+                return None
             except BaseException:
                 self._lost(now)
                 raise
+
+    def _retry(self, error):
+        return False
+
+
+class Watch(_Stream):
+    """One query.subscribe; each new subscription yields a snapshot reset."""
+
+    def _subscribe(self):
+        return "query.subscribe", self._args
+
+    def _reply(self, result):
+        return _reset(result)
+
+    def _line(self, value, now):
+        if isinstance(value.get("diff"), dict):
+            return _diff(value["diff"])
+        if isinstance(value.get("event"), dict) and value["event"].get("kind") == "lag":
+            self._lost(now)
+            return None
+        raise ProtocolViolation(f"not a subscription line: {value!r}"[:300])
+
+
+class Follow(_Stream):
+    """One durable ledger subscription. Only lag resets its cursor."""
+
+    def __init__(self, client, args, after):
+        super().__init__(client, args)
+        self.cursor = dict(after) if after is not None else None
+        self._lag = None
+
+    def _subscribe(self):
+        args = dict(self._args)
+        if self.cursor is not None and self._lag is None:
+            args.update(after=self.cursor["seq"], incarnation=self.cursor["incarnation"])
+        return "events.subscribe", args
+
+    def _cursor(self, value):
+        cursor = {"incarnation": value.get("incarnation"), "seq": value.get("cursor")}
+        if not isinstance(cursor["incarnation"], str) or type(cursor["seq"]) is not int:
+            raise ProtocolViolation(f"not a ledger cursor: {value!r}"[:300])
+        if self.cursor is not None and self._lag is None and (cursor["incarnation"] != self.cursor["incarnation"]
+                                       or cursor["seq"] < self.cursor["seq"]):
+            raise ProtocolViolation(f"ledger cursor moved backwards without lag: {cursor!r}")
+        self.cursor = cursor
+        return dict(cursor)
+
+    def _reply(self, result):
+        cursor = self._cursor(result)
+        if self._lag is not None:
+            details, self._lag = self._lag, None
+            return Event("reset", self._args["source"], cursor, None, details)
+        return None
+
+    def _retry(self, error):
+        if error.code == "lag":
+            self._lag = error.details
+            return True
+        return error.code == "source_unavailable"
+
+    def _line(self, value, now):
+        event = value.get("event")
+        if isinstance(event, dict) and event.get("source") == self._args["source"]:
+            kind = event.get("kind")
+            if kind == "lag":
+                self._lag = dict(event)
+                self._lost(now)
+                return None
+            if kind in ("ledger.row", "caught_up"):
+                row = event.get("row") if kind == "ledger.row" else None
+                if kind == "ledger.row" and (not isinstance(row, dict)
+                                             or set(row) != {"kind", "identity", "payload"}):
+                    raise ProtocolViolation(f"not a ledger row: {value!r}"[:300])
+                return Event("row" if kind == "ledger.row" else kind, event["source"],
+                             self._cursor(event), row, None)
+        raise ProtocolViolation(f"not a subscription line: {value!r}"[:300])
 
 
 class _Opener:

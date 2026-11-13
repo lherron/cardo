@@ -66,7 +66,11 @@ fn main() {
     {
         ["install-python", lib, executable] => programs::install(lib, executable),
         ["serve", "--socket", socket, rest @ ..] if rest.contains(&"--program") => {
-            programs::serve(Path::new(socket), &args[3..])
+            let ledger = rest
+                .windows(2)
+                .find(|pair| pair[0] == "--ledger")
+                .map(|pair| Path::new(pair[1]));
+            programs::serve(Path::new(socket), &args[3..], ledger)
         }
         ["--crash-child", path] => crash_child(Path::new(path)),
         [] => run(default_out()),
