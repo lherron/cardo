@@ -4,7 +4,7 @@ cardo links exactly one SQLite: the copy that `rusqlite` builds from source with
 
 ## What the workspace pins
 
-- `rusqlite = { version = "0.39", features = ["bundled"] }` in the workspace `Cargo.toml`. This resolves to `libsqlite3-sys` 0.37, which compiles **SQLite 3.51.3**.
+- `rusqlite = { version = "0.41", features = ["bundled"] }` in the workspace `Cargo.toml`. This resolves to `libsqlite3-sys` 0.39, which compiles **SQLite 3.54.1**. (0.39 / 0.37 / 3.51.3 until 2026-11-13; moved because Codex 0.169.0, which arris links, requires `libsqlite3-sys` ^0.39.1.)
 - The `bundled` build always compiles in **FTS5**, **JSON1**, FTS3, R*Tree, STAT4 and the dbstat vtab (`libsqlite3-sys` `build.rs`, `bundled` arm). No extra feature or `cfg` is needed for FTS5 or JSON1; JSON1 is also built into every SQLite since 3.38.
 - `crates/cardo-agent/tests/sqlite_features.rs` creates and queries an FTS5 table (`MATCH`, `bm25`, `snippet`) and uses JSON1 (`json_extract`, `->>`, `json_each`, `json_valid`). A bump that loses either one fails `just check`.
 
@@ -17,4 +17,4 @@ cardo links exactly one SQLite: the copy that `rusqlite` builds from source with
 
 ## Checking a product
 
-`cargo tree -i libsqlite3-sys` in the product shows one `libsqlite3-sys v0.37.x`, reached through both the product's `rusqlite` and cardo's crates.
+`cargo tree -i libsqlite3-sys` in the product shows one `libsqlite3-sys v0.39.x`, reached through both the product's `rusqlite` and cardo's crates.

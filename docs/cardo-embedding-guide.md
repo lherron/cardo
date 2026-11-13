@@ -166,7 +166,7 @@ Cursored subscriptions (S3) are not in the crate yet. They join it once they exi
 
 The full rule is `docs/cardo-sqlite.md`. In short:
 
-- **cardo links one SQLite**: `rusqlite = { version = "0.39", features = ["bundled"] }` in the workspace `Cargo.toml`, which builds SQLite 3.51.3 with FTS5 and JSON1 compiled in. `cardo-agent` links it for its action journal (`SqliteActionStore`, `crates/cardo-agent/src/journal.rs:25`). `crates/cardo-agent/tests/sqlite_features.rs` fails `just check` if a bump loses FTS5 or JSON1.
+- **cardo links one SQLite**: `rusqlite = { version = "0.41", features = ["bundled"] }` in the workspace `Cargo.toml`, which builds SQLite 3.54.1 with FTS5 and JSON1 compiled in. `cardo-agent` links it for its action journal (`SqliteActionStore`, `crates/cardo-agent/src/journal.rs:25`). `crates/cardo-agent/tests/sqlite_features.rs` fails `just check` if a bump loses FTS5 or JSON1.
 - **The product declares the same line** and nothing that links another SQLite. Foundry does (`Cargo.toml:21-22`). `libsqlite3-sys` declares `links = "sqlite3"`, so a drifted version fails to resolve at build time.
 - **SQLite compile-time options change only in cardo.** A product may add `rusqlite` features that only add Rust API. Foundry adds `hooks` (`crates/foundry-domain/Cargo.toml`).
 - **Bump in one window**: cardo first, then each product moves its cardo `rev` (§1) and its `rusqlite` line in the same change.
