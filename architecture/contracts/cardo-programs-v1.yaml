@@ -63,6 +63,21 @@ amendments:
       restart and G6. SourceProcess and worker.serve wire behavior are
       unchanged. This review also covers the kernel consumer on T-13344.
 
+  - id: A4
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-13
+    task: T-13462
+    task_slug: wire-open-follow
+    submission: EN-52901
+    task_specification_etag: 3
+    source: T-13462 specification, amendment r1
+    normative_sections: "4.2 additions and Gate G7, follow"
+    scope: >-
+      Adds open_follow and follow for wire v2 section 3.7 ledger sources,
+      Event values and wait over watches and follows. Extends acceptance
+      with G7. The wire and C3 contracts remain unchanged.
+
 scope: >-
   Approves the submitted Python program hosting design, not its
   implementation. Freezes the program, supervisor, interpreter installation
@@ -180,6 +195,40 @@ boundaries:
     cancellation, queue-excluding deadlines, calls into SourceProcess and
     program-to-host calls on these pipes remain unsupported.
 
+  - >-
+    A4 open_follow(source, filter=None, after=None) creates a Follow without
+    sending; its first wait subscribes. It exists only on wire.connect,
+    and kernel is refused with ValueError. after is None or a mapping
+    with exactly incarnation (string) and seq (integer), otherwise
+    open_follow raises ValueError. A follow owns one ledger source and
+    sends events.subscribe with its cursor as after and incarnation,
+    omitting filter when None, or subscribes without a cursor initially.
+    The reply sets follow.cursor without yielding an initial event.
+  - >-
+    A4 Event has kind, source, cursor, row and details. ledger.row yields
+    kind row with the wire row's kind, identity and payload and its ledger
+    cursor; caught_up yields kind caught_up with that line's cursor and
+    row None. follow.cursor tracks the newest reply or event cursor and
+    never moves backwards except at reset. EOF, close, subscribe timeout,
+    host restart and source_unavailable retry from that cursor with
+    backoff from 0.1 s doubling to 5 s, yielding no reset for the loss.
+    Admission or mid-stream lag alone causes a subscribe without after;
+    its reply sets the cursor and yields one reset with that cursor,
+    the lag details and row None. The caller re-reads product state;
+    every row after the reset cursor follows. Other subscribe refusals
+    raise the named Refused subclass; malformed lines raise ProtocolViolation.
+  - >-
+    A4 wait accepts watches and follows of the same socket client and
+    returns (stream, value), with Change for a watch and Event for a follow.
+    Per-stream connections, one select, alive ticking, Stopped, timeout,
+    fairness and close retain A2's semantics. Watch and Follow share the
+    connection, backoff, reply deadline and step loop, differing in request,
+    decoding and loss semantics. follow is open_follow plus wait on one
+    follow with no timeout. Descriptor follows, several sources per follow
+    and C3 cursor commits over this wire surface remain unsupported.
+    events.subscribe creates no C3 fence. Products own any commit operation
+    and cursors::advance in the source's fence database.
+
 acceptance:
   source: T-13194 r3 section 6
   program_suite: >-
@@ -204,6 +253,20 @@ acceptance:
     restart with reason call_timeout; unavailable during restart and success
     on the next running child; and silent restart of a hung main loop even
     while handlers answer through a wire client given program.
+  amendment_A4: >-
+    G7 in conformance/program_suite.py uses a hosted program and the suite
+    proxy against cardo-proof serve --program with --ledger. Its four legs
+    cover ordered unique replay then caught_up and live delivery beside a
+    document watch in one wait; connection cuts resuming the follow without
+    reset or repeats while the watch resets; a new host and program using
+    the last recorded cursor on the same ledger and receiving exactly the
+    intervening rows without reset; and retention lag yielding one reset
+    with floor details followed by a live row, plus named source_unknown
+    from the first wait on an unknown source. lag_resume refuses every
+    events.subscribe carrying after with lag; legs 2 and 3 go red on their
+    no-reset assertion. Wake latency has no gate. The submitted completion
+    evidence is green G7, red lag_resume, the whole program suite and
+    just verify, and a push to origin. No such result is asserted here.
   regression: >-
     The requester supplies just check and existing just conformance
     evidence with their expectations unchanged, including SourceProcess
@@ -231,6 +294,14 @@ review_disposition:
     a separate thread. Startup requests wait for registration; handler codes
     and callback restrictions are explicit. Kernel admission and attribution
     remain consumer policy, outside this producer contract.
+  A4: >-
+    Ledger resume uses the retained source cursor, independently of host
+    incarnation. Unlike kernel ring replies, ledger resume replies retain
+    the requested cursor; the pump emits ordered rows and scanned coverage
+    under cardo.wire-v2-ledger-replay. Reset on lag retains the producer's
+    fresh-head recovery boundary. Shared multiplexing preserves A2's
+    per-stream recovery and program-thread liveness. Consumer persistence
+    and retention fencing remain product-owned under cardo.subscriptions-v1.
 
 verification:
   method: Submitted-specification diffs, source and active-contract reading.
@@ -295,6 +366,23 @@ verification:
       - crates/cardo-execution/python/cardo/wire.py:108
       - crates/cardo-execution/python/cardo/wire.py:399
     implementation_grade: Not assessed; no gate was run.
+  amendment_A4_evidence:
+    method: Submitted task specification, active contracts and source reading.
+    source_revision: 6a2dcf29106a56250660d88340694eb841fe36e4
+    gates_run: []
+    evidence:
+      - EN-52901
+      - T-13462 specification at etag 3, amendment r1
+      - architecture/contracts/cardo-wire-v2-ledger-replay.yaml
+      - architecture/contracts/cardo-subscriptions-v1.yaml
+      - docs/cardo-wire-v2.md:282-304
+      - crates/cardo-runtime/src/ledger.rs:220-285
+      - crates/cardo-runtime/src/ledger.rs:340-409
+      - crates/cardo-store/src/cursors.rs:4-16
+      - crates/cardo-execution/python/cardo/wire.py:452-592
+      - crates/cardo-proof/src/programs.rs:111-165
+      - crates/cardo-proof/tests/ledger_wire.rs:177-258
+    implementation_grade: Not assessed; no gate was run.
   prior_revision_probe:
     purpose: Verify r2's stack output can block its subsequent hard exit.
     script: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe.py
@@ -308,6 +396,8 @@ law_disposition: >-
   A2 for multiplexed watches and their G4 acceptance leg, and A3 for host
   calls into programs and G6 as submitted in kernel-modules r2 section 3.1.
   A3 supersedes the alive-only protocol restriction for correlated replies.
+  A4 amends section 4.2 with ledger follows and mixed-stream wait and adds
+  the submitted G7 acceptance, extending A2's watch-only wait surface.
   Existing ecosystem, subscription, wire and projection contracts remain
   unchanged. No repository-wide governance adoption, separate risk exception
   or implementation validation is asserted.
