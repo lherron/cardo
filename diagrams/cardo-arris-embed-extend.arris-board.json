@@ -1,0 +1,20 @@
+{
+  "format": "arris.board",
+  "format_version": 1,
+  "flow": {
+    "columns": 3,
+    "gap": 160
+  },
+  "frames": [
+    {
+      "id": "cardo-operator-arris",
+      "src": "cardo-operator-arris.arris.json",
+      "title": "cardo-operator-arris"
+    },
+    {
+      "id": "cardo-arris-extend",
+      "src": "cardo-arris-extend.arris.json",
+      "title": "cardo-arris-extend"
+    }
+  ]
+}

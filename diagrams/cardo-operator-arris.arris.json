@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-operator-arris",
-  "revision": 16,
+  "revision": 17,
   "nodes": [
     {
       "id": "adapter",
@@ -1802,7 +1802,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 15,
+      "updated_revision": 17,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1858,9 +1858,9 @@
           "title": "diagram.title"
         },
         "stamp": "2026-11-15",
-        "subtitle": "arris serve DOC --gui, operated by an agent · as built 2026-11-15, arris pins cardo 6a2dcf2",
+        "subtitle": "As built 2026-11-15, arris pins cardo 6a2dcf2 · compare the extend frame",
         "theme": "transit",
-        "title": "An operator reaches cardo only through the product that mounts it"
+        "title": "Embed: an operator reaches cardo only through Arris's own verbs"
       }
     },
     {
@@ -2196,7 +2196,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 17,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2245,7 +2245,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 17,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2284,7 +2284,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 14.0,
-        "text": "arris serve DOC --gui, operated by an agent · as built 2026-11-15, arris pins cardo 6a2dcf2",
+        "text": "As built 2026-11-15, arris pins cardo 6a2dcf2 · compare the extend frame",
         "tracking": 0.0
       }
     },
@@ -2294,7 +2294,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 17,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2333,7 +2333,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 28.0,
-        "text": "An operator reaches cardo only through the product that mounts it",
+        "text": "Embed: an operator reaches cardo only through Arris's own verbs",
         "tracking": -0.4
       }
     },
