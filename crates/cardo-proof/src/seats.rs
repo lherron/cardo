@@ -371,7 +371,9 @@ pub fn command(path: &Path, args: &[&str]) {
         println!("{}", json!({"rows": rows, "head": head}));
         return;
     }
-    let tx = conn.transaction().expect("begin");
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .expect("begin");
     let append = |kind: &str, names: &[(&str, &str)]| {
         let identity: Map<String, Value> = names
             .iter()

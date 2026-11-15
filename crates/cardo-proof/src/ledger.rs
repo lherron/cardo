@@ -40,7 +40,29 @@ const CAUSE: &str = "proof.cause";
 pub(super) fn connect(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+    // Switching the journal mode does not wait on the busy handler, so a
+    // second process opening the same file at the same moment gets
+    // DatabaseBusy at once. A file already in WAL needs no switch; otherwise
+    // retry for as long as the busy timeout would have waited.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let mode: rusqlite::Result<String> =
+            conn.query_row("PRAGMA journal_mode", [], |r| r.get(0));
+        let busy = match mode {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => break,
+            Ok(_) => match conn.pragma_update(None, "journal_mode", "WAL") {
+                Ok(()) => break,
+                Err(error) => error,
+            },
+            Err(error) => error,
+        };
+        let is_busy = matches!(&busy, rusqlite::Error::SqliteFailure(e, _)
+            if e.code == rusqlite::ErrorCode::DatabaseBusy);
+        if !is_busy || std::time::Instant::now() >= deadline {
+            return Err(busy);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     Ok(conn)
 }
 
@@ -254,7 +276,12 @@ pub fn subscribe(path: &Path, registry: &SubscriptionRegistry) -> Vec<CursoredHa
 
 fn append(conn: &mut Connection, kind: &str, count: i64, payload: Value) -> Value {
     let ledger = Ledger::new(NAME);
-    let tx = conn.transaction().expect("begin");
+    // Immediate, as cardo-store's own writers are: a deferred transaction that
+    // upgrades to a write does not wait on the busy handler and answers
+    // DatabaseBusy at once when another process is writing.
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .expect("begin");
     let seqs: Vec<i64> = (0..count)
         .map(|n| {
             let identity = Map::from_iter([("n".to_owned(), json!(n))]);
@@ -305,7 +332,9 @@ pub fn command(path: &Path, verb: &str, value: &str) {
             json!({"cursor": {"incarnation": stored.cursor.incarnation, "seq": stored.cursor.seq}})
         }
         "delete" => {
-            let tx = conn.transaction().expect("begin");
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .expect("begin");
             let deleted = ledger.delete(&tx, number()).expect("delete");
             tx.commit().expect("commit");
             json!({"deleted": deleted})
