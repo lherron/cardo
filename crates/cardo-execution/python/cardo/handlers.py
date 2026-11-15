@@ -348,6 +348,9 @@ def _declare(entry, directory, base):
                               "annotate with types the module imports"))
     parameters = list(inspect.signature(function).parameters.values())
     context = any(p.name == "ctx" for p in parameters)
+    if context and not unfenced and not entry["long"] and "ledger" in function.__code__.co_names:
+        bad.append(_violation(where, "ledger_in_write", "a short graph handler names a ledger",
+                              "append from an unfenced handler, a long operation or a program; a graph handler returns one graph commit"))
     entry["context"] = context
     if entry["long"] and not context:
         bad.append(_violation(where, "context_parameter", f"{name} takes no context",
@@ -482,7 +485,7 @@ class _Process:
             context.caller = args.get("caller")
             arguments = {**arguments, "ctx": context}
         if declaration["fences"] == "none":
-            result = entry["function"](**arguments)
+            result = _invoke(entry["function"], arguments)
             if isinstance(result, Proposal):
                 raise Refusal("handler_contract", f"{name} is unfenced and proposed edits",
                               "an unfenced handler returns a value; write a graph through a graph operation")
@@ -490,7 +493,7 @@ class _Process:
         graph = Graph(args["snapshot"])
         graph_parameter = next(p for p in inspect.signature(entry["function"]).parameters
                                if p != "ctx")
-        result = entry["function"](**{graph_parameter: graph, **arguments})
+        result = _invoke(entry["function"], {graph_parameter: graph, **arguments})
         if declaration["effect"] == "read":
             if isinstance(result, Proposal):
                 raise Refusal("handler_contract", f"{name} is a read and proposed edits",
@@ -499,6 +502,16 @@ class _Process:
         if not isinstance(result, Proposal):
             result = Proposal([], result)
         return {"value": result.value, "edits": result.edits, "reads": graph.reads()}
+
+
+def _invoke(function, arguments):
+    # Preserve positional-only graph/context parameters as well as keyword ctx.
+    positional = []
+    keywords = dict(arguments)
+    for parameter in inspect.signature(function).parameters.values():
+        if parameter.kind is parameter.POSITIONAL_ONLY:
+            positional.append(keywords.pop(parameter.name, parameter.default))
+    return function(*positional, **keywords)
 
 
 def _guard(path):
