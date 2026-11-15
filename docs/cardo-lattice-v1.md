@@ -1,6 +1,6 @@
 # cardo lattice v1: apps extend cardo, one CLI, discovery as the help
 
-Status: r15, 2026-11-15, approved by Daedalus (contract `cardo.lattice-v1`, record 696f6f9). r14 (§22) was rejected on one flaw, which r15 answers (§23). This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, r10 only removes text from it, and r11 answers the three flaws of that review (§19); Daedalus approved r11. r12 adds what an app needs to run work that takes minutes and to keep durable records without Rust (§20), and r13 answers the one flaw of its review (§21).
+Status: r16, 2026-11-15, submitted to Daedalus. r16 (§24) adds what the bypass study found the openings were missing. r15 was approved by Daedalus (contract `cardo.lattice-v1`, record 696f6f9). r14 (§22) was rejected on one flaw, which r15 answers (§23). This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, r10 only removes text from it, and r11 answers the three flaws of that review (§19); Daedalus approved r11. r12 adds what an app needs to run work that takes minutes and to keep durable records without Rust (§20), and r13 answers the one flaw of its review (§21).
 
 Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
 
@@ -269,6 +269,7 @@ def exec_(ctx, call_id: str, argv: list[str]) -> dict:
 - **A call has an id.** The kernel emits `call.started {call, op, caller}` and `call.ended {call, outcome}` on its event stream. `cardo <m> calls` lists the long calls running. `cardo <m> cancel CALL` (the built-in `call.cancel`) kills that call's process, and the call answers `call_cancelled`. `kernel.stop` cancels every long call.
 - **Progress.** `ctx.progress(value)` emits `call.progress {call, value}` on the event stream. It is for a watcher and is not kept. Output that must be kept goes to a ledger (§3.11).
 - A Rust handler may be long in the same way: it is given a thread of its own and a cancel signal it must honour, and the same declaration, events and built-ins apply.
+- **A cancel or a timeout says whether the effect may have happened.** `call_cancelled` and `call_timeout` carry `effect`: `none` (the work was never taken and will not run) or `unknown` (it was taken; read back before repeating). It is `none` before the handler starts and `unknown` after, unless a Rust handler sets it. A Python long call that is killed is always `unknown`. Any other operation that refuses for a deadline of its own carries the same field.
 
 ### 3.11 Ledgers from a directory
 
@@ -560,7 +561,7 @@ There is one kind of app. A declared app (§3) is an app that fills no Rust open
 
 ### 9.1 What `run` does, so that no app writes it
 
-In order: parse the standard arguments (`--socket`, `--root`, `--instance`); take the single-instance lock; write the registry record (§3.6, §4); set up logging at the standard location and format; start the owner; enable providers; run store migrations; open graphs; load the directory; start services in declaration order; bind the wire; print the ready line. On SIGTERM, SIGINT, `kernel.stop` or a service asking to stop: stop the wire, stop services in reverse order, stop programs, stop the owner, remove the record, exit, all under one watchdog. A panic on the owner or in an essential service ends the process with the reason in the record.
+In order: parse the standard arguments (`--socket`, `--root`, `--instance`) and hand every other argument to the product's parser (§9.2); take the single-instance lock; write the registry record (§3.6, §4); set up logging at the standard location and format; start the owner; enable providers; run store migrations; open graphs; load the directory; start services in declaration order; bind the wire; print the ready line. On SIGTERM, SIGINT, `kernel.stop` or a service asking to stop: stop the wire, stop services in reverse order, stop programs, stop the owner, remove the record, exit, all under one watchdog. A panic on the owner or in an essential service ends the process with the reason in the record. A panic inside a Rust handler does not: that call refuses `handler_panicked`, its stage is discarded so the graph is as it was before the call, the panic is logged, and `health` counts it.
 
 Free to every app, with no product code:
 
@@ -585,14 +586,18 @@ Paths come from one root, `~/praesidium/var` by default and `--root` otherwise: 
 | Rules | `impl Rules` | whole-graph validation on the owner thread |
 | Migrations | a function per type, in Rust or in the directory | §3.9 |
 | Directories | `.dir(path)`, and `load` at run time | §3.8 |
-| Handlers | Rust functions, or Python in the directory | one handler per operation; a duplicate refuses |
+| Handlers | Rust functions, or Python in the directory | one handler per operation; a duplicate refuses. A Rust handler with no graph runs off the owner thread, many at once, and may block (a simulation's handler waits for its loop to answer). |
+| Arguments | a parser for the arguments after the standard ones | a parse error prints usage and exits with the usage code; the parsed value is given to graph open specs, services and handlers. This is where `cardo arris start diagram.arris.json --gui` (§5.5) lands. |
 | Programs, feeds | files in the directory, or Rust sources | supervised by cardo |
 | Store | a list of migrations | §9.3 |
 | Resources | an attacher for attachable types | wire v2 §18 |
 | Owners | a router, for an app with several owners | §5.4 |
 | **Service** | `impl Service { start(ctx), stop() }` | a product thread or set of threads with a lifecycle: a watcher, an HTTP listener, a simulation |
 | **Main-thread service** | a function that takes the main thread | at most one; for a window toolkit that must own it. cardo's own work runs on other threads. Its return is a request to stop. |
-| **Executor** | `impl WorkExecutor` | for an app that decides when derived work runs (Arris's evaluation, a simulation step) |
+| **Executor** | `impl WorkExecutor` | for an app that decides when derived work runs (Arris's evaluation, a simulation step). Its contract is not yet written (§13.1). |
+| Format | a name on a graph's open spec | a saved file without that name, or with another, refuses `format_required`. Graphs on one owner share one format. |
+| Clock | `impl Clock`, the system clock by default | everything in cardo that reads time uses it; `cardo_app::test::start` can pass one |
+| Limits | owner and ring sizes, the poll interval | under `limits` beside `long_calls`: `app.json` for a declared app, a builder call in Rust. Today's values are the defaults. |
 
 A service receives a context: an in-process kernel client, the store handle, the app's paths, a logger and the stop signal. A service is `essential` (the default: its failure stops the app) or `optional` (its failure is logged, shown by `health`, and the app keeps serving). A service that wants tokio starts its own runtime; `cardo-app` offers the `cardo-runtime-tokio` adapters to it and takes no tokio dependency itself.
 
@@ -610,9 +615,9 @@ This amends the rule that cardo never opens a product's database for writing: ca
 
 ### 9.4 Dropping down
 
-The pieces `run` is made of are public in `cardo_app::parts`: the lock, the record, the wire handle, the owner. A product that cannot give cardo its lifecycle composes them itself. It inherits nothing, so the conformance suite grades it on every policy an `App` would have given it: the registry record and its states, the reload contract, the standard operations (`status`, `health`, `perf.snapshot`), §8's surface rules, the log line shape. A product either inherits a policy or proves it.
+The pieces `run` is made of are public in `cardo_app::parts`: the lock, the record, the wire handle, the owner. `run` is written over them, so there is one implementation. A product that cannot give cardo its lifecycle composes them itself. The owner it builds takes the same openings an `App` does (handlers, including unfenced and long ones, rules, a directory), so an embedder writes no dispatch adapter. The parts install no signal handlers and never exit the process; every start step returns its error; the wire is a handle the embedder stops and joins from its own runtime, tokio included; teardown runs in the order the embedder calls it; and the parts may be started and stopped more than once in one process (a plugin loaded into a game engine). It inherits nothing, so the conformance suite grades it on every policy an `App` would have given it: the registry record and its states, the reload contract, the standard operations (`status`, `health`, `perf.snapshot`), §8's surface rules, the log line shape. A product either inherits a policy or proves it.
 
-The task that builds `cardo-app` first reads why four products bypassed `CoreAdapter` and records it. A reason the openings do not answer is a flaw in the openings; dropping down is for a product that needs it, not for one the framework failed.
+The task that builds `cardo-app` first reads why four products bypassed `CoreAdapter` and records it (done: `bypass-reasons.md` in T-13564's artifact directory; §24 lists what it changed). A reason the openings do not answer is a flaw in the openings; dropping down is for a product that needs it, not for one the framework failed.
 
 ## 10. Protocol version
 
@@ -634,7 +639,8 @@ Each is that product's own spec and task, owned by its Mable seat. This spec fix
 - **jobhunt: extends, first.** At about 150 lines it is the first conversion, straight after `cardo-app` (§14), because a real product is the test of the openings. Later a candidate to become a declared app.
 - **The praesidium kernel and `prae`: extends.** `prae` stays: it is the platform's agent surface and carries identity and authority that the generic CLI does not.
 - **Foundry: extends.** Today one process serves one socket per project; whether its projects become owners or instances is Foundry's call.
-- **seraxis, signal-pipeline: extend**, on low confidence; neither has been read. signal-pipeline may instead become a declared app.
+- **signal-pipeline: extends**, as a Rust binary; its projector is Rust, so it is not a declared app.
+- **seraxis: splits.** `seraxis-kernel serve` extends. Its Unity plugin has no `main`, so it embeds through the parts.
 - **HRC: embeds.** Its kernel is a side surface on a daemon that must keep serving when the kernel fails to start.
 - **raspd (agent-spaces): embeds.** An observation surface inside the aspd daemon, off its request path.
 - **Loggia: a viewer, and open.** It finds kernels from the registry of §4 as well as from its config. Its host verbs become unfenced operations on a mount of its own, replacing the separate control socket of the ecosystem contract §3.3. Loggia is Swift, so it cannot be an `App`; how it serves that mount is Loggia's spec, and nothing in this campaign depends on it.
@@ -680,6 +686,7 @@ Removed in r10, to be designed again if a case appears: a cardo supervisor of ke
 Known gaps this version does not close, named so that nothing is built around them by accident:
 
 - **Other nodes.** The registry, `cardo map` and a feed from another app see one node. Reaching a kernel on another node is the transport's job today.
+- **The Executor's contract.** §9.2 names the opening and nothing more, and `CoreAdapter` ignores an executor today. Who starts derived work after a commit, how a result returns and how an edit marks a job stale are to be written with Arris's seat, as a revision of this spec and a task of its own, before Arris converts (gate 5).
 - **Identity and authority.** The wire carries a `caller` and enforces nothing, so an app that must say who may do what carries that itself, as `prae` does. When a second app needs it, it becomes cardo's.
 
 ## 14. Build order
@@ -809,3 +816,16 @@ Made consistent:
 ## 23. What r15 changed
 
 The one flaw of Daedalus's review of r14 (ruling of 2026-11-15, thread T-13535), accepted: r14 said the cursors of feeds stay in the old instance's store when a graph moves. A feed's checkpoint is a `cardo.ingest_cursor` node in its destination graph, committed with that graph's content, so it moves with the graph and could not be left behind without breaking ingest's content-and-cursor rule. §3.8 now says a graph moves whole, checkpoint included; only ledger rows and idempotency outcomes stay; and a feed in another app that read the moved directory's ledger is declared again against the new mount. From the same review's commentary: a `load` holds the install lock from its environment check until the record lists the directory (§3.7).
+
+## 24. What r16 changed
+
+The bypass study (T-13564, `bypass-reasons.md`) read the adapters HRC, signal-pipeline, seraxis and Arris wrote in place of `CoreAdapter`. §9.4 says a reason the openings do not answer is a flaw in the openings; these are the reasons, and what each changed.
+
+1. An embedder had to write its own dispatch to get Rust handlers. The parts now take the same openings as an `App`, never exit or take signals, return their start errors, and can start and stop more than once in a process (§9.4).
+2. A product's own arguments had nowhere to go. An Arguments opening (§9.1, §9.2).
+3. seraxis's handlers wait for its simulation loop. A Rust handler with no graph runs off the owner, many at once, and may block (§9.2). Not a held reply: the study showed blocking is enough.
+4. Three products rewrote the cancelled and timed-out answers to say the work may still complete. `effect: none | unknown` on both (§3.10).
+5. Tuning, a clock and the saved-format name were set on `CoreAdapter` and had no opening. Limits, Clock and Format (§9.2).
+6. Arris keeps its window up when a handler panics. A handler's panic refuses that call and discards its stage (§9.1). Arris's quarantine of the document is not taken up.
+7. The Executor opening has no contract. Named as a known gap, to be closed before Arris converts (§13.1).
+8. Dispositions: signal-pipeline extends as a Rust binary; seraxis splits; HRC embedding and Arris extending are confirmed (§11).
