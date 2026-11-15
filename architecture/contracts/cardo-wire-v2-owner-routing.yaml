@@ -3,6 +3,16 @@ kind: contract
 status: active
 owner: cardo
 title: Wire v2 per-connection owner routing
+protocol_3_successor:
+  record: cardo.lattice-v1
+  task: T-13535
+  submission: EN-54047
+  scope: >-
+    Protocol 3 replaces connection-local selection and owner.select with
+    an owner on each request and removes the owner inspect dialect.
+    Owner-local graphs, discovery and isolation remain. This record retains
+    its protocol 2 meaning; lattice v1 is design approval, not a claim that
+    protocol 3 is implemented.
 decision: APPROVE
 decided_by: daedalus
 decided_at: 2026-11-15

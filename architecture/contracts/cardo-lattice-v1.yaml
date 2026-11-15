@@ -1,0 +1,149 @@
+id: cardo.lattice-v1
+kind: contract
+status: active
+owner: cardo
+title: Declared apps, one cardo CLI and protocol 3
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-11-15
+task: T-13535
+task_slug: lattice-rewrite-spec
+
+approved_source:
+  draft: r2
+  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13535/cardo-lattice-v1.md
+  destination: docs/cardo-lattice-v1.md
+  normative_sections: "0-15"
+  submission: EN-54047
+  repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
+
+scope: >-
+  Approves the submitted lattice v1 design, including declared apps, the
+  kernel registry, discovery-generated CLI and cards, live Python discovery,
+  the shared kernel builder and protocol 3. This is design approval, not an
+  implementation grade. The approved artifact remains the source until its
+  publication at the destination; rewriting it as implementation lands does
+  not itself amend this approval.
+
+boundaries:
+  - >-
+    One app directory is one independent kernel process and socket. A
+    declared app composes core edits, declarations and supervised Python
+    children; products with in-process state embed. The foreground server
+    and optional supervisor do not introduce an inter-app request broker.
+  - >-
+    Core fences, stage/commit, registry snapshots, write lanes, history,
+    receipts and persistence retain core-semantics-v1 behavior, under the
+    graph vocabulary. Python handlers read snapshots and propose edits;
+    automatic read recording supplies their proposal fences. Python rules
+    validate stages in the write lane with the existing timeout behavior.
+    A failed hot reload preserves the serving generation; a successful
+    reload moves it and old-generation stages refuse at commit.
+  - >-
+    Kernels register unique node-local mount names and live socket records.
+    The CLI is a short-lived direct client, names its destination explicitly
+    and contains no app code. Cards, help, tools and live Python clients
+    derive app operations and schemas from discovery. Section 6 owns the
+    card budgets, schema prose, examples, narrow discovery and refusal shape.
+  - >-
+    In protocol 3 each request carries its optional top-level owner.
+    owner.select is removed; owner.list remains wire-owned. The operator
+    address is <mount>[@<owner>][/<graph>]. Graph names are owner-local.
+    Missing owners resolve to the sole or default owner; a multi-owner
+    kernel without a default refuses owner_required with live choices and
+    a fix. Unknown owners refuse owner_unknown. A subscription names its
+    owner once and its stream stays with that owner. Discovery remains
+    owner-local. CLI fence tokens include the owner and mismatched mount,
+    owner or graph is refused before sending. CLI inventory lists owners
+    from the live owner.list surface rather than the process registry.
+  - >-
+    Programs contribute declarations at startup through the shared operation
+    decorator. Exited programs retain their declarations and answer
+    program_unavailable until back. Live consumers refresh discovery on
+    generation changes. Static generation remains available from the same
+    reader. Cross-app writes take their fences from the destination app.
+  - >-
+    Apps add typed operations without shadowing base operations, changing
+    core revision/session/fence meanings, encoding structured refusals in
+    message strings or requiring a product client library. The owner
+    inspect dialect is removed for protocol 3. The cardo-kernel builder
+    serves declared and embedded apps, including graphless apps and custom
+    DispatchAdapter owner loops, through the common serving boundary.
+  - >-
+    Protocol 3 renames document to graph on the wire without aliases.
+    Protocol major/minor is advertised in discovery and kernel records.
+    Minor changes are additive as section 10 specifies; a major mismatch
+    refuses with the older side and its update command. Products pin a
+    release tag; all cardo crates within a product still share one rev.
+    Product-owned conformance profiles and fakes move to their product repos.
+
+law_disposition:
+  creates: cardo.lattice-v1
+  protocol_3_supersedes:
+    - >-
+      cardo.wire-v2-owner-routing: per-connection owner selection and
+      owner.select are replaced by section 5.4's per-request destination.
+      Owner-local graphs, discovery and isolation remain in force. The
+      owner inspect exception is removed by section 8.
+    - >-
+      cardo.ecosystem-v1: document vocabulary becomes graph; Loggia's host
+      verbs become unfenced operations on its mount, as Lance ruled.
+    - >-
+      cardo.programs-v1: section 7 replaces the hand-kept program.serve
+      operation table with startup declarations and adds live discovery.
+  other_amendments:
+    - >-
+      Lance's section 15 decisions narrow the application-host prohibition
+      to products with in-process state and replace the collective-rev rule
+      with protocol compatibility and release tags.
+    - >-
+      Section 3.3 builds automatic read recording for Python handlers,
+      previously specified but unbuilt in core-semantics-v1 section 12.
+  preserved: >-
+    Protocol 2 kernels and their existing contracts are unchanged. Other
+    routing, isolation and core-semantic boundaries remain in force except
+    for the submitted vocabulary and explicit amendments above. Section 13's
+    exclusions are retained. No additional accepted-risk record is created.
+
+acceptance:
+  source: Approved artifact section 12
+  claims:
+    - Mount and operate a declared app without Rust or a build.
+    - Operate a second app within its card budget plus one describe.
+    - Hot-add an operation without restart; a bad load keeps the old generation.
+    - >-
+      Drive Arris create/edit/undo/deliver through cardo, then separately
+      edit each of two frames with no default using distinct CLI invocations
+      and observe owner_required when the owner is omitted. The owner half
+      also runs against the routed reference app with duplicate graph names
+      at build step 2.
+    - Interoperate across one minor version and refuse a major mismatch.
+  evidence_form: >-
+    Requester-run installed-binary scripts and results in the task artifact
+    directory, with falsification runs. Latency is recorded, not gated.
+
+review_disposition:
+  r1_F1: >-
+    Resolved by r2 sections 5.1 and 5.4: the owner is an explicit destination
+    on each request and fence token rather than connection state. Duplicate
+    graph names remain distinct addresses; separate CLI invocations retain
+    their intended destinations. Section 12 gate 4 exercises the cited path.
+
+verification:
+  method: Source, contract and revised proposal reading.
+  gates_run: []
+  implementation_grade: Not assessed; no build, test, install or gate run.
+  evidence:
+    - EN-54045
+    - EN-54046
+    - EN-54047
+    - architecture/contracts/cardo-wire-v2-owner-routing.yaml
+    - architecture/contracts/cardo-wire-v2-held-answers.yaml
+    - architecture/contracts/cardo-ecosystem-v1.yaml
+    - architecture/contracts/cardo-programs-v1.yaml
+    - "crates/cardo-runtime/src/wire.rs:648-657, 771-777, 804-850"
+    - "crates/cardo-runtime/src/core_adapter.rs:760-856, 898-919, 1062-1074"
+    - "crates/cardo-core/src/registry.rs:1263-1283"
+    - "crates/cardo-core/src/document.rs:523-532, 582-619"
+    - "conformance/wire_suite.py:4930-4998"
+    - "../arris/gui/app/crates/arris-gui-shell/src/board_serve/router.rs:517-619"

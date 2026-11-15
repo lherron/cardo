@@ -61,6 +61,7 @@ Daedalus's approval records. Each names the contract it approves, pins the commi
 |---|---|---|---|
 | [cardo-ecosystem-v1.yaml](../architecture/contracts/cardo-ecosystem-v1.yaml) | record | | |
 | [cardo-ingest-unit-isolation-v1.yaml](../architecture/contracts/cardo-ingest-unit-isolation-v1.yaml) | record | | |
+| [cardo-lattice-v1.yaml](../architecture/contracts/cardo-lattice-v1.yaml) | record | | |
 | [cardo-programs-v1.yaml](../architecture/contracts/cardo-programs-v1.yaml) | record | | |
 | [cardo-projections-v1.yaml](../architecture/contracts/cardo-projections-v1.yaml) | record | | |
 | [cardo-subscriptions-v1.yaml](../architecture/contracts/cardo-subscriptions-v1.yaml) | record | | |
