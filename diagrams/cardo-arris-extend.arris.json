@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-arris-extend",
-  "revision": 18,
+  "revision": 19,
   "nodes": [
     {
       "id": "app",
@@ -944,7 +944,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 18,
+      "updated_revision": 19,
       "hierarchies": {
         "group": {
           "parent": "cli.group"
@@ -969,7 +969,7 @@
         "order_authored": true
       },
       "payload": {
-        "body": "Arris operations as subcommands with typed flags; start, help, card",
+        "body": "Arris operations as subcommands with typed flags; start, stop, restart, help, card",
         "bullets": [],
         "emphasis": false,
         "icon": "",
@@ -991,7 +991,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 18,
+      "updated_revision": 19,
       "hierarchies": {
         "group": {
           "parent": "cli.group"
@@ -1078,7 +1078,7 @@
           },
           {
             "start": 26,
-            "end": 93,
+            "end": 108,
             "face": "sans.regular",
             "size": 11.5,
             "tracking": 0.0,
@@ -1087,12 +1087,12 @@
             }
           },
           {
-            "start": 93,
-            "end": 94
+            "start": 108,
+            "end": 109
           },
           {
-            "start": 94,
-            "end": 137,
+            "start": 109,
+            "end": 152,
             "face": "mono.regular",
             "size": 10.0,
             "tracking": 0.0,
@@ -1102,7 +1102,7 @@
           }
         ],
         "size": 11.5,
-        "text": " CLIENT · CARDO\ncardo CLI\nArris operations as subcommands with typed flags; start, help, card\ncardo arris:<stem> scenario add-node --id a",
+        "text": " CLIENT · CARDO\ncardo CLI\nArris operations as subcommands with typed flags; start, stop, restart, help, card\ncardo arris:<stem> scenario add-node --id a",
         "tracking": 0.0,
         "vertical_align": "center"
       }
@@ -1113,7 +1113,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 18,
+      "updated_revision": 19,
       "hierarchies": {
         "group": {
           "parent": "opside.group"
@@ -1134,8 +1134,8 @@
       "type": "arris.scenario.kicker_mark",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 18,
-      "updated_revision": 18,
+      "created_revision": 19,
+      "updated_revision": 19,
       "hierarchies": {
         "group": {
           "parent": "cli.group"
@@ -1146,7 +1146,7 @@
       },
       "domain_attributes": {
         "plane_index": 0,
-        "order": 121,
+        "order": 140,
         "display_name": "cli.mark",
         "provider_version": "0.1.0",
         "placement": {
@@ -1240,7 +1240,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 18,
+      "updated_revision": 19,
       "hierarchies": {
         "group": {
           "parent": "cli.group"
