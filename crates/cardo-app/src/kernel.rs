@@ -169,8 +169,8 @@ impl GraphSpec {
     }
 }
 
-/// A rewrite for a changed type (§3.9). Stored by `.migration`; applied by
-/// the changing-a-type task (T-13559).
+/// A pure payload rewrite for a changed type (§3.9), applied during reload
+/// or before a saved graph is served.
 pub type Migration = Arc<dyn Fn(Value) -> Result<Value, Failure> + Send + Sync>;
 
 type RulesFactory<R> = Arc<dyn Fn() -> R + Send + Sync>;
@@ -877,7 +877,7 @@ impl Kernel {
         }
         // An unfenced handler may not shadow an operation the owner answers.
         if !unfenced.is_empty() {
-            let discovery = match send(&client, "registry.discover", json!({"metadata": true})) {
+            let discovery = match send(&client, "registry.discover", json!({})) {
                 Ok(discovery) => discovery,
                 Err(failed) => {
                     return fail(
@@ -1015,7 +1015,7 @@ impl Kernel {
         let mut paths = BTreeMap::new();
         for owner in self.router.list().into_iter().filter(|o| o.started) {
             if let Ok(client) = self.router.select(&owner.name, None, ConnectionId::HOST)
-                && let Ok(discovery) = send(&client, "registry.discover", json!({"metadata": true}))
+                && let Ok(Some(discovery)) = client.inspect_discovery()
                 && let Some(path) = discovery["graphs_directory"].as_str()
             {
                 paths.insert(owner.name, PathBuf::from(path));
@@ -1348,11 +1348,23 @@ impl AppRouter {
         });
         if let Some(client) = self.default_client() {
             status["incarnation"] = json!(client.host_incarnation());
-            if let Ok(discovery) = send(&client, "registry.discover", json!({"metadata": true})) {
+            if let Ok(Some(discovery)) = client.inspect_discovery() {
                 status["generation"] = discovery["generation"].clone();
-                status["unavailable"] = discovery["unavailable"].clone();
             }
         }
+        let mut unavailable = BTreeMap::<String, u64>::new();
+        for owner in self.list().into_iter().filter(|owner| owner.started) {
+            if let Ok(client) = self.select(&owner.name, None, ConnectionId::HOST)
+                && let Ok(Some(metadata)) = client.inspect_discovery()
+                && let Some(counts) = metadata["unavailable"].as_object()
+            {
+                for (type_name, count) in counts {
+                    *unavailable.entry(type_name.clone()).or_default() +=
+                        count.as_u64().unwrap_or(0);
+                }
+            }
+        }
+        status["unavailable"] = json!(unavailable);
         if let Value::Object(extra) = &*self
             .status
             .lock()
@@ -1543,7 +1555,7 @@ impl OwnerRouter for AppRouter {
         }?;
         let mut known = self.known_graphs.lock().unwrap_or_else(|p| p.into_inner());
         if known.get(name) != Some(&client.host_incarnation()) {
-            if let Ok(discovery) = send(&client, "registry.discover", json!({"metadata": true}))
+            if let Ok(Some(discovery)) = client.inspect_discovery()
                 && let Some(directory) = discovery["graphs_directory"].as_str()
             {
                 crate::graph_layout::remember(

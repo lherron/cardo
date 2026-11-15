@@ -186,9 +186,8 @@ and graph rules before any graph commits. Migration payload and schema version
 move together in one ordinary history commit per graph. Undo restores both
 verbatim; the old version is then unavailable content under §8.2. Storage failure
 after checking ends the owner; it is not a refused reload that keeps serving.
-`CoreEdit::MigratePayload` and `Graph::open_migrating` implement this internal
-transition and have no wire edit decoder. Ordinary stage, commit, undo and cold
-admission without a declared migration retain their rules.
+`CoreEdit::MigratePayload`, `Graph::stage_migrations` and
+`Graph::open_migrating` implement this internal transition and have no wire edit decoder. Ordinary stage, commit, undo and cold admission without a declared migration retain their rules.
 
 ### 3.3 Schema content model v1
 

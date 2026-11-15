@@ -690,6 +690,8 @@ pub(super) fn discovery_out(mut catalog: Value) -> Value {
     map.remove("wire");
     map.remove("guides");
     map.remove("graphs");
+    map.remove("unavailable");
+    map.remove("graphs_directory");
     map.insert(
         "protocol".into(),
         json!({"major": super::PROTOCOL.0, "minor": super::PROTOCOL.1}),

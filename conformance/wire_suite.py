@@ -1464,7 +1464,11 @@ def _discovery_v2(run):
     marker = "protocol" if V.v3 else "wire"
     # Protocol 3 adds batch_seconds_max, the deadline of one graph.batch (wire v3 §7.1).
     batch_key = {"batch_seconds_max"} if V.v3 else set()
-    check(isinstance(result, dict) and set(result) - {"sources", "subscriptions"} == DISCOVERY_KEYS | {marker} | batch_key,
+    # The owner's pure read also feeds app status and graph moves. These
+    # internal members, like card inputs, must never expand public discovery.
+    internal_keys = {"guides", "graphs", "unavailable", "graphs_directory"}
+    check(isinstance(result, dict) and internal_keys.isdisjoint(result)
+          and set(result) - {"sources", "subscriptions"} == DISCOVERY_KEYS | {marker} | batch_key,
           "discovery answers one object with exactly the wire v2 keys",
           sorted(result) if isinstance(result, dict) else result)
     if V.v3:

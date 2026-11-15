@@ -574,7 +574,7 @@ Code: `cardo-app::dir::ledger`, `cardo.ledgers.Ledger`, `cardo.handlers.Context`
 ### 11.5 Type changes and graph moves
 
 A compatible schema change keeps its version and reloads hot, without rewriting
-nodes. If any stored node fails a changed schema at the same version, reload
+nodes. Checks include inherited domain-attribute schemas as well as the type's payload schema. If any stored node fails a changed schema at the same version, reload
 refuses `type_change_needs_version`. Raising the version while old nodes exist
 requires a complete migration chain; otherwise it refuses
 `type_change_strands_nodes`. Both refusals name the type, count, up to ten node

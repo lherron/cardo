@@ -1522,19 +1522,13 @@ where
                 // `{"protocol": 3}` is protocol 3's wire asking for the card's
                 // inputs as well (wire v3 §4): the guides and the open graphs.
                 let protocol3 = arguments == json!({"protocol": 3});
-                let metadata = arguments == json!({"metadata": true});
-                if fence.is_some() || (arguments != json!({}) && !protocol3 && !metadata) {
+                if fence.is_some() || (arguments != json!({}) && !protocol3) {
                     return Err(failure(
                         "invalid_input",
                         "discovery takes no arguments or fence",
                     ));
                 }
-                let mut discovery = self.wire_discovery(protocol3);
-                if metadata {
-                    discovery["unavailable"] = self.unavailable();
-                    discovery["graphs_directory"] = json!(self.graphs_directory);
-                }
-                discovery
+                self.wire_discovery(protocol3)
             }
             batch::OPERATION => {
                 return self.dispatch_batch(command_id, fence, arguments, cause);
@@ -2086,7 +2080,10 @@ where
         Ok(AdapterPollReport { changes })
     }
     fn inspect_discovery(&mut self) -> Result<Option<Value>, DispatchFailure> {
-        Ok(Some(self.wire_discovery(true)))
+        let mut metadata = self.wire_discovery(true);
+        metadata["unavailable"] = self.unavailable();
+        metadata["graphs_directory"] = json!(self.graphs_directory);
+        Ok(Some(metadata))
     }
 
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {

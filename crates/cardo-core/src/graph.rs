@@ -610,12 +610,8 @@ impl<D: Rules> Graph<D> {
         };
         graph.graph_data = data;
         graph.set_validator(validator);
-        let stage = graph.stage_core(
-            &Target::Current,
-            edits,
-            Origin::new("registry.migrate", "kernel"),
-            context,
-        )?;
+        let stage =
+            graph.stage_migrations(edits, Origin::new("registry.migrate", "kernel"), context)?;
         // Opening judges the entire rewritten graph, including unchanged
         // available nodes, just as normal load admission does.
         stage.candidate.validate(context)?;
@@ -812,6 +808,31 @@ impl<D: Rules> Graph<D> {
     ) -> Result<Stage<D::Edit>, Refusal> {
         self.stage_core_retaining(target, core, origin, context)
             .map_err(|(refusal, _)| refusal)
+    }
+
+    /// Stage internal payload rewrites before product apply-time validation.
+    /// Uses the existing batch path so even rules that validate in `apply`
+    /// see the rewritten candidate. No ordinary stage changes its order.
+    pub fn stage_migrations(
+        &self,
+        core: Vec<CoreEdit>,
+        origin: Origin,
+        context: &Context,
+    ) -> Result<Stage<D::Edit>, Refusal> {
+        if core.is_empty()
+            || !core
+                .iter()
+                .all(|edit| matches!(edit, CoreEdit::MigratePayload { .. }))
+        {
+            return Err(Refusal::invalid(
+                "migration_edits_required",
+                "only internal migration edits",
+            ));
+        }
+        let mut batch = self.begin_batch(&Target::Current, origin, context)?;
+        self.batch_apply_core(&mut batch, core, context)?;
+        self.batch_apply(&mut batch, Vec::new(), context)?;
+        self.finish_batch(batch, context)
     }
 
     /// Like `stage_core`, returning the original batch on refusal. Successful

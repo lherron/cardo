@@ -82,7 +82,9 @@ where
             };
             if let Some(provider) = reload
                 && (entry.provider != provider
-                    || old.node_types().get(&node.type_name) == Some(entry))
+                    || (old.node_types().get(&node.type_name) == Some(entry)
+                        && old.domain_attributes(&node.type_name)
+                            == registry.domain_attributes(&node.type_name)))
             {
                 continue;
             }
@@ -260,12 +262,7 @@ where
                 continue;
             }
             let stage = crate::guard::guarded("migration", || {
-                graph.stage_core(
-                    &Target::Current,
-                    edits,
-                    Origin::new("registry.migrate", "kernel"),
-                    context,
-                )
+                graph.stage_migrations(edits, Origin::new("registry.migrate", "kernel"), context)
             })
             .map_err(|p| p.refusal("migration", crate::guard::Effect::None))?
             .map_err(refused)?;
