@@ -408,6 +408,23 @@ pub(super) fn error_out(error: &mut Value) {
         .unwrap_or("")
         .to_owned();
     error["code"] = json!(code);
+    if code == "stale_revision" {
+        let graph = error["message"].as_str().unwrap_or("");
+        if let Some(violation) = error["details"]["violations"]
+            .as_array()
+            .and_then(|items| items.iter().find(|v| v["rule"] == "stale_revision"))
+            && let Some(message) = violation["message"].as_str()
+        {
+            let sentence = format!("Graph {graph:?}: {}.", words(message).trim_end_matches('.'));
+            error["message"] = json!(sentence);
+            if let Some(items) = error["details"]["violations"].as_array_mut() {
+                for violation in items.iter_mut().filter(|v| v["rule"] == "stale_revision") {
+                    violation["message"] = json!(sentence);
+                }
+            }
+        }
+    }
+
     if let Some(message) = error["message"].as_str() {
         if structured(message) {
             contract_violation(&code, "", "", "a provider put structured data in message");
