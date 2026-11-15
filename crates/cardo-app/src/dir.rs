@@ -1,0 +1,1180 @@
+//! Directories: types, handlers, programs and guides under one name of their
+//! own, loaded into a running kernel (design `cardo-lattice-v1.md` §3.1 to
+//! §3.3, §3.8; `docs/cardo-app-guide.md` §10).
+//!
+//! A directory is the provider named by its `app.json` `name`. Loading it
+//! reads and checks the directory (one violation per problem, §6.2), starts
+//! its one handler process when it has Python under `operations/`, enables
+//! the provider from `types/`, the handlers' declarations and `guides/`,
+//! opens the graphs `app.json` lists from the instance's state directory,
+//! starts its `programs/`, and remembers it, so the next start loads it
+//! again. Unloading waits for its calls in flight, stops its programs,
+//! disables the provider, closes its graphs (they stay saved) and forgets
+//! it. The directory itself is source only; nothing is written there.
+//!
+//! The handler process is the owner's worker for the provider, found
+//! through `CoreAdapter::worker_source`: its calls hold no write lane, a
+//! write handler's reads are the node-scoped premise of its edits, and its
+//! edits are core edits (`cardo_runtime::core_adapter`, `sourced.rs`).
+//!
+//! Two seams are left for the tasks after this one: [`Dirs::interpreter`]
+//! chooses the interpreter a directory's processes start from (T-13567,
+//! one environment per directory), and [`Dirs::start_process`] starts a
+//! directory's handler process apart from the one serving, so a reload can
+//! enable new declarations in a fresh process beside the old (T-13566).
+
+pub(crate) mod process;
+
+use crate::parts::send;
+use crate::record;
+use crate::service::Failure;
+use cardo_execution::interpreter::{self, Pin};
+use cardo_execution::program::{ProgramProcess, ProgramSpec};
+use cardo_runtime::core_adapter::WorkerSource;
+use cardo_runtime::service::{DispatchFailure, KernelClient};
+use process::{HandlerProcess, Launch};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// How long `unload` waits for a call in flight before it refuses.
+const DRAIN: Duration = Duration::from_secs(120);
+/// How long a program is given to exit after its stdin closes.
+const PROGRAM_GRACE: Duration = Duration::from_secs(2);
+
+/// One refused load: one violation per problem (§6.2).
+#[derive(Clone, Debug)]
+pub(crate) struct Refused {
+    pub(crate) code: String,
+    pub(crate) message: String,
+    pub(crate) violations: Vec<Value>,
+}
+
+impl Refused {
+    fn new(dir: &Path, violations: Vec<Value>) -> Refused {
+        let code = violations
+            .first()
+            .and_then(|v| v["rule"].as_str())
+            .unwrap_or("directory_refused")
+            .to_string();
+        let lines: Vec<String> = violations
+            .iter()
+            .map(|v| {
+                format!(
+                    "{}: {}",
+                    v["path"].as_str().unwrap_or(""),
+                    v["message"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        Refused {
+            code,
+            message: format!(
+                "directory {} did not load: {}",
+                dir.display(),
+                lines.join("; ")
+            ),
+            violations,
+        }
+    }
+
+    fn one(dir: &Path, path: &str, rule: &str, message: String, fix: String) -> Refused {
+        Refused::new(dir, vec![violation(path, rule, &message, &fix)])
+    }
+
+    /// A refused unload: one violation, its message as given.
+    fn unload(dir: &Path, path: &str, rule: &str, message: String, fix: String) -> Refused {
+        let mut refused = Refused::one(dir, path, rule, message.clone(), fix);
+        refused.message = format!("{} was not unloaded: {message}", dir.display());
+        refused
+    }
+
+    fn from_failure(dir: &Path, failure: DispatchFailure, path: &str, fix: &str) -> Refused {
+        let mut violations: Vec<Value> = failure.details["violations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for v in &mut violations {
+            if v["fix"].as_str().is_none_or(str::is_empty) {
+                v["fix"] = json!(fix);
+            }
+        }
+        if violations.is_empty() {
+            violations.push(violation(path, &failure.code, &failure.message, fix));
+        }
+        let mut refused = Refused::new(dir, violations);
+        refused.code = failure.code;
+        refused
+    }
+
+    pub(crate) fn into_wire(self) -> DispatchFailure {
+        DispatchFailure {
+            code: self.code,
+            message: self.message,
+            details: json!({"violations": self.violations}),
+        }
+    }
+
+    pub(crate) fn into_failure(self) -> Failure {
+        let fix = self
+            .violations
+            .first()
+            .and_then(|v| v["fix"].as_str())
+            .unwrap_or("")
+            .to_string();
+        Failure::new(&self.code, self.message, fix)
+    }
+}
+
+fn violation(path: &str, rule: &str, message: &str, fix: &str) -> Value {
+    json!({"path": path, "rule": rule, "message": message, "fix": fix})
+}
+
+/// Where a loaded directory came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// `.dir(path)` at build time: loaded at every start.
+    Build,
+    /// `load` at run time: remembered in the instance's state.
+    Load,
+}
+
+struct Program {
+    name: String,
+    process: ProgramProcess,
+    last: Value,
+}
+
+struct Loaded {
+    name: String,
+    path: PathBuf,
+    origin: Origin,
+    graphs: Vec<String>,
+    operations: Vec<String>,
+    types: Vec<String>,
+    process: Option<Arc<HandlerProcess>>,
+    programs: Vec<Program>,
+    loaded_at: String,
+}
+
+/// The interpreter directories start from, resolved at the first load.
+pub enum Python {
+    /// A pin the app names.
+    Pin(Pin),
+    /// `<prefix>/lib/<product>/runtime.json` beside the running binary, or
+    /// `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE` (a build tree).
+    Installed(String),
+}
+
+/// Everything a kernel knows about its directories.
+pub(crate) struct Dirs {
+    mount: String,
+    socket: Option<PathBuf>,
+    graphs_dir: PathBuf,
+    remembered: PathBuf,
+    python: Python,
+    pin: Mutex<Option<Pin>>,
+    /// Handler processes waiting for `registry.enable` to take them.
+    staged: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
+    loaded: Mutex<BTreeMap<String, Loaded>>,
+    /// One load or unload at a time.
+    changing: Mutex<()>,
+    /// Operations the router answers itself (`kernel.*`, unfenced Rust).
+    host_operations: Mutex<BTreeSet<String>>,
+    listener: Mutex<Option<Box<dyn Fn(Vec<record::Dir>) + Send + Sync>>>,
+    /// Remembered directories that did not load at this start.
+    failed: Mutex<Vec<Value>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+impl Dirs {
+    pub(crate) fn new(
+        mount: &str,
+        socket: Option<PathBuf>,
+        graphs_dir: &Path,
+        python: Python,
+    ) -> Dirs {
+        let state = graphs_dir.parent().unwrap_or(graphs_dir);
+        Dirs {
+            mount: mount.into(),
+            socket,
+            graphs_dir: graphs_dir.into(),
+            remembered: state.join("dirs.json"),
+            python,
+            pin: Mutex::new(None),
+            staged: Arc::default(),
+            loaded: Mutex::default(),
+            changing: Mutex::default(),
+            host_operations: Mutex::default(),
+            listener: Mutex::default(),
+            failed: Mutex::default(),
+        }
+    }
+
+    /// The owner's worker source: a directory's staged handler process.
+    pub(crate) fn source(&self) -> WorkerSource {
+        let staged = self.staged.clone();
+        Arc::new(move |provider: &str| {
+            let process = lock(&staged).remove(provider)?;
+            Some(Box::new(process::Call(process))
+                as Box<dyn cardo_runtime::core_adapter::WorkerCall>)
+        })
+    }
+
+    pub(crate) fn host_operations(&self, names: impl IntoIterator<Item = String>) {
+        lock(&self.host_operations).extend(names);
+    }
+
+    /// Called with the loaded directories whenever they change, for the
+    /// registry record.
+    pub(crate) fn listen(&self, listener: impl Fn(Vec<record::Dir>) + Send + Sync + 'static) {
+        *lock(&self.listener) = Some(Box::new(listener));
+    }
+
+    pub(crate) fn records(&self) -> Vec<record::Dir> {
+        lock(&self.loaded)
+            .values()
+            .map(|l| record::Dir {
+                name: l.name.clone(),
+                path: l.path.clone(),
+            })
+            .collect()
+    }
+
+    /// The directories for `kernel.status`.
+    pub(crate) fn status(&self) -> Value {
+        let loaded: Vec<Value> = lock(&self.loaded)
+            .values()
+            .map(|l| {
+                json!({"name": l.name, "path": l.path, "origin": match l.origin { Origin::Build => "build", Origin::Load => "load" },
+                       "graphs": l.graphs, "operations": l.operations, "types": l.types,
+                       "handler_pid": l.process.as_ref().and_then(|p| p.pid()),
+                       "programs": l.programs.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+                       "loaded_at": l.loaded_at})
+            })
+            .collect();
+        json!({"loaded": loaded, "failed": *lock(&self.failed)})
+    }
+
+    /// Every directory program's last state, for `kernel.health`.
+    pub(crate) fn programs(&self) -> Vec<Value> {
+        let mut loaded = lock(&self.loaded);
+        let mut out = Vec::new();
+        for dir in loaded.values_mut() {
+            for program in &mut dir.programs {
+                for event in program.process.updates() {
+                    program.last = json!({"state": event.state, "pid": event.pid, "restarts": event.restarts,
+                        "backoff_ms": event.backoff_ms, "error": event.error, "reason": event.reason});
+                }
+                let mut row = program.last.clone();
+                row["name"] = json!(format!("{}.{}", dir.name, program.name));
+                row["dir"] = json!(dir.name);
+                out.push(row);
+            }
+        }
+        out
+    }
+
+    fn changed(&self) {
+        let records = self.records();
+        if let Some(listener) = &*lock(&self.listener) {
+            listener(records.clone());
+        }
+        let remembered: Vec<Value> = lock(&self.loaded)
+            .values()
+            .filter(|l| l.origin == Origin::Load)
+            .map(|l| json!({"name": l.name, "path": l.path}))
+            .collect();
+        let write = || -> std::io::Result<()> {
+            if let Some(parent) = self.remembered.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let temp = self.remembered.with_extension("json.tmp");
+            std::fs::write(&temp, serde_json::to_vec_pretty(&remembered)?)?;
+            std::fs::rename(&temp, &self.remembered)
+        };
+        if let Err(error) = write() {
+            eprintln!(
+                "{}: remember the loaded directories in {}: {error}",
+                self.mount,
+                self.remembered.display()
+            );
+        }
+    }
+
+    /// The interpreter `dir`'s processes start from. Today every directory
+    /// runs on the app's pinned interpreter; T-13567 gives a directory with
+    /// a `requirements.txt` its own environment here.
+    pub(crate) fn interpreter(&self, _dir: &Path) -> Result<Pin, String> {
+        let mut pin = lock(&self.pin);
+        if let Some(pin) = &*pin {
+            return Ok(pin.clone());
+        }
+        let resolved = match &self.python {
+            Python::Pin(pin) => pin.clone(),
+            Python::Installed(product) => {
+                if let (Ok(executable), Some(package)) = (
+                    std::env::var("CARDO_PYTHON"),
+                    std::env::var_os("CARDO_PYTHON_PACKAGE"),
+                ) {
+                    Pin::from_parts(executable, PathBuf::from(package))
+                } else {
+                    let lib = interpreter::installed_lib(product).map_err(|e| e.to_string())?;
+                    interpreter::resolve(&lib, "CARDO_PYTHON").map_err(|e| e.to_string())?
+                }
+            }
+        };
+        *pin = Some(resolved.clone());
+        Ok(resolved)
+    }
+
+    /// Starts a handler process for `dir` and loads its handlers into it,
+    /// without enabling anything: the load below enables what it declares,
+    /// and a reload (T-13566) can enable a fresh one beside the old.
+    pub(crate) fn start_process(
+        &self,
+        name: &str,
+        dir: &Path,
+    ) -> Result<(Arc<HandlerProcess>, process::Loaded), Refused> {
+        let pin = self.interpreter(dir).map_err(|message| {
+            Refused::one(
+                dir,
+                "operations",
+                "interpreter_unavailable",
+                format!("no interpreter for the directory's handlers: {message}"),
+                "install the app's Python (its `just install`), or set CARDO_PYTHON".into(),
+            )
+        })?;
+        HandlerProcess::start(Launch {
+            worker: pin.worker("cardo.handlers", &[]),
+            name: name.into(),
+            dir: dir.into(),
+            socket: self.socket.clone(),
+        })
+        .map_err(|failure| {
+            Refused::from_failure(
+                dir,
+                failure,
+                "operations",
+                "check the directory's interpreter",
+            )
+        })
+    }
+
+    /// Loads the build-time directories; any that refuses refuses the start.
+    pub(crate) fn load_build(
+        &self,
+        client: &KernelClient,
+        dirs: &[PathBuf],
+    ) -> Result<(), Failure> {
+        for dir in dirs {
+            self.load(client, dir, Origin::Build)
+                .map_err(Refused::into_failure)?;
+        }
+        Ok(())
+    }
+
+    /// Loads the directories the instance remembers. One that refuses is
+    /// reported by `status` and kept, and the app serves without it.
+    pub(crate) fn load_remembered(&self, client: &KernelClient) {
+        let Ok(bytes) = std::fs::read(&self.remembered) else {
+            return;
+        };
+        let remembered: Vec<Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+        for entry in remembered {
+            let Some(path) = entry["path"].as_str().map(PathBuf::from) else {
+                continue;
+            };
+            if lock(&self.loaded).contains_key(entry["name"].as_str().unwrap_or("")) {
+                continue;
+            }
+            if let Err(refused) = self.load(client, &path, Origin::Load) {
+                eprintln!(
+                    "{}: remembered directory {} did not load: {}",
+                    self.mount,
+                    path.display(),
+                    refused.message
+                );
+                lock(&self.failed).push(
+                    json!({"name": entry["name"], "path": path, "code": refused.code,
+                    "message": refused.message, "violations": refused.violations}),
+                );
+            }
+        }
+        // Keep what did not load remembered, so a fixed directory comes back.
+        let failed: Vec<Value> = lock(&self.failed)
+            .iter()
+            .map(|f| json!({"name": f["name"], "path": f["path"]}))
+            .collect();
+        if !failed.is_empty() {
+            let mut all: Vec<Value> = lock(&self.loaded)
+                .values()
+                .filter(|l| l.origin == Origin::Load)
+                .map(|l| json!({"name": l.name, "path": l.path}))
+                .collect();
+            all.extend(failed);
+            let _ = std::fs::write(
+                &self.remembered,
+                serde_json::to_vec_pretty(&all).unwrap_or_default(),
+            );
+        }
+    }
+
+    /// `kernel.load {path}`.
+    pub(crate) fn load_at_run_time(
+        &self,
+        client: &KernelClient,
+        path: &Path,
+    ) -> Result<Value, Refused> {
+        let name = self.load(client, path, Origin::Load)?;
+        lock(&self.failed).retain(|f| f["name"] != name.as_str());
+        self.changed();
+        let loaded = lock(&self.loaded);
+        let dir = &loaded[&name];
+        Ok(
+            json!({"loaded": dir.name, "path": dir.path, "graphs": dir.graphs,
+                  "operations": dir.operations, "types": dir.types}),
+        )
+    }
+
+    fn load(&self, client: &KernelClient, path: &Path, origin: Origin) -> Result<String, Refused> {
+        let _changing = lock(&self.changing);
+        let dir = std::fs::canonicalize(path).map_err(|error| {
+            Refused::one(
+                path,
+                "",
+                "directory_unreadable",
+                format!("{}: {error}", path.display()),
+                "name a directory that exists, with an app.json".into(),
+            )
+        })?;
+        let mut checked = check(&dir)?;
+        let name = checked.name.clone();
+        if lock(&self.loaded).contains_key(&name) {
+            return Err(Refused::one(
+                &dir,
+                "app.json.name",
+                "directory_loaded",
+                format!("a directory named {name:?} is already loaded"),
+                format!("unload it first with `cardo {} unload {name}`", self.mount),
+            ));
+        }
+        let discovery =
+            send(client, "registry.discover", json!({"protocol": 3})).map_err(|failed| {
+                Refused::one(
+                    &dir,
+                    "",
+                    "discovery_failed",
+                    format!("{:?}", failed.into_failure("discovery", "")),
+                    "report this to cardo".into(),
+                )
+            })?;
+        let mut collisions = Vec::new();
+        let names = |key: &str| -> BTreeSet<String> {
+            discovery[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e["name"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let mut taken_ops = names("operations");
+        taken_ops.extend(lock(&self.host_operations).iter().cloned());
+        let taken_types = names("node_types");
+        let open: BTreeSet<String> = discovery["graphs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g.as_str().map(str::to_owned))
+            .collect();
+        for t in &checked.types {
+            let type_name = t["name"].as_str().unwrap_or("");
+            if taken_types.contains(type_name) {
+                collisions.push(violation(
+                    &format!("types/{type_name}"),
+                    "duplicate_type",
+                    &format!("type {type_name} is already declared in this app"),
+                    "rename the type, or unload the directory that declares it",
+                ));
+            }
+        }
+        for graph in &checked.graphs {
+            let graph_name = graph["graph"].as_str().unwrap_or("");
+            if open.contains(graph_name) {
+                collisions.push(violation(
+                    &format!("app.json.graphs.{graph_name}"),
+                    "duplicate_graph",
+                    &format!("graph {graph_name:?} is already open in this app"),
+                    "name the graph something no other directory or the app uses",
+                ));
+            }
+        }
+        // The handler process, when the directory has Python.
+        let mut process = None;
+        if process::has_python(&dir) {
+            let (started, loaded) = self.start_process(&name, &dir)?;
+            let mut violations = loaded.violations;
+            for op in &loaded.operations {
+                let op_name = op["name"].as_str().unwrap_or("");
+                if taken_ops.contains(op_name) {
+                    violations.push(violation(
+                        &format!("operations:{op_name}"),
+                        "duplicate_operation",
+                        &format!("operation {op_name} is already served by this app"),
+                        "rename the operation, or unload the directory that declares it",
+                    ));
+                }
+            }
+            violations.append(&mut collisions);
+            if !violations.is_empty() {
+                started.stop();
+                return Err(Refused::new(&dir, violations));
+            }
+            checked.operations = loaded.operations;
+            process = Some(started);
+        }
+        if !collisions.is_empty() {
+            return Err(Refused::new(&dir, collisions));
+        }
+        let fail = |refused: Refused, process: &Option<Arc<HandlerProcess>>| {
+            if let Some(process) = process {
+                process.stop();
+            }
+            refused
+        };
+        // Enable the provider; the source hands its worker to the owner.
+        let provider = checked.provider();
+        if let Some(process) = &process {
+            lock(&self.staged).insert(name.clone(), process.clone());
+        }
+        let enabled = send(client, "registry.enable", provider);
+        lock(&self.staged).remove(&name);
+        if let Err(failed) = enabled {
+            let refused = match failed {
+                crate::parts::Failed::Outcome(cardo_runtime::service::RequestOutcome::Command(
+                    cardo_runtime::service::CommandOutcome::Refused { failure },
+                )) => Refused::from_failure(
+                    &dir,
+                    failure,
+                    "",
+                    "fix the declarations the violation names",
+                ),
+                other => Refused::one(
+                    &dir,
+                    "",
+                    "enable_failed",
+                    other.into_failure("registry.enable", "").message,
+                    "read the kernel log".into(),
+                ),
+            };
+            return Err(fail(refused, &process));
+        }
+        // Open its graphs, restored from the instance's state when saved.
+        let mut opened = Vec::new();
+        for graph in &checked.graphs {
+            let graph_name = graph["graph"].as_str().unwrap_or("").to_string();
+            let file = self.graphs_dir.join(format!("{graph_name}.doms.json"));
+            let mut open = json!({"document_id": graph_name});
+            open["durability"] = match graph["durability"].as_str().unwrap_or("per_commit") {
+                "explicit_save" => json!({"mode": "explicit_save", "path": file}),
+                _ => json!({"mode": "per_commit", "path": file}),
+            };
+            if let Some(history) = graph.get("history") {
+                open["history"] = history.clone();
+            }
+            if file.exists() {
+                open["source"] = json!(file);
+            }
+            if let Err(failed) = send(client, "document.open", open) {
+                for done in &opened {
+                    let _ = send(client, "document.close", json!({"document_id": done}));
+                }
+                let _ = send(client, "registry.disable", json!({"provider": name}));
+                let failure = failed.into_failure(&format!("graph {graph_name} did not open"), "");
+                let fix = if failure.code == "format_required" {
+                    "give the app a saved-graph format (`.format(...)`); a directory's graphs are saved in it".to_string()
+                } else if file.exists() {
+                    format!("repair or move aside the saved graph at {}", file.display())
+                } else {
+                    "fix the graph's entry in app.json".into()
+                };
+                return Err(fail(
+                    Refused::one(
+                        &dir,
+                        &format!("app.json.graphs.{graph_name}"),
+                        &failure.code,
+                        failure.message,
+                        fix,
+                    ),
+                    &process,
+                ));
+            }
+            opened.push(graph_name);
+        }
+        let programs = self.start_programs(&name, &dir);
+        let operations = checked
+            .operations
+            .iter()
+            .filter_map(|o| o["name"].as_str().map(str::to_owned))
+            .collect();
+        let types = checked
+            .types
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect();
+        lock(&self.loaded).insert(
+            name.clone(),
+            Loaded {
+                name: name.clone(),
+                path: dir,
+                origin,
+                graphs: opened,
+                operations,
+                types,
+                process,
+                programs,
+                loaded_at: crate::log::now(),
+            },
+        );
+        Ok(name)
+    }
+
+    fn start_programs(&self, name: &str, dir: &Path) -> Vec<Program> {
+        let programs = dir.join("programs");
+        let Ok(entries) = std::fs::read_dir(&programs) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "py"))
+            .collect();
+        files.sort();
+        let Ok(pin) = self.interpreter(dir) else {
+            return Vec::new();
+        };
+        files
+            .into_iter()
+            .filter_map(|file| {
+                let stem = file.file_stem()?.to_str()?.to_string();
+                let config = json!({"socket": self.socket, "mount": self.mount, "dir": dir,
+                                "directory": name, "program": stem});
+                let process = ProgramProcess::start(ProgramSpec {
+                    worker: pin.worker("cardo.program", std::slice::from_ref(&programs)),
+                    entry: stem.clone(),
+                    config: Arc::new(move |_| Ok(config.clone())),
+                    initial_restarts: 0,
+                    alive_within: None,
+                    stop_grace: PROGRAM_GRACE,
+                    updated: Arc::new(|| {}),
+                });
+                Some(Program {
+                    name: stem,
+                    process,
+                    last: json!({"state": "starting"}),
+                })
+            })
+            .collect()
+    }
+
+    /// `kernel.unload {name}`, in §3.8's order.
+    pub(crate) fn unload(&self, client: &KernelClient, name: &str) -> Result<Value, Refused> {
+        let _changing = lock(&self.changing);
+        let here = Path::new(name);
+        let Some((process, graphs)) = lock(&self.loaded)
+            .get(name)
+            .map(|l| (l.process.clone(), l.graphs.clone()))
+        else {
+            let loaded: Vec<String> = lock(&self.loaded).keys().cloned().collect();
+            return Err(Refused::unload(
+                here,
+                "name",
+                "directory_unknown",
+                format!(
+                    "no directory named {name:?} is loaded; loaded: {}",
+                    if loaded.is_empty() {
+                        "none".into()
+                    } else {
+                        loaded.join(", ")
+                    }
+                ),
+                format!(
+                    "name one of the loaded directories `cardo {} status` lists",
+                    self.mount
+                ),
+            ));
+        };
+        // 1. Short calls in flight finish; new ones refuse.
+        if let Some(process) = &process {
+            let started = Instant::now();
+            while !process.drain() {
+                if started.elapsed() > DRAIN {
+                    return Err(Refused::unload(
+                        here,
+                        "name",
+                        "unload_timeout",
+                        format!(
+                            "a call to {name} is still running after {} s",
+                            DRAIN.as_secs()
+                        ),
+                        "wait for the call to answer, then unload again".into(),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The finished call's completion reaches the owner before the
+            // disable below: the worker thread sends it right after the call.
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // 2. Its programs stop.
+        let mut programs = lock(&self.loaded)
+            .get_mut(name)
+            .map(|l| std::mem::take(&mut l.programs))
+            .unwrap_or_default();
+        for program in &programs {
+            program.process.request_stop();
+        }
+        for program in &mut programs {
+            program.process.stop();
+        }
+        // 3. The provider is disabled: its operations leave discovery.
+        if let Err(failed) = send(client, "registry.disable", json!({"provider": name})) {
+            let failure = failed.into_failure("registry.disable", "");
+            return Err(Refused::unload(
+                here,
+                "name",
+                &failure.code,
+                failure.message,
+                "read the kernel log, then unload again".into(),
+            ));
+        }
+        if let Some(process) = &process {
+            process.stop();
+        }
+        // 4. Its graphs close; a per-commit graph is already saved.
+        let mut closed = Vec::new();
+        for graph in &graphs {
+            if send(client, "document.save", json!({"document_id": graph})).is_err() {
+                // per_commit graphs refuse save_mode: every commit is saved.
+            }
+            if send(client, "document.close", json!({"document_id": graph})).is_ok() {
+                closed.push(graph.clone());
+            }
+        }
+        // 5. It is forgotten.
+        lock(&self.loaded).remove(name);
+        drop(_changing);
+        self.changed();
+        Ok(json!({"unloaded": name, "closed": closed}))
+    }
+
+    /// Stops every directory's programs and handler process, at shutdown.
+    pub(crate) fn stop_all(&self) {
+        let mut loaded = lock(&self.loaded);
+        for dir in loaded.values() {
+            for program in &dir.programs {
+                program.process.request_stop();
+            }
+        }
+        for dir in loaded.values_mut() {
+            for program in &mut dir.programs {
+                program.process.stop();
+            }
+        }
+    }
+}
+
+/// A directory, read and checked.
+struct Checked {
+    name: String,
+    version: String,
+    types: Vec<Value>,
+    hierarchies: Vec<Value>,
+    families: Vec<Value>,
+    graphs: Vec<Value>,
+    guides: Vec<Value>,
+    operations: Vec<Value>,
+}
+
+impl Checked {
+    /// The provider as the owner's `registry.enable` takes it, in the
+    /// owner's own spelling (`fences: document`; wire v3 §1).
+    fn provider(&self) -> Value {
+        let operations: Vec<Value> = self
+            .operations
+            .iter()
+            .map(|op| {
+                let mut op = op.clone();
+                if op["fences"] == "graph" {
+                    op["fences"] = json!("document");
+                }
+                op
+            })
+            .collect();
+        let mut provider = json!({"provider": self.name, "version": self.version,
+            "node_types": self.types, "operations": operations});
+        if !self.hierarchies.is_empty() {
+            provider["hierarchies"] = json!(self.hierarchies);
+        }
+        if !self.families.is_empty() {
+            provider["node_families"] = json!(self.families);
+        }
+        if !self.guides.is_empty() {
+            provider["guides"] = json!(self.guides);
+        }
+        provider
+    }
+}
+
+const APP_FIELDS: &[&str] = &[
+    "name", "version", "protocol", "graphs", "feeds", "python", "limits",
+];
+const GRAPH_FIELDS: &[&str] = &["graph", "durability", "history"];
+
+/// Reads `dir` and checks it as §3.1 says, one violation per problem.
+fn check(dir: &Path) -> Result<Checked, Refused> {
+    let mut bad = Vec::new();
+    let mut push = |path: &str, rule: &str, message: String, fix: &str| {
+        bad.push(violation(path, rule, &message, fix))
+    };
+    let app: Map<String, Value> = match std::fs::read(dir.join("app.json")) {
+        Err(error) => {
+            return Err(Refused::one(
+                dir,
+                "app.json",
+                "app_json_missing",
+                format!("app.json: {error}"),
+                "add app.json with at least {\"name\": \"<directory name>\"}".into(),
+            ));
+        }
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(Value::Object(app)) => app,
+            Ok(_) => {
+                return Err(Refused::one(
+                    dir,
+                    "app.json",
+                    "app_json_invalid",
+                    "app.json is not an object".into(),
+                    "make app.json one JSON object".into(),
+                ));
+            }
+            Err(error) => {
+                return Err(Refused::one(
+                    dir,
+                    "app.json",
+                    "app_json_invalid",
+                    format!("app.json is not JSON: {error}"),
+                    "fix the JSON syntax at the line the message names".into(),
+                ));
+            }
+        },
+    };
+    for key in app.keys() {
+        if !APP_FIELDS.contains(&key.as_str()) {
+            push(
+                &format!("app.json.{key}"),
+                "unknown_field",
+                format!("app.json has no field {key:?}"),
+                "remove it; app.json takes name, version, protocol, graphs, feeds, python and limits",
+            );
+        }
+    }
+    let name = app
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if name.is_empty() {
+        push(
+            "app.json.name",
+            "name_missing",
+            "app.json names no directory".into(),
+            "add \"name\": \"<directory name>\"",
+        );
+    } else if crate::RESERVED_NAMES.contains(&name.as_str()) {
+        push(
+            "app.json.name",
+            "name_reserved",
+            format!("{name:?} is a cardo command or base verb, so it cannot name a directory"),
+            "rename the directory, for example by adding a word: \"my-notes\"",
+        );
+    } else if !valid_name(&name) {
+        push(
+            "app.json.name",
+            "name_invalid",
+            format!("{name:?} is not a directory name"),
+            "name it with lowercase letters, digits, '-' and '_', starting with a letter",
+        );
+    }
+    let version = match app.get("version") {
+        None => "0.0.0".to_string(),
+        Some(Value::String(v)) => v.clone(),
+        Some(_) => {
+            push(
+                "app.json.version",
+                "invalid_field",
+                "version is not a string".into(),
+                "write the version as a string, \"0.1.0\"",
+            );
+            String::new()
+        }
+    };
+    if let Some(protocol) = app.get("protocol")
+        && protocol != &json!(3)
+    {
+        push(
+            "app.json.protocol",
+            "protocol_mismatch",
+            format!("protocol {protocol} is not 3"),
+            "write \"protocol\": 3, the protocol this cardo serves",
+        );
+    }
+    let mut graphs = Vec::new();
+    match app.get("graphs") {
+        None => {}
+        Some(Value::Array(list)) => {
+            for (i, graph) in list.iter().enumerate() {
+                let at = format!("app.json.graphs[{i}]");
+                let Some(fields) = graph.as_object() else {
+                    push(
+                        &at,
+                        "invalid_field",
+                        "a graph is an object".into(),
+                        "write {\"graph\": \"<name>\"}",
+                    );
+                    continue;
+                };
+                for key in fields.keys() {
+                    if !GRAPH_FIELDS.contains(&key.as_str()) {
+                        push(
+                            &format!("{at}.{key}"),
+                            "unknown_field",
+                            format!("a graph has no field {key:?}"),
+                            "a graph takes graph, durability and history",
+                        );
+                    }
+                }
+                match fields.get("graph").and_then(Value::as_str) {
+                    Some(g) if valid_graph(g) => {}
+                    _ => push(
+                        &format!("{at}.graph"),
+                        "invalid_field",
+                        "graph names no valid graph".into(),
+                        "name it with letters, digits, '-', '_' and '.'",
+                    ),
+                }
+                match fields.get("durability").and_then(Value::as_str) {
+                    None | Some("per_commit") | Some("explicit_save") => {}
+                    Some(other) => push(
+                        &format!("{at}.durability"),
+                        "invalid_field",
+                        format!("durability {other:?}"),
+                        "write per_commit or explicit_save",
+                    ),
+                }
+                graphs.push(graph.clone());
+            }
+        }
+        Some(_) => push(
+            "app.json.graphs",
+            "invalid_field",
+            "graphs is not a list".into(),
+            "write graphs as a list of {\"graph\": \"<name>\"}",
+        ),
+    }
+    if app
+        .get("feeds")
+        .and_then(Value::as_array)
+        .is_some_and(|f| !f.is_empty())
+    {
+        push(
+            "app.json.feeds",
+            "not_built_yet",
+            "a directory's feeds are not built yet".into(),
+            "leave feeds empty until feeds from a directory land",
+        );
+    }
+    if app
+        .get("limits")
+        .and_then(Value::as_object)
+        .is_some_and(|l| !l.is_empty())
+    {
+        push(
+            "app.json.limits",
+            "not_built_yet",
+            "a directory's limits are not built yet".into(),
+            "leave limits out until long operations land (T-13557)",
+        );
+    }
+    if let Some(python) = app.get("python")
+        && !python
+            .as_object()
+            .is_some_and(|p| p.keys().all(|k| k == "minimum"))
+    {
+        push(
+            "app.json.python",
+            "invalid_field",
+            "python takes only minimum".into(),
+            "write \"python\": {\"minimum\": \"3.11\"}",
+        );
+    }
+    for (file, task) in [("requirements.txt", "T-13567"), ("rules.py", "T-13545")] {
+        if dir.join(file).exists() {
+            push(
+                file,
+                "not_built_yet",
+                format!("{file} is not built yet"),
+                &format!("remove {file} until {task} lands"),
+            );
+        }
+    }
+    if dir.join("ledgers").is_dir() {
+        push(
+            "ledgers/",
+            "not_built_yet",
+            "ledgers from a directory are not built yet".into(),
+            "remove ledgers/ until T-13558 lands",
+        );
+    }
+    // types/*.json: one type, or {node_types, node_families, hierarchies}.
+    let mut types = Vec::new();
+    let mut hierarchies = Vec::new();
+    let mut families = Vec::new();
+    for file in sorted_files(&dir.join("types"), "json") {
+        let at = format!(
+            "types/{}",
+            file.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let parsed: Value = match std::fs::read(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+        {
+            Ok(value) => value,
+            Err(error) => {
+                push(
+                    &at,
+                    "type_invalid",
+                    format!("{at}: {error}"),
+                    "make the file one JSON object: a type, or {node_types, node_families, hierarchies}",
+                );
+                continue;
+            }
+        };
+        let (file_types, file_hierarchies, file_families) = if parsed.get("payload").is_some() {
+            (vec![parsed], vec![], vec![])
+        } else {
+            let list = |key: &str| parsed[key].as_array().cloned().unwrap_or_default();
+            (
+                list("node_types"),
+                list("hierarchies"),
+                list("node_families"),
+            )
+        };
+        for mut t in file_types {
+            let type_name = t["name"].as_str().unwrap_or("").to_string();
+            if !type_name.starts_with(&format!("{name}.")) {
+                push(
+                    &format!("{at}.name"),
+                    "foreign_prefix",
+                    format!("type {type_name:?} is not named {name}.<type>"),
+                    &format!(
+                        "name it {name}.{}: every declaration in the directory carries its name",
+                        type_name.rsplit('.').next().unwrap_or("thing")
+                    ),
+                );
+            }
+            if t.get("schema_version").is_none() {
+                t["schema_version"] = json!(1);
+            }
+            // A directory's types admit the generic node.* verbs unless
+            // they say `handlers_only` (§3.2).
+            match t.get("edits").and_then(Value::as_str) {
+                None | Some("generic") => t["edits"] = json!("generic"),
+                Some("handlers_only") => {
+                    t.as_object_mut().map(|m| m.remove("edits"));
+                }
+                Some(other) => push(
+                    &format!("{at}.edits"),
+                    "invalid_field",
+                    format!("edits {other:?}"),
+                    "write generic (the default) or handlers_only",
+                ),
+            }
+            types.push(t);
+        }
+        for h in file_hierarchies.iter().chain(&file_families) {
+            let n = h["name"].as_str().unwrap_or("");
+            if !n.starts_with(&format!("{name}.")) {
+                push(
+                    &at,
+                    "foreign_prefix",
+                    format!("{n:?} is not named {name}.<name>"),
+                    "prefix it with the directory's name",
+                );
+            }
+        }
+        hierarchies.extend(file_hierarchies);
+        families.extend(file_families);
+    }
+    let mut guides = Vec::new();
+    for file in sorted_files(&dir.join("guides"), "md") {
+        let stem = file
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        match std::fs::read_to_string(&file) {
+            Ok(text) => guides.push(json!({"name": stem, "text": text})),
+            Err(error) => push(
+                &format!("guides/{stem}.md"),
+                "guide_unreadable",
+                error.to_string(),
+                "make the guide readable UTF-8",
+            ),
+        }
+    }
+    if !bad.is_empty() {
+        return Err(Refused::new(dir, bad));
+    }
+    Ok(Checked {
+        name,
+        version,
+        types,
+        hierarchies,
+        families,
+        graphs,
+        guides,
+        operations: Vec::new(),
+    })
+}
+
+fn sorted_files(dir: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == extension))
+        .collect();
+    files.sort();
+    files
+}
+
+fn valid_name(name: &str) -> bool {
+    name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+fn valid_graph(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}

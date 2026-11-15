@@ -6,7 +6,8 @@
 //! The composition is `serve.rs`'s, through cardo-app's openings: the
 //! nonvisual rules and handlers, the `nvext` and `nvingest` workers and the
 //! terminal attacher on the owner (`compose`, `attacher`), the ledger as a
-//! ledger source, and its cursored consumers as a service. `--routed` is
+//! ledger source, and its cursored consumers as a service. It loads
+//! directories at run time (`kernel.load`) on the proof driver's pin. `--routed` is
 //! the routed fixture (`ProofRouter`) through the `owners` opening. The
 //! single owner is named `proof`; the routed owners `a` and `b`.
 
@@ -93,6 +94,9 @@ pub fn serve() -> Exit {
     let mut app = app
         .rules(|| NonvisualRules, decode_edits)
         .format(Format::new("nonvisual", 1))
+        // `cardo cardo-proof load DIR` (design §3.8): directories' handler
+        // processes start from the proof driver's own pin.
+        .python(crate::programs::pin())
         .owner_name("proof")
         .clock(clock.clone())
         .limits(Limits {

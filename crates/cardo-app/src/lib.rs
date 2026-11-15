@@ -19,6 +19,7 @@
 
 pub mod args;
 pub mod derived;
+mod dir;
 mod kernel;
 pub mod log;
 pub mod parts;
@@ -107,6 +108,8 @@ pub const RESERVED_NAMES: &[&str] = &[
     "perf",
     "conform",
     "start",
+    // The install step that pins the `cardo` binary's interpreter.
+    "install-python",
     // Deferred by §5.2, reserved so they can land without a rename.
     "tools",
     "python",
@@ -263,10 +266,20 @@ where
         self
     }
 
-    /// A directory of types, Python handlers, programs and guides (§3.8).
-    /// Accepted and stored; loading it is T-13541's.
+    /// A directory of types, Python handlers, programs and guides (§3.8),
+    /// loaded at every start; one that does not load refuses the start.
+    /// Directories are also loaded at run time by `kernel.load` (`cardo
+    /// <mount> load DIR`), and those are loaded again at the next start.
     pub fn dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.openings.dir(path.into());
+        self
+    }
+
+    /// The interpreter a directory's handler process and programs start
+    /// from; `<prefix>/lib/<binary>/runtime.json` by default (programs v1
+    /// §3), or `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE`.
+    pub fn python(mut self, pin: cardo_execution::interpreter::Pin) -> Self {
+        self.openings.python(pin);
         self
     }
 
@@ -611,6 +624,7 @@ where
             mount: mount.clone(),
             owner: name.clone(),
             graphs: paths.graphs.clone(),
+            socket: Some(paths.socket.clone()),
         };
         let kernel = match Kernel::start(openings, setup, health.clone()) {
             Ok(kernel) => kernel,
@@ -619,8 +633,20 @@ where
         let client = kernel.client();
         record.update(|r| {
             r.graphs = kernel.graphs().to_vec();
+            r.dirs = kernel.dirs();
             r.incarnation = client.as_ref().map(|c| c.host_incarnation());
         });
+        {
+            // A load or unload rewrites the record's `dirs` (§4).
+            let (held, path) = (record.record.clone(), record.path.clone());
+            kernel.on_dirs(move |dirs| {
+                let mut record = held.lock().unwrap_or_else(|poison| poison.into_inner());
+                record.dirs = dirs;
+                if let Err(error) = record.write(&path) {
+                    eprintln!("cardo-app: rewrite the record {}: {error}", path.display());
+                }
+            });
+        }
 
         if process {
             let (signal_tx, signals) = crossbeam_channel::bounded::<String>(1);

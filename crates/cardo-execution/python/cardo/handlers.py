@@ -1,0 +1,549 @@
+"""Directory handlers (docs/cardo-lattice-v1.md §3.3, docs/cardo-programs-v1.md §4.5).
+
+A handler is a Python function under a directory's `operations/`, declared
+by the decorator and its own signature:
+
+    from cardo import operation, Graph
+
+    @operation("notes.archive", effect="write", example={"older_than_days": 30})
+    def archive(graph: Graph, older_than_days: int = 30) -> dict:
+        \"\"\"Archive every note older than the given number of days.
+
+        :param older_than_days: Notes last changed more than this many days ago are archived.
+        \"\"\"
+        old = graph.query("notes.note", where={"age_days": {"gt": older_than_days}})
+        return graph.propose([{"patch": {"id": n.id, "set": {"archived": True}}} for n in old],
+                             value={"archived": len(old)})
+
+The input schema comes from the parameters after `graph` and their
+annotations, the description from the docstring's first paragraph, and each
+parameter's description from its `:param name:` line. A parameter with no
+annotation or no `:param` line refuses the load.
+
+`python -m cardo.handlers` is a directory's one handler process. The kernel
+(cardo-app) talks to it in the worker protocol, one JSON line per request
+and reply (programs v1 §4.3): `handlers.load {dir, name, socket}` imports
+`operations/*.py` and answers the declarations and violations, and each
+call is `{op: <operation>, args: {arguments, snapshot?}}`. A write handler
+is given a read-only snapshot of its graph; what it reads is recorded and
+sent back as `reads`, the node-scoped premise of the edits it proposes. A
+read handler returns a value. An unfenced handler (`graph=None`) has no
+graph. A short handler is given no client for its own app, and a socket it
+opens to its own kernel is refused `reentrant_call` at once.
+
+Standard library only.
+"""
+
+import copy
+import importlib.util
+import inspect
+import json
+import os
+import re
+import socket as _socket
+import sys
+import traceback
+import types
+import typing
+import uuid
+
+__all__ = ["operation", "Graph", "Node", "Proposal", "Refusal"]
+
+_ON_GRAPH = object()
+_DECLARED = []
+
+
+class Refusal(Exception):
+    """Refuse the call with a code, a message and a fix line (§6.2)."""
+
+    def __init__(self, code, message, fix, path=""):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.fix = fix
+        self.path = path
+
+
+def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None,
+              long=False, idempotency=None, timeout=None):
+    """Declare `name` as an operation this function answers.
+
+    `effect` is "write" or "read". `graph=None` makes it unfenced: it is
+    addressed to the app, takes no graph and may act outside cardo.
+    `example` is one call's arguments; `examples` a list of `{args, note?}`.
+    `long`, `idempotency` and `timeout` are the long-operation declaration
+    (§3.10), refused at load until that is built.
+    """
+
+    def declare(function):
+        _DECLARED.append({
+            "name": name, "effect": effect, "graph": graph, "example": example,
+            "examples": examples, "long": long, "idempotency": idempotency,
+            "timeout": timeout, "function": function,
+            "file": inspect.getsourcefile(function) or "",
+        })
+        function.__cardo_operation__ = name
+        return function
+
+    return declare
+
+
+class Node:
+    """One node of a snapshot, read-only. `payload` and `domain` are copies."""
+
+    __slots__ = ("id", "type", "revision", "payload", "domain", "links")
+
+    def __init__(self, wire):
+        self.id = wire["id"]
+        self.type = wire["type"]
+        self.revision = wire["updated_revision"]
+        self.payload = copy.deepcopy(wire.get("payload") or {})
+        self.domain = copy.deepcopy(wire.get("domain_attributes") or {})
+        self.links = copy.deepcopy(wire.get("hierarchies") or {})
+
+    def __getitem__(self, field):
+        return self.payload[field]
+
+    def get(self, field, default=None):
+        return self.payload.get(field, default)
+
+    def __repr__(self):
+        return f"Node({self.id!r}, {self.type!r}, revision={self.revision})"
+
+
+class Proposal:
+    """What a write handler returns: edits and the value the caller gets."""
+
+    __slots__ = ("edits", "value")
+
+    def __init__(self, edits, value):
+        self.edits = edits
+        self.value = value
+
+
+_EDIT_KINDS = ("set", "patch", "link", "unlink", "remove", "upsert", "remove_by_key")
+_OPERATORS = {"eq", "ne", "gt", "gte", "lt", "lte", "in", "exists"}
+
+
+class Graph:
+    """A read-only snapshot of one graph. Every node it hands out is
+    recorded; the reads are the premise of what the handler proposes, so a
+    node it read that another client changes before the commit refuses the
+    call `stale_read`."""
+
+    def __init__(self, snapshot):
+        fence = snapshot["fence"]
+        self.name = fence["document_id"]
+        self.session = fence["session"]
+        self.revision = fence["revision"]
+        self._nodes = {wire["id"]: wire for wire in snapshot["nodes"]}
+        self._reads = {}
+
+    def _read(self, wire):
+        self._reads[wire["id"]] = {"kind": "node", "id": wire["id"],
+                                   "revision": wire["updated_revision"]}
+        return Node(wire)
+
+    def get(self, id):
+        """The node `id`, or None; either way the read is recorded."""
+        wire = self._nodes.get(id)
+        if wire is None:
+            self._reads[id] = {"kind": "absent", "id": id}
+            return None
+        return self._read(wire)
+
+    def query(self, type=None, where=None):
+        """The nodes of `type` (every type when None) whose fields match
+        `where`, in id order. `where` maps a dotted payload path (or
+        `domain.<attr>`, `id`, `type`, `revision`) to a value, which matches
+        by equality, or to one operator: `{"gt": 3}`, with eq, ne, gt, gte,
+        lt, lte, in and exists. Each node returned is recorded as read."""
+        rows = []
+        for id in sorted(self._nodes):
+            wire = self._nodes[id]
+            if type is not None and wire["type"] != type:
+                continue
+            if where and not all(_matches(_field(wire, path), want)
+                                 for path, want in where.items()):
+                continue
+            rows.append(self._read(wire))
+        return rows
+
+    def nodes(self, type=None):
+        """Every node of `type`, recorded as read."""
+        return self.query(type)
+
+    def new_id(self, type):
+        """A fresh id for a node this handler creates with a `set` edit."""
+        return f"{type.rsplit('.', 1)[-1]}-{uuid.uuid4().hex[:12]}"
+
+    def propose(self, edits, value=None):
+        """Propose `edits` as one commit and answer `value`. An edit is
+        `{"set": {id, type, payload, domain?, links?}}`, `{"patch": {id,
+        set?, unset?}}`, `{"link": {id, hierarchy, parent, order?}}`,
+        `{"unlink": {id, hierarchy}}`, `{"remove": {id}}`, `{"upsert": {type,
+        key, payload}}` or `{"remove_by_key": {type, key}}`."""
+        return Proposal([_edit(edit) for edit in edits], value)
+
+    def reads(self):
+        return list(self._reads.values())
+
+
+def _edit(edit):
+    if not isinstance(edit, dict):
+        raise Refusal("edit_rejected", f"an edit is an object, not {edit!r}",
+                      "propose edits as {\"patch\": {...}} and the like")
+    if "kind" in edit:
+        return dict(edit)
+    if len(edit) != 1 or next(iter(edit)) not in _EDIT_KINDS:
+        raise Refusal("edit_rejected", f"an edit names one kind of {', '.join(_EDIT_KINDS)}: {edit!r}",
+                      "propose each edit as {kind: body}, for example {\"patch\": {\"id\": ..., \"set\": {...}}}")
+    kind, body = next(iter(edit.items()))
+    return {"kind": kind, **body}
+
+
+def _field(wire, path):
+    if path in ("id", "type"):
+        return wire[path]
+    if path == "revision":
+        return wire["updated_revision"]
+    value, parts = wire.get("payload") or {}, path.split(".")
+    if parts[0] == "domain" and len(parts) > 1:
+        value, parts = wire.get("domain_attributes") or {}, parts[1:]
+    for part in parts:
+        if not isinstance(value, dict) or part not in value:
+            return _MISSING
+        value = value[part]
+    return value
+
+
+_MISSING = object()
+
+
+def _matches(value, want):
+    if isinstance(want, dict) and len(want) == 1 and next(iter(want)) in _OPERATORS:
+        op, operand = next(iter(want.items()))
+        if op == "exists":
+            return (value is not _MISSING) == bool(operand)
+        if value is _MISSING:
+            return op == "ne"
+        try:
+            return {
+                "eq": lambda: value == operand, "ne": lambda: value != operand,
+                "gt": lambda: value > operand, "gte": lambda: value >= operand,
+                "lt": lambda: value < operand, "lte": lambda: value <= operand,
+                "in": lambda: value in operand,
+            }[op]()
+        except TypeError:
+            return False
+    return value is not _MISSING and value == want
+
+
+# --- Declarations from signatures ---------------------------------------
+
+_SCALARS = {str: "string", int: "integer", float: "number", bool: "boolean"}
+
+
+def _schema(annotation, description):
+    """The cardo schema for an annotation, or None when it has none."""
+    optional = False
+    origin = typing.get_origin(annotation)
+    if origin in (typing.Union, types.UnionType):
+        members = [a for a in typing.get_args(annotation) if a is not type(None)]
+        if len(members) == 1:
+            annotation, optional = members[0], True
+            origin = typing.get_origin(annotation)
+    if annotation in _SCALARS:
+        schema = {"kind": _SCALARS[annotation]}
+    elif annotation is typing.Any or annotation is dict or annotation is object:
+        schema = {"kind": "json"}
+    elif annotation is list or origin is list:
+        args = typing.get_args(annotation)
+        items = _schema(args[0], "")[0] if args else {"kind": "json"}
+        if items is None:
+            return None, optional
+        schema = {"kind": "array", "items": items}
+    elif origin is dict:
+        key, values = typing.get_args(annotation)
+        values = _schema(values, "")[0]
+        if key is not str or values is None:
+            return None, optional
+        schema = {"kind": "map", "values": values}
+    elif origin is typing.Literal:
+        values = typing.get_args(annotation)
+        if not all(isinstance(v, str) for v in values):
+            return None, optional
+        schema = {"kind": "enum", "values": list(values)}
+    else:
+        return None, optional
+    if description:
+        schema["description"] = description
+    return schema, optional
+
+
+_PARAM = re.compile(r"^\s*:param\s+(\w+)\s*:\s*(.*)$")
+
+
+def _docstring(function):
+    """The description (first paragraph) and each `:param name:` line."""
+    text = inspect.getdoc(function) or ""
+    params, prose, current = {}, [], None
+    for line in text.splitlines():
+        found = _PARAM.match(line)
+        if found:
+            current = found.group(1)
+            params[current] = found.group(2).strip()
+        elif current and line.startswith((" ", "\t")) and line.strip():
+            params[current] += " " + line.strip()
+        else:
+            current = None
+            prose.append(line)
+    description = " ".join(
+        "\n".join(prose).strip().split("\n\n")[0].split()) if prose else ""
+    return description, params
+
+
+def _violation(path, rule, message, fix):
+    return {"path": path, "rule": rule, "message": message, "fix": fix}
+
+
+def _declare(entry, directory, base):
+    """One operation's declaration, or its violations."""
+    name, function = entry["name"], entry["function"]
+    where = f"{os.path.relpath(entry['file'], base) if entry['file'] else 'operations'}:{function.__name__}"
+    bad = []
+    if not isinstance(name, str) or not name.startswith(directory + "."):
+        bad.append(_violation(where, "foreign_prefix",
+                              f"operation {name!r} is not named {directory}.<operation>",
+                              f"name it {directory}.{function.__name__}: every declaration in the "
+                              f"directory carries its name {directory!r}"))
+    if entry["effect"] not in ("read", "write"):
+        bad.append(_violation(where, "invalid_effect", f"effect {entry['effect']!r} is not read or write",
+                              "declare effect=\"read\" or effect=\"write\""))
+    if entry["long"]:
+        bad.append(_violation(where, "not_built_yet",
+                              f"{name} is declared long=True, and long operations are not built yet",
+                              "drop long=True and keep the handler within the call deadline (long operations land with T-13557)"))
+    if entry["idempotency"] is not None or entry["timeout"] is not None:
+        bad.append(_violation(where, "not_built_yet",
+                              f"{name} declares idempotency or timeout, which come with long operations, not built yet",
+                              "drop idempotency= and timeout= until long operations land (T-13557)"))
+    unfenced = entry["graph"] is None
+    if entry["graph"] is not _ON_GRAPH and not unfenced:
+        bad.append(_violation(where, "invalid_graph", f"graph={entry['graph']!r} is not supported",
+                              "leave graph out for an operation on a graph, or pass graph=None for an unfenced one"))
+    description, described = _docstring(function)
+    if not description:
+        bad.append(_violation(where, "undescribed_operation", f"{name} has no docstring",
+                              "start the function with a docstring whose first line says what the operation does"))
+    try:
+        hints = typing.get_type_hints(function)
+    except Exception as exc:  # noqa: BLE001 - reported as a violation
+        hints = {}
+        bad.append(_violation(where, "annotation_invalid", f"{name}'s annotations do not resolve: {exc}",
+                              "annotate with types the module imports"))
+    parameters = list(inspect.signature(function).parameters.values())
+    if not unfenced:
+        if not parameters or parameters[0].kind not in (parameters[0].POSITIONAL_ONLY,
+                                                       parameters[0].POSITIONAL_OR_KEYWORD):
+            bad.append(_violation(where, "graph_parameter", f"{name} takes no graph parameter",
+                                  "make the first parameter `graph: Graph`, or declare graph=None"))
+        else:
+            parameters = parameters[1:]
+    fields, required = {}, []
+    for parameter in parameters:
+        at = f"{where}.{parameter.name}"
+        if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+            bad.append(_violation(at, "variadic_parameter", f"{name} takes *{parameter.name}",
+                                  "name every argument as its own annotated parameter"))
+            continue
+        if parameter.name not in hints:
+            bad.append(_violation(at, "unannotated_parameter",
+                                  f"parameter {parameter.name!r} of {name} has no annotation",
+                                  f"annotate it, for example `{parameter.name}: str`"))
+            continue
+        text = described.get(parameter.name, "")
+        if not text:
+            bad.append(_violation(at, "undescribed_argument",
+                                  f"parameter {parameter.name!r} of {name} has no :param line",
+                                  f"add `:param {parameter.name}: <what the value means>` to the docstring"))
+        schema, optional = _schema(hints[parameter.name], text)
+        if schema is None:
+            bad.append(_violation(at, "unsupported_annotation",
+                                  f"parameter {parameter.name!r} is annotated {hints[parameter.name]!r}",
+                                  "use str, int, float, bool, list[...], dict[str, ...], dict, Literal[...] or Any"))
+            continue
+        fields[parameter.name] = schema
+        if parameter.default is parameter.empty and not optional:
+            required.append(parameter.name)
+    examples = list(entry["examples"] or [])
+    if entry["example"] is not None:
+        examples.insert(0, {"args": entry["example"]})
+    declaration = {
+        "name": name, "effect": entry["effect"], "description": description,
+        "input": {"kind": "object", "fields": fields, "required": required},
+        "output": {"kind": "json"},
+        "fences": "none" if unfenced else "graph",
+    }
+    if examples:
+        declaration["examples"] = examples
+    return declaration, bad
+
+
+# --- The handler process --------------------------------------------------
+
+class _Process:
+    def __init__(self):
+        self.handlers = {}
+        self.socket = None
+
+    def load(self, args):
+        directory, base = args["name"], args["dir"]
+        self.socket = args.get("socket")
+        _guard(self.socket)
+        operations = os.path.join(base, "operations")
+        declarations, violations = [], []
+        files = sorted(f for f in os.listdir(operations) if f.endswith(".py")) \
+            if os.path.isdir(operations) else []
+        if files:
+            sys.path.insert(0, operations)
+        for file in files:
+            path = os.path.join(operations, file)
+            before = len(_DECLARED)
+            module = f"cardo_dir_{re.sub(r'[^0-9A-Za-z_]', '_', directory)}.{file[:-3]}"
+            try:
+                spec = importlib.util.spec_from_file_location(module, path)
+                loaded = importlib.util.module_from_spec(spec)
+                sys.modules[module] = loaded
+                spec.loader.exec_module(loaded)
+            except BaseException as exc:  # noqa: BLE001 - one violation per file
+                del _DECLARED[before:]
+                line = traceback.extract_tb(exc.__traceback__)
+                at = next((f"operations/{file}:{frame.lineno}" for frame in reversed(line)
+                           if frame.filename == path), f"operations/{file}")
+                if isinstance(exc, SyntaxError) and exc.lineno:
+                    at = f"operations/{file}:{exc.lineno}"
+                violations.append(_violation(at, "import_failed", f"{type(exc).__name__}: {exc}",
+                                             f"fix operations/{file} so it imports, then load the directory again"))
+                continue
+            for entry in _DECLARED[before:]:
+                declaration, bad = _declare(entry, directory, base)
+                violations.extend(bad)
+                if declaration["name"] in self.handlers:
+                    violations.append(_violation(f"operations/{file}", "duplicate_operation",
+                                                 f"{declaration['name']} is declared twice",
+                                                 "give each operation one handler"))
+                    continue
+                self.handlers[declaration["name"]] = (entry, declaration)
+                declarations.append(declaration)
+        return {"operations": declarations, "violations": violations}
+
+    def call(self, name, args):
+        entry, declaration = self.handlers[name]
+        arguments = args.get("arguments") or {}
+        if declaration["fences"] == "none":
+            result = entry["function"](**arguments)
+            if isinstance(result, Proposal):
+                raise Refusal("handler_contract", f"{name} is unfenced and proposed edits",
+                              "an unfenced handler returns a value; write a graph through a graph operation")
+            return {"value": result}
+        graph = Graph(args["snapshot"])
+        result = entry["function"](graph, **arguments)
+        if declaration["effect"] == "read":
+            if isinstance(result, Proposal):
+                raise Refusal("handler_contract", f"{name} is a read and proposed edits",
+                              "declare it effect=\"write\", or return a value")
+            return {"value": result}
+        if not isinstance(result, Proposal):
+            result = Proposal([], result)
+        return {"value": result.value, "edits": result.edits, "reads": graph.reads()}
+
+
+def _guard(path):
+    """A short handler never calls its own app (§3.3): connecting to the
+    kernel's own socket from this process refuses `reentrant_call`."""
+    if not path:
+        return
+    own = os.path.realpath(path)
+    connect = _socket.socket.connect
+
+    def guarded(self, address):
+        if self.family == _socket.AF_UNIX and isinstance(address, (str, bytes)):
+            target = os.fsdecode(address)
+            if os.path.realpath(target) == own:
+                raise Refusal("reentrant_call",
+                              "a short handler called its own app; the call would wait on the "
+                              "handler process it is running in",
+                              "declare the operation long=True so it runs in a process of its own "
+                              "(long operations land with T-13557), or read what it needs from its graph")
+        return connect(self, address)
+
+    _socket.socket.connect = guarded
+
+
+def _error(exc):
+    if isinstance(exc, Refusal):
+        return {"code": exc.code, "message": exc.message,
+                "details": {"violations": [_violation(exc.path, exc.code, exc.message, exc.fix)]}}
+    from cardo.wire import Refused
+    if isinstance(exc, Refused) and isinstance(exc.code, str):
+        return {"code": exc.code, "message": exc.message,
+                "details": exc.details if isinstance(exc.details, dict) else {}}
+    text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    sys.stderr.write(text)
+    sys.stderr.flush()
+    last = traceback.extract_tb(exc.__traceback__)
+    at = f"{last[-1].filename}:{last[-1].lineno}" if last else ""
+    message = f"{type(exc).__name__}: {exc}"
+    return {"code": "handler_failed", "message": message,
+            "details": {"traceback": text[-4096:], "violations": [_violation(
+                at, "handler_failed", message, "fix the exception the kernel log shows at that line")]}}
+
+
+def main():
+    from cardo import worker
+    channel = worker._take_channel()
+    process = _Process()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+            request_id, op, args = request.get("id"), request.get("op"), request.get("args") or {}
+        except ValueError as exc:
+            worker._send(channel, worker._strict({"id": None, "ok": False, "error": {
+                "code": "malformed_request", "message": str(exc), "details": {}}}))
+            continue
+        try:
+            if op == "worker.runtime_info":
+                result = {"python": sys.executable, "version": list(sys.version_info[:3])}
+            elif op == "worker.activate":
+                result = {"activated": []}
+            elif op == "worker.shutdown":
+                worker._write(channel, {"id": request_id, "ok": True, "result": {}})
+                return 0
+            elif op == "handlers.load":
+                result = process.load(args)
+            elif op in process.handlers:
+                result = process.call(op, args)
+            else:
+                worker._write(channel, {"id": request_id, "ok": False, "error": {
+                    "code": "unknown_operation", "message": f"no handler for {op!r}", "details": {}}})
+                continue
+            try:
+                text = worker._strict({"id": request_id, "ok": True, "result": result})
+            except (TypeError, ValueError) as exc:
+                raise Refusal("handler_contract", f"the result is not strict JSON: {exc}",
+                              "return only JSON values: dicts, lists, strings, numbers, booleans and None") from exc
+        except Exception as exc:  # noqa: BLE001 - the reply carries it
+            text = worker._strict({"id": request_id, "ok": False, "error": _error(exc)})
+        worker._send(channel, text)
+    return 0
+
+
+if __name__ == "__main__":
+    # Run the imported module's loop, so handlers that `from cardo import
+    # operation` declare into the same table this process serves.
+    from cardo.handlers import main as _main
+    sys.exit(_main())

@@ -83,7 +83,8 @@ Every opening is a builder method on `App`. All of them are optional.
 | Graphs | `.graph(GraphSpec)` | Opened at start from `state/<app>/<instance>/graphs/<graph>.doms.json`, restored when the file exists. The spec carries the file's format; a file without it, or with another, refuses `format_required`. Every graph of one owner has one format, or the start refuses `format_conflict`. |
 | Writes at current | `.current(\|op\| Option<graph>)` | Maps a graph operation declared `fences: none` to the graph it commits on when the caller sends no fence, last writer wins: for a write that does not depend on what the caller last read (recording an observation, touching a timestamp). Its handler is an ordinary `GraphHandler`: it reads a view and returns edits, and its rules still run in the commit. A client never asks for this: a `"current"` sent over the wire refuses `fence_required`. A mapped operation that is fenced (`current_fenced`) or names a graph the app does not open (`current_graph_unknown`) refuses the start. Single owner only; a router supplies its own `current`. |
 | Format | `.format(Format)` | The saved-file format for graphs clients open at run time with `graph.open`. |
-| Directories | `.dir(path)` | Types, Python handlers, programs and guides (design §3.8). Stored; loading them arrives with T-13541, and the record's `dirs` stays empty until then. |
+| Directories | `.dir(path)` | Types, Python handlers, programs and guides (design §3.8), loaded at every start; one that does not load refuses the start. Any single-owner app also loads directories at run time (`kernel.load`). §11. |
+| Python | `.python(Pin)` | The interpreter a directory's handler process and programs start from. By default `<prefix>/lib/<binary>/runtime.json` beside the running binary, or `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE` for a build tree. Resolved at the first directory with Python. |
 | Migrations | `.migration(type, f)` | A rewrite for a changed type (design §3.9). Stored; applied by T-13559. |
 | Resources | `.attacher(type, f)` | The `resource.attach` answer for an attachable type (wire v2 §18). |
 | Owners | `.owners(\|control\| router)` | Several owners behind the product's `OwnerRouter` (design §5.4). The router builds and owns its owners, so the single-owner openings above refuse with it (`owners_exclusive`). `OwnerControl::retire` ends a retired owner's streams once the wire is bound. |
@@ -170,10 +171,11 @@ A record is live when its pid runs and the lock beside its socket is held (`Reco
 
 ### 3.9 Operations every app answers
 
-Beside the base operations of the wire (`docs/cardo-wire-v3.md`), every app answers three unfenced operations under provider `kernel`:
+Beside the base operations of the wire (`docs/cardo-wire-v3.md`), every app answers five unfenced operations under provider `kernel`:
 
-- **`kernel.status`**: mount, pid, protocol, owners, incarnation, registry generation, dirs, services and the record.
-- **`kernel.health`**: `ok`, each service's `{name, essential, main_thread, state, since, failure}`, the programs, the feeds (`ingest.status`'s bindings) and `handler_panics`.
+- **`kernel.status`**: mount, pid, protocol, owners, incarnation, registry generation, `dirs` (each loaded directory's name, path, origin `build` or `load`, graphs, operations, types, handler pid, programs and when it loaded), `dirs_failed` (remembered directories that did not load at this start, with their violations), services and the record.
+- **`kernel.health`**: `ok`, each service's `{name, essential, main_thread, state, since, failure}`, the programs (each directory program's last state, as `<directory>.<program>`), the feeds (`ingest.status`'s bindings) and `handler_panics`.
+- **`kernel.load {path}`** and **`kernel.unload {name}`**: §11. An app with an owner router refuses both `load_unsupported`.
 - **`kernel.stop`**: answers `{"stopping": true}`, then starts the ordered shutdown of §3.1 once the answer is written.
 
 ### 3.10 Testing an app
@@ -454,3 +456,37 @@ A projection of another store is a rebuildable graph that only ingest writes. Th
 ### Structured log destinations
 
 `App::run` routes the runtime's slow-run and wire-request JSON objects into the kernel log (§3.6). A product that composes the parts routes them itself with `cardo_runtime::perf::configure_slow_runs(wall, cpu, Some(sink))`. `cardo_agent::configure_effect_log_sink(Some(sink))` independently routes cardo-agent's effect-wire request and stream JSON objects. Both sink types are `Arc<dyn Fn(serde_json::Value) + Send + Sync>`. Configure them before serving; the callback runs outside the configuration lock. The effect sink's default writes the same JSON line to stderr; passing `None` restores that default.
+
+## 11. Directories
+
+A directory is types, Python handlers, programs and guides under one name of its own (design §3.1, §3.8). `crates/cardo-app/src/dir.rs` loads it; the stock `cardo serve DIR` is `App::new(name).dir(DIR).run()` (`crates/cardo-cli/src/dirs.rs`).
+
+```
+notes/
+  app.json              {"name": "notes", "version": "0.1.0", "protocol": 3, "graphs": [{"graph": "notes"}]}
+  types/note.json       a node type, or {node_types, node_families, hierarchies}
+  operations/notes.py   handlers: from cardo import operation, Graph
+  programs/feed.py      optional long-running programs
+  guides/start.md       optional prose, served through discovery
+```
+
+**Loading** (`.dir(path)` at build, `kernel.load {path}` / `cardo <mount> load DIR` at run time), in order:
+
+1. `app.json` is checked as a closed object: `name`, `version`, `protocol` (3), `graphs` (`[{graph, durability?, history?}]`, `durability` `per_commit` by default or `explicit_save`), `feeds`, `python` (`{minimum}`) and `limits`. Each problem is one violation `{path, rule, message, fix}`, and the load refuses with the first violation's rule as its code. Not built yet, each refused with a `not_built_yet` violation that names its task: a non-empty `feeds` or `limits`, `requirements.txt` (T-13567), `rules.py` (T-13545), `ledgers/` (T-13558), and `long=True`, `idempotency=` or `timeout=` on a handler (T-13557).
+2. The name: one of `cardo_app::RESERVED_NAMES` refuses `name_reserved`; one that is not lowercase letters, digits, `-` and `_` refuses `name_invalid`; one already loaded refuses `directory_loaded`.
+3. Every type, family, hierarchy and operation is named `<name>.<thing>`; another prefix refuses `foreign_prefix`. A type is `schema_version: 1` unless it says otherwise, and admits the generic `node.*` verbs (`edits: generic`) unless it says `"edits": "handlers_only"`.
+4. A type or operation name the app already has refuses `duplicate_type` or `duplicate_operation`, and a graph the app already has open refuses `duplicate_graph`.
+5. With Python under `operations/`, its one handler process starts (`python -m cardo.handlers`, programs v1 §4.5) and imports every file there. A file that does not import is one `import_failed` violation at its line; a handler whose declaration is wrong is one violation per problem (`unannotated_parameter`, `undescribed_argument`, …).
+6. The provider `<name>` is enabled from the types, the handlers' declarations and `guides/` (each guide's name is its file stem). The handler process becomes the owner's worker for that provider through `CoreAdapter::worker_source`.
+7. Its graphs open from `state/<app>/<instance>/graphs/<graph>.doms.json`, restored when the file exists, in the app's saved-graph format. An app made only of directories, which names no format, saves in format `cardo`; an app with no format loading a directory with graphs refuses `format_required`.
+8. Its `programs/*.py` start under the supervisor (programs v1 §2), each with the config `{socket, mount, dir, directory, program}`.
+9. A directory loaded at run time is remembered in `state/<app>/<instance>/dirs.json` and loaded again at the next start; the record's `dirs` and `kernel.status` list it. A remembered directory that does not load at a start is reported in `dirs_failed`, stays remembered, and the app serves without it. A `.dir()` directory that does not load refuses the start (a cold failure, design §3.6).
+
+A step that refuses undoes the steps before it: the graphs it opened close, the provider is disabled, the handler process stops.
+
+**Handlers.** A handler's call holds no write lane. A write handler is given a read-only snapshot of its graph; the nodes it reads (`graph.get`, `graph.query`, `graph.nodes`) are recorded, and with the caller's own node-scoped reads they are the node-scoped fence its proposed edits are staged under when it returns (`crates/cardo-runtime/src/core_adapter/sourced.rs`). A node it read that another client changed meanwhile refuses the call `stale_read`; a change to any other node does not. The caller's own fence is checked when the call is dispatched. Its edits are core edits (`set`, `patch`, `link`, `unlink`, `remove`, `upsert`, `remove_by_key`) staged with `stage_core`, so the app's own rules judge them and its edit decoder is not involved. A write that proposes nothing commits nothing. A read handler and an unfenced handler answer a value. Calls to one directory run one at a time in its handler process, under the worker-call bound (`Limits::worker_call`); a call past it kills the process and answers `call_timeout`, and the next call starts a fresh process. Calls to two directories run side by side.
+
+**Unloading** (`kernel.unload {name}` / `cardo <mount> unload NAME`), in design §3.8's order: new calls to the directory refuse `directory_unloading` and the one in flight finishes (up to 120 s, else `unload_timeout`); its programs stop; the provider is disabled, so its operations leave discovery; its handler process stops; its graphs close, saved; it is forgotten, and the record and `dirs.json` are rewritten. A change to a loaded directory's files takes effect through `unload` and `load` until the reload contract lands (T-13566).
+
+**Interpreter.** Every directory runs on the app's pinned interpreter (`.python`, §3.2), resolved through `Dirs::interpreter`, the one place an environment per directory will choose another (T-13567). `just install-cli` pins the `cardo` binary's with `cardo install-python`.
+

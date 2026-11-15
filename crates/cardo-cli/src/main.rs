@@ -11,6 +11,7 @@
 mod address;
 mod args;
 mod batch;
+mod dirs;
 mod help;
 mod life;
 mod out;
@@ -32,6 +33,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 cardo [--root DIR] [--text] help [search WORDS]
 cardo [--root DIR] [--text] ls [--all]
+cardo serve DIR [--root DIR] [--instance NAME] [--socket PATH]
 cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …
 
 reads (each prints a fence token):
@@ -55,12 +57,19 @@ streams:
   diff --since RECEIPT|REVISION
 the kernel:
   status | reload | stop [--timeout S] | restart [--timeout S]
+  load DIR | unload NAME              a directory of types, handlers and programs
   log [--lines N] [--for SECONDS] | perf | conform
 
 exit: 0 ok, 1 refused, 2 usage, 3 time bound, 7 outcome unknown, 75 no such live mount";
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // These take the standard arguments themselves, `--root` included.
+    match argv.first().map(String::as_str) {
+        Some("serve") => return ExitCode::from(dirs::serve(&argv[1..])),
+        Some("install-python") => return ExitCode::from(dirs::install_python(&argv[1..])),
+        _ => {}
+    }
     let code = match run(argv) {
         Ok(()) => out::EXIT_OK,
         Err(fail) => fail.report(),
@@ -158,6 +167,8 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "wait" => stream::wait,
         "follow" => stream::follow,
         "diff" => stream::diff,
+        "load" => dirs::load,
+        "unload" => dirs::unload,
         "--help" | "-h" => {
             println!("{USAGE}");
             return Ok(());

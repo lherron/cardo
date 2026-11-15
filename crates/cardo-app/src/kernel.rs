@@ -8,6 +8,7 @@
 //! in `impl Rules` while staging refuses `handler_panicked` and leaves the
 //! process up (`cardo_runtime::guard`).
 
+use crate::dir::{Dirs, Python};
 use crate::parts::{Idle, Limits, NoWork, send};
 use crate::service::{Failure, Health};
 use cardo_core::graph::Rules;
@@ -197,6 +198,7 @@ where
     pub(crate) current: Option<Current>,
     pub(crate) store: Option<cardo_store::Store>,
     pub(crate) store_migrations: Option<cardo_store::Migrations>,
+    pub(crate) python: Option<Python>,
     pub(crate) errors: Vec<Failure>,
 }
 
@@ -264,6 +266,7 @@ where
             current: None,
             store: None,
             store_migrations: None,
+            python: None,
             errors: Vec::new(),
         }
     }
@@ -307,6 +310,7 @@ where
             current: self.current,
             store: self.store,
             store_migrations: self.store_migrations,
+            python: self.python,
             errors,
         }
     }
@@ -332,9 +336,18 @@ where
         self.graphs.push(spec);
     }
 
-    /// Accepted and stored; loading a directory is T-13541's.
+    /// A directory loaded at every start (design §3.8). A directory that
+    /// does not load refuses the start.
     pub fn dir(&mut self, path: PathBuf) {
         self.dirs.push(path);
+    }
+
+    /// The interpreter directories' handler processes and programs start
+    /// from. By default `<prefix>/lib/<binary>/runtime.json` beside the
+    /// running binary (programs v1 §3), or `CARDO_PYTHON` with
+    /// `CARDO_PYTHON_PACKAGE` for a build tree.
+    pub fn python(&mut self, pin: cardo_execution::interpreter::Pin) {
+        self.python = Some(Python::Pin(pin));
     }
 
     /// Accepted and stored; applying one is T-13559's.
@@ -457,6 +470,9 @@ pub struct Setup {
     pub owner: String,
     /// The directory saved graphs live in.
     pub graphs: PathBuf,
+    /// The kernel's own socket, which a directory's short handler may not
+    /// call (design §3.3, `reentrant_call`).
+    pub socket: Option<PathBuf>,
 }
 
 /// Retires a routed owner after the wire is bound (wire v2 §15).
@@ -500,6 +516,7 @@ pub struct Kernel {
     control: OwnerControl,
     stop_requests: Receiver<String>,
     graphs: Vec<String>,
+    dirs: Option<Arc<Dirs>>,
 }
 
 impl Kernel {
@@ -558,6 +575,7 @@ impl Kernel {
             let single_only = !openings.bindings.is_empty()
                 || !openings.providers.is_empty()
                 || !openings.graphs.is_empty()
+                || !openings.dirs.is_empty()
                 || !openings.compose.is_empty()
                 || openings.format.is_some()
                 || openings.current.is_some()
@@ -578,6 +596,7 @@ impl Kernel {
                 status: Mutex::new(json!({})),
                 keys: Mutex::new(keys()),
                 store: store.clone(),
+                dirs: None,
             };
             return Ok(Kernel {
                 router: Arc::new(router),
@@ -586,16 +605,30 @@ impl Kernel {
                 control,
                 stop_requests,
                 graphs: Vec::new(),
+                dirs: None,
             });
         }
 
-        let formats: BTreeSet<(String, u64)> = openings
+        let mut formats: BTreeSet<(String, u64)> = openings
             .graphs
             .iter()
             .filter_map(|spec| spec.format.as_ref())
             .chain(openings.format.as_ref())
             .map(|format| (format.identity.clone(), format.version))
             .collect();
+        // An app made of directories saves their graphs in cardo's format.
+        if formats.is_empty() && !openings.dirs.is_empty() {
+            formats.insert((DIR_FORMAT.into(), 1));
+        }
+        let dirs = Arc::new(Dirs::new(
+            &setup.mount,
+            setup.socket.clone(),
+            &setup.graphs,
+            openings
+                .python
+                .take()
+                .unwrap_or_else(|| Python::Installed(crate::process::program())),
+        ));
         if formats.len() > 1 {
             return Err(Failure::new(
                 "format_conflict",
@@ -630,6 +663,7 @@ impl Kernel {
                     )
                 })?;
         }
+        adapter.worker_source(dirs.source());
         adapter.ledger_sources(openings.ledger_sources.clone());
         if let Some(store) = &store {
             adapter.subscriptions(store.subscriptions().clone());
@@ -754,6 +788,17 @@ impl Kernel {
                 );
             }
         }
+        dirs.host_operations(
+            kernel_operations()
+                .into_iter()
+                .map(|op| op.name)
+                .chain(unfenced.iter().map(|u| u.declaration.name.clone())),
+        );
+        if let Err(failure) = dirs.load_build(&client, &openings.dirs) {
+            dirs.stop_all();
+            return fail(owner, failure);
+        }
+        dirs.load_remembered(&client);
         let owner_name = openings
             .owner_name
             .clone()
@@ -772,6 +817,7 @@ impl Kernel {
             status: Mutex::new(json!({})),
             keys: Mutex::new(keys()),
             store: store.clone(),
+            dirs: Some(dirs.clone()),
         };
         Ok(Kernel {
             router: Arc::new(router),
@@ -780,6 +826,7 @@ impl Kernel {
             control,
             stop_requests,
             graphs,
+            dirs: Some(dirs),
         })
     }
 
@@ -799,6 +846,19 @@ impl Kernel {
     /// The graphs opened at start.
     pub fn graphs(&self) -> &[String] {
         &self.graphs
+    }
+
+    /// The directories loaded now (design §3.8, the record's `dirs`).
+    pub fn dirs(&self) -> Vec<crate::record::Dir> {
+        self.dirs.as_ref().map(|d| d.records()).unwrap_or_default()
+    }
+
+    /// Called with the loaded directories after each `load` and `unload`,
+    /// so the embedder can rewrite the registry record (`App` does).
+    pub fn on_dirs(&self, listener: impl Fn(Vec<crate::record::Dir>) + Send + Sync + 'static) {
+        if let Some(dirs) = &self.dirs {
+            dirs.listen(listener);
+        }
     }
 
     /// `kernel.stop` requests, each with its reason. The embedder decides
@@ -855,7 +915,17 @@ impl Kernel {
 
     /// Stops the owner and joins it. Stop the wire first.
     pub fn shutdown(self) -> Result<(), Failure> {
-        let Kernel { owner, router, .. } = self;
+        let Kernel {
+            owner,
+            router,
+            dirs,
+            ..
+        } = self;
+        // Directory programs stop before the owner (§9.1); handler
+        // processes are the owner's workers and stop with it.
+        if let Some(dirs) = &dirs {
+            dirs.stop_all();
+        }
         let owned = match owner {
             Some(owner) => owner.join().map(drop).map_err(|failure| {
                 Failure::new(
@@ -1021,38 +1091,66 @@ pub(crate) struct AppRouter {
     /// Unfenced calls' idempotency keys (keys.rs's table).
     keys: Mutex<Keys>,
     store: Option<cardo_store::Store>,
+    dirs: Option<Arc<Dirs>>,
 }
 
 const KERNEL_PROVIDER: &str = "kernel";
+/// The saved-graph format of an app made only of directories.
+const DIR_FORMAT: &str = "cardo";
 
 fn kernel_operations() -> Vec<OperationDeclaration> {
     let empty = json!({"kind": "object", "fields": {}});
-    [
+    let load = json!({"kind": "object", "required": ["path"], "fields": {"path": {"kind": "string",
+        "description": "The directory's absolute path on the kernel's filesystem."}}});
+    let unload = json!({"kind": "object", "required": ["name"], "fields": {"name": {"kind": "string",
+        "description": "The loaded directory's name, its app.json name."}}});
+    let mut operations: Vec<OperationDeclaration> = [
         (
-            "kernel.status",
-            "read",
-            "this kernel's record, generation, directories, graphs and services",
+            "kernel.load",
+            load,
+            "load a directory of types, handlers, programs and guides into this app, and load it again at every start",
         ),
         (
-            "kernel.health",
-            "read",
-            "each service's state, the programs and feeds, and handler panics",
-        ),
-        (
-            "kernel.stop",
-            "write",
-            "shut down in order; answers before the wire closes",
+            "kernel.unload",
+            unload,
+            "stop loading a directory: its calls finish, its programs stop, its operations leave discovery and its graphs close, saved",
         ),
     ]
     .into_iter()
-    .map(|(name, effect, description)| {
-        serde_json::from_value(
-            json!({"name": name, "input": empty, "output": {"kind": "json"},
-            "fences": "none", "effect": effect, "description": description}),
-        )
+    .map(|(name, input, description)| {
+        serde_json::from_value(json!({"name": name, "input": input, "output": {"kind": "json"},
+            "fences": "none", "effect": "write", "description": description}))
         .expect("a kernel operation declaration")
     })
-    .collect()
+    .collect();
+    operations.extend(
+        [
+            (
+                "kernel.status",
+                "read",
+                "this kernel's record, generation, directories, graphs and services",
+            ),
+            (
+                "kernel.health",
+                "read",
+                "each service's state, the programs and feeds, and handler panics",
+            ),
+            (
+                "kernel.stop",
+                "write",
+                "shut down in order; answers before the wire closes",
+            ),
+        ]
+        .into_iter()
+        .map(|(name, effect, description)| {
+            serde_json::from_value(
+                json!({"name": name, "input": empty, "output": {"kind": "json"},
+            "fences": "none", "effect": effect, "description": description}),
+            )
+            .expect("a kernel operation declaration")
+        }),
+    );
+    operations
 }
 
 impl AppRouter {
@@ -1076,7 +1174,8 @@ impl AppRouter {
             "pid": std::process::id(),
             "protocol": {"major": wire3::PROTOCOL.0, "minor": wire3::PROTOCOL.1},
             "owners": self.list().into_iter().map(|o| o.name).collect::<Vec<_>>(),
-            "dirs": [],
+            "dirs": self.dirs.as_ref().map_or(json!([]), |d| d.status()["loaded"].clone()),
+            "dirs_failed": self.dirs.as_ref().map_or(json!([]), |d| d.status()["failed"].clone()),
             "services": self.health.services(),
         });
         if let Some(client) = self.default_client() {
@@ -1094,6 +1193,11 @@ impl AppRouter {
                 status[key] = value.clone();
             }
         }
+        if let (Some(dirs), Some(record)) = (&self.dirs, status.get_mut("record"))
+            && record.is_object()
+        {
+            record["dirs"] = json!(dirs.records());
+        }
         status
     }
 
@@ -1109,8 +1213,7 @@ impl AppRouter {
         json!({
             "ok": ok,
             "services": services,
-            // Programs from a directory are supervised from T-13541 on.
-            "programs": [],
+            "programs": self.dirs.as_ref().map(|d| d.programs()).unwrap_or_default(),
             "feeds": feeds,
             "handler_panics": cardo_runtime::guard::panics(),
         })
@@ -1195,6 +1298,37 @@ impl AppRouter {
             self.keys().settle(key, command, &outcome, Instant::now());
         }
         answer
+    }
+
+    /// `kernel.load` and `kernel.unload` (design §3.8).
+    fn directory(&self, name: &str, args: &Value) -> Result<Value, wire::Refusal> {
+        let (Some(dirs), Owners::One { client, .. }) = (&self.dirs, &self.owners) else {
+            return Err(failure_refusal(
+                &Failure::new(
+                    "load_unsupported",
+                    "an app with an owner router does not load directories",
+                    "load the directory into an app with one owner",
+                ),
+                "",
+            ));
+        };
+        let kernel = wire::Refusal {
+            code: "invalid_input".into(),
+            message: format!("{name} takes one string argument"),
+            details: json!({}),
+        };
+        let answer = if name == "kernel.load" {
+            let Some(path) = args["path"].as_str() else {
+                return Err(kernel);
+            };
+            dirs.load_at_run_time(client, std::path::Path::new(path))
+        } else {
+            let Some(dir) = args["name"].as_str() else {
+                return Err(kernel);
+            };
+            dirs.unload(client, dir)
+        };
+        answer.map_err(crate::dir::Refused::into_wire)
     }
 
     fn keys(&self) -> std::sync::MutexGuard<'_, Keys> {
@@ -1284,6 +1418,7 @@ impl OwnerRouter for AppRouter {
             "kernel.status" => return Ok(self.status()),
             "kernel.health" => return Ok(self.health()),
             "kernel.stop" => return Ok(json!({"stopping": true})),
+            "kernel.load" | "kernel.unload" => return self.directory(name, args),
             _ => {}
         }
         if let Some(unfenced) = self.unfenced(name) {

@@ -2,7 +2,7 @@
 
 One binary that operates any protocol 3 kernel, built in `crates/cardo-cli` and installed by `just install` (or `just install-cli`) as `~/.cargo/bin/cardo`. The design is `cardo-lattice-v1.md` §5; this guide says what the binary does as built. It links no product code: every app-specific word it prints comes from the kernel it addresses, at that moment.
 
-Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `restart`, the protocol check, and discovery help (`card`, `help`, `help search`). Not built yet, each with its own task: generated subcommands, files, `apps`, `start` and `<mount> help` (T-13548); `serve`, `load`, `unload`, `check`, `deps install` (T-13541); `calls`, `cancel`; `graphs move`; `map`, `resolve`, `check-addresses`; `run` (T-13547); `new` (T-13545). A reserved word that is not built yet exits 2 and says so. Which words are commands and base verbs is `cardo_app::RESERVED_NAMES`, the one list no app may be named (`crates/cardo-app/src/lib.rs`), and `crates/cardo-cli/src/main.rs` classifies every first word and verb by it.
+Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `restart`, the protocol check, and discovery help (`card`, `help`, `help search`). Built by T-13541: `serve`, `load` and `unload` (§8). Not built yet, each with its own task: generated subcommands, files, `apps`, `start` and `<mount> help` (T-13548); `check`, `deps install` (T-13567); `calls`, `cancel`; `graphs move`; `map`, `resolve`, `check-addresses`; `run` (T-13547); `new` (T-13545). A reserved word that is not built yet exits 2 and says so. Which words are commands and base verbs is `cardo_app::RESERVED_NAMES`, the one list no app may be named (`crates/cardo-app/src/lib.rs`), and `crates/cardo-cli/src/main.rs` classifies every first word and verb by it.
 
 ## 1. Addressing
 
@@ -79,3 +79,11 @@ The CLI sends `client: cardo/<version>` and, when the environment names one, `ca
 `cardo help search WORDS` searches the base card and every live mount's discovery and full guide bodies using bundled SQLite FTS5 (`crates/cardo-cli/src/help.rs`). All words must match, case insensitive, treated as literal FTS terms; quoted FTS operators are never executed. The result has up to 100 ranked `matches` with `address`, `kind`, `name` and `snippet`. An empty match list is successful. `errors` reports live mounts or owners that could not be indexed, so partial results are explicit.
 
 The disposable index is `<root>/run/cardo/help.sqlite3`. Each search checks every live owner's incarnation and discovery generation; it replaces only changed owners, including after a kernel restart, and removes stopped, retired or unreachable owners' entries. Refreshes are transactional and concurrent searches serialize with a 30-second SQLite busy bound. Guides are enumerated by `{card: true}` and fetched with `{guide: NAME}`; a kernel missing guide enumeration is reported in `errors` rather than silently indexed without guides. No rebuild command or embedding model is involved.
+
+## 8. Directories
+
+- `cardo serve DIR [--root DIR] [--instance NAME] [--socket PATH]` runs the generic kernel in the foreground: `App::new(name).dir(DIR).run()`, where `name` is `DIR/app.json`'s `name` and the mount (`crates/cardo-cli/src/dirs.rs`). It takes the standard arguments itself. Its record says `by: foreground`, so `restart` refuses it.
+- `cardo <mount> load DIR` sends `kernel.load {path}` with `DIR` made absolute and prints `{loaded, path, graphs, operations, types}`. A refused load prints the refusal and one line per violation, each with its fix (`docs/cardo-app-guide.md` §11).
+- `cardo <mount> unload NAME` sends `kernel.unload {name}` and prints `{unloaded, closed}` once the directory's call in flight has answered.
+- `cardo install-python LIB PYTHON` is the install step `just install-cli` runs: cardo's Python package and the pin, `LIB/runtime.json`, that `cardo serve` starts handler processes and programs from (programs v1 §3).
+

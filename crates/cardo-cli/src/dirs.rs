@@ -1,0 +1,122 @@
+//! Directories (design `cardo-lattice-v1.md` §3.2, §3.8;
+//! `docs/cardo-cli.md` §8): `cardo serve DIR`, `cardo <mount> load DIR`
+//! and `cardo <mount> unload NAME`, and the install step that gives the
+//! `cardo` binary its pinned interpreter.
+
+use crate::out::{self, Fail};
+use crate::session::Session;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// `cardo serve DIR [--root R] [--instance I] [--socket S]`: the generic
+/// kernel, `App::new(name).dir(DIR).run()` and nothing else, in the
+/// foreground. `name` is the directory's `app.json` name.
+pub fn serve(argv: &[String]) -> u8 {
+    let usage = |problem: &str| -> u8 {
+        eprintln!("cardo serve: {problem}");
+        eprintln!("usage: cardo serve DIR {}", cardo_app::args::STANDARD_USAGE);
+        out::EXIT_USAGE
+    };
+    let (args, rest) = match cardo_app::Args::parse(argv) {
+        Ok(parsed) => parsed,
+        Err(problem) => return usage(&problem),
+    };
+    let [dir] = rest.as_slice() else {
+        return usage("name one directory");
+    };
+    let dir = absolute(dir);
+    let name = match app_name(&dir) {
+        Ok(name) => name,
+        Err(error) => {
+            out::print(&json!({"ok": false, "error": error}));
+            out::refusal_lines(&error);
+            return out::EXIT_REFUSED;
+        }
+    };
+    cardo_app::App::new(&name)
+        .args(args)
+        .dir(dir)
+        .run()
+        .0
+        .clamp(0, 255) as u8
+}
+
+/// The directory's `app.json` name, read only to name the app; the kernel
+/// checks the directory in full when it loads it.
+fn app_name(dir: &Path) -> Result<String, Value> {
+    let file = dir.join("app.json");
+    let app: Value = std::fs::read(&file)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+        .map_err(|error| {
+            out::refusal(
+                "app_json_invalid",
+                "app.json",
+                &format!("{}: {error}", file.display()),
+                "give the directory an app.json with at least {\"name\": \"<directory name>\"}",
+            )
+        })?;
+    app["name"].as_str().map(str::to_owned).ok_or_else(|| {
+        out::refusal(
+            "name_missing",
+            "app.json.name",
+            "app.json names no directory",
+            "add \"name\": \"<directory name>\" to app.json",
+        )
+    })
+}
+
+fn absolute(path: &str) -> PathBuf {
+    let path = PathBuf::from(path);
+    if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    }
+}
+
+/// `cardo <mount> load DIR`: `kernel.load {path}`.
+pub fn load(s: &mut Session, words: &[String]) -> Result<(), Fail> {
+    let [dir] = words else {
+        return Err(Fail::Usage("load takes one directory: load DIR".into()));
+    };
+    let path = absolute(dir);
+    let reply = s.write("kernel.load", json!({"path": path}), None)?;
+    out::print(&reply.result);
+    Ok(())
+}
+
+/// `cardo <mount> unload NAME`: `kernel.unload {name}`.
+pub fn unload(s: &mut Session, words: &[String]) -> Result<(), Fail> {
+    let [name] = words else {
+        return Err(Fail::Usage(
+            "unload takes one directory name: unload NAME".into(),
+        ));
+    };
+    let reply = s.write("kernel.unload", json!({"name": name}), None)?;
+    out::print(&reply.result);
+    Ok(())
+}
+
+/// `cardo install-python LIB PYTHON`: what `just install-cli` runs. Writes
+/// cardo's Python package to `LIB/python/cardo/` and the pin to
+/// `LIB/runtime.json`, the interpreter `cardo serve` and every directory it
+/// loads start from (programs v1 §3).
+pub fn install_python(argv: &[String]) -> u8 {
+    let [lib, python] = argv else {
+        eprintln!("usage: cardo install-python LIB PYTHON");
+        return out::EXIT_USAGE;
+    };
+    match cardo_execution::interpreter::install(
+        Path::new(lib),
+        Path::new(python),
+        (3, 11),
+        json!({}),
+    ) {
+        Ok(_) => out::EXIT_OK,
+        Err(error) => {
+            eprintln!("cardo install-python: {error}");
+            out::EXIT_REFUSED
+        }
+    }
+}

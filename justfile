@@ -27,11 +27,15 @@ check:
 install: install-cli install-proof
 
 # Install the cardo CLI (docs/cardo-cli.md, T-13539): `cardo <mount> <verb> …`
-# over any protocol 3 kernel, with the wire suite beside it for `conform`.
-install-cli prefix=(env_var('HOME') / ".cargo"):
+# over any protocol 3 kernel, with the wire suite beside it for `conform`,
+# and `cardo serve DIR`'s pinned interpreter (T-13541).
+install-cli prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
     {{rbuild}} --mac --pull {{mac_release}}/cardo cargo build --release --locked -p cardo-cli
     install -d {{prefix}}/bin {{prefix}}/lib/cardo/conformance
     install -m 0755 {{mac_release}}/cardo {{prefix}}/bin/cardo
+    # The interpreter `cardo serve DIR` and the directories it loads start
+    # from, with cardo's Python package beside it (programs v1 §3).
+    {{prefix}}/bin/cardo install-python {{prefix}}/lib/cardo {{python}}
     install -m 0644 conformance/*.py {{prefix}}/lib/cardo/conformance/
     # The suite reads its version from the workspace manifest above it.
     install -m 0644 Cargo.toml {{prefix}}/lib/cardo/Cargo.toml
