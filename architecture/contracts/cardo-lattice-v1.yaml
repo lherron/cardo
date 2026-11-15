@@ -10,11 +10,11 @@ task: T-13535
 task_slug: lattice-rewrite-spec
 
 approved_source:
-  draft: r21
+  draft: r22
   contract: docs/cardo-lattice-v1.md
-  normative_sections: "0-29"
-  submission: EN-54257
-  repository_revision_reviewed: 0561bed
+  normative_sections: "0-30"
+  submission: EN-54528
+  repository_revision_reviewed: bc159f4
 
 previous_approval:
   draft: r2
@@ -25,15 +25,68 @@ previous_approval:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the canonical r21 lattice v1 design at 0561bed. It supersedes
+  Approves the canonical r22 lattice v1 design at bc159f4. It supersedes
   earlier lattice approval boundaries where the submitted revisions change
   them, including Lance's decisions carried in r6-r10. Those revisions had
-  no separate Daedalus approval; the complete r21 proposal now does. Earlier
+  no separate Daedalus approval; the complete r22 proposal now does. Earlier
   amendments below retain their historical scopes and evidence. This is
   design approval, not an implementation grade. The pinned canonical source
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: r22-handler-caller-and-owner-graph-paths
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-15
+    task: T-13535
+    submission: EN-54528
+    draft: r22
+    source: docs/cardo-lattice-v1.md
+    repository_revision_reviewed: bc159f4
+    normative_sections: "3.3, 9.1, 9.2 and 30"
+    scope: >-
+      Approves handler caller context, the host Caller opening, and the
+      standard multi-owner graph paths used by offline graph movement.
+      Other r21 boundaries remain in force.
+    boundaries:
+      - >-
+        Any short or long directory or program handler may take ctx outside
+        its published input schema. Context caller is the request's caller,
+        or None when absent. A host Caller opening replaces the envelope's
+        caller before dispatch, reaches Rust and Python handlers, and is
+        reflected in call.started. Client arguments cannot supply ctx or
+        override that replacement. Without the opening caller attribution
+        passes through as sent. Cardo adds no authentication or authorization;
+        the existing identity/authority gap remains.
+      - >-
+        Standard saved graphs use state/<app>/<instance>/graphs for one
+        owner and state/<app>/<instance>/owners/<owner>/graphs for multiple
+        owners. Owner-qualified addresses remain distinct when graph names
+        coincide. Graphs at standard paths can be resolved while offline;
+        a router's custom graph directory requires a live kernel reporting
+        its location. Closed-graph checks and whole-file movement remain.
+    law_disposition: >-
+      Amends cardo.lattice-v1's handler context and App openings, and qualifies
+      its offline graph-path guarantee for custom owner routers. Preserves
+      owner routing/isolation, short-handler reentrancy restrictions, and
+      the transport-owned trust boundary. No accepted risk or implementation
+      grade is created.
+    verification:
+      method: Submitted diff, active contracts and envelope/handler/path source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-54528
+        - "docs/cardo-lattice-v1.md at bc159f4"
+        - "docs/cardo-wire-v3.md:62-71, 545"
+        - "crates/cardo-runtime/src/wire3/mod.rs:350-420, 643-653"
+        - "crates/cardo-runtime/src/wire.rs:1760-1770, 1840-1846"
+        - "crates/cardo-runtime/src/core_adapter/sourced.rs:156-187"
+        - "crates/cardo-execution/python/cardo/handlers.py:349-385, 467-486, 530-538"
+        - "crates/cardo-execution/python/cardo/program.py:90-120"
+        - "crates/cardo-app/src/args.rs:85-100, 120-146"
+        - "crates/cardo-app/src/kernel.rs:397-405"
+        - "crates/cardo-app/src/record.rs:68-87"
   - id: r21-current-write-opening-and-obsolete-payload-retention
     decision: APPROVE
     decided_by: daedalus
@@ -733,7 +786,11 @@ boundaries:
     and feeds. Graph moves copy the whole file, including graph-owned ingest
     checkpoints; ledger rows and idempotency outcomes remain in the source
     instance database. External consumers keep checkpoints in their own
-    graphs. The move order is unload/move/load; mounts need not be live.
+    graphs. The move order is unload/move/load. Standard graph paths are
+    state/<app>/<instance>/graphs for a single owner and
+    state/<app>/<instance>/owners/<owner>/graphs for multiple owners;
+    mounts using those paths need not be live. A router's custom graph
+    directory requires a live kernel reporting its location.
   - >-
     Core fences, stage/commit, registry snapshots, write lanes, history,
     receipts and persistence retain core-semantics-v1 behavior, under the
@@ -768,6 +825,15 @@ boundaries:
     owner-local. CLI fence tokens include the owner and mismatched mount,
     owner or graph is refused before sending. CLI inventory lists owners
     from the live owner.list surface rather than the process registry.
+  - >-
+    Handler ctx is outside the published input schema for short and long
+    directory/program handlers. Its caller is the request's attribution,
+    or None if absent. A host Caller opening replaces the envelope's caller
+    before dispatch; Rust/Python handler context and call.started use that
+    result. Client arguments cannot supply ctx or override the host result.
+    Without the opening the envelope caller passes through. Identity and
+    authority remain the host/transport's responsibility; cardo enforces
+    neither. Existing short-handler own-app restrictions still apply.
   - >-
     Programs contribute declarations at startup through the shared operation
     decorator. Exited programs retain their declarations and answer
@@ -971,6 +1037,11 @@ law_disposition:
       changing wire fence admission, and replaces the r20 late-payload
       retention promise with obsolete-payload release and explicitly retained
       inspection payloads scoped to the complete binding.
+    - >-
+      R22 carries caller attribution in handler context outside the input
+      schema, with an optional host replacement before dispatch. It defines
+      standard owner-scoped graph paths and limits custom-directory moves
+      to live routers. Wire identity/authority remains deferred.
   preserved: >-
     Protocol 2 kernels and their existing contracts are unchanged. Other
     routing, isolation and core-semantic boundaries remain in force except
@@ -1016,10 +1087,21 @@ review_disposition:
     their intended destinations. Section 12 gate 4 exercises the cited path.
 
 verification:
-  method: Canonical r21, revision diffs, active contracts, wire/execution and product source reading.
+  method: Canonical r22, revision diffs, active contracts, wire/handler/path and product source reading.
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
+    - EN-54528
+    - "docs/cardo-lattice-v1.md at bc159f4"
+    - "docs/cardo-wire-v3.md:62-71, 545"
+    - "crates/cardo-runtime/src/wire3/mod.rs:350-420, 643-653"
+    - "crates/cardo-runtime/src/wire.rs:1760-1770, 1840-1846"
+    - "crates/cardo-runtime/src/core_adapter/sourced.rs:156-187"
+    - "crates/cardo-execution/python/cardo/handlers.py:349-385, 467-486, 530-538"
+    - "crates/cardo-execution/python/cardo/program.py:90-120"
+    - "crates/cardo-app/src/args.rs:85-100, 120-146"
+    - "crates/cardo-app/src/kernel.rs:397-405"
+    - "crates/cardo-app/src/record.rs:68-87"
     - EN-54257
     - "docs/cardo-lattice-v1.md at 0561bed"
     - "docs/cardo-wire-v3.md:241-253"
