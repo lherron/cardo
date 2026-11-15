@@ -224,11 +224,31 @@ impl Ticket {
     }
     fn failure(&self, signal: &Signal) -> DispatchFailure {
         let code = signal.reason.unwrap_or("call_cancelled");
-        DispatchFailure {
+        let mut failure = DispatchFailure {
             code: code.into(),
             message: format!("{} ended: {code}", self.op),
-            details: json!({"call":self.id,"effect":cardo_runtime::guard::call_effect(signal.started, signal.effect).as_str()}),
+            details: json!({}),
+        };
+        self.interruption_details(&mut failure, signal);
+        failure
+    }
+    fn interruption_details(&self, error: &mut DispatchFailure, signal: &Signal) {
+        if !error.details.is_object() {
+            error.details = json!({});
         }
+        if error.details.get("effect").is_none() {
+            error.details["effect"] =
+                json!(cardo_runtime::guard::call_effect(signal.started, signal.effect).as_str());
+        }
+        let fix = if error.details["effect"] == "none" {
+            "the call did not run and can be repeated"
+        } else {
+            "read back what the operation changes before repeating it; a repeat with the same idempotency key answers idempotency_uncertain"
+        };
+        error.details["call"] = json!(self.id);
+        error.details["violations"] = json!([{
+            "path": "", "rule": error.code, "message": error.message, "fix": fix
+        }]);
     }
     pub(crate) fn finish(
         &self,
@@ -243,15 +263,7 @@ impl Ticket {
         if let Err(error) = &mut result
             && matches!(error.code.as_str(), "call_cancelled" | "call_timeout")
         {
-            if !error.details.is_object() {
-                error.details = json!({});
-            }
-            if error.details.get("effect").is_none() {
-                error.details["effect"] = json!(
-                    cardo_runtime::guard::call_effect(signal.started, signal.effect).as_str()
-                );
-            }
-            error.details["call"] = json!(self.id);
+            self.interruption_details(error, &signal);
         }
         self.calls
             .inner

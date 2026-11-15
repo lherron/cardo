@@ -103,6 +103,21 @@ def gone(pid):
     try: os.kill(pid, 0); return False
     except ProcessLookupError: return True
 
+def refusal_fix(reply):
+    error = reply['error']; details = error['details']
+    violations = details.get('violations', [])
+    check(len(violations) == 1, 'interrupted call has one actionable violation', reply)
+    violation = violations[0]
+    check(violation.get('path') == '' and violation.get('rule') == error['code']
+          and violation.get('message') == error['message'], 'interrupted call violation identifies refusal', reply)
+    fix = violation.get('fix', '')
+    if details['effect'] == 'unknown':
+        check('read back' in fix and 'before repeating' in fix and 'same idempotency key' in fix
+              and 'idempotency_uncertain' in fix, 'uncertain effect explains readback and key replay', reply)
+    else:
+        check('did not run' in fix and 'can be repeated' in fix,
+              'no effect explains safe repeat', reply)
+
 def held_cancel(binary, root, mode=None):
     host = Host(binary, root, mode)
     try:
@@ -124,6 +139,7 @@ def held_cancel(binary, root, mode=None):
         check(gone(pid), 'long-cancel: cancelled process is gone', {'pid':pid})
         reply = wire.recv()
         check(reply.get('id') == long_id and reply.get('error',{}).get('code') == 'call_cancelled' and reply['error']['details']['effect'] == 'unknown', 'cancel answers with effect unknown',reply)
+        refusal_fix(reply)
         ended = host.event(events,'call.ended',started['call'])
         check(ended['outcome'] == 'call_cancelled','terminal event reports cancellation',ended)
         check(other.result('longpy.ping')['pid'] == before,'cancel preserves shared handler')
@@ -138,6 +154,7 @@ def timeout(binary, root, mode=None):
         started = host.event(events,'call.started'); progress = host.event(events,'call.progress',started['call'])
         reply = wire.recv()
         check(reply.get('error',{}).get('code') == 'call_timeout' and reply['error']['details']['effect'] == 'unknown','timeout answers with effect unknown',reply)
+        refusal_fix(reply)
         check(gone(progress['value']['pid']),'timed-out process is gone',progress)
         after = wire.call('longpy.ping')
         check(after.get('ok') and before == after.get('result',{}).get('pid'), 'long-timeout: timeout preserves shared handler process',{'before':before,'after':after})
@@ -153,8 +170,10 @@ def rust(binary, root):
         other.result('call.cancel',{'call':started['call']})
         reply = wire.recv()
         check(reply.get('error',{}).get('code') == 'call_cancelled' and reply['error']['details']['effect'] == 'none','parts Rust handler sets cancellation effect',reply)
+        refusal_fix(reply)
         reply = wire.call('longrust.timeout')
         check(reply.get('error',{}).get('code') == 'call_timeout' and reply['error']['details']['effect'] == 'unknown','parts Rust handler honours timeout signal',reply)
+        refusal_fix(reply)
     finally: host.stop()
 
 def main():
