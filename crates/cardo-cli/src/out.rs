@@ -136,6 +136,13 @@ pub fn line(value: &Value) {
 /// The `--text` form: scalar members as `key: value` lines, then the
 /// first array of objects as a table.
 fn render(value: &Value) -> String {
+    if let Some(card) = value
+        .get("card")
+        .and_then(|card| card.get("text"))
+        .and_then(Value::as_str)
+    {
+        return card.trim_end().to_owned();
+    }
     let Value::Object(map) = value else {
         return cell(value, usize::MAX);
     };

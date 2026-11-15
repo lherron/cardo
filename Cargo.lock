@@ -94,6 +94,7 @@ dependencies = [
  "cardo-app",
  "cardo-runtime",
  "libc",
+ "rusqlite",
  "serde_json",
 ]
 

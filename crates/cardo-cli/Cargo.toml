@@ -16,3 +16,4 @@ cardo-app = { path = "../cardo-app" }
 cardo-runtime = { path = "../cardo-runtime" }
 libc = "0.2"
 serde_json.workspace = true
+rusqlite.workspace = true

@@ -2,7 +2,7 @@
 
 One binary that operates any protocol 3 kernel, built in `crates/cardo-cli` and installed by `just install` (or `just install-cli`) as `~/.cargo/bin/cardo`. The design is `cardo-lattice-v1.md` §5; this guide says what the binary does as built. It links no product code: every app-specific word it prints comes from the kernel it addresses, at that moment.
 
-Built here (T-13539): addressing, `ls`, the base verbs below, fence tokens, `stop` and `restart`, and the protocol check. Not built yet, each with its own task: `card`, `help` and `help search` (T-13565); generated subcommands, files, `apps`, `start` and `<mount> help` (T-13548); `serve`, `load`, `unload`, `check`, `deps install` (T-13541); `calls`, `cancel`; `graphs move`; `map`, `resolve`, `check-addresses`; `run`, `batch` (T-13547); `new` (T-13545). A reserved word that is not built yet exits 2 and says so. Which words are commands and base verbs is `cardo_app::RESERVED_NAMES`, the one list no app may be named (`crates/cardo-app/src/lib.rs`), and `crates/cardo-cli/src/main.rs` classifies every first word and verb by it.
+Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `restart`, the protocol check, and discovery help (`card`, `help`, `help search`). Not built yet, each with its own task: generated subcommands, files, `apps`, `start` and `<mount> help` (T-13548); `serve`, `load`, `unload`, `check`, `deps install` (T-13541); `calls`, `cancel`; `graphs move`; `map`, `resolve`, `check-addresses`; `run`, `batch` (T-13547); `new` (T-13545). A reserved word that is not built yet exits 2 and says so. Which words are commands and base verbs is `cardo_app::RESERVED_NAMES`, the one list no app may be named (`crates/cardo-app/src/lib.rs`), and `crates/cardo-cli/src/main.rs` classifies every first word and verb by it.
 
 ## 1. Addressing
 
@@ -31,7 +31,8 @@ Built here (T-13539): addressing, `ls`, the base verbs below, fence tokens, `sto
 
 | Verb | Sends | Prints |
 |---|---|---|
-| `describe NAME` | `registry.discover {operation}`, then `{type}` | the entry and the generation |
+| `card` | `registry.discover {card: true}` | the generated owner card, measured tokens and budget, generation and guide names; an unqualified multi-owner mount prints owner rows with addresses |
+| `describe NAME` | `registry.discover {operation}`, then `{type}` | the entry with descriptions, argument prose and examples, and the generation |
 | `query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]]… [--limit N] [--after NEXT]` | `graph.query` | rows, `cursor`, `next`, `fence`, `at` |
 | `get ID` | `graph.inspect` | the node and a node-scoped fence |
 | `op NAME [ARGS-JSON \| -] [--fence T]` | the operation as written; `graph` added from the address or fence when its discovery entry has `fences_on: graph` | `{result, receipt?, fence?}`; `graph.open`'s answer is a fence |
@@ -69,3 +70,11 @@ The CLI speaks the protocol `cardo_runtime::wire3::PROTOCOL` names (3.0). Before
 `CARDO_CLI_PROTOCOL=MAJOR.MINOR` makes the CLI report another version. It exists so the version-skew gate (design §12, gate 1) can run a CLI at 3.1 against a real 3.0 kernel; it selects nothing and nothing else reads it.
 
 The CLI sends `client: cardo/<version>` and, when the environment names one, `caller` (`PRAESIDIUM_CALLER`, then `ASP_HANDLE`) for the kernel's `rpc.request` lines (wire v3 §1).
+
+## 7. Discovery help
+
+`cardo help` prints the generated base card from `wire3::card::base` without connecting to a kernel. It retains the 1,500 estimated-token budget and groups every built-in name by operation family; `describe NAME` reads full signatures, descriptions and examples. `cardo <mount>[@<owner>] card` reads that owner's generated card. Without an owner, a multi-owner mount prints one owner row per destination. `--text` prints card text verbatim; JSON includes `card.text`, `tokens`, `budget` and `cut`.
+
+`cardo help search WORDS` searches the base card and every live mount's discovery and full guide bodies using bundled SQLite FTS5 (`crates/cardo-cli/src/help.rs`). All words must match, case insensitive, treated as literal FTS terms; quoted FTS operators are never executed. The result has up to 100 ranked `matches` with `address`, `kind`, `name` and `snippet`. An empty match list is successful. `errors` reports live mounts or owners that could not be indexed, so partial results are explicit.
+
+The disposable index is `<root>/run/cardo/help.sqlite3`. Each search checks every live owner's incarnation and discovery generation; it replaces only changed owners, including after a kernel restart, and removes stopped, retired or unreachable owners' entries. Refreshes are transactional and concurrent searches serialize with a 30-second SQLite busy bound. Guides are enumerated by `{card: true}` and fetched with `{guide: NAME}`; a kernel missing guide enumeration is reported in `errors` rather than silently indexed without guides. No rebuild command or embedding model is involved.

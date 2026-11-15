@@ -10,6 +10,7 @@
 
 mod address;
 mod args;
+mod help;
 mod life;
 mod out;
 mod read;
@@ -28,10 +29,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
+cardo [--root DIR] [--text] help [search WORDS]
 cardo [--root DIR] [--text] ls [--all]
 cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …
 
 reads (each prints a fence token):
+  card                               the app card (owners when ambiguous)
   describe NAME                      one operation or type in full
   query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]] [--limit N] [--after NEXT]
   get ID                             one node and a node-scoped fence
@@ -106,6 +109,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
             return Ok(());
         }
         "ls" => return read::ls(&root, rest),
+        "help" => return help::help(&root, rest),
         word if RESERVED_NAMES.contains(&word) => {
             return Err(Fail::Usage(format!(
                 "`cardo {word}` is not built in this cardo yet; mount commands are `cardo <mount> <verb>`"
@@ -134,6 +138,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         _ => {}
     }
     let handler: fn(&mut Session, &[String]) -> Result<(), Fail> = match verb.as_str() {
+        "card" => help::card,
         "describe" => read::describe,
         "query" => read::query,
         "get" => read::get,

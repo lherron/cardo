@@ -1,0 +1,266 @@
+//! Generated cards and local, generation-aware discovery search (§6.3).
+use crate::address::Address;
+use crate::args::Words;
+use crate::out::{self, Fail};
+use crate::registry;
+use crate::session::Session;
+use cardo_runtime::wire3::card;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::Duration;
+
+pub fn help(root: &Path, words: &[String]) -> Result<(), Fail> {
+    match words {
+        [] => {
+            out::print(&json!({"card": card::base().to_json()}));
+            Ok(())
+        }
+        [verb, terms @ ..] if verb == "search" && !terms.is_empty() => search(root, terms),
+        _ => Err(Fail::Usage("help takes [search WORDS]".into())),
+    }
+}
+
+pub fn card(s: &mut Session, words: &[String]) -> Result<(), Fail> {
+    Words::parse("card", words, &[], &[])?.exactly("card", &[])?;
+    // An unqualified multi-owner card enumerates destinations, even when
+    // the kernel declares a default owner (§5.4).
+    if s.addr.owner.is_none() {
+        let listed = s.read("owner.list", json!({}), None)?.result;
+        if listed["owners"].as_array().is_some_and(|o| o.len() > 1) {
+            let rows: Vec<Value> = listed["owners"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|owner| {
+                    let mut row = owner.clone();
+                    row["address"] = json!(s.at(owner["name"].as_str()));
+                    row
+                })
+                .collect();
+            out::print(&json!({"mount": s.addr.mount, "owners": rows}));
+            return Ok(());
+        }
+    }
+    let owner = s.owner()?;
+    let result = s
+        .read("registry.discover", json!({"card": true}), owner.as_deref())?
+        .result;
+    out::print(&result);
+    Ok(())
+}
+
+fn index_error(error: impl std::fmt::Display) -> Fail {
+    out::refused(
+        "help_index_failed",
+        "help search",
+        &error.to_string(),
+        "check permissions and free space under <root>/run/cardo, then search again",
+    )
+}
+
+fn search(root: &Path, terms: &[String]) -> Result<(), Fail> {
+    // Quote each word as an FTS literal, never as an FTS operator or SQL.
+    let words: Vec<&str> = terms.iter().flat_map(|t| t.split_whitespace()).collect();
+    if words.is_empty() {
+        return Err(Fail::Usage("help search needs non-blank WORDS".into()));
+    }
+    let query = words
+        .iter()
+        .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let dir = root.join("run/cardo");
+    std::fs::create_dir_all(&dir).map_err(index_error)?;
+    let mut db = Connection::open(dir.join("help.sqlite3")).map_err(index_error)?;
+    db.busy_timeout(Duration::from_secs(30))
+        .map_err(index_error)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS generations (
+        scope TEXT PRIMARY KEY, incarnation TEXT NOT NULL, generation TEXT NOT NULL);
+        CREATE VIRTUAL TABLE IF NOT EXISTS help_docs USING fts5(
+            scope UNINDEXED, kind UNINDEXED, name, body, tokenize='unicode61');",
+    )
+    .map_err(index_error)?;
+    // Serialize refreshes so concurrent searches cannot overwrite a newer
+    // index with an older snapshot. Each scope is replaced atomically.
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(index_error)?;
+    tx.execute("DELETE FROM help_docs WHERE scope = ''", [])
+        .map_err(index_error)?;
+    tx.execute(
+        "INSERT INTO help_docs VALUES ('', 'base', 'cardo', ?1)",
+        [card::base().text],
+    )
+    .map_err(index_error)?;
+    let mut live = BTreeSet::new();
+    let mut errors = Vec::new();
+    for entry in registry::list(root).into_iter().filter(|e| e.live) {
+        let result = (|| -> Result<(), Fail> {
+            let addr = Address::parse(&entry.mount)?;
+            let mut s = Session::open(root, &addr)?;
+            let listed = s.read("owner.list", json!({}), None)?.result;
+            for owner in listed["owners"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|o| o["name"].as_str())
+            {
+                let scope = s.at(Some(owner));
+                tx.execute_batch("SAVEPOINT refresh_scope")
+                    .map_err(index_error)?;
+                let updated = refresh(&tx, &mut s, owner, &scope);
+                match updated {
+                    Ok(()) => {
+                        tx.execute_batch("RELEASE refresh_scope")
+                            .map_err(index_error)?;
+                        live.insert(scope);
+                    }
+                    Err(error) => {
+                        tx.execute_batch("ROLLBACK TO refresh_scope; RELEASE refresh_scope")
+                            .map_err(index_error)?;
+                        errors.push(json!({"address": scope, "error": format!("{error:?}")}))
+                    }
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            errors.push(json!({"mount": entry.mount, "error": format!("{error:?}")}));
+        }
+    }
+    let scopes = {
+        let mut stmt = tx
+            .prepare("SELECT scope FROM generations")
+            .map_err(index_error)?;
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .map_err(index_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(index_error)?
+    };
+    for scope in scopes.iter().filter(|scope| !live.contains(*scope)) {
+        tx.execute("DELETE FROM help_docs WHERE scope = ?1", [scope])
+            .map_err(index_error)?;
+        tx.execute("DELETE FROM generations WHERE scope = ?1", [scope])
+            .map_err(index_error)?;
+    }
+    tx.commit().map_err(index_error)?;
+    let mut stmt = db.prepare("SELECT scope, kind, name, snippet(help_docs, 3, '[', ']', ' … ', 32)
+        FROM help_docs WHERE help_docs MATCH ?1 ORDER BY bm25(help_docs), scope, kind, name LIMIT 100")
+        .map_err(index_error)?;
+    let hits = stmt
+        .query_map([query], |r| {
+            Ok(json!({
+                "address": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?,
+                "name": r.get::<_, String>(2)?, "snippet": r.get::<_, String>(3)?
+            }))
+        })
+        .map_err(index_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(index_error)?;
+    out::print(&json!({"query": terms.join(" "), "matches": hits, "errors": errors}));
+    Ok(())
+}
+
+fn refresh(db: &Connection, s: &mut Session, owner: &str, scope: &str) -> Result<(), Fail> {
+    let incarnation =
+        s.read("resync", json!({}), Some(owner))?.result["host_incarnation"].to_string();
+    let cached: Option<(String, String)> = db
+        .query_row(
+            "SELECT incarnation, generation FROM generations WHERE scope = ?1",
+            [scope],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(index_error)?;
+    if let Some((old_incarnation, generation)) = cached
+        && incarnation == old_incarnation
+    {
+        let generation: u64 = generation.parse().map_err(index_error)?;
+        let delta = s
+            .read(
+                "registry.discover",
+                json!({"since": generation}),
+                Some(owner),
+            )?
+            .result;
+        if delta["generation"].as_u64() == Some(generation) {
+            return Ok(());
+        }
+    }
+    // Fetch the whole scope before changing its index. A concurrent reload
+    // cannot mix guide bodies from different generations into the cache.
+    let catalog = s.read("registry.discover", json!({}), Some(owner))?.result;
+    let generation = catalog["generation"]
+        .as_u64()
+        .ok_or_else(|| index_error("discovery omitted generation"))?;
+    let card = s
+        .read("registry.discover", json!({"card": true}), Some(owner))?
+        .result;
+    let mut docs = Vec::new();
+    for family in [
+        "providers",
+        "operations",
+        "node_types",
+        "node_families",
+        "hierarchies",
+        "edit_kinds",
+        "errors",
+        "sources",
+        "subscriptions",
+    ] {
+        for item in catalog[family].as_array().into_iter().flatten() {
+            let name = item["name"]
+                .as_str()
+                .or_else(|| item["code"].as_str())
+                .unwrap_or(family);
+            docs.push((family.to_owned(), name.to_owned(), item.to_string()));
+        }
+    }
+    // Requires the protocol 3 guide enumeration accompanying cards. Refuse
+    // rather than cache an incomplete index when talking to an older host.
+    let guides = card["guides"].as_array().ok_or_else(|| {
+        out::refused(
+            "help_guides_unavailable",
+            "guides",
+            "the kernel does not enumerate guides",
+            "rebuild the kernel with protocol 3 guide enumeration, then search again",
+        )
+    })?;
+    for guide in guides {
+        let name = guide["name"]
+            .as_str()
+            .ok_or_else(|| index_error("guide omitted name"))?;
+        let got = s
+            .read("registry.discover", json!({"guide": name}), Some(owner))?
+            .result;
+        if got["generation"].as_u64() != Some(generation) {
+            return Err(index_error("registry moved during search; search again"));
+        }
+        docs.push((
+            "guide".into(),
+            name.to_owned(),
+            got["guide"]["text"].as_str().unwrap_or_default().to_owned(),
+        ));
+    }
+    if card["generation"].as_u64() != Some(generation) {
+        return Err(index_error("registry moved during search; search again"));
+    }
+    db.execute("DELETE FROM help_docs WHERE scope = ?1", [scope])
+        .map_err(index_error)?;
+    for (kind, name, body) in docs {
+        db.execute(
+            "INSERT INTO help_docs VALUES (?1, ?2, ?3, ?4)",
+            params![scope, kind, name, body],
+        )
+        .map_err(index_error)?;
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO generations VALUES (?1, ?2, ?3)",
+        params![scope, incarnation, generation.to_string()],
+    )
+    .map_err(index_error)?;
+    Ok(())
+}
