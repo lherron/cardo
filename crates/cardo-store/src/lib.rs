@@ -1,5 +1,5 @@
 //! Product-neutral SQLite primitives over a connection the product supplies
-//! (docs/explorations/pre-hrc-cardo-gaps.md §5). The crate never opens or owns
+//! (docs/cardo-subscriptions-v1.md §1). The crate never opens or owns
 //! the product's database: every primitive takes the product's
 //! `rusqlite::Connection` or `Transaction`. Its one open is [`foreign`]'s,
 //! read-only, of a store another process owns.

@@ -1,4 +1,4 @@
-//! `resource.attach` (wire v2 phase 3 §1): the descriptor a host turns into
+//! `resource.attach` (wire v2 §18): the descriptor a host turns into
 //! an attached surface for a node of an `attachable` type. The kernel's
 //! product composition supplies one [`Attacher`] per such type; this module
 //! finds the node, checks its type, and frames the answer.

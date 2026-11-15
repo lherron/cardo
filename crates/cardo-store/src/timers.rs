@@ -1,6 +1,5 @@
-//! C5: durable timers and periodic tasks over the product's connection
-//! (docs/explorations/pre-hrc-cardo-gaps.md §5). This generalizes the ingest
-//! poll-tick scheduler (docs/cardo-ingest-v1.md §6).
+//! C5: durable timers and periodic tasks over the product's connection.
+//! This generalizes the ingest scheduler (docs/cardo-ingest-v1.md §6).
 //!
 //! A timer is a `cardo_timers` row, `(kind, key)` with a `fire_at_ms` and an
 //! opaque payload. [`schedule`] writes it on whatever connection or

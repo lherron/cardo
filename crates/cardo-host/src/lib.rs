@@ -214,7 +214,7 @@ impl SingleInstance {
 /// always printed them; loggia's `KernelSupervisor` reads the first stdout
 /// line and requires `status == "serving"`.
 ///
-/// The ready line means accepting (restart contract R1): print it right
+/// The ready line means accepting (embedding guide §3): print it right
 /// after `wire::bind`, never after a projection's bootstrap.
 pub fn ready_line(socket: &Path, extra: Value) {
     let mut line = json!({"status": "serving", "socket": socket, "pid": std::process::id()});

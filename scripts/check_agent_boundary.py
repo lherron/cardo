@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep cardo-agent* product-neutral and out of the kernel (cardo-agent v1 §2.2 item 4).
+"""Keep cardo-agent* product-neutral and out of the kernel (cardo-agent v1 §1).
 
 cardo-agent* may reach no Codex, Arris, GUI, HRC, cardo kernel or Foundry type,
 either through its Cargo graph or by naming one in source. cardo's kernel crates

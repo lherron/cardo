@@ -2,7 +2,7 @@
 //! consumer never skips), F1 (a crash between effect and cursor redelivers,
 //! and the key stops a repeat) and F3 (a reset is never silent). The kill legs
 //! SIGKILL a child process that is this test binary re-run as [`child`]
-//! (restart contract C6: a real process boundary).
+//! (a real process boundary; subscriptions v1 §5.1).
 //!
 //! F0's fence race is `cursors::register_against_chunked_delete_at_every_ordering`
 //! and its coverage leg the S1 kit's; F1's race and replacement legs are

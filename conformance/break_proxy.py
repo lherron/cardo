@@ -39,7 +39,7 @@ Modes (the class each one breaks):
   restart      forgets the incarnation: strips incarnation from every
                events.subscribe before forwarding it, so a resume naming a
                previous process's incarnation reaches the host as a bare
-               {after} (the cardo-ui restart bug, restart contract K3)
+               {after} (the cardo-ui restart bug, wire v2 §3.5 K3)
   node_verbs   answers every edit_refused refusal as {ok: true, result: {}}
                (a refused verb changed nothing, so the lie is the answer)
   resources    drops the window suffix from every resource.attach

@@ -12,11 +12,6 @@
       "title": "cardo-components"
     },
     {
-      "id": "cardo-layers",
-      "src": "cardo-layers.arris.json",
-      "title": "cardo-layers"
-    },
-    {
       "id": "cardo-core-fence",
       "src": "cardo-core-fence.arris.json",
       "title": "cardo-core-fence"
@@ -30,11 +25,6 @@
       "id": "fence-lifecycle",
       "src": "fence-lifecycle.arris.json",
       "title": "fence-lifecycle"
-    },
-    {
-      "id": "arris-on-cardo",
-      "src": "arris-on-cardo.arris.json",
-      "title": "arris-on-cardo"
     },
     {
       "id": "cardo-agent",

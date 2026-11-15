@@ -133,7 +133,7 @@ pub struct SubscriptionStatus {
     /// `on_reset: Fail`, or the code of what stopped it.
     pub failure: Option<Failed>,
     pub catching_up: bool,
-    /// The `head()` sampled at start (restart contract C5).
+    /// The `head()` sampled at start (subscriptions v1 §5.1).
     pub catch_up_target: Option<Cursor>,
     pub last_batch_at: Option<SystemTime>,
     pub last_error: Option<LastError>,

@@ -5,7 +5,7 @@
 //! hint, and a burst only means the following reads return full batches. Its
 //! driver runs on its own thread and owns the product's store connection, so
 //! neither its start nor its catch-up gates the product's socket bind or
-//! ready line (restart contract C7). The product registers it again at every
+//! ready line (subscriptions v1 §5.1). The product registers it again at every
 //! start; it resumes from its C3 cursor, whose incarnation is the ledger's
 //! (C1–C3).
 //!

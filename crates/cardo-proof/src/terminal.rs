@@ -1,4 +1,4 @@
-//! The `wiresuite-terminal` probe provider (wire v2 phase 3 §1): one
+//! The `wiresuite-terminal` probe provider (wire v2 §18): one
 //! attachable type, `wiresuite.terminal`, whose node names a tmux window on a
 //! server the conformance suite starts itself. `resource.attach` answers a
 //! `tmux-attach` descriptor for it while the window is live, and

@@ -4,7 +4,7 @@
 //! The same composition as the proof (the nonvisual domain plus the `nvext`
 //! worker), plus the `nvingest` ingest provider (ingest spec §12), served by
 //! the runtime's wire library (`cardo_runtime::wire`), and the attachable
-//! `wiresuite.terminal` probe type (`terminal.rs`, wire v2 phase 3 §1). With
+//! `wiresuite.terminal` probe type (`terminal.rs`, wire v2 §18). With
 //! `--ledger PATH` it also serves that S2 ledger as a ledger source (§3.7),
 //! and with `--subscriptions` too runs cursored consumers of it, listed in
 //! discovery and `subscriptions.status` (subscriptions spec §7), among them

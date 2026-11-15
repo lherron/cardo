@@ -103,7 +103,7 @@ pub struct NodeTypeDeclaration {
     /// not declare it.
     #[serde(default, skip_serializing_if = "NodeEdits::is_domain_only")]
     pub edits: NodeEdits,
-    /// A node of this type can be attached to (wire v2 phase 3 §1): the
+    /// A node of this type can be attached to (wire v2 §18): the
     /// kernel answers `resource.attach` for it with a descriptor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachable: Option<Attachable>,

@@ -117,7 +117,7 @@ where
     ring: discovery::RingBound,
     /// The ledger sources discovery declares (wire v2 §3.7).
     ledger_sources: crate::ledger::LedgerSources,
-    /// `resource.attach` answers, by attachable node type (phase 3 §1).
+    /// `resource.attach` answers, by attachable node type (wire v2 §18).
     attachers: BTreeMap<String, resources::Attacher>,
     /// The cursored subscriptions discovery lists and
     /// `subscriptions.status` reports (subscriptions spec §7).
@@ -295,7 +295,7 @@ where
             .map_err(|duplicate| failure("duplicate_operation", &duplicate.0))
     }
     /// Compose the `resource.attach` answer for nodes of `type_name`, a type
-    /// some provider declares `attachable` (wire v2 phase 3 §1).
+    /// some provider declares `attachable` (wire v2 §18).
     pub fn attacher(
         &mut self,
         type_name: impl Into<String>,

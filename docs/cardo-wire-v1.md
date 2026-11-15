@@ -1,24 +1,31 @@
 # cardo wire contract v1
 
-Status: T-08877, campaign P-00545. Approved by mable (EN-17232). It builds on `docs/cardo-core-semantics-v1.md` at 44f6096 or later. The semantics spec is the authority on meaning. This document fixes only what a host has to show on a socket, so that a host written in any language can be graded against it.
+Status: approved by mable (EN-17232). This is the base wire contract: the envelope, the fence, revisions, atomic batches, persistence, registry generation and the product projections. `docs/cardo-wire-v2.md` holds everything added since.
+
+It builds on `docs/cardo-core-semantics-v1.md`, which is the authority on meaning. This document fixes only what a host has to show on a socket, so that a host written in any language can be graded against it.
 
 It is kept separate from the semantics spec for two reasons. The semantics spec names the wire contract as out of its scope (§0), and every decision in it is ruled. The wire is a projection of those decisions, and it has two things the semantics do not: an error vocabulary, and one projection per product.
 
-**The grader** is `conformance/wire_suite.py`. It uses only the Python standard library and talks to the host over a Unix socket, never through an in-process API. Each assertion class below is a function in it with the same name. Every class runs against every target. A target's *profile* may rename operations and codes, and may encode the fence its own way. It may never skip a class or loosen an assertion. The only target-specific checks are the named projection cells.
+**The grader** is `conformance/wire_suite.py`. It uses only the Python standard library and talks to the host over a Unix socket, never through an in-process API. Each assertion class below is a function in it with the same name.
+
+- **Targets.** `cardo` (cardo-proof), `cardo-ui`, `arris`, `foundry`, `aspd` and `praesidium`. `praesidium` is a read-only live suite (`conformance/praesidium_live.py`): it starts no host and has no red leg. The others are served targets, and every class runs against each of them.
+- **Profiles.** A target's *profile* may rename operations and codes, and may encode the fence its own way. It never loosens an assertion. The only target-specific checks are the named projection cells.
+- **N/A.** A class grades N/A, counted apart from green and red, where the suite derives that the target gives it nothing to grade: from the target's discovery (for example, no client write operation declared) or from what the suite can serve for it (wire v2 §0). One exception is declared and not derived: aspd's `query` and `replay`, which its `aspd_projection` cell grades over raspd's own rows.
 
 ```sh
-just conformance                    # cardo: builds cardo-proof, serves it, runs the suite
+just conformance        # cardo-proof and cardo-ui: the suite and its red leg (wire v2 §0), then the agent effect and program suites
+just conformance-live   # other projects' installed kernels: aspd and praesidium
 python3 conformance/wire_suite.py --target arris --socket PATH --workdir DIR   # a running arris serve
 ```
 
 ## 1. Transport and envelope (class `envelope`)
 
 - The transport is a Unix socket carrying JSON Lines: one JSON object per line in each direction, one response per request; responses are in request order, except that the response to an operation whose discovery entry has `holds: true` may arrive after the responses to later requests (wire v2 §17).
-- A request is `{"id", "op", "args"}`. `id` is any JSON value and is echoed verbatim. `args` defaults to `{}`. Optional top-level `client` (`<name>/<version>`) and `caller` attribute the request, including subscriptions. They never change admission or operation semantics. Missing names log `unknown`; a present caller outside `[A-Za-z0-9._:@/+-]{1,128}` logs `invalid` and is still served.
+- A request is `{"id", "op", "args"}`. `id` is any JSON value and is echoed verbatim. `args` defaults to `{}`. Optional top-level `client` (`<name>/<version>`) and `caller` attribute the request, including subscriptions. They never change admission or operation semantics. A request other than a subscribe may also carry a top-level `cause`, a JSON object (wire v2 §12). Missing names log `unknown`; a present caller outside `[A-Za-z0-9._:@/+-]{1,128}` logs `invalid` and is still served.
 - A success is `{"id", "ok": true, "result"}`.
   - A command that committed may add `"receipt"` beside `result`. The operation's declared output stays in `result`, and the receipt stays outside it.
 - A refusal is `{"id", "ok": false, "error": {"code", "message", "details"}}`, with exactly those three keys. `details` is an object.
-- A line that is not a JSON object answers `malformed_request` with `id: null`, and the session continues. So does a request with a field other than `id`, `op`, `args`, `client` or `caller`, and so does a request without an `op`.
+- A line that is not a JSON object answers `malformed_request` with `id: null`, and the session continues. So does a request with a field other than `id`, `op`, `args`, `cause`, `client` or `caller`, a `cause` that is not an object, and a request without an `op`.
 - An operation that no one declares is refused with the profile's `unknown_operation` code. It is never reported as a missing argument.
 
 Runtime requests emit `rpc.request` JSON lines through the host's configured
@@ -38,7 +45,7 @@ preserve the inherited environment. Client caller resolution follows component,
 
 ## 2. Discovery (class `discovery`)
 
-A discovery operation lists every declared operation once, by name, with its input declaration. Agent tool surfaces are generated from the same list (semantics §6.1). The document write operation must appear in it.
+A discovery operation lists every operation once, by name, with its input declaration, and the document write operation appears in it. Agent tool surfaces are generated from the same list (semantics §6.1). Wire v2 §1 owns the result's shape and the rest of the class's assertions.
 
 ## 3. Fence on writes (class `fence`)
 
@@ -55,14 +62,14 @@ A discovery operation lists every declared operation once, by name, with its inp
 
 ### 3.1 Node-scoped fences, natural keys and rebuildable documents (ingest v1 §2)
 
-These are built for the ingest runtime (`cardo-ingest-v1.md` §2) and carried by the cardo reference host. The `ingest` class grades them (ingest §12, §10 below).
+`cardo-ingest-v1.md` §2 owns the semantics. This section fixes the wire shapes and refusal codes, which the cardo reference host carries. The `ingest` class grades them (§10).
 
 - **Node-scoped fence.** `args.target = {"fence": {"kind": "node_scoped", "document_id", "session", "reads": [...]}}`. A read is `{"kind": "node", "id", "revision"}` (the node exists with that `updated_revision`) or `{"kind": "absent", "id"}`. Unknown keys and unknown read kinds (`key`, `children` and `all` are deferred) are refused with `invalid_target`.
   - A predicate that no longer holds refuses `stale_read`, and nothing changes. A stale session refuses `stale_session`, as for any fence.
   - Commits to other nodes do not make it stale. If the document moved between stage and commit, commit re-applies the batch to live state and re-runs the checks, and the receipt carries `"rebased": true`. The key is omitted when false. The receipt's `fence` is `"node_scoped"`.
-  - Accepted for writes made of core or Rust-bound edits. An extension (worker) operation, undo and redo refuse it with `invalid_argument`, because their premise is the whole document.
-- **Edit kinds.** A domain's edit batch may carry the kernel kinds `{"kind": "upsert", "type", "key": {field: value}, "payload", "domain"?}` and `{"kind": "remove_by_key", "type", "key"}` (semantics §2.11). On the reference host they go in `nonvisual.apply_batch`'s `edits`.
-  - Upsert replaces the keyed node's payload and domain attributes and keeps its id, or creates the node with a minted id `<type>-<n>`. A created node is a root in every registered hierarchy. An identical upsert changes nothing. `remove_by_key` of an absent key does nothing. The receipt reports the created, touched and deleted ids.
+  - Accepted for writes made of core or Rust-bound edits, including the generic node verbs (wire v2 §7). An extension (worker) operation, undo and redo refuse it with `invalid_argument`, because their premise is the whole document.
+- **Edit kinds.** A domain's edit batch may carry the kernel kinds `{"kind": "upsert", "type", "key": {field: value}, "payload", "domain"?, "hierarchies"?}` and `{"kind": "remove_by_key", "type", "key"}` (semantics §2.11). On the reference host they go in `nonvisual.apply_batch`'s `edits`.
+  - Upsert replaces the keyed node's payload and domain attributes and keeps its id, or creates the node with a minted id `<type>-<n>`. `hierarchies` is `{<hierarchy>: {"parent": <target> | null}}` and places the node under a parent named by type and natural key (ingest v1 §2.1); a created node is a root in every hierarchy it does not name. A target with no live node refuses `unknown_target`. An identical upsert changes nothing. `remove_by_key` of an absent key does nothing. The receipt reports the created, touched and deleted ids.
   - The runtime's put-by-id edit for the ingest cursor node is not a wire kind.
 - **Node-type declarations** may give `natural_key: [field]` (string, integer, enum or boolean fields of the payload or domain attributes) and `observation: true`. A type named `cardo.*` is reserved to cardo and refused on `registry.enable` and `registry.reload` (`activation_refused`, rule `reserved_name`).
 - **`document.open`** accepts `rebuildable: true` and `durability: {"mode": "none"}`. `none` without `rebuildable` refuses `not_rebuildable`; `none` with a `source` refuses `invalid_argument`. A `none` document opens empty every time and cannot be saved (`save_mode`).
@@ -100,31 +107,32 @@ A batch commits whole or not at all. The suite sends a batch whose second edit i
   - `revision` is the **core** revision.
 - Load restores the saved revision and nodes and mints a new session, whose token starts with `s-`. A write fenced by the session from before the load is refused as stale.
 - A file with another `format_version`, another `cardo_doms` or another `format` is refused with the profile's `format_unsupported` code, and the open document is untouched.
+- On the reference host:
+  - `document.open {document_id, history?, source?, durability, rebuildable?, ingest_only?}` answers the new document's fence. `durability` is `{"mode": "explicit_save", "path"?}`, `{"mode": "per_commit", "path"}` or `{"mode": "none"}` (§3.1); `ingest_only` is wire v2 §13's. A `source` with `explicit_save` and no `path` becomes the save path. It refuses `document_open` (already open), `format_required` (a `source` or `per_commit` on a host composed with no format) and `document_id_mismatch` (the file's id differs from the argument).
+  - `document.save {document_id, path?}` answers `{document_id, path}` and remembers `path` as the document's save path.
+  - `document.close {document_id}` answers `{document_id}`, or refuses `document_unknown`.
+  - All three refuse a fence (`invalid_target`) and an unknown field (`invalid_input`).
 
 ## 7. Registry generation (class `generation`)
 
-Disabling a provider removes its declarations from discovery. Enabling it again restores them. Each change answers a generation strictly higher than the one before it.
+Disabling a provider removes its declarations from discovery. Enabling it again restores them. Each change answers a generation strictly higher than the one before it. On the reference host, `registry.enable` and `registry.reload` (a provider's declarations) and `registry.disable {provider}` take no fence (`invalid_target`) and answer `{generation}`.
 
-## 8. Deferred (not graded in v1)
+## 8. Deferred (not built)
 
-| Contract item (T-08877 scope list) | Why it is deferred |
+| Contract item | State |
 |---|---|
-| Receipts that separate accepted / committed / persisted / replied; journal event naming | The Journal is deferred (semantics §12). v1 grades the commit receipt and the revision only. |
-| Currentness fields on results | Semantics §9 gives currentness to cardo-execution, and the reference host has no evaluation surface on the wire. Arris's `result_not_current` is product behaviour for now. |
-| The `key`, `children` and `all` read predicates | Deferred until a writer that contends needs them (ingest v1 §10). `node`, `absent`, upsert and rebuildable documents are built (§3.1). |
-| Generation tags on each registration and result | v1 grades only the registry-wide generation (§7). |
+| Receipts that separate accepted / committed / persisted / replied; journal event naming | Not built. The Journal is deferred (semantics §12). A receipt is the commit receipt; wire v2 §12 and §16 own what it and its event carry. |
+| Currentness fields on results | Not built: no wire result carries them. Semantics §9 gives currentness to cardo-execution. Arris's `result_not_current` is product behaviour. |
+| The `key`, `children` and `all` read predicates | Not built, until a writer that contends needs them (ingest v1 §10). `node` and `absent` are built (§3.1). |
+| Generation tags on each registration | Not built. A receipt and each `document.inspect` and `resync` document carry `registry_generation`; the suite grades the registry-wide generation (§7). |
 
-## 9. Event subscription (cardo-proof)
+## 9. Event subscription
 
-`events.subscribe` takes optional `documents` and `kinds` arrays of strings. It must be the first request on a connection. A later subscribe gets `invalid_argument` and the connection continues. Unknown filter keys and unknown kinds get `invalid_argument`. The accepted kinds are `receipt`, `result.settled`, `ingest.settled`, and `ingest.source`.
-
-Success returns `{id, ok:true, result:{cursor}}`, then the connection emits `{event:{cursor,kind,document_id?,...}}` lines from the runtime subscription. The body carries the runtime change fields, including `detail`, without narrowing ingest fields. `documents` drops an event only when it has a `document_id` outside the list. `kinds` drops events outside the list. Events without a document id pass the document filter, and `lag` always passes both filters. Every later request line, including pipelined lines, gets an in-order `connection_subscribed` refusal. Event and refusal lines are serialized on the socket.
-
-The queue is bounded. On overflow the stream emits the events already queued, then `{event:{kind:"lag"}}`, and closes, even when no later change happens. There is no replay. On a separate request connection, `resync` takes no arguments and returns `{cursor,documents}` from one runtime snapshot. `documents` is keyed by document id. Each available entry has exactly the `document.inspect` result fields: `{document_id,session,revision,registry_generation,nodes}`. An unavailable entry has the same identity and revision fields, plus `error:{code,message,details}` in place of `nodes`; `document.inspect` refuses that document with the same error. The result contains no persistence or job fields. To recover, subscribe again, resync, then discard stream events at or before the resync cursor.
+Wire v2 §3 owns `events.subscribe`, the event line, replay, `lag` and `resync`. The `ingest` class (§10) grades the stream on the reference host: pipelined requests after a subscribe, stream order, and lag and recovery.
 
 ### 9.1 Ingest operations (cardo-proof, ingest v1 §3–§7)
 
-`ingest.attach`, `ingest.detach`, `ingest.wake` and `ingest.status` are ordinary request lines with the shapes and results in `docs/cardo-runtime-v1.md` ("Ingest runtime"). They take no `args.target`: a fence refuses `invalid_target`, and an unknown argument refuses `invalid_input`. An attach that resets returns its reset receipt as `receipt`. Calling an ingest operation directly refuses `invalid_argument` (`fence_required` first if it carries `"current"`). Settled runs reach `events.subscribe` as `ingest.settled` events whose `detail` is the settled body. Source restarts and protocol violations reach it as `ingest.source`; `ingest.status` reports the nested source state, restart count, live pid, remaining backoff and last source error. A source gets config on its first stdin line; stdin stays open, and it must exit on EOF so a killed host leaves no watcher.
+`ingest.attach`, `ingest.detach`, `ingest.wake` and `ingest.status` are ordinary request lines with the shapes and results in `cardo-ingest-v1.md` §3.2 (attach, detach), §4 (wake) and §7 (status, events). They take no `args.target`: a fence refuses `invalid_target`, and an unknown argument refuses `invalid_input`. An attach that resets returns its reset receipt's id as `receipt_id` in the result. Calling an ingest operation directly refuses `invalid_argument` (`fence_required` first if it carries `"current"`). Settled runs reach `events.subscribe` as `ingest.settled` events whose `detail` is the settled body. Source restarts and protocol violations reach it as `ingest.source`; `ingest.status` reports the nested source state, restart count, live pid, remaining backoff and last source error. A source gets config on its first stdin line; stdin stays open, and it must exit on EOF so a killed host leaves no watcher.
 
 The reference host enables the toy provider `nvingest` with `source: {"entry":"nvingest_source"}`. With `source:true`, that watcher polls the file and emits `{"wake":{}}` on change; the cursor remains the authority for catch-up:
 
@@ -137,7 +145,7 @@ A profile is the one home of its product's wire projection. The code map, the lo
 
 ### cardo (the reference host)
 
-The server is a library: `cardo_runtime::wire::bind(client, socket)` takes an already-composed owner `KernelClient` and binds the socket, and `WireServer::run()` serves it until the listener fails (dropping the server removes the socket file). A host may add `WireServer::with_current` (runtime v1), which fills in `"current"` for ops the product maps; it is not wire contract. Any host (cardo-proof, Foundry's kernel) composes its own runtime and calls it; the wire behaviour in this document is the library's. `cardo-proof serve --socket PATH` is a thin caller: it serves the nonvisual reference domain, plus the `nvext` and `nvingest` worker providers. Its codes are the runtime's own rule names. A committing command carries the core receipt as `"receipt"` (semantics §4.5). `document.inspect {document_id}` is the readback. The seven shared classes plus the cardo-only `ingest` class (ingest v1 §12, below) are its complete grade (`just conformance`: 8/8).
+The server is a library: `cardo_runtime::wire::bind(client, socket)` takes an already-composed owner `KernelClient` and binds the socket, and `WireServer::run()` serves it until the listener fails (dropping the server removes the socket file). A host may add `WireServer::with_current`, which fills in `"current"` for ops the product maps; it is not wire contract. `bind_routed` serves several owners on one socket (wire v2 §15). Any host (cardo-proof, Foundry's kernel) composes its own runtime and calls it; the wire behaviour in this document is the library's. `cardo-proof serve --socket PATH` is a thin caller: it serves the nonvisual reference domain, plus the `nvext` and `nvingest` worker providers and the attachable `wiresuite.terminal` probe type. Its other flags (`--routed`, `--ledger`, `--subscriptions`, `--clock`) compose what the wire v2 classes need. Its codes are the runtime's own rule names. A committing command carries the core receipt as `"receipt"` (semantics §4.5). `document.inspect {document_id}` is the readback. Its grade is the seven classes above, the cardo-only `ingest` class (ingest v1 §12, below) and the wire v2 classes (wire v2 §0).
 
 The `ingest` class (`CardoProfile.EXTRA`) runs named checks, one per §12 bullet: split bootstrap with an append mid-listing, with and without a source; reset vs resume; pipelined requests after subscribe; wake → commit with latency; burst coalescing; the scheduler tick with no wake; `ingest.wake` refusals; reload catch-up, with and without a live source; `none` rebuild; line removal; undeclared type; key conflict; coherent status mid-run; stream order; lag and recovery on a quiet host; source kill with no fact lost; and append → commit with no manual wake. `rebased: true` is recorded `unreachable_over_wire`, because the lane serializes an ingest run's stage and commit. Each run writes `var/ingest-e2e/<UTC timestamp>.json` (`--artifact-dir` overrides it) with every check's status and the recorded latencies: wake → commit, commit → subscriber event, and source wake → commit. They are recorded only; no threshold applies.
 
@@ -159,8 +167,6 @@ arris keeps the wire its Python client already speaks. The rules its profile enc
     - `invalid_argument/native_invalid` for a duplicate node id;
     - `invalid_argument/envelope_version_unsupported` with detail `{found_format, found_version, fix}`.
 
-**Arris before T-08876.** The prior build accepted undeclared top-level arguments and still published trial operations. T-08876 makes the former refuse and removes the latter before its 14-cell grade.
+## 11. Proving the suite can fail
 
-## 10. Proving the suite can fail
-
-`conformance/break_proxy.py --mode <class>` sits in front of a real host and breaks exactly one class; `cells` breaks the projection cells. Every class, run through its mode, goes red: the seven classes and `ingest` against the cardo reference host, and the cells against arris. `--mode ingest` eats `ingest.wake` (it answers a plausible ok without forwarding) and drops `ingest.settled` from subscribed streams. That turns wake_commit_latency, stream_order, burst, wake_over_wire, remove_line and undeclared_type red. The hosts themselves carry no breakage switch.
+`conformance/break_proxy.py --mode <class>` sits in front of a real host and breaks exactly one class; `cells` breaks the projection cells. `wire_suite.py --prove-red`, which `just conformance` runs, automates the wire v2 red legs (wire v2 §0), `discovery` among them. The other modes of this document's classes (`envelope`, `fence`, `revision`, `atomicity`, `persistence`, `generation`, `ingest`, and `cells` against arris) are run by hand. `--mode ingest` eats `ingest.wake` (it answers a plausible ok without forwarding) and drops `ingest.settled` from subscribed streams. That turns wake_commit_latency, stream_order, burst, wake_over_wire, remove_line and undeclared_type red. The hosts themselves carry no breakage switch.

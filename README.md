@@ -1,33 +1,22 @@
 cardo is the shared state, transaction and execution kernel for Praesidium applications, and it is **not an agent runtime**.
 
-It serves arris (the drawing product), the nonvisual reference domain, and planned Foundry consumers. The resident/Codex layer and product domains live outside cardo. Extraction and follow-up work are tracked in Arris campaign P-00545.
+A product links cardo as a library and runs a kernel inside its own process. arris, Foundry and the praesidium kernel embed it today; the nonvisual and `ui` reference domains live in this repo. Agent harnesses and product domains live outside cardo.
+
+`docs/README.md` is the catalog of the specs, guides and diagrams. Build with `cargo build --workspace --locked`; check with `just check`.
 
 ## End-to-end proof
 
-`cardo-proof` drives the nonvisual reference domain (`crates/nonvisual-domain`) through the runtime's public surface only, using a real Python worker process for its extension provider. It is the only installed binary in cardo:
+`cardo-proof` drives the nonvisual reference domain (`crates/nonvisual-domain`) through the runtime's public surface only, using a real Python worker process for its extension provider. cardo installs two binaries, the reference hosts `cardo-proof` and `cardo-ui`:
 
 ```sh
 just install-proof            # cross-built on build1, installed to ~/.cargo/bin
+just install-ui               # the ui-domain reference host: cardo-ui serve --socket PATH [--state DIR]
 cd /tmp && cardo-proof        # or: cardo-proof --out DIR
 ```
 
-The install recipe pins CPython (minimum 3.11) in `~/.cargo/lib/cardo-proof/runtime.json` and installs the matching `cardo` package beside it. Select another interpreter with `just install-proof ~/.cargo /absolute/path/to/python`; `CARDO_PROOF_PYTHON` overrides the recorded executable at run time. A missing pin is a refusal.
+`install-proof` pins CPython (minimum 3.11) in `~/.cargo/lib/cardo-proof/runtime.json` and installs the matching `cardo` package beside it. Select another interpreter with `just install-proof ~/.cargo /absolute/path/to/python`; `CARDO_PROOF_PYTHON` overrides the recorded executable at run time. With no pin and no override, starting Python is refused.
 
-For a build-tree host, name both paths explicitly:
-
-```sh
-export CARDO_PROOF_PYTHON="$(command -v python3)"
-export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
-cargo run --locked -p cardo-proof -- serve --socket /tmp/proof.sock \
-    --program my_program:main --program-path /absolute/path/to/modules \
-    --program-config '{"socket_path":"/tmp/proof.sock"}' --alive-ms 5000 --grace-ms 1000
-```
-
-`--program-config-file PATH` instead reads fresh JSON before every spawn. `--alive-ms 0` disables the deadline. `proof.programs` returns the latest process event in `{"programs":[…]}`. The process gates run with `python3 conformance/program_suite.py --binary target/debug/cardo-proof --workdir /tmp/program-proof --prove-red --log-dir /tmp/program-red` and are included in `just conformance`.
-
-A program calls its kernel back with `cardo.wire` (`connect`, `call`, `query`, a `watch` that re-lists after lag or a lost connection, typed `Refused` subclasses; `over` for a child's descriptors). `cardo.worker.serve` is the request loop every Python worker here runs. `cardo/operations.py` is the provider `cardo` table, emitted from the reference host; after changing a built-in, regenerate it with `PYTHONPATH=crates/cardo-execution/python python3 -m cardo.generate --socket /tmp/proof.sock --provider cardo --out crates/cardo-execution/python/cardo/operations.py` against `cardo-proof serve --socket /tmp/proof.sock`. The program suite fails when the committed file differs.
-
-It covers:
+The proof run covers:
 - create and edit;
 - stale refusal on the whole-document fence;
 - undo and redo;
@@ -38,13 +27,29 @@ It covers:
 
 It writes `transcript.jsonl` and the saved documents under `DIR` (default `~/praesidium/var/wrkq-artifacts/T-08887`). A failed claim exits non-zero. Sessions and the output path are replaced by placeholders, so rerunning the proof produces a byte-identical transcript.
 
-## Wire conformance
+## Hosting a Python program
 
-`docs/cardo-wire-v1.md` is the socket contract any cardo host is graded against. `conformance/wire_suite.py` (Python stdlib, black-box over a Unix socket) grades it; `conformance/break_proxy.py` breaks one assertion class at a time to prove each can go red.
+`cardo-proof serve` hosts Python programs under `docs/cardo-programs-v1.md`, which also specifies the `cardo` Python package (`cardo.wire`, `cardo.worker`, `cardo.generate`). From a build tree, name the interpreter and the package explicitly:
 
 ```sh
-just conformance    # serves cardo-proof on a socket (`cardo-proof serve --socket PATH`) and runs the suite
+export CARDO_PROOF_PYTHON="$(command -v python3)"
+export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
+cargo run --locked -p cardo-proof -- serve --socket /tmp/proof.sock \
+    --program my_program:main --program-path /absolute/path/to/modules \
+    --program-config '{"socket_path":"/tmp/proof.sock"}' --alive-ms 5000 --grace-ms 1000
+```
+
+`--program-config-file PATH` instead reads fresh JSON before every spawn. `--alive-ms 0` disables the deadline. `proof.programs` returns the latest process event in `{"programs":[…]}`.
+
+## Conformance
+
+The wire contract is `docs/cardo-wire-v1.md` plus `docs/cardo-wire-v2.md`. `conformance/wire_suite.py` (Python stdlib, black-box over a Unix socket) grades a host against it; `conformance/break_proxy.py` breaks one assertion class at a time to prove each can go red.
+
+```sh
+just conformance        # cardo's gate
 just conformance-live   # grades other projects' installed kernels (aspd's raspd, the praesidium kernel); a report, not cardo's gate
 ```
 
-arris runs the same suite against its installed `arris serve` with `just wire-conformance` in the arris repo.
+`just conformance` serves `cardo-proof` and `cardo-ui` on scratch sockets and runs the wire suite against each, green and then red behind the break proxy. It then runs the agent effect suite (`conformance/agent_effect_suite.py`, `docs/cardo-agent-v1.md` §3.6) and the program suite (`conformance/program_suite.py`, `docs/cardo-programs-v1.md` §6), each green and red.
+
+arris runs the same wire suite against its installed `arris serve` with `just wire-conformance` in the arris repo.

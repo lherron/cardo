@@ -1,4 +1,4 @@
-//! The seat model (docs/cardo-projections-v1.md §9 row 2a): state tables
+//! The seat model (docs/cardo-projections-v1.md §9): state tables
 //! `proof_seats` and `proof_runtimes` beside an S2 ledger named `seats`, in
 //! `serve --ledger`'s file. `cardo-proof seats --ledger PATH …` is the product
 //! writing them from another process, each state change in one transaction

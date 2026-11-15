@@ -32,7 +32,7 @@ non-cardo command op with effect write and fences_on document) reports
 fence, revision, atomicity and persistence as N/A (wire v2 §0 ruling,
 T-10998), counted apart from green and red; likewise node_verbs where it
 declares no edits: generic type, and resources where it declares no
-attachable type (phase 3). One declared exception stands beside it: the
+attachable type (wire v2 §18). One declared exception stands beside it: the
 aspd profile's query and replay, which need the suite's own rows, and raspd's
 document holds only what raspd observed (AspdProfile names the reason, and
 its aspd_projection cell grades those reads over raspd's rows; agent-spaces
@@ -368,7 +368,7 @@ class CardoProfile(Profile):
         domain has no whole-document rule a generic type can break."""
         return None
 
-    # resources (phase 3 §1): cardo-proof's attachable probe type, whose node
+    # resources (wire v2 §18): cardo-proof's attachable probe type, whose node
     # names a window on a tmux server the suite starts.
     attach_type = "wiresuite.terminal"
     # Whether the suite can start, respawn and end the terminal an attachable
@@ -545,7 +545,7 @@ class FoundryProfile(CardoProfile):
     def provider_declared(self, wire):
         return any(t["name"] == "wiresuite.gen" for t in wire.ok(self.discover_op)["result"]["node_types"])
 
-    # resources (phase 3 §2, amended EN-30664 and 2026-11-12): a work.seat row
+    # resources (wire v2 §18, Foundry): a work.seat row
     # is a seat as HRC last reported it, one row per seat across births. HRC
     # starts the seat's terminal and Foundry forwards HRC's attach descriptor,
     # so no fixture can put a terminal behind a row the suite ingests.
@@ -2695,7 +2695,7 @@ def refusal_detail(run):
         earlier(run)
 
 
-# --- resources, wire v2 phase 3 §1 (docs/cardo-wire-v2-phase3-resources.md) -------------
+# --- resources, wire v2 §18 (docs/cardo-wire-v2.md) ------------------------------------
 
 ATTACH_CLASSES = ["resources"]
 ATTACH_KEYS = {"transport", "revision", "descriptor", "handshake"}
@@ -2730,7 +2730,7 @@ def _target_well_formed(target):
 
 def check_descriptor(descriptor):
     """A tmux-attach descriptor validates as TmuxAttachCommand.argv does in
-    local mode, plus phase 3's -t == target and the mode enum."""
+    local mode, plus §18's -t == target and the mode enum."""
     check(isinstance(descriptor, dict) and set(descriptor) <= DESCRIPTOR_KEYS
           and {"socket", "target", "mode"} <= set(descriptor),
           "the descriptor is {socket, target, mode, argv?, label?}", descriptor)

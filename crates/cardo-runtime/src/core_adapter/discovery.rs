@@ -989,7 +989,7 @@ pub(crate) fn operation(provider: &str, d: &OperationDeclaration) -> Value {
     })
 }
 
-/// The built-in a kernel gains with its first attachable type (phase 3 §1).
+/// The built-in a kernel gains with its first attachable type (wire v2 §18).
 pub(super) const RESOURCE_ATTACH: &str = "resource.attach";
 
 /// Whether any node type in `snapshot` declares `attachable`.

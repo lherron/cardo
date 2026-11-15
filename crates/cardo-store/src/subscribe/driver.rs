@@ -568,7 +568,7 @@ fn start_cursor(source: &dyn LedgerSource, start: Start) -> Result<Cursor, Fault
     Ok(Cursor::new(incarnation, seq))
 }
 
-/// The catch-up point (restart contract C5): the head sampled now.
+/// The catch-up point (subscriptions v1 §5.1): the head sampled now.
 fn sample_target(core: &mut Core) {
     let target = core
         .source

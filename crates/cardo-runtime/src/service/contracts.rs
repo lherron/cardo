@@ -268,7 +268,7 @@ pub enum ChangeKind {
     Receipt,
     ResultSettled,
     /// An ingest run settled (ingest spec §7); `detail` carries
-    /// `{document_id, binding, result, receipt_id?, edits, cursor_changed, error?}`.
+    /// `{document_id, binding, result, receipt_id?, edits, cursor_changed, quarantined?, cause?, error?}`.
     IngestSettled,
     /// A binding's source process restarted or broke protocol (ingest
     /// spec §5, §7). Reserved for the source supervisor.
