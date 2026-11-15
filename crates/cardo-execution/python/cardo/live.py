@@ -179,6 +179,31 @@ class Client(wire.Client):
     def call(self, op, args=None, timeout=None):
         return self.reply(op, args, timeout).get('result')
 
+    def query(self, graph, type=None, where=None, fields=None, order=None, limit=None, timeout=None):
+        """Read all graph.query pages, retaining the fence of that read."""
+        args = {'graph': graph}
+        for key, value in (('type', type), ('where', where), ('fields', fields), ('order', order), ('limit', limit)):
+            if value is not None:
+                args[key] = value
+        rows = []
+        while True:
+            result = self.call('graph.query', args, timeout)
+            rows.extend(result.get('rows', []))
+            if not result.get('next'):
+                return wire.Rows(rows, result['fence'])
+            args['after'] = result['next']
+
+    def open_watch(self, graph, type=None, where=None, fields=None):
+        """A protocol 3 query subscription on its own connection."""
+        args = {'graph': graph}
+        for key, value in (('type', type), ('where', where), ('fields', fields)):
+            if value is not None:
+                args[key] = value
+        return wire.Watch(self, args)
+
+    def watch(self, graph, type=None, where=None, fields=None):
+        return self._follow(self.open_watch(graph, type, where, fields))
+
     def tools(self):
         """Every current operation as a model tool, using JSON Schema."""
         self._refresh()

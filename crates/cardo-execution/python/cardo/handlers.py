@@ -530,8 +530,8 @@ def _error(exc):
 class Context:
     """A long call's own-app client and ephemeral progress stream."""
     def __init__(self, socket, progress):
-        from cardo import wire
-        self.app = wire.connect(socket)
+        from cardo import mount
+        self.app = mount(socket=socket)
         self._progress = progress
 
     def progress(self, value):
