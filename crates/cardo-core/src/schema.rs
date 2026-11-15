@@ -257,16 +257,16 @@ fn is_false(value: &bool) -> bool {
 #[derive(Clone, Eq, PartialEq)]
 pub struct Violation {
     pub path: String,
-    pub rule: &'static str,
+    pub rule: String,
     pub message: String,
     pub fix: Option<Value>,
 }
 
 impl Violation {
-    pub fn new(path: &str, rule: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(path: &str, rule: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             path: path.into(),
-            rule,
+            rule: rule.into(),
             message: message.into(),
             fix: None,
         }

@@ -581,7 +581,7 @@ impl ProviderDeclarations {
                 let at = format!("{path}.examples[{index}].args");
                 if let Err(refused) = operation.input.check(&example.args, &at) {
                     out.extend(refused.into_iter().map(|v| Violation {
-                        rule: "example",
+                        rule: "example".into(),
                         message: format!("the example does not match the input: {}", v.message),
                         ..v
                     }));

@@ -261,6 +261,18 @@ fn mark(name: &str) -> GraphHandler<PanicRules> {
     })
 }
 
+fn refuse() -> GraphHandler<PanicRules> {
+    GraphHandler::new("fixture.refuse", "fixture", |_, _, arguments| {
+        let rule = arguments["rule"].as_str().unwrap().to_string();
+        Err(Refusal::invalid_fix(
+            rule,
+            "value",
+            "the fixture refuses this value",
+            "send a value the fixture accepts",
+        ))
+    })
+}
+
 fn provider() -> Value {
     let mark_input = json!({"kind": "object", "fields": {
         "name": {"kind": "string", "description": "The mark's name, its natural key."},
@@ -273,7 +285,11 @@ fn provider() -> Value {
             {"name": "fixture.mark", "schema_version": 1, "root": true, "natural_key": ["name"],
             "payload": {"kind": "object", "fields": {"name": {"kind": "string"},
                 "n": {"kind": "integer"}}, "required": ["name", "n"]}}],
-        "operations": [{"name": "fixture.take_id", "effect": "read",
+        "operations": [{"name": "fixture.refuse", "effect": "read",
+            "input": {"kind": "object", "fields": {"rule": {"kind": "string",
+                "description": "The refusal rule supplied at run time."}}, "required": ["rule"]},
+            "output": {"kind": "json"}},
+            {"name": "fixture.take_id", "effect": "read",
             "input": {"kind": "object", "fields": {"panic": {"kind": "boolean",
                 "description": "Whether the handler panics after taking its id."}}},
             "output": {"kind": "json"}},
@@ -340,6 +356,7 @@ pub fn run() -> Exit {
             .provider_json(provider())
             .handlers([
                 take_id(),
+                refuse(),
                 mark("fixture.mark"),
                 mark("fixture.mark_unmapped"),
             ])

@@ -132,14 +132,15 @@ impl Refusal {
     /// to send instead (design §6.2): one violation at `path`, relative to
     /// the request's arguments (`""` for the whole request).
     pub fn invalid_fix(
-        rule: &'static str,
+        rule: impl Into<String>,
         path: &str,
         message: impl Into<String>,
         fix: impl Into<String>,
     ) -> Self {
         let message = message.into();
+        let rule = rule.into();
         Self::invalid_at(
-            rule,
+            rule.clone(),
             message.clone(),
             vec![
                 Violation::new(path, rule, message).with_fix(serde_json::Value::String(fix.into())),

@@ -49,7 +49,7 @@ fn refused(schema: &Schema, value: Value, path: &str, rule: &str) {
     assert_eq!(
         violations
             .iter()
-            .map(|v| (v.path.as_str(), v.rule))
+            .map(|v| (v.path.as_str(), v.rule.as_str()))
             .collect::<Vec<_>>(),
         vec![(path, rule)],
         "{value}: {violations:?}"
@@ -648,7 +648,7 @@ fn enable_reload_and_disable_make_new_snapshots() {
     // Disabling the domain would orphan ext's family and hierarchy.
     let (provider, violations) = refusal_rules(registry.disable("domain").unwrap_err());
     assert_eq!(provider, "domain");
-    let rules: Vec<_> = violations.iter().map(|v| v.rule).collect();
+    let rules: Vec<_> = violations.iter().map(|v| v.rule.as_str()).collect();
     assert_eq!(rules, vec!["unknown_node_family", "unknown_hierarchy"]);
     assert_eq!(registry.generation(), 3);
 
