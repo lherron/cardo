@@ -248,7 +248,7 @@ cardo-proof's `nonvisual` provider has one operation of each file kind, so a cli
 
 Every read fence carries `kind: "whole_graph"` with `graph`, `session` and `revision`, and can be sent back unchanged as `target.fence`. `graph.inspect` includes it as `fence`, beside its existing identity and readback fields. Query snapshots, subscription diffs, resync readbacks and stale-page fences use the same shape.
 
-Every write presents a fence. `args.target = {"fence": {"kind": "whole_graph", "graph", "session", "revision"}}`, or the node-scoped form below.
+Every write presents a fence. `args.target = {"fence": {"kind": "whole_graph", "graph", "session", "revision"}}`, or the node-scoped form below. A missing fence refuses `target_required`: the message says a graph write presents the fence of a read, and a violation at `target.fence` tells the caller to read with `graph.query` (or another read of that graph) and send the returned fence as `args.target.fence`. The CLI also prints `pass --fence TOKEN from a read of this graph`.
 
 - Unknown keys and unknown kinds are refused `invalid_target`. `"current"` is for in-process callers only, and the wire refuses it `fence_required`.
 - A write is refused, and nothing changes (session, revision and nodes compared before and after), when it has an old or future revision (`stale_revision`), a session the graph never had (`stale_session`), another graph's name, no fence at all (a missing fence never means last-write-wins), or an argument the operation does not declare (unknown input is refused strictly on every envelope).

@@ -111,6 +111,9 @@ pub fn refusal_lines(error: &Value) {
                 .unwrap_or_else(|| error["message"].to_string())
         ),
     }
+    if code == "target_required" {
+        eprintln!("cardo: pass --fence TOKEN from a read of this graph");
+    }
 }
 
 /// The command's one stdout object: JSON, or with `--text` a table.

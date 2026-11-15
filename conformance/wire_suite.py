@@ -1591,8 +1591,13 @@ def fence(run):
                       "a write with a session this document never had")
     run.refused_write(doc, p.fenced(doc, edits, document_id="no-such-document"), "wrong_document",
                       "a write naming another document")
-    run.refused_write(doc, p.unfenced(doc, edits), "fence_missing",
+    error = run.refused_write(doc, p.unfenced(doc, edits), "fence_missing",
                       "a write without a session fence (never last-write-wins)")
+    if V.v3:
+        check("read" in error["message"] and any(
+            v.get("path") == "target.fence" and "graph.query" in v.get("fix", "")
+            and "args.target.fence" in v.get("fix", "") for v in error["details"].get("violations", [])),
+            "a missing fence explains how to read and send the fence", error)
     run.refused_write(doc, dict(p.fenced(doc, edits), unknown_argument=1), "unknown_argument",
                       "a write with an undeclared argument")
     run.commit(doc, "n-2")

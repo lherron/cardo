@@ -473,6 +473,14 @@ pub(super) fn error_out(error: &mut Value) {
         .unwrap_or("")
         .to_owned();
     error["code"] = json!(code);
+    if code == "target_required" {
+        let message = "a write to a graph presents the fence returned by a read of that graph";
+        error["message"] = json!(message);
+        error["details"] = json!({"violations": [{
+            "path": "target.fence", "rule": "target_required", "message": message,
+            "fix": "read the graph with graph.query (or any read of it), then send the returned fence as args.target.fence"
+        }]});
+    }
     if code == "stale_revision" {
         let graph = error["message"].as_str().unwrap_or("");
         if let Some(violation) = error["details"]["violations"]
