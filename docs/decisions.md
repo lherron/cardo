@@ -8,6 +8,8 @@ Rulings that the code cannot express. Each entry says who ruled and when.
 2. **Easily mounted.** Standing up a new app does not require a Rust crate.
 3. **Shared base.** An operator who knows one cardo app knows the base of every other: a second mount adds only that app's own types and operations to what the operator must hold.
 
+**An app extends cardo.** Ruled by Lance, 2026-11-15; contract `cardo.lattice-v1` §9. cardo owns an app's lifecycle and the product fills named openings (types, rules, handlers, programs, a store, services). The product still compiles into its own binary and runs in its own process, so the rulings below about process placement stand; what is replaced is the product owning `main` and assembling a kernel from a library, because a policy cardo runs is free to every app and a policy a product must wire in is one it can skip. The library layer stays underneath: a product that cannot give cardo its lifecycle composes the parts itself, and is then graded on every policy it did not inherit. This takes effect as products move to protocol 3; until then the text below describes them.
+
 **Platform or library: cardo is a library each product embeds.** Ruled by Lance, 2026-10-29 and 2026-10-30. The survey of each consumer that led to these rulings is in git history (`c268848` and earlier pins).
 
 ## 0. Result in brief
