@@ -24,6 +24,14 @@ class Program:
         self._operations = None
         self._to_error = None
         self._last_alive = float('-inf')
+        self._app = None
+
+    @property
+    def app(self):
+        if self._app is None:
+            from cardo import wire
+            self._app = wire.connect(self.config["socket"], program=self)
+        return self._app
 
     @property
     def stopping(self):
