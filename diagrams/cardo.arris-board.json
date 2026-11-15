@@ -30,6 +30,11 @@
       "id": "ecosystem-contract",
       "src": "ecosystem-contract.arris.json",
       "title": "ecosystem-contract"
+    },
+    {
+      "id": "cardo-operator-arris",
+      "src": "cardo-operator-arris.arris.json",
+      "title": "cardo-operator-arris"
     }
   ],
   "title": "cardo architecture"

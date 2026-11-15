@@ -50,6 +50,7 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 | [cardo-agent](../diagrams/cardo-agent.arris.json) | diagram | | |
 | [cardo-components](../diagrams/cardo-components.arris.json) | diagram | | |
 | [cardo-core-fence](../diagrams/cardo-core-fence.arris.json) | diagram | | |
+| [cardo-operator-arris](../diagrams/cardo-operator-arris.arris.json) | diagram | | |
 | [ecosystem-contract](../diagrams/ecosystem-contract.arris.json) | diagram | | |
 
 ## Approval records
