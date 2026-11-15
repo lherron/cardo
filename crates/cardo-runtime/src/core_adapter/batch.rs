@@ -261,6 +261,9 @@ where
             Some("it declares idempotency, which keys one call")
         } else if declaration.holds {
             Some("it holds its answer")
+        } else if self.sourced.contains(&entry.provider) {
+            // Its handler runs off the lane under its own reads (sourced.rs).
+            Some("it is a directory's Python handler, which a batch does not call yet")
         } else {
             None
         };

@@ -6,6 +6,7 @@ pub mod discovery;
 mod ingest;
 mod node_verbs;
 pub mod resources;
+mod sourced;
 mod subscriptions;
 
 use crate::ingest::Bindings;
@@ -22,6 +23,7 @@ use cardo_execution::worker::{WorkerAbort, WorkerBackend, WorkerConfiguration, W
 use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub use sourced::WorkerSource;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,6 +99,10 @@ where
     bindings: OperationBindings<Graph<D>, Context, OperationResult<D::Edit>, Refusal>,
     worker_configs: BTreeMap<String, WorkerConfiguration>,
     in_process: BTreeMap<String, WorkerFactory>,
+    /// Workers found at run time by provider (`sourced.rs`).
+    worker_source: Option<WorkerSource>,
+    /// Providers whose worker came from the source.
+    sourced: BTreeSet<String>,
     workers: BTreeMap<String, WorkerInstance>,
     source_workers: BTreeMap<String, WorkerConfiguration>,
     sources: BTreeMap<crate::ingest::BindingKey, SourceBinding>,
@@ -142,6 +148,8 @@ where
 enum LaneWork {
     Command(Option<TargetFence>, KernelCommand),
     Ingest(ingest::RunResult),
+    /// A sourced handler's proposal (`sourced.rs`).
+    Proposal(sourced::Proposal),
 }
 
 struct SourceBinding {
@@ -180,14 +188,18 @@ enum Pending<E> {
         run: Box<batch::BatchRun<E>>,
         output: cardo_core::Schema,
     },
+    /// A sourced handler's call, which holds no lane (`sourced.rs`).
+    Sourced(sourced::Sourced),
 }
 
 impl<E> Pending<E> {
-    /// The graph whose write lane the pending work holds.
-    fn graph_id(&self) -> &str {
+    /// The graph whose write lane the pending work holds; a sourced call
+    /// holds none (its commit takes the lane itself).
+    fn graph_id(&self) -> Option<&str> {
         match self {
-            Pending::Operation { graph_id, .. } | Pending::Check { graph_id, .. } => graph_id,
-            Pending::Batch { run, .. } => run.graph_id(),
+            Pending::Operation { graph_id, .. } | Pending::Check { graph_id, .. } => Some(graph_id),
+            Pending::Batch { run, .. } => Some(run.graph_id()),
+            Pending::Sourced(_) => None,
         }
     }
 }
@@ -270,6 +282,8 @@ where
             workers: BTreeMap::new(),
             worker_configs: BTreeMap::new(),
             in_process: BTreeMap::new(),
+            worker_source: None,
+            sourced: BTreeSet::new(),
             source_workers: BTreeMap::new(),
             sources: BTreeMap::new(),
             timeout,
@@ -353,7 +367,16 @@ where
         self.worker_configs.remove(&provider);
         self.in_process.insert(provider, Arc::new(factory));
     }
-    fn start_worker(&self, provider: &str) -> Result<Option<WorkerInstance>, DispatchFailure> {
+    /// Workers for providers enabled at run time, asked for by provider
+    /// name at `registry.enable` and `registry.reload` when no configured
+    /// or in-process worker serves it. Such a provider's calls hold no
+    /// lane and its edits are core edits under its handler's recorded
+    /// reads (`sourced.rs`). cardo-app's directory loader is the source.
+    pub fn worker_source(&mut self, source: WorkerSource) {
+        self.worker_source = Some(source);
+    }
+    fn start_worker(&mut self, provider: &str) -> Result<Option<WorkerInstance>, DispatchFailure> {
+        self.sourced.remove(provider);
         if let Some(factory) = self.in_process.get(provider) {
             return Ok(Some(WorkerInstance {
                 call: Arc::new(Mutex::new(factory())),
@@ -361,7 +384,18 @@ where
             }));
         }
         let Some(config) = self.worker_configs.get(provider) else {
-            return Ok(None);
+            let Some(call) = self
+                .worker_source
+                .as_ref()
+                .and_then(|source| source(provider))
+            else {
+                return Ok(None);
+            };
+            self.sourced.insert(provider.into());
+            return Ok(Some(WorkerInstance {
+                abort: call.abort_handle(),
+                call: Arc::new(Mutex::new(call)),
+            }));
         };
         let (worker, _) = WorkerRuntime::start(config, &[]).map_err(|error| DispatchFailure {
             code: error.code,
@@ -844,13 +878,18 @@ where
         completion: WorkCompletion,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         if let Some(parked) = self.lanes.take(&completion.work_id) {
-            let LaneWork::Command(fence, command) = parked.command else {
-                return Err(failure(
+            return match parked.command {
+                LaneWork::Command(fence, command) => {
+                    self.dispatch_inner(completion.command_id, fence, command)
+                }
+                LaneWork::Proposal(proposal) => {
+                    self.commit_proposal(completion.command_id, proposal)
+                }
+                LaneWork::Ingest(_) => Err(failure(
                     "unexpected_work",
                     "an ingest commit is not resumed",
-                ));
+                )),
             };
-            return self.dispatch_inner(completion.command_id, fence, command);
         }
         let pending = self
             .pending
@@ -858,6 +897,9 @@ where
             .ok_or_else(|| failure("unexpected_work", "work is no longer pending"))?;
         match pending {
             Pending::Batch { run, output } => self.complete_batch_worker(completion, run, output),
+            Pending::Sourced(sourced) => {
+                self.complete_sourced(completion.command_id, sourced, completion.result)
+            }
             Pending::Operation {
                 graph_id,
                 target,
@@ -969,10 +1011,11 @@ where
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         // Waking, detaching and reading status never write, so they do not
         // wait for the lane.
+        // A sourced handler's call takes no lane; its commit does.
         let laneless = matches!(
             command.operation.as_str(),
             "ingest.wake" | "ingest.detach" | "ingest.status"
-        );
+        ) || self.sourced_operation(&command.operation);
         let graph_id = fence
             .as_ref()
             .and_then(|f| f.graph_id.clone())
@@ -1142,7 +1185,7 @@ where
                 }
                 let declarations = ProviderDeclarations::from_json(&arguments).map_err(refused)?;
                 let provider = declarations.provider.clone();
-                if declarations.operations.iter().any(|operation| {
+                let unbound = declarations.operations.iter().any(|operation| {
                     if self.derived.is_some()
                         && provider == "job"
                         && matches!(
@@ -1155,14 +1198,17 @@ where
                     self.bindings
                         .get(&operation.name)
                         .is_none_or(|binding| binding.provider != provider)
-                }) && !self.worker_configs.contains_key(&provider)
-                    && !self.in_process.contains_key(&provider)
-                {
-                    return Err(failure("worker_configuration_missing", &provider));
-                }
+                });
                 // Start before publishing the new generation. A failed start
                 // leaves the old declarations and worker intact.
+                let was_sourced = self.sourced.contains(&provider);
                 let replacement = self.start_worker(&provider)?;
+                if unbound && replacement.is_none() {
+                    if was_sourced {
+                        self.sourced.insert(provider.clone());
+                    }
+                    return Err(failure("worker_configuration_missing", &provider));
+                }
                 let snapshot = if operation == "registry.enable" {
                     self.registry.enable(declarations)
                 } else {
@@ -1208,6 +1254,7 @@ where
                 let args: Disable = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
                 let snapshot = self.registry.disable(&args.provider).map_err(refused)?;
+                self.sourced.remove(&args.provider);
                 if let Some(old) = self.workers.remove(&args.provider) {
                     Self::retire_worker(old);
                 }
@@ -1333,6 +1380,15 @@ where
                         .registry()
                         .require_operation(&operation)
                         .map_err(refused)?;
+                    if self.sourced_operation(&operation) {
+                        return self.dispatch_sourced(
+                            command_id,
+                            &operation,
+                            fence.as_ref(),
+                            arguments,
+                            cause,
+                        );
+                    }
                 }
                 let (id, target) = Self::target(fence.as_ref(), &mut arguments)?;
                 self.check_target(&id, &target)?;
@@ -1673,7 +1729,7 @@ where
             None
         } else {
             match self.pending.get(&completion.work_id) {
-                Some(pending) => Some(pending.graph_id().to_owned()),
+                Some(pending) => pending.graph_id().map(str::to_owned),
                 None => return Err(failure("unexpected_work", "work is no longer pending")),
             }
         };
@@ -1707,7 +1763,18 @@ where
                 self.resume_lane(&parked.graph_id, resume);
             }
         } else if let Some(pending) = self.pending.remove(&work_id) {
-            let id = pending.graph_id().to_owned();
+            if let Pending::Sourced(sourced) = &pending {
+                let active = self.active_call.lock().expect("active call lock");
+                if let Some((abort, cancelled)) = active.get(&sourced.command_id) {
+                    cancelled.store(true, Ordering::SeqCst);
+                    let _ = abort.kill();
+                }
+                return Ok(AdapterCancelReport {
+                    disposition: AdapterCancelDisposition::Suppressed,
+                    changes: vec![],
+                });
+            }
+            let id = pending.graph_id().unwrap_or_default().to_owned();
             if let Some(command_id) = self.lanes.holder(&id).as_ref()
                 && let Some((abort, cancelled)) = self
                     .active_call

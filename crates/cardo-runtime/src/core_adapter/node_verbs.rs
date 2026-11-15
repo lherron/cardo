@@ -77,14 +77,19 @@ fn parse<T: DeserializeOwned>(arguments: Value) -> Result<T, DispatchFailure> {
     serde_json::from_value(arguments).map_err(|e| failure("invalid_input", &e.to_string()))
 }
 
-/// Refuses unless `type_name` is declared `edits: generic`; nothing is
-/// staged before this check.
-fn require_generic(type_name: &str, context: &Context) -> Result<Vec<String>, DispatchFailure> {
+/// Refuses unless `type_name` is declared `edits: generic` (or, for a
+/// handler's proposal, `generic` is not required); nothing is staged
+/// before this check.
+fn require_generic(
+    type_name: &str,
+    context: &Context,
+    generic: bool,
+) -> Result<Vec<String>, DispatchFailure> {
     let entry = context
         .registry()
         .require_node_type(type_name)
         .map_err(super::refused)?;
-    if entry.declaration.edits != NodeEdits::Generic {
+    if generic && entry.declaration.edits != NodeEdits::Generic {
         return Err(DispatchFailure {
             code: "edit_refused".into(),
             message: format!("{type_name} is domain_only; edit it through its domain's edit kinds"),
@@ -113,10 +118,23 @@ pub(super) fn edits(
     graph_data: &GraphData,
     context: &Context,
 ) -> Result<Vec<CoreEdit>, DispatchFailure> {
+    verb_edits(verb, arguments, graph_data, context, true)
+}
+
+/// [`edits`], where `generic` says whether the type must be declared
+/// `edits: generic`. A directory handler's proposal (`sourced.rs`) may
+/// write any type, `handlers_only` included.
+pub(super) fn verb_edits(
+    verb: &str,
+    arguments: Value,
+    graph_data: &GraphData,
+    context: &Context,
+    generic: bool,
+) -> Result<Vec<CoreEdit>, DispatchFailure> {
     Ok(match verb {
         "node.set" => {
             let args: SetArgs = parse(arguments)?;
-            let natural_key = require_generic(&args.type_name, context)?;
+            let natural_key = require_generic(&args.type_name, context, generic)?;
             let current = graph_data.get(&args.id);
             let domain = args
                 .domain
@@ -172,7 +190,7 @@ pub(super) fn edits(
             if args.set.is_empty() && args.unset.is_empty() {
                 return Err(failure("invalid_input", "node.patch needs set or unset"));
             }
-            let natural_key = require_generic(existing(graph_data, &args.id)?, context)?;
+            let natural_key = require_generic(existing(graph_data, &args.id)?, context, generic)?;
             if let Some(path) = args
                 .set
                 .keys()
@@ -192,7 +210,7 @@ pub(super) fn edits(
         }
         "node.link" => {
             let args: LinkVerbArgs = parse(arguments)?;
-            require_generic(existing(graph_data, &args.id)?, context)?;
+            require_generic(existing(graph_data, &args.id)?, context, generic)?;
             vec![CoreEdit::SetLink {
                 id: args.id,
                 hierarchy: args.hierarchy,
@@ -204,7 +222,7 @@ pub(super) fn edits(
         }
         "node.unlink" => {
             let args: UnlinkArgs = parse(arguments)?;
-            require_generic(existing(graph_data, &args.id)?, context)?;
+            require_generic(existing(graph_data, &args.id)?, context, generic)?;
             vec![CoreEdit::SetLink {
                 id: args.id,
                 hierarchy: args.hierarchy,
@@ -216,7 +234,7 @@ pub(super) fn edits(
         }
         _ => {
             let args: RemoveArgs = parse(arguments)?;
-            require_generic(existing(graph_data, &args.id)?, context)?;
+            require_generic(existing(graph_data, &args.id)?, context, generic)?;
             vec![CoreEdit::Delete(vec![args.id])]
         }
     })
