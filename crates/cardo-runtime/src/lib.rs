@@ -5,6 +5,7 @@
 
 pub mod clock;
 pub mod core_adapter;
+pub mod derived;
 pub mod guard;
 pub mod ingest;
 pub mod keys;

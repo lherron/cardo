@@ -89,6 +89,7 @@ where
     D::Edit: Send,
 {
     graphs: BTreeMap<String, Graph<D>>,
+    derived: Option<Box<dyn crate::derived::DerivedWork<D>>>,
     registry: Registry,
     rules: Arc<dyn Fn() -> D + Send + Sync>,
     decode_edits: Arc<dyn Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync>,
@@ -240,6 +241,7 @@ where
     ) -> Self {
         Self {
             graphs: BTreeMap::new(),
+            derived: None,
             registry: Registry::with_base(vec![discovery::base_declarations(
                 ingest::cursor_declarations(),
             )])
@@ -375,6 +377,55 @@ where
     pub fn ledger_sources(&mut self, sources: crate::ledger::LedgerSources) {
         self.ledger_sources = sources;
     }
+    /// Installs one derived-work service on this owner.
+    pub fn derived(&mut self, service: impl crate::derived::DerivedWork<D> + 'static) {
+        assert!(self.derived.is_none(), "one derived service per owner");
+        self.derived = Some(Box::new(service));
+    }
+
+    /// All graph-changing paths (including worker and ingest commits) pass
+    /// their changes here before the owner publishes them. Replacements
+    /// made by future load/reload operations use GraphReplaced too.
+    fn derived_changes(&mut self, changes: &mut Vec<AdapterChange>) -> Option<Value> {
+        let service = self.derived.as_mut()?;
+        let mut scheduled = None;
+        let mut jobs = Vec::new();
+        for change in changes.iter() {
+            let (reason, schedule) = match change.kind {
+                ChangeKind::Receipt | ChangeKind::AuthoredCommitted => ("revision_changed", true),
+                ChangeKind::GraphOpened => ("graph_opened", false),
+                ChangeKind::GraphClosed => ("graph_closed", false),
+                ChangeKind::GraphReplaced => ("graph_replaced", false),
+                ChangeKind::RegistryChanged => ("registry_changed", false),
+                _ => continue,
+            };
+            let id = change
+                .graph
+                .as_ref()
+                .map(|g| g.graph_id.as_str())
+                .or(change.graph_id.as_deref());
+            let graph = id.and_then(|id| self.graphs.get(id));
+            let (answer, emitted) =
+                service.changed(id, graph, &self.registry.snapshot(), reason, schedule);
+            if schedule {
+                scheduled = answer;
+            }
+            jobs.extend(emitted);
+        }
+        changes.extend(jobs);
+        scheduled
+    }
+
+    fn derived_report(&mut self, report: &mut AdapterDispatchReport) {
+        if let Some(scheduled) = self.derived_changes(&mut report.changes)
+            && let AdapterDisposition::Complete(CommandOutcome::Succeeded { value }) =
+                &mut report.disposition
+            && let Some(value) = value.as_object_mut()
+        {
+            value.insert("scheduled".into(), scheduled);
+        }
+    }
+
     /// Lists `registry`'s cursored subscriptions in discovery and answers
     /// `subscriptions.status` from it (subscriptions spec §7). The product
     /// passes the same registry to `subscribe_*` and `watch_cursors`.
@@ -910,7 +961,10 @@ where
                 shutdown_persistence: None,
             });
         }
-        let result = self.dispatch_command(command_id, fence, command);
+        let mut result = self.dispatch_command(command_id, fence, command);
+        if let Ok(report) = &mut result {
+            self.derived_report(report);
+        }
         if let Some(id) = graph_id {
             match &result {
                 Ok(AdapterDispatchReport {
@@ -1143,6 +1197,33 @@ where
                 }
                 let registry = self.subscriptions.as_ref().expect("matched above");
                 subscriptions::status(registry, arguments)?
+            }
+            "job.start" | "job.status" | "job.result" | "job.cancel" if self.derived.is_some() => {
+                let registry = self.registry.snapshot();
+                let entry = registry.require_operation(&operation).map_err(refused)?;
+                let graph_id = if operation == "job.start" {
+                    let (id, target) = Self::target(fence.as_ref(), &mut arguments)?;
+                    self.check_target(&id, &target)?;
+                    Some(id)
+                } else {
+                    if fence.is_some() {
+                        return Err(failure("invalid_target", "job read/cancel takes no fence"));
+                    }
+                    None
+                };
+                entry
+                    .declaration
+                    .input
+                    .check(&arguments, "input")
+                    .map_err(|v| input_refused(&v, "input."))?;
+                let graph = graph_id.as_ref().and_then(|id| self.graphs.get(id));
+                let (value, emitted) = self
+                    .derived
+                    .as_mut()
+                    .expect("matched")
+                    .dispatch(&operation, arguments, graph, &registry)?;
+                changes.extend(emitted);
+                value
             }
             "registry.discover" => {
                 // `{"protocol": 3}` is protocol 3's wire asking for the card's
@@ -1544,7 +1625,10 @@ where
                 None => return Err(failure("unexpected_work", "work is no longer pending")),
             }
         };
-        let result = self.complete_core_work(completion);
+        let mut result = self.complete_core_work(completion);
+        if let Ok(report) = &mut result {
+            self.derived_report(report);
+        }
         if let Some(id) = lane
             && !matches!(
                 result,
@@ -1594,9 +1678,12 @@ where
         })
     }
     fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport {
-            changes: self.poll_ingest(),
-        })
+        let mut changes = self.poll_ingest();
+        self.derived_changes(&mut changes);
+        if let Some(service) = &mut self.derived {
+            changes.extend(service.poll());
+        }
+        Ok(AdapterPollReport { changes })
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         // A snapshot's readback also names the declared node types and
@@ -1624,10 +1711,16 @@ where
                 .collect(),
             persistence: None,
             registry_generation: self.registry.generation(),
-            jobs: vec![],
+            jobs: self
+                .derived
+                .as_ref()
+                .map_or_else(Vec::new, |service| service.snapshot()),
         })
     }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        if let Some(service) = &mut self.derived {
+            service.shutdown();
+        }
         self.sources.clear();
         for (_, worker) in std::mem::take(&mut self.workers) {
             Self::retire_worker(worker);
