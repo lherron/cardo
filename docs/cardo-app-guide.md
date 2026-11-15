@@ -82,7 +82,7 @@ Every opening is a builder method on `App`. All of them are optional.
 | Store | `.store(cardo_store::Migrations)` | Opens `state/<app>/<instance>.db` and migrates it; idempotent declarations enable it automatically. Services use `Context::store`, graph handlers `GraphView::store`, unfenced handlers `Call::store`. |
 | Graphs | `.graph(GraphSpec)` | Opened at start from `state/<app>/<instance>/graphs/<graph>.doms.json`, restored when the file exists. The spec carries the file's format; a file without it, or with another, refuses `format_required`. Every graph of one owner has one format, or the start refuses `format_conflict`. |
 | Caller | `.caller(\|request\| Option<Value>)` | Receives `CallerRequest { envelope, connection }`; replaces the envelope caller before protocol 3 dispatch. Without it caller JSON passes through. Rust graph contexts, `Call` and `LongCall` expose `caller`; Python handlers may take `ctx` anywhere in the signature and read `ctx.caller`, outside the input schema. `parts::Openings::caller` fills the same opening. |
-| Writes at current | `.current(\|op\| Option<graph>)` | Maps a graph operation declared `fences: none` to the graph it commits on when the caller sends no fence, last writer wins: for a write that does not depend on what the caller last read (recording an observation, touching a timestamp). Its handler is an ordinary `GraphHandler`: it reads a view and returns edits, and its rules still run in the commit. A client never asks for this: a `"current"` sent over the wire refuses `fence_required`. A mapped operation that is fenced (`current_fenced`) or names a graph the app does not open (`current_graph_unknown`) refuses the start. Single owner only; a router supplies its own `current`. |
+| Writes at current | `.current(\|op, requested_graph\| Option<graph>)` | Receives the operation and optional graph named in this request, and maps a graph operation declared `fences: none` to the graph it commits on when the caller sends no fence, last writer wins: for a write that does not depend on what the caller last read (recording an observation, touching a timestamp). Its handler is an ordinary `GraphHandler`: it reads a view and returns edits, and its rules still run in the commit. A client never asks for this: a `"current"` sent over the wire refuses `fence_required`. A mapped operation that is fenced (`current_fenced`) or names a graph the app does not open (`current_graph_unknown`) refuses the start. Single owner only; a router supplies its own `current_graph`. |
 | Format | `.format(Format)` | The saved-file format for graphs clients open at run time with `graph.open`. |
 | Directories | `.dir(path)` | Types, Python handlers, programs and guides (design §3.8), loaded at every start; one that does not load refuses the start. Any single-owner app also loads directories at run time (`kernel.load`). §11. |
 | Python | `.python(Pin)` | The interpreter a directory's handler process and programs start from. By default `<prefix>/lib/<binary>/runtime.json` beside the running binary, or `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE` for a build tree. Resolved at the first directory with Python. |
@@ -177,7 +177,7 @@ Beside the base operations of the wire (`docs/cardo-wire-v3.md`), every app answ
 - **`kernel.status`**: mount, pid, protocol, owners, incarnation, registry generation, `dirs` (each loaded directory's name, path, origin `build` or `load`, graphs, operations, types, handler pid, programs and when it loaded), `dirs_failed` (remembered directories that did not load at this start, with their violations), services and the record.
 - **`kernel.health`**: `ok`, each service's `{name, essential, main_thread, state, since, failure}`, the programs (each directory program's last state, as `<directory>.<program>`), the feeds (`ingest.status`'s bindings) and `handler_panics`.
 - **`kernel.load {path}`**, **`kernel.unload {name}`** and **`kernel.reload {name?}`**: §11. An app with an owner router refuses each `load_unsupported`.
-- **`kernel.stop`**: answers `{"stopping": true}`, then starts the ordered shutdown of §3.1 once the answer is written.
+- **`kernel.stop`**: answers `{"stopping": true}`, then starts the ordered shutdown of §3.1 once the answer is written. `App::stop_unsupported(fix)` or `parts::Openings::stop_unsupported(fix)` instead refuses `stop_unsupported` with that fix; `kernel.status.stop` reports `{supported: false, fix}` (default `{supported: true}`).
 
 ### 3.10 Testing an app
 
@@ -713,3 +713,16 @@ card's graph line disclose app-written graphs.
 
 An unfenced call runs to completion; a caller that gave up reads back. A handler
 that must be cancellable is a `Long`, which has `cancel` and `call.cancel`.
+
+
+For an embed, `parts::Record::new(app, instance, socket, graphs, dirs, start)`
+creates a starting record with the same revision, protocol, pid and start time
+as `App::run`. `cardo_app::REVISION` (also exported from `parts`) is that revision.
+Use `.serving(incarnation)` when the kernel binds, or `.failed(&failure, log_path)`
+when startup fails while the enclosing daemon continues. Hold the instance lock
+while writing the record; the constructor does not acquire it or write a file.
+
+The current opening is `.current(|op, requested_graph| Option<String>)` on App
+and Openings. A request naming one of several graphs can return that same name;
+returning None keeps the existing refusal path. There is no operation-only shim
+on the app opening. Protocol 2's separate wire opening is unchanged.

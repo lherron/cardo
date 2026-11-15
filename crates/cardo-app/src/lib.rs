@@ -49,7 +49,7 @@ use crate::args::mount;
 use crate::kernel::{Kernel, Openings, Setup};
 use crate::log::{Logger, now};
 use crate::parts::{Lock, LockError};
-use crate::record::{Protocol, Record, RecordFailure, Start, State, kernels_dir};
+use crate::record::{Record, RecordFailure, Start, State, kernels_dir};
 use crate::service::{Health, Inner, Trigger, panic_message};
 use cardo_core::graph::Rules;
 use cardo_core::graph_data::Node;
@@ -66,6 +66,9 @@ use std::path::PathBuf;
 use std::process::{ExitCode, Termination};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+/// The cardo revision this library was built from, shared with registry records.
+pub const REVISION: &str = env!("CARDO_APP_GIT_SHA");
 
 /// Names no app or directory may take: the `cardo` CLI's top-level commands
 /// and the base verbs that follow a mount (design §3.1, §5.2), with the
@@ -411,8 +414,17 @@ where
     /// operation declared `fences: none` commits on, with no fence from the
     /// caller. A mapped operation that is fenced, or that names a graph the
     /// app does not open, refuses the start.
-    pub fn current(mut self, map: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
+    pub fn current(
+        mut self,
+        map: impl Fn(&str, Option<&str>) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
         self.openings.current(map);
+        self
+    }
+
+    /// Refuse `kernel.stop` with the enclosing lifecycle's own fix line.
+    pub fn stop_unsupported(mut self, fix: impl Into<String>) -> Self {
+        self.openings.stop_unsupported(fix);
         self
     }
 
@@ -582,30 +594,18 @@ where
                 return Exit::FAILED;
             }
         };
-        let record = Record {
-            name: mount.clone(),
-            app: name.clone(),
-            instance: args.instance.clone(),
-            socket: paths.socket.clone(),
-            pid: std::process::id(),
-            protocol: Protocol {
-                major: cardo_runtime::wire3::PROTOCOL.0,
-                minor: cardo_runtime::wire3::PROTOCOL.1,
-            },
-            cardo: env!("CARDO_APP_GIT_SHA").into(),
-            incarnation: None,
-            started_at: now(),
-            dirs: Vec::new(),
-            graphs: Vec::new(),
-            graph_locations: Default::default(),
-            state: State::Starting,
-            failure: None,
-            start: Start {
+        let record = Record::new(
+            &name,
+            args.instance.clone(),
+            paths.socket.clone(),
+            Vec::new(),
+            Vec::new(),
+            Start {
                 by: args.started_by,
                 argv,
                 cwd: std::env::current_dir().unwrap_or_default(),
             },
-        };
+        );
         let record = Kept::new(record, paths.record.clone(), paths.log.clone(), process);
         if let Err(error) = record.write() {
             say(&format!(

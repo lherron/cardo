@@ -88,6 +88,57 @@ pub struct Record {
 }
 
 impl Record {
+    /// A starting record with library-owned provenance filled truthfully.
+    pub fn new(
+        app: &str,
+        instance: Option<String>,
+        socket: PathBuf,
+        graphs: Vec<String>,
+        dirs: Vec<Dir>,
+        start: Start,
+    ) -> Self {
+        Self {
+            name: crate::args::mount(app, instance.as_deref()),
+            app: app.into(),
+            instance,
+            socket,
+            pid: std::process::id(),
+            protocol: Protocol {
+                major: cardo_runtime::wire3::PROTOCOL.0,
+                minor: cardo_runtime::wire3::PROTOCOL.1,
+            },
+            cardo: crate::REVISION.into(),
+            incarnation: None,
+            started_at: crate::log::now(),
+            dirs,
+            graphs,
+            graph_locations: Default::default(),
+            state: State::Starting,
+            failure: None,
+            start,
+        }
+    }
+
+    pub fn serving(mut self, incarnation: u64) -> Self {
+        self.state = State::Serving;
+        self.incarnation = Some(incarnation);
+        self.failure = None;
+        self
+    }
+
+    /// The enclosing process may continue serving while this kernel is down.
+    pub fn failed(mut self, failure: &crate::Failure, log: PathBuf) -> Self {
+        self.state = State::Failed;
+        self.failure = Some(RecordFailure {
+            at: crate::log::now(),
+            code: failure.code.clone(),
+            message: failure.message.clone(),
+            fix: failure.fix.clone(),
+            log,
+        });
+        self
+    }
+
     /// Writes the record whole: a reader never sees half of one.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         if let Some(dir) = path.parent() {

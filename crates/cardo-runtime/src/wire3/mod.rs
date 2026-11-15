@@ -114,6 +114,9 @@ pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Res
     )
 }
 
+/// A protocol 3 write-at-current route sees the graph named by this request.
+pub type Current = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
+
 impl Owners {
     fn new(kind: Kind) -> Self {
         Self {
@@ -515,7 +518,9 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             if send(&mut log, &answer, Some(&op)).is_err() {
                 break;
             }
-            owners.answered(conn, &op);
+            if answer["ok"] == true {
+                owners.answered(conn, &op);
+            }
             continue;
         }
         // A detach names only this connection, so it needs no owner.
@@ -624,6 +629,14 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 continue;
             }
         };
+        let request_graph = args["document_id"].as_str().map(str::to_owned);
+        let current_map: Option<Current> = match &owners.kind {
+            Kind::Routed { router, .. } => router.current_graph(&name),
+            Kind::One(_) => endpoint
+                .current
+                .clone()
+                .map(|map| Arc::new(move |op: &str, _: Option<&str>| map(op)) as Current),
+        };
         let writes = catalog["operations"]
             .as_array()
             .into_iter()
@@ -657,9 +670,11 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             None
         };
         let current = |name: &str| {
-            read_graph
-                .clone()
-                .or_else(|| endpoint.current.as_deref().and_then(|f| f(name)))
+            read_graph.clone().or_else(|| {
+                current_map
+                    .as_deref()
+                    .and_then(|f| f(name, request_graph.as_deref()))
+            })
         };
         let mut pending = None;
         let admit = |graph: &str| {

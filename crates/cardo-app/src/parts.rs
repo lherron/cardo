@@ -33,7 +33,7 @@ pub use crate::record::{
     lock_path, record_path,
 };
 pub use crate::service::{Failure, Health, ServiceHealth, ServiceState};
-pub use crate::{Cancel, Long, LongCall};
+pub use crate::{Cancel, Long, LongCall, REVISION};
 use cardo_runtime::service::*;
 pub use cardo_runtime::wire3::{Caller, CallerRequest};
 use crossbeam_channel::Sender;

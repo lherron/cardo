@@ -25,8 +25,8 @@ use cardo_runtime::operation::GraphHandler;
 use cardo_runtime::service::{
     ClientRole, CommandOutcome, DispatchFailure, KernelClient, RuntimeOwner, WorkExecutor,
 };
-use cardo_runtime::wire::{self, ConnectionId, Current, OwnerInfo, OwnerRouter, RoutedHandle};
-use cardo_runtime::wire3;
+use cardo_runtime::wire::{self, ConnectionId, OwnerInfo, OwnerRouter, RoutedHandle};
+use cardo_runtime::wire3::{self, Current};
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -214,6 +214,7 @@ where
     pub(crate) format: Option<Format>,
     pub(crate) caller: Option<wire3::Caller>,
     pub(crate) current: Option<Current>,
+    pub(crate) stop_fix: Option<String>,
     pub(crate) store: Option<cardo_store::Store>,
     pub(crate) store_migrations: Option<cardo_store::Migrations>,
     pub(crate) python: Option<Python>,
@@ -284,6 +285,7 @@ where
             format: None,
             caller: None,
             current: None,
+            stop_fix: None,
             store: None,
             store_migrations: None,
             python: None,
@@ -330,6 +332,7 @@ where
             format: self.format,
             caller: self.caller,
             current: self.current,
+            stop_fix: self.stop_fix,
             store: self.store,
             store_migrations: self.store_migrations,
             python: self.python,
@@ -448,15 +451,23 @@ where
         self.caller = Some(Arc::new(admit));
     }
 
-    /// Writes at current (design §9.2): `map(op)` names the graph a graph
+    /// Writes at current (design §9.2): `map(op, requested_graph)` names the graph a graph
     /// operation declared `fences: none` commits on when the caller sends
     /// no fence. Its handler still reads a view and returns edits; cardo
     /// stages them against the graph as it is, last writer wins. A client
     /// never asks for this itself: a `"current"` sent over the wire is
     /// refused. A mapped operation must be declared `fences: none` and
     /// name a graph the app opens, or the start refuses.
-    pub fn current(&mut self, map: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
+    pub fn current(
+        &mut self,
+        map: impl Fn(&str, Option<&str>) -> Option<String> + Send + Sync + 'static,
+    ) {
         self.current = Some(Arc::new(map));
+    }
+
+    /// Refuse wire stop when the enclosing process owns this lifecycle.
+    pub fn stop_unsupported(&mut self, fix: impl Into<String>) {
+        self.stop_fix = Some(fix.into());
     }
 
     /// The saved-file format of graphs the owner opens at run time with
@@ -692,6 +703,7 @@ impl Kernel {
                 owners: Owners::Routed(make(control.clone())),
                 unfenced,
                 stop: stop_tx,
+                stop_fix: openings.stop_fix,
                 app_written: BTreeSet::new(),
                 health,
                 setup: setup.clone(),
@@ -958,6 +970,7 @@ impl Kernel {
             },
             unfenced,
             stop: stop_tx,
+            stop_fix: openings.stop_fix,
             app_written: openings
                 .graphs
                 .iter()
@@ -1209,24 +1222,30 @@ fn check_current(client: &KernelClient, map: &Current, graphs: &[String]) -> Res
         let Some(name) = op["name"].as_str() else {
             continue;
         };
-        let Some(graph) = map(name) else {
-            continue;
-        };
-        if op["fences_on"] != "none" {
-            return Err(Failure::new(
-                "current_fenced",
-                format!("{name} is mapped to commit at current but is declared with a graph fence"),
-                format!("declare {name} with fences none, or leave it out of .current"),
-            ));
-        }
-        if !graphs.contains(&graph) {
-            return Err(Failure::new(
-                "current_graph_unknown",
-                format!(
-                    "{name} is mapped to graph {graph:?}, which the app does not open at start"
-                ),
-                format!("open {graph} with .graph, or map {name} to a graph the app opens"),
-            ));
+        for requested in
+            std::iter::once(None).chain(graphs.iter().map(|graph| Some(graph.as_str())))
+        {
+            let Some(graph) = map(name, requested) else {
+                continue;
+            };
+            if op["fences_on"] != "none" {
+                return Err(Failure::new(
+                    "current_fenced",
+                    format!(
+                        "{name} is mapped to commit at current but is declared with a graph fence"
+                    ),
+                    format!("declare {name} with fences none, or leave it out of .current"),
+                ));
+            }
+            if !graphs.contains(&graph) {
+                return Err(Failure::new(
+                    "current_graph_unknown",
+                    format!(
+                        "{name} is mapped to graph {graph:?}, which the app does not open at start"
+                    ),
+                    format!("open {graph} with .graph, or map {name} to a graph the app opens"),
+                ));
+            }
         }
     }
     Ok(())
@@ -1271,6 +1290,7 @@ pub(crate) struct AppRouter {
     owners: Owners,
     unfenced: Vec<Unfenced>,
     stop: Sender<String>,
+    stop_fix: Option<String>,
     app_written: BTreeSet<String>,
     health: Health,
     setup: Setup,
@@ -1376,6 +1396,8 @@ impl AppRouter {
             "dirs_failed": self.dirs.as_ref().map_or(json!([]), |d| d.status()["failed"].clone()),
             "changes": self.dirs.as_ref().map_or(json!({"hot": null, "warm": null}), |d| d.status()["changes"].clone()),
             "services": self.health.services(),
+            "stop": self.stop_fix.as_ref().map_or(json!({"supported":true}),
+                |fix| json!({"supported":false,"fix":fix})),
             "graphs": self.default_client().and_then(|c| c.inspect_discovery().ok().flatten())
                 .map(|d| d["graphs"].as_array().into_iter().flatten().filter_map(Value::as_str)
                     .map(|g| json!({"graph":g,"app_written":self.app_written.contains(g)})).collect::<Vec<_>>())
@@ -1684,7 +1706,17 @@ impl OwnerRouter for AppRouter {
             "call.cancel" => return self.calls.cancel(args["call"].as_str().unwrap_or("")),
             "kernel.status" => return Ok(self.status()),
             "kernel.health" => return Ok(self.health()),
-            "kernel.stop" => return Ok(json!({"stopping": true})),
+            "kernel.stop" => {
+                return match &self.stop_fix {
+                    Some(fix) => Err(Failure::new(
+                        "stop_unsupported",
+                        "this kernel cannot be stopped over the wire",
+                        fix,
+                    )
+                    .refusal("")),
+                    None => Ok(json!({"stopping": true})),
+                };
+            }
             "kernel.load" | "kernel.unload" | "kernel.reload" => {
                 return self.directory(name, args);
             }
@@ -1717,7 +1749,7 @@ impl OwnerRouter for AppRouter {
     }
 
     fn host_answered(&self, conn: ConnectionId, name: &str) {
-        if name == "kernel.stop" {
+        if name == "kernel.stop" && self.stop_fix.is_none() {
             self.calls.close(None);
             let _ = self.stop.send("kernel.stop".into());
         } else if let Owners::Routed(router) = &self.owners {
@@ -1756,9 +1788,9 @@ impl OwnerRouter for AppRouter {
             Owners::One { .. } => Ok(()),
         }
     }
-    fn current(&self, name: &str) -> Option<Current> {
+    fn current_graph(&self, name: &str) -> Option<Current> {
         match &self.owners {
-            Owners::Routed(router) => router.current(name),
+            Owners::Routed(router) => router.current_graph(name),
             Owners::One { current, .. } => current.clone(),
         }
     }
@@ -1839,8 +1871,8 @@ impl OwnerRouter for Shared {
     fn admit_graph_write(&self, owner: &str, graph: &str) -> Result<(), wire::Refusal> {
         self.0.admit_graph_write(owner, graph)
     }
-    fn current(&self, name: &str) -> Option<Current> {
-        self.0.current(name)
+    fn current_graph(&self, name: &str) -> Option<Current> {
+        self.0.current_graph(name)
     }
     fn ledger_sources(&self, name: &str) -> LedgerSources {
         OwnerRouter::ledger_sources(&*self.0, name)

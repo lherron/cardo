@@ -146,6 +146,12 @@ pub trait OwnerRouter: Send + Sync {
     fn current(&self, _name: &str) -> Option<Current> {
         None
     }
+    /// Protocol 3 route with the request's optional graph. Protocol 2 keeps
+    /// its operation-only opening above.
+    fn current_graph(&self, name: &str) -> Option<crate::wire3::Current> {
+        self.current(name)
+            .map(|map| Arc::new(move |op: &str, _: Option<&str>| map(op)) as crate::wire3::Current)
+    }
     /// Selected owner's equivalent of [`WireServer::with_ledger_sources`].
     fn ledger_sources(&self, _name: &str) -> LedgerSources {
         LedgerSources::default()

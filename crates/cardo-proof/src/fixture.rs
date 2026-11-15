@@ -456,7 +456,7 @@ pub fn run() -> Exit {
                 let spec = GraphSpec::new("gate", Format::new("fixture", 1));
                 if existing { spec.existing() } else { spec }
             })
-            .current(move |op| (op == "fixture.mark").then(|| target.to_string()));
+            .current(move |op, _graph| (op == "fixture.mark").then(|| target.to_string()));
     }
     if let Some(batch_seconds) = batch_seconds {
         app = app.limits(cardo_app::Limits {

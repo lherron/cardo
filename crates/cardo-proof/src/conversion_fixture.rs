@@ -17,10 +17,13 @@ pub fn run() -> Exit {
     let (app, ()) = App::with_arguments("conversion-fixture", "conversion-fixture", |_| Ok(()));
     let mut commit = declaration("conversion.commit");
     commit.fences = cardo_core::OperationFences::Graph;
-    app.current(|op| (op == "conversion.owned").then(|| "world".to_string()))
+    app.stop_unsupported("stop the enclosing daemon with launchctl").current(|op, graph| if op == "conversion.owned" { Some("world".to_string()) } else { (op == "conversion.current")
+            .then(|| graph.filter(|g| matches!(*g, "left" | "right")).map(str::to_owned)).flatten() })
+        .graph(GraphSpec::new("left", Format::new("conversion", 1)))
+        .graph(GraphSpec::new("right", Format::new("conversion", 1)))
         .graph(GraphSpec::new("world", Format::new("conversion", 1)).app_written())
         .provider_json(
-            json!({"provider":"conversion", "version":"1", "operations":[declaration("conversion.owned"), commit], "node_types":[{
+            json!({"provider":"conversion", "version":"1", "operations":[declaration("conversion.owned"), commit, declaration("conversion.current")], "node_types":[{
                 "name":"conversion.item", "schema_version":1,"root":true,"edits":"generic",
                 "payload":{"kind":"object","fields":{}}
             }]}),
@@ -33,6 +36,19 @@ pub fn run() -> Exit {
                 Ok(cardo_app::OperationResult::write(json!(true), vec![cardo_core::CoreEdit::PutById {
                     id:"handled".into(), type_name:"conversion.item".into(), payload:json!({}), domain:json!({})
                 }]))
+            }).into(),
+            cardo_app::GraphHandler::<cardo_core::CoreRules>::new("conversion.current", "conversion", |_,_,_| {
+                Ok(cardo_app::OperationResult::write(json!(true), vec![cardo_core::CoreEdit::PutById {
+                    id:"observed".into(), type_name:"conversion.item".into(), payload:json!({}), domain:json!({})
+                }]))
+            }).into(),
+            Unfenced::new(declaration("conversion.record"), |_| {
+                let record=embed_record();
+                let mut value=record.to_json();
+                value["serving"]=record.clone().serving(42).to_json();
+                value["failed"]=record.failed(&refusal(), "/tmp/embed.log".into()).to_json();
+                value["revision"]=json!(cardo_app::REVISION);
+                Ok(value)
             }).into(),
             Unfenced::new(declaration("conversion.refuse"), |_| Err(refusal())).into(),
             Long::new(
@@ -58,4 +74,20 @@ pub fn run() -> Exit {
             .into(),
         ])
         .run()
+}
+
+fn embed_record() -> cardo_app::parts::Record {
+    use cardo_app::parts::{Record, Start, StartedBy};
+    Record::new(
+        "embed",
+        None,
+        "/tmp/embed.sock".into(),
+        vec!["world".into()],
+        vec![],
+        Start {
+            by: StartedBy::Foreground,
+            argv: vec!["embed".into()],
+            cwd: "/tmp".into(),
+        },
+    )
 }

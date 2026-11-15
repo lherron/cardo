@@ -630,7 +630,7 @@ Paths come from one root, `~/praesidium/var` by default and `--root` otherwise: 
 | Migrations | a function per type, in Rust or in the directory | §3.9 |
 | Directories | `.dir(path)`, and `load` at run time | §3.8 |
 | Handlers | Rust functions, or Python in the directory | one handler per operation; a duplicate refuses. A Rust handler on a graph is given a read view of that graph and a way to take new ids, and changes the graph only through the edits it returns; the type it is given has no `stage` or `commit`, so this is checked by the compiler. A Rust handler with no graph runs on its connection's thread, never on the owner, so handlers on different connections run at once and one may block (a simulation's handler waits for its loop to answer). A connection's own calls are answered in order. |
-| Writes at current | a map from operation to graph | for an operation whose write does not depend on what the caller last read: recording an observation, touching a timestamp. The app names it; cardo commits its edits against the graph as it is, and the caller sends no fence. Discovery shows the operation as `fences: none`. A client can never ask for this itself: a fence of `"current"` sent over the wire is still refused (wire v3 §5). Its checks run inside the commit, so a rule can still refuse it. |
+| Writes at current | a map from operation and optional requested graph to graph | for an operation whose write does not depend on what the caller last read: recording an observation, touching a timestamp. The app names it; cardo commits its edits against the graph as it is, and the caller sends no fence. Discovery shows the operation as `fences: none`. A client can never ask for this itself: a fence of `"current"` sent over the wire is still refused (wire v3 §5). Its checks run inside the commit, so a rule can still refuse it. |
 | Caller | a function from the request to the admitted caller | for a host that decides who is calling (the praesidium kernel admits a principal and a scope). What it returns replaces the envelope's `caller` before dispatch, reaches every handler as its context's caller (§3.3) in Rust and in Python, and is what `call.started` reports. Without the opening the envelope's own `caller` is passed through as sent. A client can never set the admitted caller on a host that fills this opening. |
 | Arguments | a parser for the arguments after the standard ones | a parse error prints usage and exits with the usage code; the parsed value is given to graph open specs, services and handlers. This is where `cardo arris start diagram.arris.json --gui` (§5.5) lands. |
 | Programs, feeds | files in the directory, or Rust sources | supervised by cardo |
@@ -956,6 +956,14 @@ Two corrections from the first people to build on r20.
    with a fix explaining that the app writes it itself. In-process writes remain
    admitted. This is independent of rebuildable ingest-only graphs, whose existing
    `projection_read_only` rule remains. Status and the card disclose this policy.
+3. The current opening takes the operation and the request's optional graph;
+   returning a graph commits there and returning None refuses as before.
+4. `parts::Record::new` fills the build revision, protocol, process id and start
+   time; App uses it too. Embedders supply their own identity, paths, graphs,
+   directories and start provenance, and can record starting, serving or failure.
+   `cardo_app::REVISION` exports the same revision.
+5. An embedder can disable wire stop with its own fix. `kernel.stop` then refuses
+   `stop_unsupported`; status reports support and the fix. Default stop is unchanged.
 
 ## 32. What r24 changed
 
