@@ -33,9 +33,9 @@ Rulings that the code cannot express. Each entry says who ruled and when.
 1. **Platform-as-process: no.** §0.1 stands.
 2. **A product's kernel lives in the product's process.**
 3. **The embedding kit is the platform work worth funding** (§4).
-4. **One collective cardo rev.** Every product pins the same cardo rev, and within a product every cardo crate names that one rev. The rev moves as a campaign across the products, per wire phase or when a cardo fix bites a consumer, not by calendar (ruled 2026-10-30). Each product's `Cargo.toml` is the record of what it pins. The campaign that next moves the rev also moves the product profiles out of cardo (§4, row 4), each product adopting its profile in the same change as its bump.
+4. **One collective cardo rev.** *Replaced from protocol 3 (Lance, 2026-11-15; contract `cardo.lattice-v1` §10): kernels are separate processes, so the wire protocol version is the contract between them, products pin a tagged cardo release, and each product's conformance profile moves to its own repo. Until a product moves to protocol 3 the text below still binds it.* Every product pins the same cardo rev, and within a product every cardo crate names that one rev. The rev moves as a campaign across the products, per wire phase or when a cardo fix bites a consumer, not by calendar (ruled 2026-10-30). Each product's `Cargo.toml` is the record of what it pins. The campaign that next moves the rev also moves the product profiles out of cardo (§4, row 4), each product adopting its profile in the same change as its bump.
 
 ## 6. Explicitly not recommended
 
-- A cardo "application host" binary that loads product domains as plugins or dylibs. A game engine's in-process library and a GUI's window cannot run in it, and a daemon would have to ship its state to it.
+- *Amended (Lance, 2026-11-15; contract `cardo.lattice-v1` §2): this entry applies only to a product with in-process state. An app with none is served from a directory by the generic kernel.* A cardo "application host" binary that loads product domains as plugins or dylibs. A game engine's in-process library and a GUI's window cannot run in it, and a daemon would have to ship its state to it.
 - A type-erased multi-domain `RuntimeOwner`. Several owners per process is already expressible (wire v2 §15).
