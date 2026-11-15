@@ -1,0 +1,88 @@
+//! `cardo <m>[/<graph>] batch FILE|- --fence TOKEN`: one `graph.batch`
+//! (design `cardo-lattice-v1.md` §5.7, wire v3 §7.1) from a file of calls,
+//! one JSON object `{op, args}` per line, so a batch needs no Python.
+//!
+//! Blank lines and lines starting with `#` are skipped. A line that is not
+//! a call is a usage error naming its line, and nothing is sent. The batch
+//! commits as one revision, one receipt and one undo step, or not at all;
+//! a committed batch prints `{result: {results}, receipt, fence}` like any
+//! write, and a refusal names the call under `details.call`.
+
+use crate::args::Words;
+use crate::out::{self, Fail};
+use crate::session::Session;
+use crate::token::Fence;
+use serde_json::{Value, json};
+use std::io::Read;
+
+/// Reads the calls: one `{op, args?}` object per line.
+fn calls(path: &str) -> Result<Vec<Value>, Fail> {
+    let text = if path == "-" {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|error| Fail::Usage(format!("batch: reading stdin: {error}")))?;
+        text
+    } else {
+        std::fs::read_to_string(path)
+            .map_err(|error| Fail::Usage(format!("batch: reading {path}: {error}")))?
+    };
+    let mut calls = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let call: Value = serde_json::from_str(line).map_err(|error| {
+            Fail::Usage(format!("batch: line {} is not JSON: {error}", number + 1))
+        })?;
+        let shaped = call.as_object().is_some_and(|map| {
+            map.get("op").is_some_and(Value::is_string)
+                && map.keys().all(|key| key == "op" || key == "args")
+        });
+        if !shaped {
+            return Err(Fail::Usage(format!(
+                "batch: line {} is not a call; a call is {{\"op\": NAME, \"args\": {{…}}}}",
+                number + 1
+            )));
+        }
+        calls.push(call);
+    }
+    if calls.is_empty() {
+        return Err(Fail::Usage(format!("batch: {path} holds no calls")));
+    }
+    Ok(calls)
+}
+
+pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
+    let words = Words::parse("batch", words, &["--fence"], &[])?;
+    let [file] = words.exactly("batch", &["FILE"])?.try_into().expect("one");
+    let calls = calls(&file)?;
+    let fence = words.one("--fence")?.map(Fence::decode).transpose()?;
+    if let Some(fence) = &fence
+        && fence.mount != s.addr.mount
+    {
+        fence.check(&s.addr.mount, None, &fence.graph)?;
+    }
+    let owner = s.owner()?;
+    let graph = match (&s.addr.graph, &fence) {
+        (Some(graph), _) => graph.clone(),
+        (None, Some(fence)) => fence.graph.clone(),
+        (None, None) => s.graph()?,
+    };
+    let mut args = json!({"graph": graph, "calls": calls});
+    if let Some(fence) = &fence {
+        fence.check(&s.addr.mount, owner.as_deref(), &graph)?;
+        args["target"] = fence.target();
+    }
+    let reply = s.write("graph.batch", args, owner.as_deref())?;
+    let mut answer = json!({"result": reply.result});
+    if let Some(receipt) = &reply.receipt {
+        answer["receipt"] = receipt.clone();
+        if let Some(fence) = Fence::after(&s.addr.mount, owner.as_deref(), receipt) {
+            answer["fence"] = json!(fence.encode());
+        }
+    }
+    out::print(&answer);
+    Ok(())
+}

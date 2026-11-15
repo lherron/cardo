@@ -2,7 +2,7 @@
 
 One binary that operates any protocol 3 kernel, built in `crates/cardo-cli` and installed by `just install` (or `just install-cli`) as `~/.cargo/bin/cardo`. The design is `cardo-lattice-v1.md` §5; this guide says what the binary does as built. It links no product code: every app-specific word it prints comes from the kernel it addresses, at that moment.
 
-Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `restart`, the protocol check, and discovery help (`card`, `help`, `help search`). Not built yet, each with its own task: generated subcommands, files, `apps`, `start` and `<mount> help` (T-13548); `serve`, `load`, `unload`, `check`, `deps install` (T-13541); `calls`, `cancel`; `graphs move`; `map`, `resolve`, `check-addresses`; `run`, `batch` (T-13547); `new` (T-13545). A reserved word that is not built yet exits 2 and says so. Which words are commands and base verbs is `cardo_app::RESERVED_NAMES`, the one list no app may be named (`crates/cardo-app/src/lib.rs`), and `crates/cardo-cli/src/main.rs` classifies every first word and verb by it.
+Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `restart`, the protocol check, and discovery help (`card`, `help`, `help search`). Not built yet, each with its own task: generated subcommands, files, `apps`, `start` and `<mount> help` (T-13548); `serve`, `load`, `unload`, `check`, `deps install` (T-13541); `calls`, `cancel`; `graphs move`; `map`, `resolve`, `check-addresses`; `run` (T-13547); `new` (T-13545). A reserved word that is not built yet exits 2 and says so. Which words are commands and base verbs is `cardo_app::RESERVED_NAMES`, the one list no app may be named (`crates/cardo-app/src/lib.rs`), and `crates/cardo-cli/src/main.rs` classifies every first word and verb by it.
 
 ## 1. Addressing
 
@@ -36,6 +36,7 @@ Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `re
 | `query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]]… [--limit N] [--after NEXT]` | `graph.query` | rows, `cursor`, `next`, `fence`, `at` |
 | `get ID` | `graph.inspect` | the node and a node-scoped fence |
 | `op NAME [ARGS-JSON \| -] [--fence T]` | the operation as written; `graph` added from the address or fence when its discovery entry has `fences_on: graph` | `{result, receipt?, fence?}`; `graph.open`'s answer is a fence |
+| `batch FILE\|- --fence T` | one `graph.batch` (wire v3 §7.1) from a file of calls, one `{"op", "args"}` object per line; blank lines and `#` lines are skipped, and a line that is not a call is a usage error naming it, with nothing sent (`crates/cardo-cli/src/batch.rs`) | `{result: {results}, receipt, fence}`; a refusal names the call in `details.call` |
 | `set ID TYPE PAYLOAD-JSON [--domain JSON] [--links JSON] --fence T` | `node.set` | `{result, receipt, fence}` |
 | `patch ID [--set path=value]… [--unset path]… --fence T` | `node.patch` | 〃 |
 | `link ID HIERARCHY PARENT [--order O] --fence T`, `unlink ID HIERARCHY --fence T`, `remove ID --fence T` | `node.link`, `node.unlink`, `node.remove` | 〃 |
