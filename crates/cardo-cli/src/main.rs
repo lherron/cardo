@@ -1,0 +1,170 @@
+//! `cardo`: one binary that operates any protocol 3 kernel (design
+//! `cardo-lattice-v1.md` §5, `docs/cardo-cli.md`).
+//!
+//! Every command names its mount: `cardo <mount>[@<owner>][/<graph>] <verb>
+//! …`. The mount is found in the kernel registry (§4); there is no current
+//! app and no environment variable that selects one. The CLI holds no app
+//! code: every app-specific word it prints comes from that kernel at that
+//! moment. Which words are commands and base verbs is
+//! `cardo_app::RESERVED_NAMES`, the one list no app may take as its name.
+
+mod address;
+mod args;
+mod life;
+mod out;
+mod read;
+mod registry;
+mod session;
+mod stream;
+mod token;
+mod wire;
+mod write;
+
+use address::Address;
+use cardo_app::RESERVED_NAMES;
+use out::Fail;
+use session::Session;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+cardo [--root DIR] [--text] ls [--all]
+cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …
+
+reads (each prints a fence token):
+  describe NAME                      one operation or type in full
+  query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]] [--limit N] [--after NEXT]
+  get ID                             one node and a node-scoped fence
+writes (take --fence TOKEN from a read; print the fence after the commit):
+  op NAME [ARGS-JSON | -] [--fence T]
+  set ID TYPE PAYLOAD-JSON [--domain JSON] [--links JSON] --fence T
+  patch ID [--set path=value]… [--unset path]… --fence T
+  link ID HIERARCHY PARENT [--order O] --fence T
+  unlink ID HIERARCHY --fence T
+  remove ID --fence T
+  undo --fence T | redo --fence T
+streams:
+  watch TYPE [--where …] [--fields …] --for SECONDS
+  wait TYPE [--where …] --until field=value[,value]|gone|any --timeout SECONDS
+  follow SOURCE [--filter JSON] [--after CURSOR|start] --for SECONDS
+  diff --since RECEIPT|REVISION
+the kernel:
+  status | reload | stop [--timeout S] | restart [--timeout S]
+  log [--lines N] [--for SECONDS] | perf | conform
+
+exit: 0 ok, 1 refused, 2 usage, 3 time bound, 7 outcome unknown, 75 no such live mount";
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let code = match run(argv) {
+        Ok(()) => out::EXIT_OK,
+        Err(fail) => fail.report(),
+    };
+    ExitCode::from(code)
+}
+
+/// Takes `--root DIR` and `--text` from anywhere in the command line.
+fn globals(argv: Vec<String>) -> Result<(PathBuf, Vec<String>), Fail> {
+    let mut root = None;
+    let mut text = false;
+    let mut rest = Vec::new();
+    let mut words = argv.into_iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--root" => {
+                let dir = words
+                    .next()
+                    .ok_or_else(|| Fail::Usage("--root takes a directory".into()))?;
+                root = Some(PathBuf::from(dir));
+            }
+            "--text" => text = true,
+            _ => match word.strip_prefix("--root=") {
+                Some(dir) => root = Some(PathBuf::from(dir)),
+                None => rest.push(word),
+            },
+        }
+    }
+    out::set_text(text);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let root = match root {
+        Some(root) if root.is_relative() => cwd.join(root),
+        Some(root) => root,
+        None => cardo_app::args::default_root(),
+    };
+    Ok((root, rest))
+}
+
+fn run(argv: Vec<String>) -> Result<(), Fail> {
+    let (root, argv) = globals(argv)?;
+    let Some((first, rest)) = argv.split_first() else {
+        println!("{USAGE}");
+        return Ok(());
+    };
+    match first.as_str() {
+        "--help" | "-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        "ls" => return read::ls(&root, rest),
+        word if RESERVED_NAMES.contains(&word) => {
+            return Err(Fail::Usage(format!(
+                "`cardo {word}` is not built in this cardo yet; mount commands are `cardo <mount> <verb>`"
+            )));
+        }
+        _ => {}
+    }
+    let addr = Address::parse(first)?;
+    if RESERVED_NAMES.contains(&addr.app()) {
+        return Err(Fail::Usage(format!(
+            "{:?} is a cardo command or base verb, so no app is named it",
+            addr.app()
+        )));
+    }
+    let Some((verb, words)) = rest.split_first() else {
+        return Err(Fail::Usage(format!("{first} needs a verb")));
+    };
+    // Verbs that read the registry record themselves.
+    match verb.as_str() {
+        "status" => return read::status(&root, &addr, words),
+        "stop" => return life::stop(&root, &addr, words),
+        "restart" => return life::restart(&root, &addr, words),
+        "reload" => return life::reload(&root, &addr, words),
+        "log" => return life::log(&root, &addr, words),
+        "conform" => return life::conform(&root, &addr, words),
+        _ => {}
+    }
+    let handler: fn(&mut Session, &[String]) -> Result<(), Fail> = match verb.as_str() {
+        "describe" => read::describe,
+        "query" => read::query,
+        "get" => read::get,
+        "perf" => read::perf,
+        "op" => write::op,
+        "set" => write::set,
+        "patch" => write::patch,
+        "link" => write::link,
+        "unlink" => write::unlink,
+        "remove" => write::remove,
+        "undo" => |s, w| write::history(s, "undo", w),
+        "redo" => |s, w| write::history(s, "redo", w),
+        "watch" => stream::watch,
+        "wait" => stream::wait,
+        "follow" => stream::follow,
+        "diff" => stream::diff,
+        "--help" | "-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        word if RESERVED_NAMES.contains(&word) => {
+            return Err(Fail::Usage(format!(
+                "`cardo <mount> {word}` is not built in this cardo yet"
+            )));
+        }
+        word => {
+            return Err(Fail::Usage(format!(
+                "{word:?} is not a base verb; reach a declared operation with `cardo {first} op NAME [ARGS-JSON]`"
+            )));
+        }
+    };
+    let mut session = Session::open(&root, &addr)?;
+    handler(&mut session, words)
+}

@@ -173,7 +173,7 @@ Beside the base operations of the wire (`docs/cardo-wire-v3.md`), every app answ
 
 ### 3.10 Testing an app
 
-`cardo_app::test::start(app)` runs the whole app in the test's process on a scratch root under `/tmp`, and returns once it serves (`Running`: `socket()`, `record()`, `paths`, `stop()`, `wait()`). It installs no signal handlers and prints no ready line. A start that refuses answers `Refused { exit, paths }`, whose `record()` is the failed record. `crates/cardo-app/tests/app.rs` is the example. `cardo <mount> conform` (the CLI task) runs the wire suite against a served app.
+`cardo_app::test::start(app)` runs the whole app in the test's process on a scratch root under `/tmp`, and returns once it serves (`Running`: `socket()`, `record()`, `paths`, `stop()`, `wait()`). It installs no signal handlers and prints no ready line. A start that refuses answers `Refused { exit, paths }`, whose `record()` is the failed record. `crates/cardo-app/tests/app.rs` is the example. `cardo <mount> conform` runs the wire suite's socket classes against a served app (`docs/cardo-cli.md` §4).
 
 ### 3.11 Dropping down: the parts
 

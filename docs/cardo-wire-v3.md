@@ -559,4 +559,4 @@ A graph readback has `extent` `full` or `changed`. Full readbacks carry `authore
 | Receipts that separate accepted / committed / persisted / replied | Not built; the journal is deferred (semantics §12). A receipt is the commit receipt. |
 | Currentness fields on results | Not built; semantics §9 gives currentness to cardo-execution. |
 | The `key`, `children` and `all` read predicates | Not built until a writer that contends needs them (ingest v1 §10). |
-| `cardo help`, `help search`, `cardo <mount> card` and `describe` | The CLI verbs that print §4.1 and §4.2 (design §5.2), T-13565. |
+| `cardo help`, `help search` and `cardo <mount> card` | The CLI verbs that print §4.2 (design §5.2), T-13565. `cardo <mount> describe` prints §4.1's `{operation}` and `{type}` reads (`docs/cardo-cli.md`). |

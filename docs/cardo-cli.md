@@ -1,0 +1,71 @@
+# The `cardo` CLI
+
+One binary that operates any protocol 3 kernel, built in `crates/cardo-cli` and installed by `just install` (or `just install-cli`) as `~/.cargo/bin/cardo`. The design is `cardo-lattice-v1.md` §5; this guide says what the binary does as built. It links no product code: every app-specific word it prints comes from the kernel it addresses, at that moment.
+
+Built here (T-13539): addressing, `ls`, the base verbs below, fence tokens, `stop` and `restart`, and the protocol check. Not built yet, each with its own task: `card`, `help` and `help search` (T-13565); generated subcommands, files, `apps`, `start` and `<mount> help` (T-13548); `serve`, `load`, `unload`, `check`, `deps install` (T-13541); `calls`, `cancel`; `graphs move`; `map`, `resolve`, `check-addresses`; `run`, `batch` (T-13547); `new` (T-13545). A reserved word that is not built yet exits 2 and says so. Which words are commands and base verbs is `cardo_app::RESERVED_NAMES`, the one list no app may be named (`crates/cardo-app/src/lib.rs`), and `crates/cardo-cli/src/main.rs` classifies every first word and verb by it.
+
+## 1. Addressing
+
+`cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …`
+
+- The mount is the name of a registry record, `<root>/run/cardo/kernels/<mount>.json` (design §4): `<app>` or `<app>:<instance>`. `--root` defaults to `~/praesidium/var`. There is no current app, no `use`, and no environment variable that selects one.
+- A record is used only when it is live: its pid runs and holds the single-instance lock beside its socket. A mount with no record, or a record that is not live, exits 75.
+- `@<owner>` names the owner on every request (wire v3 §2). Without it the CLI asks `owner.list` and uses the default owner, or the only one; on a kernel with several and no default it sends no owner and the kernel refuses `owner_required`, whose fix the CLI rewrites to the addresses to use (`address one owner: m@a or m@b`).
+- `/<graph>` names the graph. Without it a command uses the one graph its owner has open (read with `resync`); none, or several, refuse `graph_required` with the graphs in `details`. A write whose `--fence` names a graph uses that graph.
+- `cardo ls [--all]` prints one row per owner of every live kernel, `address` first (`cardo-proof:routed@a`), with its graphs, protocol, pid and uptime. `--all` adds records that are not live, with their state.
+
+## 2. Output and exit codes
+
+- One JSON object on stdout. `--text` prints the same object as `key: value` lines and its first array of objects as a table, a row's `payload` spread into columns. Streams (`watch`, `follow`, `log`) print one JSON line per event, and end with an `end` line.
+- A refusal prints `{"ok": false, "error": {code, message, details}}` on stdout, in the one refusal shape (design §6.2), and one line per violation on stderr: `code: path: message -- fix: …`.
+- Exit codes (`crates/cardo-cli/src/out.rs`): 0 ok; 1 refused; 2 usage; 3 a `wait`, `watch`, `follow`, `log --for`, `stop` or `restart` ended on its time bound; 7 a write was sent and its reply was lost (read back before repeating); 75 no such live mount.
+
+## 3. Fences
+
+- Every read of a graph prints `fence`, a token, and `at`, what it names (`{owner, graph, session, revision}`). `query`, `watch`'s snapshot and diffs, `wait` and `diff` print a whole-graph fence; `get ID` prints a node-scoped one on that node (wire v3 §5).
+- A write takes `--fence TOKEN`. The token carries the mount, owner, graph, session and either the revision or the node reads (`crates/cardo-cli/src/token.rs`, `Fence`). One read from another mount, owner or graph is refused `fence_mismatch` before the write is sent. A write with no `--fence` is sent with no fence, and the kernel refuses it: there is no flag that means "whatever is current".
+- A committed write prints `{result, receipt, fence}`, where `fence` is the whole-graph fence after the commit, so a second write needs no read in between when nothing else has committed.
+- The token is `f1.` and the base64url of compact JSON; a `follow` cursor is `c1.` and the same. Only the CLI reads them; pass them back unchanged.
+
+## 4. Verbs
+
+| Verb | Sends | Prints |
+|---|---|---|
+| `describe NAME` | `registry.discover {operation}`, then `{type}` | the entry and the generation |
+| `query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]]… [--limit N] [--after NEXT]` | `graph.query` | rows, `cursor`, `next`, `fence`, `at` |
+| `get ID` | `graph.inspect` | the node and a node-scoped fence |
+| `op NAME [ARGS-JSON \| -] [--fence T]` | the operation as written; `graph` added from the address or fence when its discovery entry has `fences_on: graph` | `{result, receipt?, fence?}`; `graph.open`'s answer is a fence |
+| `set ID TYPE PAYLOAD-JSON [--domain JSON] [--links JSON] --fence T` | `node.set` | `{result, receipt, fence}` |
+| `patch ID [--set path=value]… [--unset path]… --fence T` | `node.patch` | 〃 |
+| `link ID HIERARCHY PARENT [--order O] --fence T`, `unlink ID HIERARCHY --fence T`, `remove ID --fence T` | `node.link`, `node.unlink`, `node.remove` | 〃 |
+| `undo --fence T`, `redo --fence T` | `graph.undo`, `graph.redo` | 〃 |
+| `watch TYPE [--where …] [--fields …] --for SECONDS` | `query.subscribe` | a `snapshot` line, a `diff` line per change, and `end` with the last cursor and fence; exit 3. A lagged stream subscribes again and prints a new snapshot marked `resubscribed`. |
+| `wait TYPE [--where …] --until EXPR --timeout SECONDS` | `query.subscribe` | `{matched: true, row, fence}` exit 0, or `{matched: false, …}` exit 3 |
+| `follow SOURCE [--filter JSON] [--after CURSOR \| start] --for SECONDS` | `events.subscribe {source, after, incarnation}` | each row as a line, then `end` with the cursor; exit 3 |
+| `diff --since RECEIPT \| REVISION` | `graph.query`, then a ring replay of receipts | the receipts after that point in this session and the ids they changed |
+| `status` | `kernel.status`, or the record when not live | see §5 |
+| `reload` | `kernel.reload` | its answer; a kernel that declares none refuses `reload_unsupported` |
+| `stop [--timeout S]`, `restart [--timeout S]` | `kernel.stop` | see §5 |
+| `log [--lines N] [--for SECONDS]` | nothing: it reads `logs/<app>/<kernel or instance>.log` | the last lines, then new ones until the bound |
+| `perf` | `perf.snapshot` | the snapshot |
+| `conform` | `conformance/wire_suite.py --protocol 3` | the suite's socket classes against the mount, for `cardo-proof` and `cardo-ui` |
+
+- `--where path=value` is equality on a dotted payload path (or `domain.<attr>`), as `graph.query` takes it; the value is JSON when it parses and a string otherwise. `--where '{"a": 1}'` gives the object whole.
+- `wait`'s `EXPR` is `field=value[,value]` (a payload path, `domain.<attr>`, or the row's `id`, `type` or `revision`; a value matches as JSON or as the string), `any` (a matching row exists) or `gone` (none does). It reads the matching rows first, so a condition already true answers at once, then applies each diff. A lagged, reset or dropped stream subscribes again and reads the state again; between attempts it reads the registry again, so it follows a kernel that restarted. It sees the state at each read and every change while it waits, and says nothing about a condition that came and went between two calls.
+- `follow`'s cursor is the ledger's own `{incarnation, seq}` (wire v3 §13), or the kernel source's `{host_incarnation, cursor}`, so a ledger cursor survives a kernel restart: a follow resumed from it skips and repeats nothing. `--after start` reads from the source's floor; no `--after` follows new rows only. A cursor from another mount, owner or source refuses `cursor_mismatch`; one the source can no longer resume from ends with the stream's `lag` line and refuses `lag`.
+- `diff` reads the owner's event ring, so it reaches back only as far as the ring holds receipts of the graph's current session; further back refuses `history_unavailable`.
+- `conform` runs the classes that grade the socket they are given; the classes that serve hosts of their own run under `just conformance`. The suite is installed at `~/.cargo/lib/cardo/conformance/` by `just install-cli`, else read from the checkout the binary was built in. An app with no profile here refuses `conform_unsupported`: each product's profile lives in its own repo (design §10).
+
+## 5. Status, stop and restart
+
+- `status` on a live mount prints `kernel.status` with `live: true`. On a mount that is not live it reads the record, prints `{live: false, state, failure, record}` and exits 75 (design §3.6). A `failed` record's stderr line is its failure's code, message and fix; a record still `starting` whose pid is gone says the start died without reporting and names its log.
+- `stop` sends `kernel.stop` and waits until the kernel releases its lock (30 s by default, exit 3 past it).
+- `restart` reads the record's `start` (design §4). `by: start` stops the kernel, runs the recorded `argv` again in the recorded `cwd`, in its own process group with its output appended to `logs/<app>/<kernel or instance>.start.log`, and waits until a new record reads `serving` (60 s by default). It prints the new pid and incarnation beside the previous ones. A new record that reads `failed` refuses with that record's code, message and fix; a process that exits first refuses `start_failed` with the last lines of the start log. `by: foreground` refuses `restart_unsupported` before anything is stopped, with the recorded command in the fix line.
+
+## 6. Protocol
+
+The CLI speaks the protocol `cardo_runtime::wire3::PROTOCOL` names (3.0). Before it connects it reads the record's `protocol` (`crates/cardo-cli/src/registry.rs`, `Entry::check_protocol`): another major refuses `protocol_mismatch` with one line that says which side is older and the command that moves it; another minor is used as is. A record and every reply are read leniently, so members a newer minor adds are ignored.
+
+`CARDO_CLI_PROTOCOL=MAJOR.MINOR` makes the CLI report another version. It exists so the version-skew gate (design §12, gate 1) can run a CLI at 3.1 against a real 3.0 kernel; it selects nothing and nothing else reads it.
+
+The CLI sends `client: cardo/<version>` and, when the environment names one, `caller` (`PRAESIDIUM_CALLER`, then `ASP_HANDLE`) for the kernel's `rpc.request` lines (wire v3 §1).

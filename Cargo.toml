@@ -6,6 +6,7 @@ members = [
   "crates/cardo-core",
   "crates/cardo-execution",
   "crates/cardo-app",
+  "crates/cardo-cli",
   "crates/cardo-proof",
   "crates/cardo-runtime",
   "crates/cardo-store",

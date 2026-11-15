@@ -42,9 +42,11 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 | Document | Kind | Code | Grader |
 |---|---|---|---|
 | [cardo-app-guide.md](cardo-app-guide.md) | guide | `crates/cardo-app/**`, `crates/cardo-runtime-tokio/**` | T-13538 `accept.py` |
+| [cardo-cli.md](cardo-cli.md) | guide | `crates/cardo-cli/**` | T-13539 `accept.py` |
 | [decisions.md](decisions.md) | decisions | | |
 
 - `cardo-app-guide.md`: how to write a cardo app: its `main`, each opening, a service, the record and standard operations, testing, and dropping down to the parts; the product's SQLite, handlers, subscriptions, async, the one-SQLite rule (§8), ledger sources (§9) and projections (§10). How-to with code; the specs own the rules. It replaces the embedding guide.
+- `cardo-cli.md`: the `cardo` binary as built: addressing, output and exit codes, fence tokens, each base verb, status, stop and restart, the protocol check.
 - `decisions.md`: Lance's rulings that the code cannot express.
 
 ## Diagrams

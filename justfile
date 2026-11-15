@@ -22,6 +22,18 @@ check:
     {{rbuild}} bash -c 'export CARDO_PROOF_PYTHON="$(command -v python3)" CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"; cargo nextest run --workspace --locked && exec cargo test --doc --workspace --locked'
     cargo machete
 
+# Install what this repo ships: the cardo CLI and the proof driver.
+# `install-ui` stays its own step while Loggia moves to cardo-ui-p2.
+install: install-cli install-proof
+
+# Install the cardo CLI (docs/cardo-cli.md, T-13539): `cardo <mount> <verb> …`
+# over any protocol 3 kernel, with the wire suite beside it for `conform`.
+install-cli prefix=(env_var('HOME') / ".cargo"):
+    {{rbuild}} --mac --pull {{mac_release}}/cardo cargo build --release --locked -p cardo-cli
+    install -d {{prefix}}/bin {{prefix}}/lib/cardo/conformance
+    install -m 0755 {{mac_release}}/cardo {{prefix}}/bin/cardo
+    install -m 0644 conformance/*.py {{prefix}}/lib/cardo/conformance/
+
 # Install the end-to-end proof driver (T-08887); run it as `cardo-proof [--out DIR]`.
 install-proof prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
     {{rbuild}} --mac --pull {{mac_release}}/cardo-proof cargo build --release --locked -p cardo-proof

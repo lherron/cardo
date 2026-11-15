@@ -1,0 +1,238 @@
+//! What the CLI prints and how it exits (design `cardo-lattice-v1.md` §5.1,
+//! §6.2): one JSON object on stdout, a table with `--text`, and a refusal
+//! as the refusal object on stdout plus one `code: path: message -- fix: …`
+//! line per violation on stderr.
+
+use serde_json::{Map, Value, json};
+use std::io::Write;
+use std::sync::OnceLock;
+
+pub const EXIT_OK: u8 = 0;
+pub const EXIT_REFUSED: u8 = 1;
+pub const EXIT_USAGE: u8 = 2;
+pub const EXIT_TIME: u8 = 3;
+pub const EXIT_UNKNOWN: u8 = 7;
+pub const EXIT_NOT_LIVE: u8 = 75;
+
+static TEXT: OnceLock<bool> = OnceLock::new();
+
+/// `--text` was given: print a table instead of JSON.
+pub fn set_text(text: bool) {
+    let _ = TEXT.set(text);
+}
+
+fn text() -> bool {
+    TEXT.get().copied().unwrap_or(false)
+}
+
+/// Why a command did not end with exit 0.
+#[derive(Debug)]
+pub enum Fail {
+    /// The kernel or the CLI refused: an error object `{code, message, details}`.
+    Refused(Value),
+    /// The command line is wrong; the message goes to stderr.
+    Usage(String),
+    /// A wait, watch or follow ended on its time bound; the object goes to stdout.
+    Timeout(Value),
+    /// A write was sent and its reply was lost: an error object.
+    Unknown(Value),
+    /// No live kernel holds the mount: the object for stdout and the error
+    /// for the stderr line.
+    NotLive { out: Value, error: Value },
+}
+
+impl Fail {
+    /// Prints what the failure carries and answers the exit code.
+    pub fn report(self) -> u8 {
+        match self {
+            Fail::Refused(error) => {
+                print(&json!({"ok": false, "error": error}));
+                refusal_lines(&error);
+                EXIT_REFUSED
+            }
+            Fail::Usage(message) => {
+                eprintln!("cardo: {message}");
+                eprintln!("usage: cardo <mount>[@<owner>][/<graph>] <verb> …   (cardo --help)");
+                EXIT_USAGE
+            }
+            Fail::Timeout(out) => {
+                print(&out);
+                EXIT_TIME
+            }
+            Fail::Unknown(error) => {
+                print(&json!({"ok": false, "error": error}));
+                refusal_lines(&error);
+                EXIT_UNKNOWN
+            }
+            Fail::NotLive { out, error } => {
+                print(&out);
+                refusal_lines(&error);
+                EXIT_NOT_LIVE
+            }
+        }
+    }
+}
+
+/// An error object in the one refusal shape (§6.2), with one violation.
+pub fn refusal(code: &str, path: &str, message: &str, fix: &str) -> Value {
+    json!({"code": code, "message": message, "details": {"violations": [
+        {"path": path, "rule": code, "message": message, "fix": fix}]}})
+}
+
+/// [`refusal`] as a [`Fail::Refused`].
+pub fn refused(code: &str, path: &str, message: &str, fix: &str) -> Fail {
+    Fail::Refused(refusal(code, path, message, fix))
+}
+
+/// One stderr line per violation, `code: path: message -- fix: …`; a
+/// refusal with no violations prints `code: message`.
+pub fn refusal_lines(error: &Value) {
+    let code = error["code"].as_str().unwrap_or("refused");
+    let violations = error["details"]["violations"].as_array();
+    match violations {
+        Some(violations) if !violations.is_empty() => {
+            for v in violations {
+                eprintln!(
+                    "{code}: {}: {} -- fix: {}",
+                    v["path"].as_str().unwrap_or(""),
+                    v["message"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v["message"].to_string()),
+                    v["fix"].as_str().unwrap_or("")
+                );
+            }
+        }
+        _ => eprintln!(
+            "{code}: {}",
+            error["message"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| error["message"].to_string())
+        ),
+    }
+}
+
+/// The command's one stdout object: JSON, or with `--text` a table.
+pub fn print(value: &Value) {
+    let rendered = if text() {
+        render(value)
+    } else {
+        value.to_string()
+    };
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{rendered}");
+    let _ = stdout.flush();
+}
+
+/// One line of a stream (`watch`, `wait`'s progress, `follow`, `log`):
+/// always JSON, flushed at once.
+pub fn line(value: &Value) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{value}");
+    let _ = stdout.flush();
+}
+
+/// The `--text` form: scalar members as `key: value` lines, then the
+/// first array of objects as a table.
+fn render(value: &Value) -> String {
+    let Value::Object(map) = value else {
+        return cell(value, usize::MAX);
+    };
+    let mut lines = Vec::new();
+    let mut table: Option<(&str, &Vec<Value>)> = None;
+    for (key, member) in map {
+        match member {
+            Value::Array(items)
+                if table.is_none() && !items.is_empty() && items.iter().all(Value::is_object) =>
+            {
+                table = Some((key, items));
+            }
+            _ => lines.push(format!("{key}: {}", cell(member, 120))),
+        }
+    }
+    if let Some((key, items)) = table {
+        lines.push(format!("{key}:"));
+        lines.extend(rows(items));
+    }
+    lines.join("\n")
+}
+
+/// A table of objects. A `payload` member is spread into its fields.
+fn rows(items: &[Value]) -> Vec<String> {
+    let flat: Vec<Map<String, Value>> = items
+        .iter()
+        .map(|item| {
+            let mut flat = Map::new();
+            for (key, value) in item.as_object().into_iter().flatten() {
+                match (key.as_str(), value) {
+                    ("payload", Value::Object(payload)) => {
+                        for (field, v) in payload {
+                            flat.insert(field.clone(), v.clone());
+                        }
+                    }
+                    ("domain" | "links", Value::Object(m)) if m.is_empty() => {}
+                    _ => {
+                        flat.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            flat
+        })
+        .collect();
+    let mut columns: Vec<String> = Vec::new();
+    for row in &flat {
+        for key in row.keys() {
+            if !columns.contains(key) {
+                columns.push(key.clone());
+            }
+        }
+    }
+    let cells: Vec<Vec<String>> = flat
+        .iter()
+        .map(|row| {
+            columns
+                .iter()
+                .map(|c| row.get(c).map_or(String::new(), |v| cell(v, 48)))
+                .collect()
+        })
+        .collect();
+    let widths: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            cells
+                .iter()
+                .map(|r| r[i].chars().count())
+                .chain([c.len()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let format = |row: &[String]| {
+        row.iter()
+            .zip(&widths)
+            .map(|(text, width)| format!("{text:<width$}"))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+            .to_string()
+    };
+    let mut out = vec![format(&columns)];
+    out.extend(cells.iter().map(|row| format(row)));
+    out
+}
+
+fn cell(value: &Value, max: usize) -> String {
+    let text = match value {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    if text.chars().count() > max {
+        let cut: String = text.chars().take(max.saturating_sub(1)).collect();
+        format!("{cut}…")
+    } else {
+        text
+    }
+}

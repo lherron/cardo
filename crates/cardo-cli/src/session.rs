@@ -1,0 +1,202 @@
+//! One command against one mount: find its live record, check the
+//! protocol, connect, and resolve the owner and graph the command
+//! addresses (design `cardo-lattice-v1.md` §5.1, §5.4).
+
+use crate::address::Address;
+use crate::out::{Fail, refusal};
+use crate::registry::{self, Entry};
+use crate::token::Fence;
+use crate::wire::{self, Conn, Lost, Reply};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub struct Session {
+    pub root: PathBuf,
+    pub addr: Address,
+    pub entry: Entry,
+    pub conn: Conn,
+    owner: Option<Option<String>>,
+}
+
+impl Session {
+    /// The live kernel for `addr`, protocol-checked and connected. A mount
+    /// with no live record exits 75.
+    pub fn open(root: &Path, addr: &Address) -> Result<Session, Fail> {
+        let entry = registry::read(root, &addr.mount);
+        let entry = match entry {
+            Some(entry) if entry.live => entry,
+            other => return Err(registry::not_live(&addr.mount, other.as_ref())),
+        };
+        entry.check_protocol()?;
+        let conn = Conn::open(&entry.socket).map_err(|error| Fail::NotLive {
+            out: json!({"mount": addr.mount, "live": false, "socket": entry.socket}),
+            error: refusal(
+                "mount_unreachable",
+                "mount",
+                &format!(
+                    "{} holds its lock but its socket {} refused: {error}",
+                    addr.mount,
+                    entry.socket.display()
+                ),
+                &format!("`cardo {} status`, then restart it", addr.mount),
+            ),
+        })?;
+        Ok(Session {
+            root: root.to_path_buf(),
+            addr: addr.clone(),
+            entry,
+            conn,
+            owner: None,
+        })
+    }
+
+    /// The owner this command addresses: the one it names, else the
+    /// kernel's default, else its only owner. `None` when the kernel has
+    /// several and no default: requests then go without an owner, and the
+    /// kernel refuses them `owner_required` with its fix line.
+    pub fn owner(&mut self) -> Result<Option<String>, Fail> {
+        if let Some(owner) = &self.owner {
+            return Ok(owner.clone());
+        }
+        let owner = match &self.addr.owner {
+            Some(owner) => Some(owner.clone()),
+            None => {
+                let listed = self.read("owner.list", json!({}), None)?.result;
+                let owners: Vec<&str> = listed["owners"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| o["name"].as_str())
+                    .collect();
+                match listed["default"].as_str() {
+                    Some(default) => Some(default.to_string()),
+                    None if owners.len() == 1 => Some(owners[0].to_string()),
+                    None => None,
+                }
+            }
+        };
+        self.owner = Some(owner.clone());
+        Ok(owner)
+    }
+
+    /// The graph the command addresses: `/<graph>` when given, else the
+    /// one graph its owner has open. Several, or none, refuse
+    /// `graph_required` with the graphs to choose from.
+    pub fn graph(&mut self) -> Result<String, Fail> {
+        if let Some(graph) = &self.addr.graph {
+            return Ok(graph.clone());
+        }
+        let owner = self.owner()?;
+        let resync = self.read("resync", json!({}), owner.as_deref())?.result;
+        let graphs: Vec<String> = resync["graphs"]
+            .as_object()
+            .map(|graphs| graphs.keys().cloned().collect())
+            .unwrap_or_default();
+        match graphs.as_slice() {
+            [one] => Ok(one.clone()),
+            _ => {
+                let at = self.at(owner.as_deref());
+                let message = if graphs.is_empty() {
+                    format!("{at} has no graph open")
+                } else {
+                    format!("{at} serves {} graphs: {}", graphs.len(), graphs.join(", "))
+                };
+                let fix = match graphs.first() {
+                    Some(first) => format!("address one graph: {at}/{first}"),
+                    None => format!(
+                        "open one with `cardo {at} op graph.open '{{\"graph\": \"NAME\", \"durability\": {{\"mode\": \"none\"}}}}'`"
+                    ),
+                };
+                Err(Fail::Refused(
+                    json!({"code": "graph_required", "message": message,
+                    "details": {"graphs": graphs, "violations": [{"path": "graph",
+                        "rule": "graph_required", "message": message, "fix": fix}]}}),
+                ))
+            }
+        }
+    }
+
+    /// `mount@owner` for messages, or the mount alone.
+    pub fn at(&self, owner: Option<&str>) -> String {
+        match owner {
+            Some(owner) => format!("{}@{owner}", self.addr.mount),
+            None => self.addr.mount.clone(),
+        }
+    }
+
+    /// A request that changes nothing: a lost reply is a refusal to
+    /// repeat, exit 1.
+    pub fn read(&mut self, op: &str, args: Value, owner: Option<&str>) -> Result<Reply, Fail> {
+        self.call(op, args, owner, false)
+    }
+
+    /// A request that may change something: a lost reply is exit 7.
+    pub fn write(&mut self, op: &str, args: Value, owner: Option<&str>) -> Result<Reply, Fail> {
+        self.call(op, args, owner, true)
+    }
+
+    fn call(
+        &mut self,
+        op: &str,
+        args: Value,
+        owner: Option<&str>,
+        writes: bool,
+    ) -> Result<Reply, Fail> {
+        match self.conn.call(op, args, owner) {
+            Ok(reply) => wire::split(reply).map_err(|error| Fail::Refused(self.addressed(error))),
+            Err(Lost::NotSent(error)) => Err(Fail::Refused(refusal(
+                "connection_lost",
+                "",
+                &format!("{op} was not sent to {}: {error}", self.addr.mount),
+                "run the command again",
+            ))),
+            Err(Lost::Unanswered(error)) if writes => Err(Fail::Unknown(refusal(
+                "outcome_unknown",
+                "",
+                &format!(
+                    "{op} was sent to {} and its reply was lost: {error}",
+                    self.addr.mount
+                ),
+                "read back what it would have changed before you send it again",
+            ))),
+            Err(Lost::Unanswered(error)) => Err(Fail::Refused(refusal(
+                "connection_lost",
+                "",
+                &format!("{op}'s reply from {} was lost: {error}", self.addr.mount),
+                "run the command again",
+            ))),
+        }
+    }
+
+    /// An owner refusal's fix names the CLI address to use, not the wire's
+    /// request member: `cardo <mount>@<owner> …`.
+    fn addressed(&self, mut error: Value) -> Value {
+        if !matches!(
+            error["code"].as_str(),
+            Some("owner_required" | "owner_unknown")
+        ) {
+            return error;
+        }
+        let owners: Vec<String> = error["details"]["owners"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.as_str().map(|o| format!("{}@{o}", self.addr.mount)))
+            .collect();
+        if owners.is_empty() {
+            return error;
+        }
+        let fix = format!("address one owner: {}", owners.join(" or "));
+        if let Some(violations) = error["details"]["violations"].as_array_mut() {
+            for violation in violations {
+                violation["fix"] = json!(fix);
+            }
+        }
+        error
+    }
+
+    /// The fence token for a wire `{graph, session, revision}`.
+    pub fn token(&self, owner: Option<&str>, wire: &Value) -> Option<String> {
+        Fence::whole(&self.addr.mount, owner, wire).map(|fence| fence.encode())
+    }
+}

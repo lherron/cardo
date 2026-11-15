@@ -318,6 +318,8 @@ Every kernel keeps one record. It writes the record as its first act after takin
 
 ## 5. The `cardo` CLI
 
+As built (T-13539): the crate `cardo-cli`, binary `cardo`, with addressing, `ls`, the base verbs, fence tokens, `stop`, `restart` and the protocol check; `docs/cardo-cli.md` says what each prints and which verbs later tasks add.
+
 ### 5.1 Rules
 
 - **Every command names its mount.** There is no current app, no `cardo use`, and no environment variable that selects one. `cardo <mount> <verb> …`.
