@@ -1549,6 +1549,15 @@ fn pending_policy_success_sequences_caused_changes_then_single_teardown() {
         })
         .unwrap();
     let shutdown_id = receipt.command_id;
+    // The receipt is admission; the owner applies the policy after it.
+    let asked = std::time::Instant::now();
+    while policy_calls.load(Ordering::SeqCst) == 0 {
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(2),
+            "the shutdown policy was not applied"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     assert_eq!(policy_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         &*seen.lock().unwrap(),
