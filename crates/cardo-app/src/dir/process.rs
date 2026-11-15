@@ -428,13 +428,14 @@ impl WorkerCall for Call {
 /// `operations/*.py` under `dir`, so a directory with no Python starts no
 /// process.
 pub(crate) fn has_python(dir: &Path) -> bool {
-    dir.join("rules.py").is_file() || ["operations", "migrations"].iter().any(|part| {
-        std::fs::read_dir(dir.join(part)).is_ok_and(|entries| {
-            entries
-                .flatten()
-                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "py"))
+    dir.join("rules.py").is_file()
+        || ["operations", "migrations"].iter().any(|part| {
+            std::fs::read_dir(dir.join(part)).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|entry| entry.path().extension().is_some_and(|ext| ext == "py"))
+            })
         })
-    })
 }
 
 /// Capture the exact handler generation before either process imports it.

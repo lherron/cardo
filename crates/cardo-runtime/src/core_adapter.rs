@@ -165,7 +165,7 @@ where
     /// Workers found at run time by provider (`sourced.rs`).
     worker_source: Option<WorkerSource>,
     graph_validator: Option<cardo_core::graph::GraphValidator>,
-    registry_changed: Option<Arc<dyn Fn(&str, bool) + Send + Sync>>,
+    registry_changed: Option<Arc<dyn Fn(&str, bool, u64) + Send + Sync>>,
     call_workers: BTreeMap<String, WorkerInstance>,
     /// Providers whose worker came from the source.
     sourced: BTreeSet<String>,
@@ -486,7 +486,7 @@ where
     }
     /// Publish companion state only after a registry mutation succeeds, in
     /// the owner lane. The boolean is false for disable.
-    pub fn registry_changed(&mut self, changed: Arc<dyn Fn(&str, bool) + Send + Sync>) {
+    pub fn registry_changed(&mut self, changed: Arc<dyn Fn(&str, bool, u64) + Send + Sync>) {
         self.registry_changed = Some(changed);
     }
     /// Graph-owned whole-graph rules, enforced by Graph on loads and stages.
@@ -1392,15 +1392,29 @@ where
                     proposed.reload(declarations)
                 }
                 .map_err(|error| activation_rooted(refused(error), &arguments))?;
-                let migrated = self.prepare_migrations(
-                    &proposed.context(),
-                    (operation == "registry.reload").then_some(provider.as_str()),
-                    replacement.as_ref(),
-                )?;
+                let migrated = if operation == "registry.reload" {
+                    match self.prepare_migrations(
+                        &proposed.context(),
+                        Some(provider.as_str()),
+                        replacement.as_ref(),
+                    ) {
+                        Ok(prepared) => prepared,
+                        Err(error) => {
+                            if was_sourced {
+                                self.sourced.insert(provider.clone());
+                            } else {
+                                self.sourced.remove(&provider);
+                            }
+                            return Err(error);
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
                 self.commit_migrations(migrated, &proposed.context(), &mut changes)?;
                 self.registry = proposed;
                 if let Some(changed) = &self.registry_changed {
-                    changed(&provider, true);
+                    changed(&provider, true, snapshot.generation());
                 }
                 if let Some(replacement) = replacement
                     && let Some(old) = self.workers.insert(provider.clone(), replacement)
@@ -1442,7 +1456,7 @@ where
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
                 let snapshot = self.registry.disable(&args.provider).map_err(refused)?;
                 if let Some(changed) = &self.registry_changed {
-                    changed(&args.provider, false);
+                    changed(&args.provider, false, snapshot.generation());
                 }
                 self.sourced.remove(&args.provider);
                 if let Some(old) = self.workers.remove(&args.provider) {

@@ -23,7 +23,7 @@ def load(base):
     for path in sorted((Path(base) / "migrations").glob("*.py")):
         spec = importlib.util.spec_from_file_location(f"cardo_migration_{path.stem}", path)
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     functions = {}
     for type_name, version, function in _DECLARED:
         key = (type_name, version)

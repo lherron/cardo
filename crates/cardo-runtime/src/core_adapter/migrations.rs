@@ -71,6 +71,12 @@ where
             let Some(entry) = registry.node_types().get(&node.type_name) else {
                 continue;
             };
+            if let Some(provider) = reload
+                && (entry.provider != provider
+                    || old.node_types().get(&node.type_name) == Some(entry))
+            {
+                continue;
+            }
             let target = entry.declaration.schema_version;
             if node.schema_version == target {
                 // Reload checks the new schema even when it keeps the version.
@@ -208,16 +214,25 @@ where
         let context = self.context();
         let edits = self.migration_edits(&data, &context, None, None)?;
         if edits.is_empty() {
-            let graph = if rebuildable {
-                Graph::open_rebuildable((self.rules)(), data, policy, &context)
+            let mut graph = if rebuildable {
+                Graph::create_rebuildable((self.rules)(), data.graph_id(), policy)
             } else {
-                Graph::open((self.rules)(), data, policy, &context)
-            }
-            .map_err(refused)?;
+                Graph::create((self.rules)(), data.graph_id(), policy)
+            };
+            graph.set_validator(self.graph_validator.clone());
+            graph.load(data, &context).map_err(refused)?;
             return Ok((graph, None));
         }
         let (graph, stage) = crate::guard::guarded("migration", || {
-            Graph::open_migrating((self.rules)(), data, policy, rebuildable, edits, &context)
+            Graph::open_migrating(
+                (self.rules)(),
+                data,
+                policy,
+                rebuildable,
+                edits,
+                &context,
+                self.graph_validator.clone(),
+            )
         })
         .map_err(|p| p.refusal("migration", crate::guard::Effect::None))?
         .map_err(refused)?;
@@ -308,5 +323,20 @@ where
 fn node_failure(id: &str, mut error: DispatchFailure) -> DispatchFailure {
     error.message = format!("migration of node {id}: {}", error.message);
     error.details["node"] = json!(id);
+    if let Some(violations) = error.details["violations"].as_array_mut() {
+        for violation in violations {
+            violation["path"] = json!(format!(
+                "node:{id}:{}",
+                violation["path"].as_str().unwrap_or("")
+            ));
+            violation["message"] = json!(format!(
+                "node {id}: {}",
+                violation["message"].as_str().unwrap_or("migration failed")
+            ));
+        }
+    } else {
+        error.details["violations"] = json!([{ "path": format!("node:{id}"), "rule": error.code,
+            "message": error.message, "fix": "fix the migration for this node, then reload" }]);
+    }
     error
 }

@@ -201,6 +201,7 @@ pub(crate) struct Dirs {
     pin: Mutex<Option<Pin>>,
     /// Handler processes waiting for `registry.enable` to take them.
     staged: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
+    rules_generation: Arc<std::sync::atomic::AtomicU64>,
     staged_rules: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     rule_processes: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     staged_programs: programs::Staged,
@@ -247,6 +248,7 @@ impl Dirs {
             rule_processes: Arc::default(),
             staged_rules: Arc::default(),
             staged_programs: Arc::default(),
+            rules_generation: Arc::default(),
             loaded: Mutex::default(),
             changing: Mutex::default(),
             host_operations: Mutex::default(),

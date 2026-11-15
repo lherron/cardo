@@ -589,6 +589,7 @@ impl<D: Rules> Graph<D> {
         rebuildable: bool,
         edits: Vec<CoreEdit>,
         context: &Context,
+        validator: Option<GraphValidator>,
     ) -> Result<(Self, Stage<D::Edit>), Refusal> {
         if edits.is_empty()
             || !edits
@@ -608,6 +609,7 @@ impl<D: Rules> Graph<D> {
             Self::create(rules, data.graph_id(), policy)
         };
         graph.graph_data = data;
+        graph.set_validator(validator);
         let stage = graph.stage_core(
             &Target::Current,
             edits,
