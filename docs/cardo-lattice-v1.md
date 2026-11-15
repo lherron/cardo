@@ -1,6 +1,6 @@
 # cardo lattice v1: apps extend cardo, one CLI, discovery as the help
 
-Status: r10, 2026-11-15. This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, and r10 only removes text from it.
+Status: r11, 2026-11-15. This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, r10 only removes text from it, and r11 answers the three flaws of that review (§19).
 
 Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
 
@@ -56,7 +56,7 @@ Each is a gate in §12. Nothing else in this spec is gated. They are in the orde
 | **handler** | The code behind one operation. | "operation binding" |
 | **program** | A Python child a kernel supervises. It may serve handlers, validate, ingest, or run its own loop. | "worker", "extension", "source" as separate ideas |
 | **feed** | A declared link from a source to a graph through an ingest operation. The source may be another app (§7.1). | "ingest binding" |
-| **address** | `{mount, graph, id}` held in a field another graph declares with the `address` schema kind (§7.1). | "binding" in the ecosystem contract |
+| **address** | `{mount, owner?, graph, id}` held in a field another graph declares with the `address` schema kind (§7.1). | "binding" in the ecosystem contract |
 | **owner** | One thread inside a kernel that owns a set of graphs. A kernel has one or several (wire v2 §15). Graph names are unique within an owner, not within a kernel. | unchanged |
 | **mount** | The name an operator addresses: `<app>` for an app's only instance, `<app>:<instance>` otherwise. It is bound to a live kernel socket, in the operator's CLI or in a viewer. | unchanged |
 | **viewer** | A process that mounts kernels and draws them for a person. Loggia is one. | "host" |
@@ -165,7 +165,7 @@ For a hot change:
 
 - A load that fails, or a reload the registry refuses, leaves the running generation serving. The refusal is written to the kernel's log and returned by `cardo <app> status`, with a fix line per violation.
 - A load that succeeds raises the generation. Stages in flight at the old generation refuse `registry_generation_moved`, as today.
-- A type whose schema changed is checked against the nodes that exist (§3.9). A change no stored node fails is hot. A change some nodes fail needs a migration, and without one the reload is refused.
+- A type whose schema changed is checked against the nodes that exist (§3.9). A change no stored node fails is hot. A change some nodes fail needs a raised `schema_version` and a migration, and without them the reload is refused.
 - `cardo <app> reload` forces the same path.
 
 ### 3.6 The reload contract, for every kernel
@@ -183,7 +183,7 @@ Rules that hold at every level:
 - **A failed change leaves the old thing serving.** A load that fails keeps the running generation; a program that fails to start keeps its operations declared and unavailable; a kernel that fails to start is not live, and its registry record says why (below).
 - **One trigger and one report.** The kernel watches what it loaded, and `cardo <mount> reload` forces the hot and warm paths. A cold change is `cardo <mount> restart`. `cardo <mount> status` answers, for the last change at each level: when, the outcome, and a fix line per violation. Each change also emits one event (`registry.reloaded`, `program.restarted`, or the new incarnation's `kernel.started`) on the kernel's event stream, with the generation or incarnation it produced.
 - **A cold failure is reported from the registry record, because there is no kernel to ask.** Only the holder of the single-instance lock ever writes the record. The builder takes the lock first; a start that does not get it writes nothing, says so on stderr and exits 75, so a duplicate start cannot disturb a serving kernel's record. With the lock held, the builder writes the record before anything else, with `state: "starting"`, and rewrites it as `"serving"` at the ready line or as `"failed"` with `failure: {at, code, message, fix, log}` when start refuses. A record whose pid is gone while still `"starting"` is a start that died without reporting; `log` names where its stderr went. `cardo <mount> status` on a mount that is not live reads the record, prints that state and failure, and exits 75. No event is emitted for a failed cold start, since no stream exists. Liveness is unchanged: a record is live only when its pid holds the lock (§4), so a `"starting"` or `"failed"` record never routes a request.
-- **Saved state is touched by a reload only through a declared migration** (§3.9), in one commit per graph that is in the graph's history. No other reload writes a node. At a cold start nothing is refused for its types: a node whose type no longer checks becomes unavailable content (semantics §8.2), and `status` counts such nodes per type.
+- **Saved state is touched by a reload only through a declared migration** (§3.9), in one commit per graph that is in the graph's history. No other reload writes a node. At a cold start nothing new is refused: a node at a `schema_version` the kernel does not declare is unavailable content (semantics §8.2), and `status` counts such nodes per type.
 - **Every app gets this from `run`.** Python loaded through `.dir(dir)` follows the contract with no product code. Python a product starts some other way (its own worker configuration) does not, and moving it under `.dir(dir)` is part of that product's conversion.
 - **Rust is never hot.** There is no dynamic loading of native code into a kernel (§13). An app that wants a part to be hot keeps that part in Python.
 
@@ -210,31 +210,33 @@ An app is one or more directories. The layout of §3.1 is the same whether a dir
 - **Starting.** A new idea starts as a directory loaded into an app that already runs: `cardo <mount> load DIR`. The kernel checks it as `cardo check DIR` does, enables it as the provider named in its `app.json`, opens the graphs it lists, and records the directory in the instance's state, so it is loaded again at the next start. From then on it follows the reload contract (§3.6). `cardo <mount> unload NAME` disables the provider and forgets the directory; its graphs stay saved and closed.
 - **What it may touch.** A directory's types may be used in its own graphs and in the host's. Its handlers run as the host's Python handlers do. A name that collides with one the host already has refuses the load; a graph name the host already serves refuses the load.
 - **In a Rust app.** `.dir(path)` loads one directory at build time, and the app accepts `load` at run time as any app does.
-- **Moving.** A directory that has outgrown its host is unloaded there and loaded into another app, or served alone with `cardo serve DIR`. Its graphs are moved with `cardo graphs move <from-mount>/<graph> <to-mount>`, which copies the saved file while neither kernel has the graph open and refuses otherwise. Its operations keep their wire names, so scripts, handlers and feeds that call them keep working against the new mount. Nodes of its types that were written into the host's own graphs stay there and become unavailable content after the unload.
+- **Moving.** A directory that has outgrown its host is unloaded there and loaded into another app, or served alone with `cardo serve DIR`. Its graphs are moved with `cardo graphs move <from-mount>[@<owner>]/<graph> <to-mount>[@<owner>]`, which copies the saved file while neither kernel has the graph open and refuses otherwise. Its operations keep their wire names, so scripts, handlers and feeds that call them keep working against the new mount. Nodes of its types that were written into the host's own graphs stay there and become unavailable content after the unload.
 - **What changes on a move.** The mount. An address that names the old mount no longer resolves and is reported by `check-addresses` (§7.1). The generated subcommand may be one word shorter or longer, by the rule of §5.5; the raw form `op NAME` is the same.
 - **Gaining Rust.** A directory served alone becomes an app with Rust by adding a binary whose `main` names it in `.dir()`. Nothing in the directory changes.
 
 ### 3.9 Changing a type
 
-A type changes as its app grows. The rule is the same for types declared in a directory and in Rust.
+A type changes as its app grows. The rule is the same for types declared in a directory and in Rust, and it rests on what core already does: every node carries the `schema_version` of its type, and a node whose version the kernel does not declare is unavailable content (semantics §8.2).
 
-- **A change no stored node fails is free.** At a reload the kernel checks every stored node of each changed type against the new schema. A new optional field, a wider enum and a relaxed bound pass, and the reload is hot.
-- **A change some nodes fail needs a migration.** Without one the reload is refused `type_change_strands_nodes`, with the type, the count and up to ten ids, and the running generation keeps serving. The fix line names the two ways forward: write a migration, or remove the nodes first.
-- **A migration is a declared function**, one per type, in the directory or in Rust:
+- **A change no stored node fails keeps its version and is free.** At a reload the kernel checks every stored node of each changed type against the new schema. A new optional field, a wider enum and a relaxed bound pass, and the reload is hot.
+- **A change some stored nodes fail must raise the type's `schema_version`.** A reload that keeps the version while stored nodes fail the new schema is refused `type_change_needs_version`, with the type, the count and up to ten ids, and the running generation keeps serving. So a node is never stored under a version whose schema it fails.
+- **A raised version needs a migration while nodes of the old version exist.** Without one the reload is refused `type_change_strands_nodes`, with the same details. The fix line names the two ways forward: write a migration, or remove the nodes first.
+- **A migration is a declared function**, one per type and version it reads, in the directory or in Rust:
 
 ```python
 from cardo import migration
 
-@migration("notes.note")
+@migration("notes.note", from_version=1)
 def note(payload: dict) -> dict:
-    """Split `title` into `title` and `summary`."""
+    """Version 2 splits `title` into `title` and `summary`."""
     payload.setdefault("summary", "")
     return payload
 ```
 
-  It receives the payload of each node that fails the new schema and returns the payload to store. It is pure: it reads nothing else and proposes nothing else.
-- **The rewrite and the reload are one step.** The kernel runs the migration in the program process over the failing nodes, checks every result against the new schema, and then applies the new generation and the rewritten payloads together, as one commit per graph with one receipt. If any result fails, or the migration raises, nothing changes and the reload is refused with the node's id and the violation. `graph.undo` across that commit restores the old payloads verbatim, as undo always does, and those nodes are then unavailable content until redone.
-- **At a cold start** the same migration runs before the graph is served, for nodes that fail the schema the kernel starts with. With no migration the nodes are unavailable content, as today, and the start is not refused.
+  It receives the payload of each node at `from_version` and returns the payload for the next version. It is pure: it reads nothing else and proposes nothing else.
+- **The rewrite and the reload are one step.** The kernel runs the migration in the program process over the nodes at the old version, checks every result against the new schema, and then applies the new generation and, for each node, the new payload and the new `schema_version` together, as one commit per graph with one receipt. If any result fails, or the migration raises, nothing changes and the reload is refused with the node's id and the violation.
+- **Undo.** `graph.undo` across that commit restores each node's old payload and old `schema_version` verbatim, as undo always does. The kernel no longer declares that version, so those nodes are unavailable content by the existing rule, until redone.
+- **At a cold start** nothing new is refused. A node at a version the kernel does not declare is unavailable content, as today; when a migration from that version is declared, it runs before the graph is served and the nodes come back at the new version.
 - **Not offered.** A migration that reads other nodes, creates or removes nodes, or changes a node's type. An app that needs one writes an ordinary operation and runs it before the type changes.
 
 ## 4. The kernel registry
@@ -290,10 +292,10 @@ This table is the whole command surface. A top-level command (one with no mount)
 | `cardo <m> status` | Generation, last change at each reload level, the directories loaded, programs, feeds, bootstrapping; for a mount that is not live, its record's state and failure |
 | `cardo <m> reload` | Force the hot and warm reload paths (§3.6) |
 | `cardo <m> load DIR`, `cardo <m> unload NAME` | Load a directory into a running app, or stop loading it (§3.8) |
-| `cardo graphs move <from-mount>/<graph> <to-mount>` | Move a saved, closed graph between apps (§3.8) |
-| `cardo map` | The latticework: every live mount, and from each one's discovery its feeds from other apps and its address fields (§7.1) |
+| `cardo graphs move <from-mount>[@<owner>]/<graph> <to-mount>[@<owner>]` | Move a saved, closed graph between apps (§3.8) |
+| `cardo map` | The latticework: every live mount, and from each one's discovery its feeds from other apps and the address fields it declares (§7.1) |
 | `cardo <m> resolve ID FIELD` | Follow an address field to the node it names, on whatever mount holds it (§7.1) |
-| `cardo <m> check-addresses [TYPE]` | Every address that does not resolve, as `dangling` or `unreachable` (§7.1) |
+| `cardo <m> check-addresses [TYPE]` | Where the app's addresses point, by destination mount, and each that does not resolve, as `dangling` or `unreachable` (§7.1) |
 | `cardo <m> stop` | Ask the kernel to shut down in order (§9.1) and wait until its lock is released. Sends the built-in `kernel.stop`. |
 | `cardo <m> restart` | Stop, then start again from the record's `start` (§4). A kernel started by `cardo <app> start` is run again with the same arguments; any other refuses `restart_unsupported`, with the fix line to stop it and let whatever started it start it again. Waits for `serving`, and prints the failure and its fix line if the record reads `failed`. |
 | `cardo <m> help [TOPIC]` | The app's guides (§6.1) |
@@ -441,26 +443,27 @@ Today `cardo.generate` writes a static module of operations at build time. Disco
 
 Apps are joined in two ways, and both are declared, so that the lattice can show them and an operator can follow them. Neither needs product code. Neither makes two apps one transaction (§13).
 
-**An address is a schema kind.** `{"kind": "address", "type": NAME?}` declares a field whose value is `{mount, graph, id}`: a node in another app, optionally of a named type.
+**An address is a schema kind.** `{"kind": "address", "type": NAME?}` declares a field whose value is `{mount, owner?, graph, id}`: a node in another app, optionally of a named type. It is the full address of §5.1 with a node id: `owner` is required when the destination kernel has several owners and no default, exactly as on a request (§5.4), and `resolve` sends it as the request's `owner`.
 
 - cardo checks the value's shape at commit and nothing else. The other app may be down, so a commit never waits on it or fails for it.
-- Discovery lists a type's address fields, and the card shows them: `note.source -> arris box`.
-- `cardo <m> resolve ID FIELD` reads the address and gets the node from the mount that holds it. `cardo <m> check-addresses [TYPE]` reads every address of the app and reports each that does not resolve: `dangling` when the mount is live and the node is not there, `unreachable` when the mount is not live.
+- Discovery lists a type's address fields with the type each declares, and the card shows them: `note.source -> address(box)`. A declaration does not say which app a value points at; that is data, and it differs from node to node.
+- `cardo <m> resolve ID FIELD` reads the address and gets the node from the mount that holds it. `cardo <m> check-addresses [TYPE]` reads every address held in the app's nodes and answers, per address field, the count of addresses to each destination mount, and each address that does not resolve: `dangling` when the mount is live and the node is not there, `unreachable` when the mount is not live. This scan of the nodes is the only place destinations are reported.
 - Not offered: an index of what points at a node. Finding the references to a node is a query on each app that declares an address of that type, and `cardo map` says which apps those are.
 
 **A feed may take another app as its source.** In `app.json`:
 
 ```json
 {"feeds": [{"name": "builds", "into": "main", "operation": "tracker.ingest_build",
-            "source": {"app": "foundry:cardo", "ledger": "builds"}}]}
+            "source": {"app": "foundry:cardo", "owner": null, "ledger": "builds"}}]}
 ```
 
+- `owner` names the owner whose ledger or graph is read, and is required where a request to that kernel would require it (§5.4); a source that needs one and has none refuses the load `owner_required`.
 - The source is either a ledger source of the other app (`ledger`), read from a durable cursor so that a restart of either side skips and repeats nothing, or a query (`query: {type, where}`), read as current state and then as its diffs, for an ingest operation that upserts by natural key.
 - cardo runs it as a program of its own, shipped in the `cardo` package (`cardo.sources.app`), under the supervisor like any other source (ingest v1 §9). It finds the other app in the registry and reads it over the wire as any client does.
 - While the other app is not live the feed is `source_unavailable`: `health` and `status` say so, the supervisor retries with its backoff, and the consuming app serves what it has.
 - A feed crosses apps on one node. A source on another node is a known gap (§13).
 
-**`cardo map` is the latticework on one screen.** For every live mount it reads discovery and prints the mount, its feeds from other apps with their state, and its address fields with the apps they point at. It is computed by the CLI from the registry and discovery each time; nothing holds it.
+**`cardo map` is the latticework on one screen.** For every live mount it reads discovery and prints the mount, its feeds from other apps with their state, and its address fields with their declared types. A feed names its source app in its declaration, so the map shows every feed edge. An address field's destinations are node data, so the map shows that the field exists and `check-addresses` on that mount says where its values point. It is computed by the CLI from the registry and discovery each time; nothing holds it.
 
 ## 8. What an app may not do
 
@@ -582,9 +585,9 @@ Each is that product's own spec and task, owned by its Mable seat. This spec fix
 One per claim of §0.1. Each is a script in the artifact directory of the task that proves it (§14), with its result beside it, run against the installed binaries. Each has a falsification run.
 
 1. **Version skew.** CLI 3.1 against kernel 3.0 and the reverse both work; 3 against 2 refuses with the fix line. The skewed kernels are test fixtures.
-2. **Growth.** Against the running reference app, in order: a directory with one handler is loaded and its operation answers; it gains a type and a node of it is written; the type gains a required field with a migration and the node is rewritten in one commit; it gains a program whose operation answers; it is unloaded and loaded into a second reference app with its graph moved. Passes when the first app's pid never changes, every node written is readable at the end, and each operation's wire name is the same before and after the move. Falsified twice: the type change with no migration must be refused with the node intact, and a file with an unannotated parameter must leave the old generation serving.
+2. **Growth.** Against the running reference app, in order: a directory with one handler is loaded and its operation answers; it gains a type and a node of it is written; the type gains a required field under a raised `schema_version` with a migration, and the node is rewritten in one commit; it gains a program whose operation answers; it is unloaded and loaded into a second reference app with its graph moved. Passes when the first app's pid never changes, every node written is readable at the end, and each operation's wire name is the same before and after the move. Falsified twice: the same type change with the version kept, and with the version raised and no migration, must each be refused with the node intact, and a file with an unannotated parameter must leave the old generation serving.
 3. **One script, one step.** One `cardo run` script against the reference app adds two nodes and calls an operation that reads both, in one batch. Passes when the graph moved by exactly one revision with one receipt, one `undo` removes all of it, and what came back is only what the script printed. Falsified by the same script with a second call that refuses: the revision must not move.
-4. **Joining.** Two reference apps, where B declares a feed from A's ledger and an address field into A. A commit in A appears in B; B is killed and restarted in the middle of a run of commits and has skipped and repeated none; `cardo map` shows the feed and the address field; `resolve` follows an address from B to A's node. Falsified by removing that node in A: `check-addresses` must report it `dangling`.
+4. **Joining.** Two reference apps, where B declares a feed from A's ledger and an address field into A. A commit in A appears in B; B is killed and restarted in the middle of a run of commits and has skipped and repeated none; `cardo map` shows the feed edge and the address field; `check-addresses` on B counts its addresses to A; `resolve` follows an address from B to A's node, and to a node under a named owner of the routed reference app. Falsified by removing that node in A: `check-addresses` must report it `dangling`.
 5. **Arris through cardo.** Create, three edits, undo, deliver, using only `cardo arris:<stem> …`; then, on a board with two frames and no default, an edit to each frame by `@<owner>`, each in its own CLI invocation, and a command with no owner refused `owner_required`. Runs after Arris's conversion. The owner half also runs against cardo's routed reference app when the CLI lands, where two owners each hold a graph of the same name.
 6. **A fresh agent.** An agent with only `cardo help` is asked to build a small tracker app from a directory and file three records, and is then given a second, unfamiliar app and a task there. Passes when it does both, with no `cargo` invocation in its transcript and with the tokens it reads for the second app within that app's card budget plus one `describe`. Falsified by removing the base card.
 
@@ -651,7 +654,7 @@ One task at a time, in this order. Each leaves `just check` and `just conformanc
 | `docs/decisions.md`: cardo is a library each product embeds | An app extends cardo: cardo owns the lifecycle and the product fills openings, in its own binary and process (§9) | Lance, 2026-11-15 |
 | Embedding guide §4: cardo never opens a product's database for writing | cardo opens the one database a product asks it to manage (§9.3) | Lance, 2026-11-15 |
 | Semantics §12: automatic read recording is not built | Built for Python handlers (§3.3) | proposed here |
-| Semantics §8.2 and the registry: a reload never writes a node, and a changed type strands the nodes that fail it | A reload refuses a change that would strand nodes unless a declared migration rewrites them, and applies the rewrite with the new generation as one commit per graph (§3.9). A cold start is unchanged. | proposed here, r9 |
+| The registry: a reload checks declarations only, never stored nodes, and never writes a node | A reload checks stored nodes of each changed type. It refuses a change they fail unless the type's `schema_version` is raised, and refuses a raised version that would strand nodes unless a declared migration rewrites them; the rewrite sets payload and `schema_version` with the new generation as one commit per graph (§3.9). Semantics §8.2, undo and the cold load are unchanged. | proposed here, r9, corrected r11 |
 | Ecosystem contract: an address is ordinary payload | It is a declared schema kind that discovery lists; its value is still not checked against the other app at commit (§7.1) | proposed here, r9 |
 | Ingest v1 §5, §9: sources are a product's programs | cardo ships one source of its own, another app's ledger or query (§7.1) | proposed here, r9 |
 
@@ -688,3 +691,11 @@ Ruled by Lance, 2026-11-15, from mable's list of what version 1 has no case for:
 5. `cardo dev`, `cardo <m> dir` (now in `status`), `.loads(false)`, the `previous_start` member of the start event, and `cardo.generate`.
 
 Kept by the same ruling: the help search index and `discover {since}` (§6.1, §6.3), and all three of `watch`, `wait` and `follow`.
+
+## 19. What r11 changed
+
+The three flaws of Daedalus's review of r10 (ruling of 2026-11-15, thread T-13535), each accepted:
+
+1. **An address could not name an owner.** The address value, a feed's app source and `graphs move` now carry the optional `owner` of §5.4, required where a request to that kernel would require it (§1, §3.8, §5.2, §7.1, gate 4).
+2. **The migration contract promised transitions core does not make.** A change stored nodes fail must now raise the type's `schema_version`, and a migration rewrites payload and version together. Unavailable content after an undo and at a cold start then follows from semantics §8.2 as written, and the cold load is not changed (§3.5, §3.6, §3.9, §15, gate 2).
+3. **`cardo map` could not know where an address points.** It now shows feed edges, which declarations name, and the address fields an app declares; destinations are node data and are reported by `check-addresses` (§5.2, §7.1, gate 4).
