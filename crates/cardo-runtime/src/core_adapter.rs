@@ -686,6 +686,7 @@ where
         stage.extension_checks_passed();
         let context = self.context();
         let graph = self.graphs.get_mut(id).expect("checked document");
+        let stage = rebase_guarded(graph, stage, &context)?;
         let receipt =
             crate::perf::span("commit", || graph.commit(stage, &context)).map_err(refused)?;
         let receipt_value = json!(receipt);
@@ -854,6 +855,7 @@ where
                 stage.extension_checks_passed();
                 let context = self.context();
                 let graph = self.graphs.get_mut(&graph_id).expect("checked document");
+                let stage = rebase_guarded(graph, stage, &context)?;
                 let receipt = crate::perf::span("commit", || graph.commit(stage, &context))
                     .map_err(refused)?;
                 let receipt_value = json!(receipt);
@@ -1669,6 +1671,19 @@ pub(crate) fn input_refused(violations: &[Violation], prefix: &str) -> DispatchF
         details: json!({"violations": listed.collect::<Vec<_>>()}),
         ..failure("input_schema", &format!("{violations:?}"))
     }
+}
+
+/// A node-scoped stage's rebase re-runs the rules on live state; it runs
+/// inside the panic boundary (guard.rs), before commit changes anything.
+fn rebase_guarded<D: Rules>(
+    graph: &Graph<D>,
+    stage: Stage<D::Edit>,
+    context: &Context,
+) -> Result<Stage<D::Edit>, DispatchFailure> {
+    let operation = stage.origin().operation.clone();
+    crate::guard::guarded(&operation, || graph.rebase_for_commit(stage, context))
+        .map_err(|panic| panic.refusal(&operation, crate::guard::graph_call_effect()))?
+        .map_err(refused)
 }
 
 /// A core refusal on the wire: its code and message as before, and its

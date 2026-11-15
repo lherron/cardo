@@ -1,6 +1,8 @@
 //! The panic boundary around product code on the owner thread (design
 //! `cardo-lattice-v1.md` §9.1, r16 G9): a Rust handler, and `impl Rules`
-//! while it applies and validates a candidate.
+//! while it applies and validates a candidate, including the re-run when
+//! commit rebases a node-scoped stage (`Graph::rebase_for_commit`). Undo
+//! and redo restore history and run no product rules.
 //!
 //! Inside the boundary nothing committed has changed yet: a handler reads
 //! the committed graph and returns edits, and staging works on a

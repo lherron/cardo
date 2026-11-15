@@ -409,6 +409,8 @@ pub struct Stage<E> {
     origin: Origin,
     fence: FenceForm,
     extension_checks: BTreeSet<String>,
+    /// Set by [`Graph::rebase_for_commit`]: the receipt reports `rebased`.
+    rebased: bool,
 }
 
 impl<E> Stage<E> {
@@ -757,6 +759,7 @@ impl<D: Rules> Graph<D> {
             origin,
             fence,
             extension_checks,
+            rebased: false,
         })
     }
 
@@ -827,6 +830,33 @@ impl<D: Rules> Graph<D> {
         Ok(fresh)
     }
 
+    /// Whether commit would rebase `stage`: node-scoped, the graph moved,
+    /// same registry generation, no extension checks pending.
+    fn needs_rebase(&self, stage: &Stage<D::Edit>, context: &Context) -> bool {
+        stage.fence == FenceForm::NodeScoped
+            && stage.base_revision != self.revision()
+            && stage.generation == context.generation()
+            && stage.extension_checks.is_empty()
+    }
+
+    /// The rebase step of [`commit`](Self::commit), on its own: pure, so a
+    /// runtime can run it inside its panic boundary, where the rules it
+    /// re-runs may panic without anything having changed. A stage that
+    /// needs no rebase is answered as it is; commit then rebases nothing.
+    pub fn rebase_for_commit(
+        &self,
+        stage: Stage<D::Edit>,
+        context: &Context,
+    ) -> Result<Stage<D::Edit>, Refusal> {
+        if !self.needs_rebase(&stage, context) {
+            return Ok(stage);
+        }
+        self.check_session(&stage.graph_id, &stage.session)?;
+        let mut fresh = self.rebase(stage, context)?;
+        fresh.rebased = true;
+        Ok(fresh)
+    }
+
     /// Step 8. Commits only if the graph is still at the staged revision
     /// in the same session and registry generation. A node-scoped stage
     /// whose graph moved is rebased onto live state instead, and never
@@ -836,12 +866,8 @@ impl<D: Rules> Graph<D> {
         mut stage: Stage<D::Edit>,
         context: &Context,
     ) -> Result<Receipt, Refusal> {
-        let mut rebased = false;
-        if stage.fence == FenceForm::NodeScoped
-            && stage.base_revision != self.revision()
-            && stage.generation == context.generation()
-            && stage.extension_checks.is_empty()
-        {
+        let mut rebased = stage.rebased;
+        if self.needs_rebase(&stage, context) {
             self.check_session(&stage.graph_id, &stage.session)?;
             stage = self.rebase(stage, context)?;
             rebased = true;
