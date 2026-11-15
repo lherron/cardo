@@ -108,7 +108,7 @@ def refusal_fix(reply):
     violations = details.get('violations', [])
     check(len(violations) == 1, 'interrupted call has one actionable violation', reply)
     violation = violations[0]
-    check(violation.get('path') == '' and violation.get('rule') == error['code']
+    check(violation.get('path') == error['message'].split(' ended:')[0] and violation.get('rule') == error['code']
           and violation.get('message') == error['message'], 'interrupted call violation identifies refusal', reply)
     fix = violation.get('fix', '')
     if details['effect'] == 'unknown':

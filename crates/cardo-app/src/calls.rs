@@ -247,7 +247,7 @@ impl Ticket {
         };
         error.details["call"] = json!(self.id);
         error.details["violations"] = json!([{
-            "path": "", "rule": error.code, "message": error.message, "fix": fix
+            "path": self.op, "rule": error.code, "message": error.message, "fix": fix
         }]);
     }
     pub(crate) fn finish(
