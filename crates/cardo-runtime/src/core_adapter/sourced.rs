@@ -122,7 +122,7 @@ where
             }
             None
         } else {
-            let (id, target) = if fence.is_some() || write {
+            let (id, target) = if fence.is_some() || write || arguments.get("target").is_some() {
                 Self::target(fence, &mut arguments)?
             } else {
                 // A read names its graph and needs no fence.
@@ -332,13 +332,15 @@ where
 }
 
 /// A sourced call's answer with nothing staged. `fence` is the snapshot's
-/// whole-graph fence, the read fence a read handler's answer carries once
-/// the wire returns one beside its result (T-13548); an unfenced call has
+/// whole-graph fence, returned beside the result on protocol 3; an unfenced call has
 /// none.
 fn answered(value: Value, fence: Option<WholeGraphFence>) -> AdapterDispatchReport {
-    let _read_fence = fence;
+    let outcome = match fence {
+        Some(fence) => CommandOutcome::Read { value, fence },
+        None => CommandOutcome::Succeeded { value },
+    };
     AdapterDispatchReport {
-        disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded { value }),
+        disposition: AdapterDisposition::Complete(outcome),
         changes: vec![],
         shutdown_persistence: None,
     }
