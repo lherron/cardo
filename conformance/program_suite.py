@@ -13,6 +13,8 @@ import tempfile
 import threading
 import time
 
+import harness
+
 
 def eventually(check, seconds=6):
     end = time.monotonic() + seconds
@@ -85,6 +87,11 @@ class Suite:
         self.work.mkdir(parents=True, exist_ok=True)
         self.env = dict(os.environ, CARDO_PROOF_PYTHON=sys.executable,
                         CARDO_PROOF_PACKAGE_DIR=str(Path(__file__).resolve().parent.parent / 'crates/cardo-execution/python'))
+        # The programs every gate's hosts import, written once: gates run at
+        # once, and a rewrite would truncate a file another gate's child is
+        # importing.
+        (self.work / 'wire_program.py').write_text(WIRE_PROGRAM)
+        (self.work / 'call_program.py').write_text(CALL_PROGRAM)
         (self.work / 'probe_program.py').write_text('''import json, os, sys, time
 
 def main(p):
@@ -521,7 +528,6 @@ def records(host):
 def wire_host(suite, mode, deadline=0, proxy=None, **config):
     """A host running WIRE_PROGRAM, through a suite proxy when `proxy` is a
     dict of the proxy's flags, set before the program starts."""
-    (suite.work / 'wire_program.py').write_text(WIRE_PROGRAM)
 
     def setup(host):
         host.proxy = Proxy(host.socket, host.dir / 'p.sock') if proxy is not None else None
@@ -729,7 +735,6 @@ def ledger_command(suite, ledger, verb, count):
 
 
 def follow_host(suite, ledger, after=None, broken=False):
-    (suite.work / 'wire_program.py').write_text(WIRE_PROGRAM)
     def setup(h):
         h.proxy = Proxy(h.socket, h.dir / 'p.sock')
         h.proxy.lag_resume = broken
@@ -1072,8 +1077,6 @@ def main(p):
 
 
 def call_host(suite, mode='watch', deadline=1500):
-    (suite.work / 'wire_program.py').write_text(WIRE_PROGRAM)
-    (suite.work / 'call_program.py').write_text(CALL_PROGRAM)
     return Host(suite, mode, deadline=deadline, program='call_program', setup=lambda h: {
         'socket': str(h.socket), 'document': 'call-doc', 'path': str(h.dir / 'doc.cardo.json'),
         'release': str(h.dir / 'release')})
@@ -1222,50 +1225,63 @@ def main():
     parser.add_argument('--log-dir')
     args = parser.parse_args()
     suite = Suite(args.binary, args.workdir)
-    results = {}
     if args.prove_red:
         log = Path(args.log_dir or args.workdir)
         log.mkdir(parents=True, exist_ok=True)
-    regenerate(suite)
-    print('generate PASS', flush=True)
-    results['generate'] = {'green': 'PASS'}
-    worker_loop(suite)
-    print('worker PASS', flush=True)
-    results['worker'] = {'green': 'PASS'}
-    wait_nothing(suite)
-    print('wait-nothing PASS', flush=True)
-    results['wait-nothing'] = {'green': 'PASS'}
-    for gate, (run, claim) in WIRE_GATES.items():
-        run(suite, False)
-        print(gate, 'PASS', flush=True)
-        results[gate] = {'green': 'PASS'}
-        if args.prove_red:
-            try:
-                run(suite, True)
-            except AssertionError as error:
-                assert str(error).startswith(claim), f'{gate} red failed on {error!r}, not on its claim {claim!r}'
-                (log / (gate + '.red.log')).write_text(json.dumps(
-                    {'gate': gate, 'break': WIRE_BREAKS[gate], 'went_red': True, 'claim': claim,
-                     'failure': str(error)}, indent=2) + '\n')
-                results[gate]['red'] = str(error)
-                print(gate, 'RED:', error, flush=True)
-            else:
-                raise AssertionError(gate + ' break did not fail')
-    for gate in ['G1', 'G2', 'G3', 'G5']:
+
+    def plain(name, run):
+        def job():
+            run(suite)
+            print(name, 'PASS', flush=True)
+            return {'green': 'PASS'}
+        return name, job
+
+    def wire_gate(gate, run, claim):
+        def job():
+            run(suite, False)
+            print(gate, 'PASS', flush=True)
+            result = {'green': 'PASS'}
+            if args.prove_red:
+                try:
+                    run(suite, True)
+                except AssertionError as error:
+                    assert str(error).startswith(claim), f'{gate} red failed on {error!r}, not on its claim {claim!r}'
+                    (log / (gate + '.red.log')).write_text(json.dumps(
+                        {'gate': gate, 'break': WIRE_BREAKS[gate], 'went_red': True, 'claim': claim,
+                         'failure': str(error)}, indent=2) + '\n')
+                    result['red'] = str(error)
+                    print(gate, 'RED:', error, flush=True)
+                else:
+                    raise AssertionError(gate + ' break did not fail')
+            return result
+        return gate, job
+
+    def process_gate(gate):
         run = getattr(suite, gate.lower())
-        run(False)
-        print(gate, 'PASS', flush=True)
-        results[gate] = {'green': 'PASS'}
-        if args.prove_red:
-            try: run(True)
-            except AssertionError as error:
-                assert str(error).startswith(gate), f'{gate} failed during setup: {error}'
-                log = Path(args.log_dir or args.workdir)
-                log.mkdir(parents=True, exist_ok=True)
-                (log / (gate + '.red.log')).write_text(str(error) + '\n')
-                results[gate]['red'] = str(error)
-                print(gate, 'RED:', error, flush=True)
-            else: raise AssertionError(gate + ' break did not fail')
+
+        def job():
+            run(False)
+            print(gate, 'PASS', flush=True)
+            result = {'green': 'PASS'}
+            if args.prove_red:
+                try: run(True)
+                except AssertionError as error:
+                    assert str(error).startswith(gate), f'{gate} failed during setup: {error}'
+                    (log / (gate + '.red.log')).write_text(str(error) + '\n')
+                    result['red'] = str(error)
+                    print(gate, 'RED:', error, flush=True)
+                else: raise AssertionError(gate + ' break did not fail')
+            return result
+        return gate, job
+
+    # Every gate serves its own hosts in its own directories, so they all run
+    # at once; each gate's red leg still follows its green one. The first
+    # failure, in this order, fails the suite once every gate has ended.
+    jobs = [plain('generate', regenerate), plain('worker', worker_loop), plain('wait-nothing', wait_nothing)]
+    jobs += [wire_gate(gate, run, claim) for gate, (run, claim) in WIRE_GATES.items()]
+    jobs += [process_gate(gate) for gate in ['G1', 'G2', 'G3', 'G5']]
+    outcomes = harness.run_jobs(jobs, range(len(jobs)), lambda _, job: job[1]())
+    results = {name: outcome for (name, _), outcome in zip(jobs, outcomes)}
     (suite.work / 'result.json').write_text(json.dumps(results, indent=2) + '\n')
 
 if __name__ == '__main__': main()

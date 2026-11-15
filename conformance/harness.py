@@ -7,8 +7,12 @@ attribution labels its requests carry on a two-line subclass:
         attribution = ATTRIBUTION
 """
 
+import io
 import json
+import queue
 import socket
+import sys
+import threading
 import time
 
 
@@ -31,6 +35,72 @@ def wait_for(probe, timeout, claim, evidence=None):
         if time.time() > deadline:
             check(False, f"{claim} within {timeout} s", evidence() if callable(evidence) else evidence)
         time.sleep(0.02)
+
+
+_job_output = threading.local()
+
+
+class _JobStdout(io.TextIOBase):
+    """sys.stdout while jobs run: a worker thread's writes go to its job's
+    buffer; anything else's to the real stdout."""
+
+    def __init__(self, real):
+        self.real = real
+
+    def write(self, text):
+        buffer = getattr(_job_output, "buffer", None)
+        (buffer if buffer is not None else self.real).write(text)
+        return len(text)
+
+    def flush(self):
+        if getattr(_job_output, "buffer", None) is None:
+            self.real.flush()
+
+
+def run_jobs(jobs, slots, run):
+    """Run run(slot, job) for every job, one worker thread per slot, each
+    taking the next job when it finishes one. A slot is what a worker owns
+    for its whole life (its own served host, say), so two jobs never share
+    one at once. A job's printed lines appear together when it ends.
+    Answers each job's return value in job order; a job's exception is
+    re-raised here, the first in job order, once every job has ended."""
+    pending = queue.Queue()
+    for index, job in enumerate(jobs):
+        pending.put((index, job))
+    results, errors = [None] * len(jobs), [None] * len(jobs)
+    real = sys.stdout
+    lock = threading.Lock()
+
+    def worker(slot):
+        while True:
+            try:
+                index, job = pending.get_nowait()
+            except queue.Empty:
+                return
+            _job_output.buffer = io.StringIO()
+            try:
+                results[index] = run(slot, job)
+            except BaseException as error:  # re-raised below, in job order
+                errors[index] = error
+            finally:
+                text, _job_output.buffer = _job_output.buffer.getvalue(), None
+                with lock:
+                    real.write(text)
+                    real.flush()
+
+    sys.stdout = _JobStdout(real)
+    try:
+        threads = [threading.Thread(target=worker, args=(slot,), daemon=True) for slot in slots]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        sys.stdout = real
+    for error in errors:
+        if error is not None:
+            raise error
+    return results
 
 
 class Wire:

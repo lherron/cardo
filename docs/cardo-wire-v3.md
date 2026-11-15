@@ -47,6 +47,8 @@ It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fe
 ```sh
 just conformance    # both protocols: every class green, then every class with a break red
 python3 conformance/wire_suite.py --protocol 3 --target cardo --socket PATH --workdir DIR
+# --socket repeats: the classes spread over several hosts of one build and flags,
+# one class at a time per host, discovery last (`just conformance` does this)
 ```
 
 ## 1. Transport and envelope (class `envelope`)

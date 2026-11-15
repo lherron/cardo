@@ -54,6 +54,7 @@ when every class holds and 1 when any class is red.
 import argparse
 import contextlib
 import copy
+import itertools
 import json
 import os
 import re
@@ -1188,6 +1189,18 @@ class ArrisProfile(Profile):
         "arris_load_refuses_envelope_version_unsupported",
     ]
     EXTRA = []
+
+
+def _evidence(directory, stem):
+    """A class's evidence file <stem>.json, opened exclusively: legs graded at
+    once can stamp the same second, and neither overwrites the other's (the
+    later one takes <stem>-2.json)."""
+    os.makedirs(directory, exist_ok=True)
+    for n in itertools.count(1):
+        try:
+            return open(os.path.join(directory, f"{stem}.json" if n == 1 else f"{stem}-{n}.json"), "x")
+        except FileExistsError:
+            continue
 
 
 # --- shared steps ------------------------------------------------------------------
@@ -3773,9 +3786,8 @@ def ingest(run):
             checks[name] = {"status": "unreachable_over_wire", "reason": reason}
     finally:
         ing.close_all()
-        os.makedirs(run.artifact_dir, exist_ok=True)
-        artifact = os.path.join(run.artifact_dir, f"{stamp}.json")
-        with open(artifact, "w") as handle:
+        with _evidence(run.artifact_dir, stamp) as handle:
+            artifact = handle.name
             json.dump({
                 "suite": "cardo wire conformance, class ingest (ingest v1 §12)",
                 "target": run.p.name,
@@ -3953,9 +3965,8 @@ def ingest_ledger(run):
             host.stop()
         shutil.rmtree(work, ignore_errors=True)
         if evidence and run.artifact_dir and not run.break_mode:
-            os.makedirs(run.artifact_dir, exist_ok=True)
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-            with open(os.path.join(run.artifact_dir, f"ingest-ledger-{stamp}.json"), "w") as handle:
+            with _evidence(run.artifact_dir, f"ingest-ledger-{stamp}") as handle:
                 json.dump({"suite": "cardo wire conformance, class ingest_ledger (projections v1 §8)",
                            "target": run.p.name, "evidence": evidence}, handle, indent=2)
                 handle.write("\n")
@@ -4286,9 +4297,8 @@ def rebuild_live(run):
     finally:
         shutil.rmtree(work, ignore_errors=True)
         if evidence and run.artifact_dir and not run.break_mode:
-            os.makedirs(run.artifact_dir, exist_ok=True)
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-            with open(os.path.join(run.artifact_dir, f"rebuild-live-{stamp}.json"), "w") as handle:
+            with _evidence(run.artifact_dir, f"rebuild-live-{stamp}") as handle:
                 json.dump({"suite": "cardo wire conformance, class rebuild_live (projections v1 §8 F2)",
                            "target": run.p.name, "evidence": evidence}, handle, indent=2)
                 handle.write("\n")
@@ -4399,9 +4409,8 @@ def bootstrapping(run):
             seats.stop()
         shutil.rmtree(work, ignore_errors=True)
         if evidence and run.artifact_dir and not run.break_mode:
-            os.makedirs(run.artifact_dir, exist_ok=True)
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-            with open(os.path.join(run.artifact_dir, f"bootstrapping-{stamp}.json"), "w") as handle:
+            with _evidence(run.artifact_dir, f"bootstrapping-{stamp}") as handle:
                 json.dump({"suite": "cardo wire conformance, class bootstrapping (projections v1 §8 B6)",
                            "target": run.p.name, "evidence": evidence}, handle, indent=2)
                 handle.write("\n")
@@ -4468,9 +4477,8 @@ def _keyed(run, name, leg):
             seats.stop()
         shutil.rmtree(work, ignore_errors=True)
         if evidence and run.artifact_dir and not run.break_mode:
-            os.makedirs(run.artifact_dir, exist_ok=True)
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-            with open(os.path.join(run.artifact_dir, f"{name.replace('_', '-')}-{stamp}.json"), "w") as handle:
+            with _evidence(run.artifact_dir, f"{name.replace('_', '-')}-{stamp}") as handle:
                 json.dump({"suite": f"cardo wire conformance, class {name} (T-12184, ingest v1 §2.1)",
                            "target": run.p.name, "evidence": evidence}, handle, indent=2)
                 handle.write("\n")
@@ -5673,20 +5681,23 @@ def prove_red(args, profile, workdir):
         if V.v3:  # protocol 3 removed the owner-dialect inspect (wire v3)
             legs = [leg for leg in legs if leg[0] != "owner_inspect"]
         proofs.extend((name, mode, claim, len(legs) > 1) for mode, claim in legs)
-    failures = 0
-    for name, mode, claim, several in proofs:
+
+    def prove(slot, proof):
+        """One proof on one host; answers True red, False not red, None harness."""
+        socket_path, slot_profile, slot_workdir = slot
+        name, mode, claim, several = proof
         # Beside the host socket: short, under the AF_UNIX path limit.
-        listen = os.path.join(os.path.dirname(os.path.realpath(args.socket)), f"red-{name}.sock")
-        proxy = break_proxy(listen, args.socket, mode, profile.write_op)
+        listen = os.path.join(os.path.dirname(os.path.realpath(socket_path)), f"red-{name}.sock")
+        proxy = break_proxy(listen, socket_path, mode, slot_profile.write_op)
         if proxy is None:
             print(f"HARNESS {args.target} {name}: break_proxy --mode {mode} did not serve", flush=True)
-            return 1
+            return None
         try:
             wire = Wire(listen)
             try:
                 # A class that serves its own host puts the break in front of
                 # that host instead (Run.front).
-                globals()[name](Run(wire, profile, workdir, listen, args.artifact_dir, break_mode=mode))
+                globals()[name](Run(wire, slot_profile, slot_workdir, listen, args.artifact_dir, break_mode=mode))
                 failure, went_red = None, False
             except Red as red:
                 failure, went_red = str(red), claim in str(red)
@@ -5702,7 +5713,6 @@ def prove_red(args, profile, workdir):
         if went_red:
             print(f"RED   {args.target} {name} under break --mode {mode} (as required)", flush=True)
         else:
-            failures += 1
             print(f"NOT RED {args.target} {name} under --mode {mode}: {failure or 'the class held'}", flush=True)
         os.makedirs(args.log_dir, exist_ok=True)
         log = f"{name}.{mode}.red.log" if several else f"{name}.red.log"
@@ -5711,15 +5721,50 @@ def prove_red(args, profile, workdir):
                 "class": name, "break_mode": mode, "went_red": went_red, "claim": claim,
                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "failure": failure,
             }, indent=2) + "\n")
+        return went_red
+
+    outcomes = harness.run_jobs(scheduled(proofs, lambda proof: proof[0]), slots(args, profile, workdir), prove)
+    if None in outcomes:
+        return 1
+    failures = outcomes.count(False)
     print(f"{args.target}: {len(proofs) - failures}/{len(proofs)} went red under their break")
     return 1 if failures else 0
+
+
+# The classes that take longest, longest first. A scheduling hint only: the
+# jobs on several hosts start with these so none of them starts last.
+LONGEST = ["subscriptions", "bootstrapping", "ingest", "rebuild_live", "held_answers", "query",
+           "idempotency", "routing", "replay", "ingest_ledger", "durable"]
+
+
+def scheduled(jobs, name_of):
+    """jobs, the LONGEST classes first, otherwise in their listed order."""
+    rank = {name: index for index, name in enumerate(LONGEST)}
+    return sorted(jobs, key=lambda job: rank.get(name_of(job), len(LONGEST)))
+
+
+def slots(args, profile, workdir):
+    """One (socket, profile, workdir) per --socket: each served host's
+    classes run one at a time on their own profile and workdir. The first
+    host keeps the suite's workdir and profile."""
+    if len(args.sockets) == 1:
+        return [(args.sockets[0], profile, workdir)]
+    answer = []
+    for index, path in enumerate(args.sockets):
+        directory = os.path.join(workdir, f"h{index}")
+        os.makedirs(directory, exist_ok=True)
+        answer.append((path, type(profile)(directory), directory))
+    return answer
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry", "aspd", "praesidium"], required=True)
     parser.add_argument("--fixture", help="foundry: the kernel's FOUNDRY_WRKP_FIXTURE file")
-    parser.add_argument("--socket", help="the host's socket (praesidium defaults to the installed local kernel)")
+    parser.add_argument("--socket", dest="sockets", action="append", default=[],
+                        help="the host's socket (praesidium defaults to the installed local kernel); repeat it "
+                             "to grade across several hosts of one build and flags, each socket in its own "
+                             "directory: each host runs its share of the classes one at a time")
     parser.add_argument("--aspd-release", help="aspd: the ASP release whose raspd the suite serves "
                                                "(default: the system aspd namespace's selected release)")
     parser.add_argument("--workdir", required=True)
@@ -5732,6 +5777,9 @@ def main():
     parser.add_argument("--protocol", type=int, choices=[2, 3], default=2,
                         help="the wire protocol to grade (3: docs/cardo-wire-v3.md; cardo and cardo-ui only)")
     args = parser.parse_args()
+    args.socket = args.sockets[0] if args.sockets else None
+    if len({os.path.dirname(os.path.realpath(path)) for path in args.sockets}) < len(args.sockets):
+        parser.error("each --socket needs its own directory (the red leg's break proxies listen beside it)")
     if args.protocol == 3 and args.target not in ("cardo", "cardo-ui"):
         parser.error(f"--protocol 3 grades cardo's reference hosts only; {args.target} speaks protocol 2")
     V.set(args.protocol)
@@ -5752,6 +5800,7 @@ def main():
             print(f"SKIP  aspd: no raspd in the release {release}")
             return 0
         args.socket = profile.start()
+        args.sockets = [args.socket]
         try:
             return (prove_red if args.prove_red else grade)(args, profile, workdir)
         finally:
@@ -5771,6 +5820,12 @@ def grade(args, profile, workdir):
     checks = [(f.__name__, f) for f in classes] + [(name, globals()[name]) for name in profile.EXTRA + profile.CELLS]
     # Discovery grades last, including profile extras and cells.
     checks = [row for row in checks if row[0] != "discovery"] + [("discovery", discovery)]
+    for path in args.sockets[1:]:
+        wire = Wire(path)
+        try:
+            profile.setup(wire)
+        finally:
+            wire.sock.close()
     wire = Wire(args.socket)
     try:
         profile.setup(wire)
@@ -5784,6 +5839,7 @@ def grade(args, profile, workdir):
     finally:
         wire.sock.close()
     red = na = 0
+    runnable = []
     for name, run_check in checks:
         if args.only and name not in args.only:
             continue
@@ -5832,18 +5888,30 @@ def grade(args, profile, workdir):
             na += 1
             print(f"N/A   {args.target} {name}: {profile.unavailable(name)}")
             continue
-        wire = Wire(args.socket)
+        runnable.append((name, run_check))
+
+    def run_one(slot, row):
+        """One class on one host; answers True when it went red."""
+        (socket_path, slot_profile, slot_workdir), (name, run_check) = slot, row
+        wire = Wire(socket_path)
         try:
-            run_check(Run(wire, profile, workdir, args.socket, args.artifact_dir))
+            run_check(Run(wire, slot_profile, slot_workdir, socket_path, args.artifact_dir))
             print(f"GREEN {args.target} {name}")
+            return False
         except Red as failure:
-            red += 1
             print(f"RED   {args.target} {name}: {failure}")
         except Exception:  # a crash in the suite or a malformed answer is red too
-            red += 1
             print(f"RED   {args.target} {name}: {traceback.format_exc(limit=3).strip()}")
         finally:
             wire.sock.close()
+        return True
+
+    # Discovery grades last, once every other class has run on every host:
+    # it checks each refusal any of them observed is declared.
+    last = [row for row in runnable if row[0] == "discovery"]
+    rows = scheduled([row for row in runnable if row[0] != "discovery"], lambda row: row[0])
+    red += sum(harness.run_jobs(rows, slots(args, profile, workdir), run_one))
+    red += sum(harness.run_jobs(last, [(args.socket, profile, workdir)], run_one))
     ran = sum(1 for name, _ in checks if not args.only or name in args.only) - na
     print(f"{args.target}: {ran - red}/{ran} green" + (f", {na} n/a" if na else ""))
     return 1 if red else 0

@@ -43,7 +43,10 @@ install-ui prefix=(env_var('HOME') / ".cargo"):
 # break_proxy.py and leaves its <class>.red.log in `wire_red_logs`; protocol 3's
 # red leg (docs/cardo-wire-v3.md §0) leaves its logs in `wire_red_logs`/v3. A host
 # break (projections v1 §8) needs cardo-proof's redproof build, kept beside
-# the shipped one as target/debug/cardo-proof-redproof.
+# the shipped one as target/debug/cardo-proof-redproof. The legs share nothing
+# and conformance/gate.py runs them all at once, each wire leg on its own
+# served hosts (a cardo leg spreads its classes over several); each leg's
+# output prints whole when it ends, and the run ends with every leg's time.
 conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -55,36 +58,9 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     export CARDO_PROOF_PYTHON="${CARDO_PROOF_PYTHON:-$(command -v python3)}"
     export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
     work=$(mktemp -d /tmp/cardo-wire.XXXXXX)
-    socket="$work/host.sock"
-    ui_socket="$work/ui.sock"
-    socket3="$work/host3.sock"
-    ui_socket3="$work/ui3.sock"
-    ./target/debug/cardo-proof serve --socket "$socket" --routed > "$work/serve.log" 2>&1 &
-    host=$!
-    ./target/debug/cardo-ui serve --socket "$ui_socket" --state "$work/ui-state" > "$work/ui-serve.log" 2>&1 &
-    ui_host=$!
-    ./target/debug/cardo-proof serve --socket "$socket3" --routed --protocol 3 > "$work/serve3.log" 2>&1 &
-    host3=$!
-    ./target/debug/cardo-ui serve --socket "$ui_socket3" --state "$work/ui3-state" --protocol 3 > "$work/ui3-serve.log" 2>&1 &
-    ui_host3=$!
-    trap 'kill $host $ui_host $host3 $ui_host3 2>/dev/null; wait $host $ui_host $host3 $ui_host3 2>/dev/null || true; rm -rf "$work"' EXIT
-    for _ in $(seq 100); do [ -S "$socket" ] && [ -S "$ui_socket" ] && [ -S "$socket3" ] && [ -S "$ui_socket3" ] && break; sleep 0.1; done
-    python3 conformance/wire_suite.py --target cardo --socket "$socket" --workdir "$work/docs"
-    python3 conformance/wire_suite.py --target cardo --socket "$socket" --workdir "$work/docs-red" \
-        --prove-red --log-dir "{{wire_red_logs}}"
-    python3 conformance/wire_suite.py --target cardo-ui --socket "$ui_socket" --workdir "$work/ui-docs"
-    python3 conformance/wire_suite.py --target cardo-ui --socket "$ui_socket" --workdir "$work/ui-docs-red" \
-        --prove-red --log-dir "{{wire_red_logs}}/cardo-ui"
-    python3 conformance/wire_suite.py --protocol 3 --target cardo --socket "$socket3" --workdir "$work/docs3"
-    python3 conformance/wire_suite.py --protocol 3 --target cardo --socket "$socket3" --workdir "$work/docs3-red" \
-        --prove-red --log-dir "{{wire_red_logs}}/v3"
-    python3 conformance/wire_suite.py --protocol 3 --target cardo-ui --socket "$ui_socket3" --workdir "$work/ui3-docs"
-    python3 conformance/wire_suite.py --protocol 3 --target cardo-ui --socket "$ui_socket3" --workdir "$work/ui3-docs-red" \
-        --prove-red --log-dir "{{wire_red_logs}}/v3/cardo-ui"
-    python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent"
-    python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent-red" \
-        --prove-red --log-dir "{{red_logs}}"
-    python3 conformance/program_suite.py --binary ./target/debug/cardo-proof --workdir "$work/programs" --prove-red --log-dir var/program-red
+    trap 'rm -rf "$work"' EXIT
+    python3 conformance/gate.py --bin-dir target/debug --work "$work" --wire-red-logs "{{wire_red_logs}}" \
+        --red-logs "{{red_logs}}" --program-red-logs var/program-red
 
 # Grade other projects' installed kernels against this checkout's suite. They
 # trail cardo by a pin, so a class assertion added here can turn one red until
