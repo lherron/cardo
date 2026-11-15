@@ -93,8 +93,13 @@ PROGRAM = '''def main(ctx):
 '''
 
 def save(path, value):
+    """An editor's save: a temporary file beside it, renamed over it. A file
+    rewritten in place can be read by the watcher while it is still empty, and
+    that load refuses `ledger_invalid` before the real change is seen."""
     path.parent.mkdir(parents=True,exist_ok=True)
-    path.write_text(value if isinstance(value,str) else json.dumps(value))
+    temp=path.with_name('.'+path.name+'.tmp')
+    temp.write_text(value if isinstance(value,str) else json.dumps(value))
+    os.replace(temp,path)
 
 class Host:
     def __init__(self,binary,root,mode=None):

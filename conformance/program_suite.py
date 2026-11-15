@@ -58,8 +58,20 @@ class Host:
             wrapper.chmod(0o755)
             child_env['CARDO_PROOF_PYTHON'] = str(wrapper)
         self.child = subprocess.Popen(args, env=child_env, stdout=self.log, stderr=subprocess.PIPE if blocked_stderr else self.log)
-        assert eventually(lambda: self.socket.exists() or self.child.poll() is not None), 'host setup timeout'
+        assert eventually(lambda: self.listening() or self.child.poll() is not None), 'host setup timeout'
         assert self.child.poll() is None, self.dir.joinpath('stderr.log').read_text()
+
+    def listening(self):
+        """The host accepts connections. Its socket file exists from bind,
+        before listen, and a connect in between is refused."""
+        if not self.socket.exists():
+            return False
+        try:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.connect(str(self.socket))
+            return True
+        except OSError:
+            return False
 
     def status(self):
         with socket.socket(socket.AF_UNIX) as sock:
