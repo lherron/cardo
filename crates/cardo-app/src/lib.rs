@@ -20,6 +20,7 @@
 pub mod args;
 pub mod derived;
 mod dir;
+pub mod environment;
 mod kernel;
 pub mod log;
 pub mod parts;
@@ -644,7 +645,9 @@ where
                 record.dirs = dirs;
                 if let Err(error) = record.write(&path) {
                     eprintln!("cardo-app: rewrite the record {}: {error}", path.display());
+                    return false;
                 }
+                true
             });
         }
 

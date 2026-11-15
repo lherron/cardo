@@ -17,13 +17,14 @@
 //! write handler's reads are the node-scoped premise of its edits, and its
 //! edits are core edits (`cardo_runtime::core_adapter`, `sourced.rs`).
 //!
-//! Two seams are left for the tasks after this one: [`Dirs::interpreter`]
-//! chooses the interpreter a directory's processes start from (T-13567,
-//! one environment per directory), and [`Dirs::start_process`] starts a
+//! [`Dirs::interpreter`] selects a directory's installed environment;
+//! [`Dirs::start_process`] starts a
 //! directory's handler process apart from the one serving, so a reload can
 //! enable new declarations in a fresh process beside the old (T-13566).
 
 pub(crate) mod process;
+mod validation;
+pub(crate) use validation::validate;
 
 use crate::parts::send;
 use crate::record;
@@ -175,6 +176,8 @@ pub(crate) struct Dirs {
     graphs_dir: PathBuf,
     remembered: PathBuf,
     python: Python,
+    root: PathBuf,
+    pending_installs: Mutex<Vec<std::fs::File>>,
     pin: Mutex<Option<Pin>>,
     /// Handler processes waiting for `registry.enable` to take them.
     staged: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
@@ -183,7 +186,7 @@ pub(crate) struct Dirs {
     changing: Mutex<()>,
     /// Operations the router answers itself (`kernel.*`, unfenced Rust).
     host_operations: Mutex<BTreeSet<String>>,
-    listener: Mutex<Option<Box<dyn Fn(Vec<record::Dir>) + Send + Sync>>>,
+    listener: Mutex<Option<Box<dyn Fn(Vec<record::Dir>) -> bool + Send + Sync>>>,
     /// Remembered directories that did not load at this start.
     failed: Mutex<Vec<Value>>,
 }
@@ -206,6 +209,8 @@ impl Dirs {
             graphs_dir: graphs_dir.into(),
             remembered: state.join("dirs.json"),
             python,
+            root: graphs_dir.ancestors().nth(4).unwrap_or(graphs_dir).into(),
+            pending_installs: Mutex::default(),
             pin: Mutex::new(None),
             staged: Arc::default(),
             loaded: Mutex::default(),
@@ -232,8 +237,15 @@ impl Dirs {
 
     /// Called with the loaded directories whenever they change, for the
     /// registry record.
-    pub(crate) fn listen(&self, listener: impl Fn(Vec<record::Dir>) + Send + Sync + 'static) {
+    pub(crate) fn listen(
+        &self,
+        listener: impl Fn(Vec<record::Dir>) -> bool + Send + Sync + 'static,
+    ) {
+        let published = listener(self.records());
         *lock(&self.listener) = Some(Box::new(listener));
+        if published {
+            lock(&self.pending_installs).clear();
+        }
     }
 
     pub(crate) fn records(&self) -> Vec<record::Dir> {
@@ -280,10 +292,13 @@ impl Dirs {
         out
     }
 
-    fn changed(&self) {
+    fn changed(&self) -> bool {
         let records = self.records();
-        if let Some(listener) = &*lock(&self.listener) {
-            listener(records.clone());
+        let published = lock(&self.listener)
+            .as_ref()
+            .is_some_and(|listener| listener(records));
+        if published {
+            lock(&self.pending_installs).clear();
         }
         let remembered: Vec<Value> = lock(&self.loaded)
             .values()
@@ -305,12 +320,27 @@ impl Dirs {
                 self.remembered.display()
             );
         }
+        published
     }
 
-    /// The interpreter `dir`'s processes start from. Today every directory
-    /// runs on the app's pinned interpreter; T-13567 gives a directory with
-    /// a `requirements.txt` its own environment here.
-    pub(crate) fn interpreter(&self, _dir: &Path) -> Result<Pin, String> {
+    /// Select the directory's environment without changing it. Reloads use
+    /// this same hook before replacing their serving generation.
+    pub(crate) fn interpreter(&self, dir: &Path) -> Result<Pin, Refused> {
+        let pin = self.base_interpreter().map_err(|e| {
+            Refused::one(
+                dir,
+                "",
+                "interpreter_unavailable",
+                e,
+                "install cardo Python".into(),
+            )
+        })?;
+        let name = crate::environment::name(dir).map_err(|v| Refused::new(dir, vec![v]))?;
+        crate::environment::select(&self.root, &name, dir, pin)
+            .map_err(|v| Refused::new(dir, vec![v]))
+    }
+
+    fn base_interpreter(&self) -> Result<Pin, String> {
         let mut pin = lock(&self.pin);
         if let Some(pin) = &*pin {
             return Ok(pin.clone());
@@ -341,15 +371,7 @@ impl Dirs {
         name: &str,
         dir: &Path,
     ) -> Result<(Arc<HandlerProcess>, process::Loaded), Refused> {
-        let pin = self.interpreter(dir).map_err(|message| {
-            Refused::one(
-                dir,
-                "operations",
-                "interpreter_unavailable",
-                format!("no interpreter for the directory's handlers: {message}"),
-                "install the app's Python (its `just install`), or set CARDO_PYTHON".into(),
-            )
-        })?;
+        let pin = self.interpreter(dir)?;
         HandlerProcess::start(Launch {
             worker: pin.worker("cardo.handlers", &[]),
             name: name.into(),
@@ -455,6 +477,11 @@ impl Dirs {
         })?;
         let mut checked = check(&dir)?;
         let name = checked.name.clone();
+        let held = crate::environment::lock(&self.root, &name, false)
+            .map_err(|v| Refused::new(&dir, vec![v]))?;
+        if dir.join("requirements.txt").exists() {
+            self.interpreter(&dir)?;
+        }
         if lock(&self.loaded).contains_key(&name) {
             return Err(Refused::one(
                 &dir,
@@ -641,6 +668,11 @@ impl Dirs {
                 loaded_at: crate::log::now(),
             },
         );
+        if !self.changed() {
+            // Cold start: App publishes the record when it attaches its
+            // listener. Keep the locks until that first publication.
+            lock(&self.pending_installs).push(held);
+        }
         Ok(name)
     }
 
@@ -1023,7 +1055,7 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
             "write \"python\": {\"minimum\": \"3.11\"}",
         );
     }
-    for (file, task) in [("requirements.txt", "T-13567"), ("rules.py", "T-13545")] {
+    for (file, task) in [("rules.py", "T-13545")] {
         if dir.join(file).exists() {
             push(
                 file,
@@ -1165,7 +1197,7 @@ fn sorted_files(dir: &Path, extension: &str) -> Vec<PathBuf> {
     files
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && name
             .chars()

@@ -855,7 +855,10 @@ impl Kernel {
 
     /// Called with the loaded directories after each `load` and `unload`,
     /// so the embedder can rewrite the registry record (`App` does).
-    pub fn on_dirs(&self, listener: impl Fn(Vec<crate::record::Dir>) + Send + Sync + 'static) {
+    pub fn on_dirs(
+        &self,
+        listener: impl Fn(Vec<crate::record::Dir>) -> bool + Send + Sync + 'static,
+    ) {
         if let Some(dirs) = &self.dirs {
             dirs.listen(listener);
         }
