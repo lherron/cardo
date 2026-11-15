@@ -21,7 +21,7 @@ import threading
 HANDLER = '''
 from cardo import Graph, operation, Refusal
 @operation('beta.copy')
-def copy(graph: Graph, source: str) -> dict:
+def copy(graph: Graph, source: str, ctx) -> dict:
     """Copy the label from a node created earlier in this batch.
 
     :param source: The id whose label to copy.
@@ -30,7 +30,7 @@ def copy(graph: Graph, source: str) -> dict:
     if node is None:
         raise Refusal('source_missing', 'source was not in the candidate', 'create the source before copying it')
     return graph.propose([{'patch': {'id': source, 'set': {'label': node['label'] + ' copied'}}}],
-                         value={'copied': node['label']})
+                         value={'copied': node['label'], 'caller': ctx.caller})
 
 @operation('beta.labels', effect='read')
 def labels(graph: Graph) -> dict:
@@ -42,7 +42,7 @@ def labels(graph: Graph) -> dict:
 SCRIPT = '''
 import json
 import cardo
-with cardo.mount('alpha/items') as a, cardo.mount('beta/items') as b:
+with cardo.mount('alpha/items') as a, cardo.mount('beta/items', caller='batch-proof') as b:
     rows = a.query('alpha.item')
     assert rows.rows is rows and a.get(rows[0].id)['label'] == rows[0]['label']
     assert a.get('absent') is None
@@ -62,7 +62,7 @@ with cardo.mount('alpha/items') as a, cardo.mount('beta/items') as b:
             pass
         else:
             raise AssertionError('placeholder resolved before sending')
-    assert copied.value == {'copied': 'from alpha'}
+    assert copied.value == {'copied': 'from alpha', 'caller': 'batch-proof'}
     print(json.dumps({'copied': copied.value, 'receipt': batch.reply['receipt'], 'ids': ids}))
 '''
 
@@ -184,7 +184,7 @@ def scenario(bindir, package, *, broken=False, work=None, installed=False):
         assert result.returncode == 0, 'code mode: later Python call reads earlier node: ' + result.stderr
         receipt = json.loads(result.stdout)
         assert receipt['receipt']['revision_after'] == receipt['receipt']['revision_before'] + 1
-        assert len(receipt['receipt']['created']) == 2 and receipt['copied'] == {'copied': 'from alpha'}
+        assert len(receipt['receipt']['created']) == 2 and receipt['copied'] == {'copied': 'from alpha', 'caller': 'batch-proof'}
         read = beta.query('beta.item')
         assert sorted(n['label'] for n in read) == ['from alpha copied', 'second']
         # The exact read body used in the script is now a declared handler.
@@ -201,7 +201,7 @@ def scenario(bindir, package, *, broken=False, work=None, installed=False):
         before = beta.query()
         result = run('''
             import cardo
-            with cardo.mount('beta/items') as b:
+            with cardo.mount('beta/items', caller='batch-proof') as b:
                 with b.batch(fence=b.query().fence) as batch:
                     batch.ops.node_set(id='refused', type='beta.item', payload={'label': 'one'})
                     batch.ops.beta_copy(source='refused')
@@ -219,7 +219,7 @@ def scenario(bindir, package, *, broken=False, work=None, installed=False):
         evidence['refused'] = error
         result = run('''
             import cardo
-            with cardo.mount('beta/items') as b:
+            with cardo.mount('beta/items', caller='batch-proof') as b:
                 try:
                     with b.batch(fence=b.query().fence) as batch:
                         batch.ops.node_set(id='abandoned', type='beta.item', payload={'label': 'abandoned'})

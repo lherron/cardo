@@ -21,9 +21,11 @@ def child(script, original):
         exec(compile(source, original, 'exec'), namespace)
         return 0
     except Refused as error:
+        call = error.details.get('call')
+        at = f"call {call['index']}, {call['op']}: " if call else ''
         violations = error.details.get('violations') or [{}]
         for violation in violations:
-            print(f"{error.code}: {violation.get('path', '')}: "
+            print(f"{error.code}: {at}{violation.get('path', '')}: "
                   f"{violation.get('message', error.message)} -- fix: "
                   f"{violation.get('fix') or 'read discovery and send corrected arguments'}", file=sys.stderr)
         return 1

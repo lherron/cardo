@@ -331,7 +331,8 @@ where
         runs: Runs,
         arguments: Value,
     ) -> Result<Value, DispatchFailure> {
-        let context = self.context();
+        let mut context = self.context();
+        context.caller = run.caller.clone();
         let graph = self
             .graphs
             .get_mut(&run.graph_id)
@@ -407,7 +408,8 @@ where
                 .collect(),
         };
         let left = run.deadline.saturating_duration_since(Instant::now());
-        let input = json!({"snapshot": snapshot, "arguments": arguments, "caller": run.caller.clone().unwrap_or_else(|| json!("unknown"))});
+        let input =
+            json!({"snapshot": snapshot, "arguments": arguments, "caller": run.caller.clone()});
         let caller = run.caller.clone();
         let mut report = self.worker_request(
             command_id,
@@ -417,7 +419,7 @@ where
             Pending::Batch { run, output },
         )?;
         if let AdapterDisposition::Pending(work) = &mut report.disposition {
-            work.input["caller"] = caller.unwrap_or_else(|| json!("unknown"));
+            work.input["caller"] = json!(caller);
             work.input["timeout_ms"] = json!(left.min(self.timeout).as_millis() as u64);
         }
         Ok(report)
@@ -462,20 +464,13 @@ where
                 let context = self.context();
                 let graph = self.graph(&run.graph_id)?;
                 let wire = proposed.edits.unwrap_or_else(|| json!([]));
-                // Apply individually so a later edit in this proposal can
-                // refer to a node an earlier edit just created.
-                let items = wire
-                    .as_array()
-                    .ok_or_else(|| failure("worker_result_invalid", "edits must be an array"))?;
-                for item in items {
-                    let view = graph.batch_view(&run.batch, (self.rules)());
-                    let edits = sourced::decode_edits(json!([item]), view.graph_data(), &context)?;
-                    crate::guard::guarded(&op, || {
-                        graph.batch_apply_core(&mut run.batch, edits, &context)
-                    })
-                    .map_err(|panic| panic.refusal(&op, crate::guard::graph_call_effect()))?
-                    .map_err(|error| rooted(refused(error), &wire))?;
-                }
+                let view = graph.batch_view(&run.batch, (self.rules)());
+                let edits = sourced::decode_edits(wire.clone(), view.graph_data(), &context)?;
+                crate::guard::guarded(&op, || {
+                    graph.batch_apply_core(&mut run.batch, edits, &context)
+                })
+                .map_err(|panic| panic.refusal(&op, crate::guard::graph_call_effect()))?
+                .map_err(|error| rooted(refused(error), &wire))?;
                 return Ok(proposed.value);
             }
             let proposed: ProposedBatch = serde_json::from_value(reply)
