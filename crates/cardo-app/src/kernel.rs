@@ -614,7 +614,8 @@ impl Kernel {
             },
             openings.limits.worker_call,
         )
-        .with_clock(openings.clock.clone());
+        .with_clock(openings.clock.clone())
+        .with_batch_seconds(openings.limits.batch_seconds);
         if let Some((identity, version)) = formats.into_iter().next() {
             adapter = adapter.with_format(Format::new(&identity, version));
         }

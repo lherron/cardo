@@ -112,6 +112,10 @@ pub struct Limits {
     pub ring_bytes: usize,
     /// The bound on one blocking extension-worker call.
     pub worker_call: Duration,
+    /// The deadline of one `graph.batch`, from its first call to its
+    /// commit, in whole seconds (design §5.7; discovery's
+    /// `batch_seconds_max`).
+    pub batch_seconds: u64,
 }
 
 impl Default for Limits {
@@ -125,6 +129,7 @@ impl Default for Limits {
             ring_events: DEFAULT_RING_EVENTS,
             ring_bytes: DEFAULT_RING_BYTES,
             worker_call: Duration::from_secs(3),
+            batch_seconds: cardo_runtime::core_adapter::batch::DEFAULT_SECONDS,
         }
     }
 }

@@ -92,7 +92,7 @@ Every opening is a builder method on `App`. All of them are optional.
 | Ledger sources | `.ledger_sources(LedgerSources)` | Rust ledger sources (wire v2 §3.7), declared in discovery and served. |
 | Owner composition | `.compose(\|adapter\| …)` | What the named openings do not cover yet: Rust workers and ingest sources (`CoreAdapter::worker`, `source_worker`, `in_process_worker`), cursored subscriptions (`CoreAdapter::subscriptions`). Runs on the adapter before the owner starts. |
 | Clock | `.clock(Clock)` | Everything in the kernel that reads time reads this; the system clock by default. |
-| Limits | `.limits(Limits { … , ..Limits::default() })` | Owner queue, subscriber queues, tombstones, the idle poll, the event ring and the worker-call bound. The defaults are what every host used before. |
+| Limits | `.limits(Limits { … , ..Limits::default() })` | Owner queue, subscriber queues, tombstones, the idle poll, the event ring, the worker-call bound, and `batch_seconds`, the deadline of one `graph.batch` (30 s; discovery's `batch_seconds_max`, wire v3 §7.1). The defaults are what every host used before. |
 | Owner name | `.owner_name(name)` | The single owner's name on the wire; the app's name by default. |
 | Services | `.service(s)`, `.optional_service(s)` | §3.4. |
 | Main thread | `.main_thread(f)` | §3.5. |
