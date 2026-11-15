@@ -2,7 +2,7 @@ cardo is the shared state, transaction and execution kernel for Praesidium appli
 
 A product links cardo as a library and runs a kernel inside its own process. arris, Foundry and the praesidium kernel embed it today; the nonvisual and `ui` reference domains live in this repo. Agent harnesses and product domains live outside cardo.
 
-`docs/README.md` is the catalog of the specs, guides and diagrams. Build with `cargo build --workspace --locked`; check with `just check`.
+[`docs/README.md`](docs/README.md) is the catalog of the specs, guides and diagrams. Build with `cargo build --workspace --locked`; check with `just check`.
 
 ## End-to-end proof
 
