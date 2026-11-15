@@ -17,7 +17,9 @@ check:
     cargo fmt --check
     # The four named lints are present in the extracted Arris source; all others remain denied.
     {{rbuild}} cargo clippy --workspace --all-targets -- -D warnings -A clippy::large_enum_variant -A clippy::type_complexity -A clippy::single_match -A clippy::cloned_ref_to_slice_refs
-    {{rbuild}} bash -c 'export CARDO_PROOF_PYTHON="$(command -v python3)" CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"; exec cargo test --workspace --locked'
+    # nextest runs the test binaries at once (cargo test runs them one after
+    # another); it skips doc tests, so cargo test --doc runs those.
+    {{rbuild}} bash -c 'export CARDO_PROOF_PYTHON="$(command -v python3)" CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"; cargo nextest run --workspace --locked && exec cargo test --doc --workspace --locked'
     cargo machete
 
 # Install the end-to-end proof driver (T-08887); run it as `cardo-proof [--out DIR]`.

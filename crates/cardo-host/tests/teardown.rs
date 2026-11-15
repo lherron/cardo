@@ -18,7 +18,10 @@ use std::time::{Duration, Instant};
 use ui_domain::{UiRules, decode_edits};
 
 const CHILD: &str = "CARDO_HOST_TEARDOWN_CHILD";
-const WATCHDOG: Duration = Duration::from_millis(1500);
+// The tests' own deadline: every claim is relative to it (a clean teardown
+// beats it, a stuck one trips it, a dropped guard outlives it), so any value
+// a clean teardown reliably beats proves them. 1500 ms cost 6.5 s of waiting.
+const WATCHDOG: Duration = Duration::from_millis(500);
 
 /// A participant whose `join` never returns: the stuck owner.
 struct Stuck;

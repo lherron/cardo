@@ -39,3 +39,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
+
+# Dependencies build optimized in the dev profile (the workspace's own crates
+# stay unoptimized for debugging). Bundled SQLite at -O0 made the agent
+# journal tests and the debug conformance hosts several times slower (T-13549).
+[profile.dev.package."*"]
+opt-level = 2
