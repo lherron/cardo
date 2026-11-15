@@ -1,6 +1,8 @@
-# Platform or library: cardo is a library each product embeds
+# Decisions
 
-Status: ruled by Lance, 2026-10-29 and 2026-10-30. This page keeps the rulings and their reasons. The survey of each consumer that led to them is in git history (`c268848` and earlier pins); it described those products on that date and is not maintained here.
+Rulings that the code cannot express. Each entry says who ruled and when.
+
+**Platform or library: cardo is a library each product embeds.** Ruled by Lance, 2026-10-29 and 2026-10-30. The survey of each consumer that led to these rulings is in git history (`c268848` and earlier pins).
 
 ## 0. Result in brief
 

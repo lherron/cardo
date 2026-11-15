@@ -1,5 +1,5 @@
 //! The workspace's one bundled SQLite carries FTS5 and JSON1 (pre-HRC A4,
-//! docs/cardo-sqlite.md). HRC's `transcript_turns_fts` and every product that
+//! docs/cardo-embedding-guide.md §8). HRC's `transcript_turns_fts` and every product that
 //! embeds cardo depend on both, so a rusqlite or libsqlite3-sys bump that
 //! drops either one fails here.
 use rusqlite::Connection;

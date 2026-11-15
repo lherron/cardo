@@ -17,16 +17,6 @@
       "title": "cardo-core-fence"
     },
     {
-      "id": "cardo-worked-edit",
-      "src": "cardo-worked-edit.arris.json",
-      "title": "cardo-worked-edit"
-    },
-    {
-      "id": "fence-lifecycle",
-      "src": "fence-lifecycle.arris.json",
-      "title": "fence-lifecycle"
-    },
-    {
       "id": "cardo-agent",
       "src": "cardo-agent.arris.json",
       "title": "cardo-agent"
@@ -40,11 +30,6 @@
       "id": "ecosystem-contract",
       "src": "ecosystem-contract.arris.json",
       "title": "ecosystem-contract"
-    },
-    {
-      "id": "cardo-town",
-      "src": "cardo-town.arris.json",
-      "title": "cardo-town"
     }
   ],
   "title": "cardo architecture"

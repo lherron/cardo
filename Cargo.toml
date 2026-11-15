@@ -31,7 +31,7 @@ regex = "1"
 # sha2 matches the version arris-agent-host was harvested at (T-09923). rusqlite
 # moved to 0.41 on 2026-11-13 for libsqlite3-sys 0.39 (Codex 0.169.0 needs it).
 # The one SQLite: bundled 3.54.1 with FTS5 and JSON1. Products that embed cardo pin
-# this same line (docs/cardo-sqlite.md).
+# this same line (docs/cardo-embedding-guide.md §8).
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 # No float_roundtrip here: a library feature is forced on every consumer through

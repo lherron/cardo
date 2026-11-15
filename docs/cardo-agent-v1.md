@@ -5,7 +5,7 @@ Status: accepted by Lance's ruling of 2026-09-30 and built. There is no record u
 ## 1. Scope and non-goals
 
 **In scope:**
-- Two companion crates in the cardo workspace: `cardo-agent-contracts` (the neutral types and traits) and `cardo-agent` (the host executor, the journal, delegated execution, the event bus and the effect wire). Where they came from is in `PROVENANCE.md`.
+- Two companion crates in the cardo workspace: `cardo-agent-contracts` (the neutral types and traits) and `cardo-agent` (the host executor, the journal, delegated execution, the event bus and the effect wire). Both were extracted from arris with their history (arris `b5763bd`), and the runtime-visible strings from that origin are unchanged: `service_boundary: "arris-agent-host"` and the `arris-host-*` thread names.
 - A JSON-Lines effect wire for direct callers, with a conformance suite (§3).
 - Two consumers. Arris links the crates and calls them in-process. Foundry's kernel serves the effect wire and Foundry's host is its client.
 
