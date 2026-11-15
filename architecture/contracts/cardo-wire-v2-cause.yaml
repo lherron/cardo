@@ -5,15 +5,16 @@ owner: cardo
 title: Wire v2 cause on receipts and ingest settlements
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-10-19
-task: T-11425
-task_slug: d2-cause-on-receipts
+decided_at: 2026-11-15
+task: T-13531
+task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 07e894884a201d090aac6330219b2133b06341cb
+  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "12"
-  submission: EN-32524
+  submission: EN-53997
 
 scope: >-
   Approves D2's optional product cause, its receipt and ingest propagation,
@@ -32,8 +33,8 @@ boundaries:
     Ordinary wire requests accept cause as an optional envelope field,
     separate from operation args and their schema. A non-object refuses
     malformed_request. First-request events.subscribe and query.subscribe
-    retain their existing three-field envelope. In-process commands gain
-    optional cause. Discovery gains no capability key; an older kernel
+    accept id, op, args, client and caller but refuse cause. In-process
+    commands gain optional cause. Discovery gains no capability key; an older kernel
     explicitly refuses the unknown envelope field.
   - >-
     Every receipt produced by a command carries that command's cause when
@@ -71,7 +72,7 @@ boundaries:
     nor cause on query.subscribe diffs.
 
 required_tests:
-  source: docs/cardo-wire-v2.md section 12 at 07e8948
+  source: docs/cardo-wire-v2.md section 12
   cause: >-
     Preserve the self-hosted cause class: product-supplied ledger cause
     on the reply receipt and receipt event, read back to its source row;
@@ -85,37 +86,70 @@ required_tests:
     The first product-supplied receipt-cause assertion must go red.
 
 verification:
-  method: Source and document reading; record re-read.
+  method: Source, contract, submitted diff and recorded-evidence reading.
+  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
   gates_run: []
-  implementation_grade: Not assessed by this ruling.
+  implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
-    - docs/cardo-wire-v2.md section 12 at 07e8948
-    - docs/explorations/pre-hrc-cardo-gaps.md section 6 D2 and Q6
-    - docs/cardo-subscriptions-v1.md sections 4 and 5
-    - docs/cardo-ingest-v1.md
-    - docs/cardo-core-semantics-v1.md section 4.5
-    - docs/cardo-wire-v1.md section 9
-    - architecture/contracts/cardo-subscriptions-v1.yaml
-    - architecture/contracts/cardo-projections-v1.yaml
-    - architecture/contracts/cardo-wire-v2-idempotency.yaml
-    - architecture/contracts/cardo-wire-v2-ledger-replay.yaml
-    - architecture/contracts/cardo-ecosystem-v1.yaml
-    - crates/cardo-core/src/document.rs
-    - crates/cardo-runtime/src/lib.rs
-    - crates/cardo-runtime/src/wire.rs
-    - crates/cardo-runtime/src/core_adapter/ingest.rs
-    - crates/cardo-runtime/src/ingest/ledger.rs
-    - crates/cardo-store/src/subscribe/mod.rs
-    - crates/cardo-store/src/subscribe/external.rs
-    - crates/cardo-store/src/idempotency.rs
-    - EN-32524
+    - EN-53997
+    - EN-54001
+    - docs/cardo-wire-v2.md
+    - "crates/cardo-runtime/src/wire.rs:1134-1146"
+    - "crates/cardo-runtime/src/wire.rs:1626-1655"
 
 law_disposition: >-
-  Creates cardo.wire-v2-cause as the approved D2 producer contract. Amends
-  cardo.subscriptions-v1's handler surface with the perform cause scope
-  and DB-only incarnation input, and cardo.projections-v1's ingest result
-  and settlement surface with optional cause. Their atomicity, ownership,
-  replay and durability boundaries remain unchanged, as do D1's key-only
-  identity and S7's source-qualified cursors. No accepted risk is created
-  or retired. This record neither adopts repository-wide architecture
-  governance nor claims an implementation gate passed.
+  Amends cardo.wire-v2-cause only for the as-built deltas listed in as_built_review.
+  Prior amendments and all other boundaries remain in force. No accepted
+  risk is created or retired; no implementation or gate result is asserted.
+
+as_built_review:
+  date: 2026-11-15
+  task: T-13531
+  submission: EN-53997
+  ruling: EN-54001
+  decision: APPROVE
+  scope:
+    - "Ordinary envelopes admit client and caller beside cause; a first-request subscribe still refuses cause."
+  previous_approval:
+    decided_at: 2026-10-19
+    task: T-11425
+    task_slug: d2-cause-on-receipts
+    approved_source:
+      revision: 07e894884a201d090aac6330219b2133b06341cb
+      contract: docs/cardo-wire-v2.md
+      normative_sections: "12"
+      submission: EN-32524
+    verification:
+      method: Source and document reading; record re-read.
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - docs/cardo-wire-v2.md section 12 at 07e8948
+        - docs/explorations/pre-hrc-cardo-gaps.md section 6 D2 and Q6
+        - docs/cardo-subscriptions-v1.md sections 4 and 5
+        - docs/cardo-ingest-v1.md
+        - docs/cardo-core-semantics-v1.md section 4.5
+        - docs/cardo-wire-v1.md section 9
+        - architecture/contracts/cardo-subscriptions-v1.yaml
+        - architecture/contracts/cardo-projections-v1.yaml
+        - architecture/contracts/cardo-wire-v2-idempotency.yaml
+        - architecture/contracts/cardo-wire-v2-ledger-replay.yaml
+        - architecture/contracts/cardo-ecosystem-v1.yaml
+        - crates/cardo-core/src/document.rs
+        - crates/cardo-runtime/src/lib.rs
+        - crates/cardo-runtime/src/wire.rs
+        - crates/cardo-runtime/src/core_adapter/ingest.rs
+        - crates/cardo-runtime/src/ingest/ledger.rs
+        - crates/cardo-store/src/subscribe/mod.rs
+        - crates/cardo-store/src/subscribe/external.rs
+        - crates/cardo-store/src/idempotency.rs
+        - EN-32524
+    law_disposition: >-
+      Creates cardo.wire-v2-cause as the approved D2 producer contract. Amends
+      cardo.subscriptions-v1's handler surface with the perform cause scope
+      and DB-only incarnation input, and cardo.projections-v1's ingest result
+      and settlement surface with optional cause. Their atomicity, ownership,
+      replay and durability boundaries remain unchanged, as do D1's key-only
+      identity and S7's source-qualified cursors. No accepted risk is created
+      or retired. This record neither adopts repository-wide architecture
+      governance nor claims an implementation gate passed.

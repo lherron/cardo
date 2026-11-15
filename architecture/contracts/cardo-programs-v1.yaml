@@ -5,17 +5,16 @@ owner: cardo
 title: Python program hosting in cardo v1
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-11-10
-task: T-13194
-task_slug: python-program-hosting
+decided_at: 2026-11-15
+task: T-13531
+task_slug: docs-as-built-amendments
 
 approved_source:
-  draft: r3
-  task_specification: T-13194
-  task_specification_etag: 7
-  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/spec-r3.md
-  submission: EN-50359
-  normative_sections: "1-7"
+  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  draft: as-built amendment 2026-11-15
+  contract: docs/cardo-programs-v1.md
+  normative_sections: "1-7, including A1-A4"
+  submission: EN-53994
 
 amendments:
   - id: A1
@@ -122,7 +121,8 @@ boundaries:
     implementation; product extra keys are retained. Install checks CPython
     and the minimum version, embeds and installs the crate's Python package
     and writes runtime.json last by rename. Resolution honors the named
-    override, refuses missing/malformed pins or absent executables and has
+    override, permits a missing runtime.json when that override is set,
+    refuses malformed pins or absent executables and has
     no bare python3 fallback. Probe reports live versus recorded versions;
     source-tree pins remain explicit. Interpreter provisioning is excluded.
   - >-
@@ -214,8 +214,9 @@ boundaries:
     backoff from 0.1 s doubling to 5 s, yielding no reset for the loss.
     Admission or mid-stream lag alone causes a subscribe without after;
     its reply sets the cursor and yields one reset with that cursor,
-    the lag details and row None. The caller re-reads product state;
-    every row after the reset cursor follows. Other subscribe refusals
+    the admission refusal details or whole mid-stream lag event and row
+    None. The caller re-reads product state; every row after the reset
+    cursor follows. Other subscribe refusals
     raise the named Refused subclass; malformed lines raise ProtocolViolation.
   - >-
     A4 wait accepts watches and follows of the same socket client and
@@ -230,7 +231,7 @@ boundaries:
     and cursors::advance in the source's fence database.
 
 acceptance:
-  source: T-13194 r3 section 6
+  source: docs/cardo-programs-v1.md section 6, preserving r3 and A1-A4
   program_suite: >-
     conformance/program_suite.py runs through just conformance. G1-G5
     preserve the submitted lifecycle, liveness, channel, watch and
@@ -240,6 +241,9 @@ acceptance:
     a slow call. G4 verifies reset recovery against document.query.
     A1 adds a G4 pipe-pair leg exercising wire.over, a hand-written refusal
     table, Disconnected after pipe closure and no reconnect attempt.
+    G2 has three red legs: no host deadline for the hung loop, and no program
+    argument on each quiet-watch and held-call client. G5 accepts the named
+    interpreter override both with and without runtime.json.
     A2 adds a G4 leg where one program waits on two types: each commit
     yields its watch's diff, an idle timeout returns None without restart,
     and cutting every connection produces each watch's own reset matching
@@ -252,7 +256,8 @@ acceptance:
     call_timeout while a main-loop watch receives a commit, followed by
     restart with reason call_timeout; unavailable during restart and success
     on the next running child; and silent restart of a hung main loop even
-    while handlers answer through a wire client given program.
+    while handlers answer through a wire client given program. Its red leg
+    disables the host liveness deadline while handlers keep answering.
   amendment_A4: >-
     G7 in conformance/program_suite.py uses a hosted program and the suite
     proxy against cardo-proof serve --program with --ledger. Its four legs
@@ -266,7 +271,8 @@ acceptance:
     events.subscribe carrying after with lag; legs 2 and 3 go red on their
     no-reset assertion. Wake latency has no gate. The submitted completion
     evidence is green G7, red lag_resume, the whole program suite and
-    just verify, and a push to origin. No such result is asserted here.
+    just check and just conformance, and a push to origin. No such result
+    is asserted here.
   regression: >-
     The requester supplies just check and existing just conformance
     evidence with their expectations unchanged, including SourceProcess
@@ -304,100 +310,141 @@ review_disposition:
     and retention fencing remain product-owned under cardo.subscriptions-v1.
 
 verification:
-  method: Submitted-specification diffs, source and active-contract reading.
-  source_revision: 94d58bb
+  method: Source, contract, submitted diff and recorded-evidence reading.
+  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
   gates_run: []
-  implementation_grade: Not assessed by this ruling.
+  implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
-    - EN-50320
-    - EN-50334
-    - EN-50339
-    - EN-50353
-    - EN-50359
-    - T-13194 r3 task specification at etag 7
-    - crates/cardo-execution/src/source.rs:104-113
-    - crates/cardo-execution/src/source.rs:179-242
-    - crates/cardo-execution/src/worker.rs:147-162
-    - crates/cardo-execution/src/worker.rs:715-723
-    - crates/cardo-runtime/src/wire.rs:1117-1153
-    - crates/cardo-runtime/src/wire.rs:1227-1277
-    - architecture/contracts/cardo-ecosystem-v1.yaml
-    - architecture/contracts/cardo-subscriptions-v1.yaml
-  amendment_A1_evidence:
-    method: Amendment, active contract and Arris source reading.
-    gates_run: []
-    evidence:
-      - EN-50381
-      - EN-50386
-      - docs/cardo-programs-v1.md:76-88
-      - arris/kernel-prototype/python/arris_client/client.py:130-181
-      - arris/kernel-prototype/python/arris_client/client.py:425-493
-      - arris/kernel-prototype/python/arris_client/errors.py:187-206
-      - arris/kernel-prototype/python/arris_client/_host_transport.py:19-37
-  amendment_A2_evidence:
-    method: Amendment, active contract and current client/server source reading.
-    source_revision: dc09a49
-    gates_run: []
-    evidence:
-      - EN-50526
-      - EN-50527
-      - crates/cardo-execution/python/cardo/wire.py:95-175
-      - crates/cardo-execution/python/cardo/wire.py:327-344
-      - crates/cardo-execution/python/cardo/wire.py:388-431
-      - crates/cardo-runtime/src/query.rs:18
-      - crates/cardo-runtime/src/query.rs:68-88
-      - crates/cardo-runtime/src/wire.rs:1117-1153
-      - crates/cardo-runtime/src/wire.rs:1246-1292
-      - conformance/program_suite.py:543-592
-  amendment_A3_evidence:
-    method: Producer replacement, consumer proposal and current source reading.
-    source_revision: 102c022
-    submitted_consumer_revision: c39436c
-    gates_run: []
-    evidence:
-      - EN-51484
-      - EN-51490
-      - ../praesidium-kernel/docs/proposals/kernel-modules.md:51
-      - crates/cardo-execution/src/supervisor.rs:77
-      - crates/cardo-execution/src/supervisor.rs:173
-      - crates/cardo-execution/src/supervisor.rs:217
-      - crates/cardo-execution/python/cardo/program.py:13
-      - crates/cardo-execution/python/cardo/worker.py:53
-      - crates/cardo-execution/python/cardo/wire.py:108
-      - crates/cardo-execution/python/cardo/wire.py:399
-    implementation_grade: Not assessed; no gate was run.
-  amendment_A4_evidence:
-    method: Submitted task specification, active contracts and source reading.
-    source_revision: 6a2dcf29106a56250660d88340694eb841fe36e4
-    gates_run: []
-    evidence:
-      - EN-52901
-      - T-13462 specification at etag 3, amendment r1
-      - architecture/contracts/cardo-wire-v2-ledger-replay.yaml
-      - architecture/contracts/cardo-subscriptions-v1.yaml
-      - docs/cardo-wire-v2.md:282-304
-      - crates/cardo-runtime/src/ledger.rs:220-285
-      - crates/cardo-runtime/src/ledger.rs:340-409
-      - crates/cardo-store/src/cursors.rs:4-16
-      - crates/cardo-execution/python/cardo/wire.py:452-592
-      - crates/cardo-proof/src/programs.rs:111-165
-      - crates/cardo-proof/tests/ledger_wire.rs:177-258
-    implementation_grade: Not assessed; no gate was run.
-  prior_revision_probe:
-    purpose: Verify r2's stack output can block its subsequent hard exit.
-    script: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe.py
-    result: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe-result.json
-    observation: One of one focused probes blocked until stderr was drained.
-    limit: Primitive evidence for the r2 rejection, not an r3 implementation run.
+    - EN-53994
+    - EN-53995
+    - docs/cardo-programs-v1.md
+    - "crates/cardo-execution/src/interpreter.rs:68-127"
+    - "crates/cardo-execution/python/cardo/wire.py:665-684"
+    - "conformance/program_suite.py:238-246"
+    - "conformance/program_suite.py:893-913"
+    - "conformance/program_suite.py:1174-1186"
+    - "justfile"
 
 law_disposition: >-
-  Creates cardo.programs-v1 at r3 and amends its section 4.2 and G4 acceptance
-  through A1 for descriptor clients and the refusal class contract, and
-  A2 for multiplexed watches and their G4 acceptance leg, and A3 for host
-  calls into programs and G6 as submitted in kernel-modules r2 section 3.1.
-  A3 supersedes the alive-only protocol restriction for correlated replies.
-  A4 amends section 4.2 with ledger follows and mixed-stream wait and adds
-  the submitted G7 acceptance, extending A2's watch-only wait surface.
-  Existing ecosystem, subscription, wire and projection contracts remain
-  unchanged. No repository-wide governance adoption, separate risk exception
-  or implementation validation is asserted.
+  Amends cardo.programs-v1 only for the as-built deltas listed in as_built_review.
+  Prior amendments and all other boundaries remain in force. No accepted
+  risk is created or retired; no implementation or gate result is asserted.
+
+as_built_review:
+  date: 2026-11-15
+  task: T-13531
+  submission: EN-53994
+  ruling: EN-53995
+  decision: APPROVE
+  scope:
+    - "A named interpreter override permits a missing runtime.json; malformed records and absent executables remain refused, with no bare python fallback."
+    - "G2 has the three submitted red legs; G6 disables liveness while handlers answer. Mid-stream follow lag supplies the entire event as reset details."
+    - "Cardo completion gates are just check and just conformance; just verify is not a Cardo recipe."
+  previous_approval:
+    decided_at: 2026-11-10
+    task: T-13194
+    task_slug: python-program-hosting
+    approved_source:
+      draft: r3
+      task_specification: T-13194
+      task_specification_etag: 7
+      artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/spec-r3.md
+      submission: EN-50359
+      normative_sections: "1-7"
+    verification:
+      method: Submitted-specification diffs, source and active-contract reading.
+      source_revision: 94d58bb
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - EN-50320
+        - EN-50334
+        - EN-50339
+        - EN-50353
+        - EN-50359
+        - T-13194 r3 task specification at etag 7
+        - crates/cardo-execution/src/source.rs:104-113
+        - crates/cardo-execution/src/source.rs:179-242
+        - crates/cardo-execution/src/worker.rs:147-162
+        - crates/cardo-execution/src/worker.rs:715-723
+        - crates/cardo-runtime/src/wire.rs:1117-1153
+        - crates/cardo-runtime/src/wire.rs:1227-1277
+        - architecture/contracts/cardo-ecosystem-v1.yaml
+        - architecture/contracts/cardo-subscriptions-v1.yaml
+      amendment_A1_evidence:
+        method: Amendment, active contract and Arris source reading.
+        gates_run: []
+        evidence:
+          - EN-50381
+          - EN-50386
+          - docs/cardo-programs-v1.md:76-88
+          - arris/kernel-prototype/python/arris_client/client.py:130-181
+          - arris/kernel-prototype/python/arris_client/client.py:425-493
+          - arris/kernel-prototype/python/arris_client/errors.py:187-206
+          - arris/kernel-prototype/python/arris_client/_host_transport.py:19-37
+      amendment_A2_evidence:
+        method: Amendment, active contract and current client/server source reading.
+        source_revision: dc09a49
+        gates_run: []
+        evidence:
+          - EN-50526
+          - EN-50527
+          - crates/cardo-execution/python/cardo/wire.py:95-175
+          - crates/cardo-execution/python/cardo/wire.py:327-344
+          - crates/cardo-execution/python/cardo/wire.py:388-431
+          - crates/cardo-runtime/src/query.rs:18
+          - crates/cardo-runtime/src/query.rs:68-88
+          - crates/cardo-runtime/src/wire.rs:1117-1153
+          - crates/cardo-runtime/src/wire.rs:1246-1292
+          - conformance/program_suite.py:543-592
+      amendment_A3_evidence:
+        method: Producer replacement, consumer proposal and current source reading.
+        source_revision: 102c022
+        submitted_consumer_revision: c39436c
+        gates_run: []
+        evidence:
+          - EN-51484
+          - EN-51490
+          - ../praesidium-kernel/docs/proposals/kernel-modules.md:51
+          - crates/cardo-execution/src/supervisor.rs:77
+          - crates/cardo-execution/src/supervisor.rs:173
+          - crates/cardo-execution/src/supervisor.rs:217
+          - crates/cardo-execution/python/cardo/program.py:13
+          - crates/cardo-execution/python/cardo/worker.py:53
+          - crates/cardo-execution/python/cardo/wire.py:108
+          - crates/cardo-execution/python/cardo/wire.py:399
+        implementation_grade: Not assessed; no gate was run.
+      amendment_A4_evidence:
+        method: Submitted task specification, active contracts and source reading.
+        source_revision: 6a2dcf29106a56250660d88340694eb841fe36e4
+        gates_run: []
+        evidence:
+          - EN-52901
+          - T-13462 specification at etag 3, amendment r1
+          - architecture/contracts/cardo-wire-v2-ledger-replay.yaml
+          - architecture/contracts/cardo-subscriptions-v1.yaml
+          - docs/cardo-wire-v2.md:282-304
+          - crates/cardo-runtime/src/ledger.rs:220-285
+          - crates/cardo-runtime/src/ledger.rs:340-409
+          - crates/cardo-store/src/cursors.rs:4-16
+          - crates/cardo-execution/python/cardo/wire.py:452-592
+          - crates/cardo-proof/src/programs.rs:111-165
+          - crates/cardo-proof/tests/ledger_wire.rs:177-258
+        implementation_grade: Not assessed; no gate was run.
+      prior_revision_probe:
+        purpose: Verify r2's stack output can block its subsequent hard exit.
+        script: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe.py
+        result: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe-result.json
+        observation: One of one focused probes blocked until stderr was drained.
+        limit: Primitive evidence for the r2 rejection, not an r3 implementation run.
+    law_disposition: >-
+      Creates cardo.programs-v1 at r3 and amends its section 4.2 and G4 acceptance
+      through A1 for descriptor clients and the refusal class contract, and
+      A2 for multiplexed watches and their G4 acceptance leg, and A3 for host
+      calls into programs and G6 as submitted in kernel-modules r2 section 3.1.
+      A3 supersedes the alive-only protocol restriction for correlated replies.
+      A4 amends section 4.2 with ledger follows and mixed-stream wait and adds
+      the submitted G7 acceptance, extending A2's watch-only wait surface.
+      Existing ecosystem, subscription, wire and projection contracts remain
+      unchanged. No repository-wide governance adoption, separate risk exception
+      or implementation validation is asserted.

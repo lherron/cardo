@@ -5,16 +5,16 @@ owner: cardo
 title: Wire v2 cumulative kernel diagnostics
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-10-26
-task: T-11934
-task_slug: kernel-perf-snapshot
+decided_at: 2026-11-15
+task: T-13531
+task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 51a68095a2165e16a2b0f81bfba5382365ddfd7f
-  draft: r3
+  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "14"
-  submission: EN-37246
+  submission: EN-53997
 
 scope: >-
   Approves the diagnostic perf.snapshot surface and its perf conformance
@@ -55,11 +55,13 @@ boundaries:
     precision or performance thresholds.
 
 required_tests:
-  source: docs/cardo-wire-v2.md section 14 at 51a6809
+  source: docs/cardo-wire-v2.md section 14
   perf: >-
-    Preserve the four-connection perf class on every target: R1 reads A
-    and closes; S subscribes to the document; W makes N inspections and
-    a profile.write whose event S receives; fresh R2 reads B. Relative
+    Preserve the four-connection perf class on every target except the
+    live read-only praesidium target: R1 reads A
+    and closes; S subscribes to the document; W makes a profile.write whose
+    event S receives, then N inspections and one further request so the final
+    inspect span has landed; fresh R2 reads B. Relative
     to A, B must show at least N more op.document.inspect calls, one more
     commit and subscription.deliver, and one more op.perf.snapshot.
     Missing spans in A count as zero. Process CPU does not decrease,
@@ -67,7 +69,8 @@ required_tests:
     discovery lists perf.snapshot. The write has no op.* assertion.
   red_proof: >-
     Preserve no_span, which suppresses all meter records and makes the
-    inspect-count assertion red. Separate breaks per span or connection
+    inspect-count assertion red on cardo-proof, where the suite has the
+    redproof host build. Separate breaks per span or connection
     are not part of this approved design.
 
 review_disposition:
@@ -79,31 +82,21 @@ review_disposition:
     includes every runtime Document::commit site.
 
 verification:
-  method: Source and specification reading across r1, r2 and r3; record re-read.
+  method: Source, contract, submitted diff and recorded-evidence reading.
+  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
   gates_run: []
-  implementation_grade: Not assessed by this ruling.
+  implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
-    - docs/cardo-wire-v2.md section 14 at 51a6809
-    - architecture/contracts/cardo-ecosystem-v1.yaml
-    - architecture/contracts/cardo-projections-v1.yaml
-    - crates/cardo-runtime/src/wire.rs
-    - crates/cardo-runtime/src/core_adapter/discovery.rs
-    - crates/cardo-runtime/src/core_adapter.rs
-    - crates/cardo-runtime/src/core_adapter/ingest.rs
-    - conformance/wire_suite.py
-    - EN-37229
-    - EN-37236
-    - EN-37237
-    - EN-37241
-    - EN-37246
+    - EN-53997
+    - EN-54001
+    - docs/cardo-wire-v2.md
+    - "conformance/wire_suite.py:4580-4652"
+    - "conformance/praesidium_live.py"
 
 law_disposition: >-
-  Creates cardo.wire-v2-perf-snapshot as the approved diagnostic producer
-  contract for section 14. Preserves cardo.ecosystem-v1's unfenced
-  mount addressing and cardo.projections-v1's ingest ownership boundaries.
-  No accepted risk is created or retired. This record neither adopts
-  repository-wide record governance nor claims an implementation gate
-  has passed.
+  Amends cardo.wire-v2-perf-snapshot only for the as-built deltas listed in as_built_review.
+  Prior amendments and all other boundaries remain in force. No accepted
+  risk is created or retired; no implementation or gate result is asserted.
 
 amendments:
   - date: 2026-11-03
@@ -181,3 +174,47 @@ amendments:
       counter and conformance obligations. Leaves cardo.projections-v1 and
       cardo.ecosystem-v1 unchanged. No accepted risk is created or retired;
       no implementation, gate or live-performance claim is made.
+
+as_built_review:
+  date: 2026-11-15
+  task: T-13531
+  submission: EN-53997
+  ruling: EN-54001
+  decision: APPROVE
+  scope:
+    - "The perf class writes before inspecting; no_span is a host break proven on cardo-proof only; live read-only praesidium does not run this class."
+  previous_approval:
+    decided_at: 2026-10-26
+    task: T-11934
+    task_slug: kernel-perf-snapshot
+    approved_source:
+      revision: 51a68095a2165e16a2b0f81bfba5382365ddfd7f
+      draft: r3
+      contract: docs/cardo-wire-v2.md
+      normative_sections: "14"
+      submission: EN-37246
+    verification:
+      method: Source and specification reading across r1, r2 and r3; record re-read.
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - docs/cardo-wire-v2.md section 14 at 51a6809
+        - architecture/contracts/cardo-ecosystem-v1.yaml
+        - architecture/contracts/cardo-projections-v1.yaml
+        - crates/cardo-runtime/src/wire.rs
+        - crates/cardo-runtime/src/core_adapter/discovery.rs
+        - crates/cardo-runtime/src/core_adapter.rs
+        - crates/cardo-runtime/src/core_adapter/ingest.rs
+        - conformance/wire_suite.py
+        - EN-37229
+        - EN-37236
+        - EN-37237
+        - EN-37241
+        - EN-37246
+    law_disposition: >-
+      Creates cardo.wire-v2-perf-snapshot as the approved diagnostic producer
+      contract for section 14. Preserves cardo.ecosystem-v1's unfenced
+      mount addressing and cardo.projections-v1's ingest ownership boundaries.
+      No accepted risk is created or retired. This record neither adopts
+      repository-wide record governance nor claims an implementation gate
+      has passed.

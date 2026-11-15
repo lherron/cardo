@@ -5,16 +5,16 @@ owner: cardo
 title: Wire v2 replay from product ledger sources
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-10-19
-task: T-11420
-task_slug: s7-durable-replay-past-ring
+decided_at: 2026-11-15
+task: T-13531
+task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: cc25cbfa11aeabfc1ae0e35cb85a8bac635d8a53
-  draft: r2
+  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "3.7, its section 0 row and section 6 exclusion amendment"
-  submission: EN-32497
+  submission: EN-53997
 
 scope: >-
   Approves S7's named ledger-source wire replay and F5's durable conformance
@@ -47,8 +47,10 @@ boundaries:
     Source defaults to kernel. Ledger after and incarnation must occur
     together; documents and kinds are invalid for ledger sources, and
     filter is invalid for kernel. Unknown sources, invalid filters and
-    unavailable sources refuse with the specified codes and leave the
-    connection open and unsubscribed, as do admission lag refusals.
+    unavailable sources refuse with the specified codes. source_unknown,
+    source_unavailable and admission lag preserve the first-request slot.
+    A source-rejected filter refuses invalid_argument and consumes that slot;
+    the socket remains open for ordinary calls.
   - >-
     With after, one read_after batch decides incarnation and below-floor
     refusals and supplies their details. Admission then reads head and
@@ -84,7 +86,7 @@ boundaries:
     checks, lanes and off-ring lag remain unchanged.
 
 required_tests:
-  source: docs/cardo-wire-v2.md section 3.7 at cc25cbf
+  source: docs/cardo-wire-v2.md section 3.7
   F5: >-
     Preserve the self-hosted durable class against cardo-proof with an S2
     ledger: discovery, replay beyond ring.events with an interior deletion,
@@ -92,6 +94,8 @@ required_tests:
     partial resume, host restart with the same ledger cursor, exact lag
     details for incarnation/floor/head, reusable refused connections,
     invalid argument and unknown-source refusals, and kernel-only lag.
+    Reusability applies to lag, source_unknown and source_unavailable;
+    invalid_argument consumes the first-request slot.
   runtime: >-
     Preserve the submitted hub-wake test and mid-stream replacement and
     prune tests, including the terminal lag line and connection close.
@@ -112,27 +116,62 @@ review_disposition:
     or S2-only page-size assumption is required from S1.
 
 verification:
-  method: Source and document reading across r1 and r2; record re-read.
+  method: Source, contract, submitted diff and recorded-evidence reading.
+  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
   gates_run: []
-  implementation_grade: Not assessed by this ruling.
+  implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
-    - docs/cardo-wire-v2.md section 3.7 at a507178 and cc25cbf
-    - docs/cardo-subscriptions-v1.md sections 2 and 5
-    - docs/explorations/pre-hrc-cardo-gaps.md S7 and F5
-    - architecture/contracts/cardo-subscriptions-v1.yaml
-    - architecture/contracts/cardo-ecosystem-v1.yaml
-    - architecture/contracts/cardo-wire-v2-ring-lanes.yaml
-    - crates/cardo-store/src/ledger/mod.rs
-    - crates/cardo-store/src/ledger/reference.rs
-    - crates/cardo-store/src/ledger/conformance.rs
-    - EN-32490
-    - EN-32492
-    - EN-32497
+    - EN-53997
+    - EN-54001
+    - docs/cardo-wire-v2.md
+    - "crates/cardo-runtime/src/wire.rs:941-974"
+    - "crates/cardo-runtime/src/wire.rs:1065-1072"
+    - "crates/cardo-runtime/src/ledger.rs:126-138"
 
 law_disposition: >-
-  Creates cardo.wire-v2-ledger-replay as the approved producer contract
-  for S7/F5. Preserves cardo.ecosystem-v1's product-owned ledger and
-  deferred-journal boundary, cardo.subscriptions-v1's S1 contract and
-  cardo.wire-v2-ring-lanes. No risk exception is adopted or retired.
-  This record does not adopt repository-wide architecture governance
-  or claim that any implementation gate has passed.
+  Amends cardo.wire-v2-ledger-replay only for the as-built deltas listed in as_built_review.
+  Prior amendments and all other boundaries remain in force. No accepted
+  risk is created or retired; no implementation or gate result is asserted.
+
+as_built_review:
+  date: 2026-11-15
+  task: T-13531
+  submission: EN-53997
+  ruling: EN-54001
+  decision: APPROVE
+  scope:
+    - "A rejected ledger filter answers invalid_argument and consumes the first-request subscription slot; lag, source_unknown and source_unavailable preserve it."
+  previous_approval:
+    decided_at: 2026-10-19
+    task: T-11420
+    task_slug: s7-durable-replay-past-ring
+    approved_source:
+      revision: cc25cbfa11aeabfc1ae0e35cb85a8bac635d8a53
+      draft: r2
+      contract: docs/cardo-wire-v2.md
+      normative_sections: "3.7, its section 0 row and section 6 exclusion amendment"
+      submission: EN-32497
+    verification:
+      method: Source and document reading across r1 and r2; record re-read.
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - docs/cardo-wire-v2.md section 3.7 at a507178 and cc25cbf
+        - docs/cardo-subscriptions-v1.md sections 2 and 5
+        - docs/explorations/pre-hrc-cardo-gaps.md S7 and F5
+        - architecture/contracts/cardo-subscriptions-v1.yaml
+        - architecture/contracts/cardo-ecosystem-v1.yaml
+        - architecture/contracts/cardo-wire-v2-ring-lanes.yaml
+        - crates/cardo-store/src/ledger/mod.rs
+        - crates/cardo-store/src/ledger/reference.rs
+        - crates/cardo-store/src/ledger/conformance.rs
+        - EN-32490
+        - EN-32492
+        - EN-32497
+    law_disposition: >-
+      Creates cardo.wire-v2-ledger-replay as the approved producer contract
+      for S7/F5. Preserves cardo.ecosystem-v1's product-owned ledger and
+      deferred-journal boundary, cardo.subscriptions-v1's S1 contract and
+      cardo.wire-v2-ring-lanes. No risk exception is adopted or retired.
+      This record does not adopt repository-wide architecture governance
+      or claim that any implementation gate has passed.

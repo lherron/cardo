@@ -5,18 +5,16 @@ owner: cardo
 title: Wire v2 idempotent operations
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-10-19
-task: T-11424
-task_slug: d1-idempotency-on-wire-ops
+decided_at: 2026-11-15
+task: T-13531
+task_slug: docs-as-built-amendments
 
 approved_source:
-  base_revision: d34b716
-  draft: r2
-  source_state: Working-tree amendment reviewed before its implementation commit.
+  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "10 and the idempotency row in section 0"
-  submission: EN-32487
-  factual_clarification: EN-32493
+  submission: EN-53997
 
 scope: >-
   Approves D1's kernel-side idempotency declaration, discovery, owner claim
@@ -102,33 +100,70 @@ review_disposition:
     boundary applies to D1, independently of S7. Approval remains APPROVE.
 
 verification:
-  method: >-
-    Source and document reading across r1, r2 and EN-32493's factual
-    clarifications, including wire fence/response code and the F6 class.
+  method: Source, contract, submitted diff and recorded-evidence reading.
+  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
   gates_run: []
-  implementation_grade: Not assessed by this ruling.
+  implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
-    - docs/cardo-wire-v2.md section 10 amendment r2, working tree
-    - architecture/contracts/cardo-subscriptions-v1.yaml
-    - architecture/contracts/cardo-ecosystem-v1.yaml
-    - docs/cardo-subscriptions-v1.md section 4
-    - docs/explorations/pre-hrc-cardo-gaps.md sections 6-7
-    - docs/explorations/restart-contract.md K6
-    - docs/cardo-runtime-v1.md
-    - crates/cardo-runtime/src/lib.rs
-    - crates/cardo-runtime/src/core_adapter.rs
-    - crates/cardo-runtime/src/wire.rs
-    - conformance/wire_suite.py
-    - crates/cardo-runtime/Cargo.toml
-    - crates/cardo-store/src/idempotency.rs
-    - EN-32485
-    - EN-32486
-    - EN-32487
-    - EN-32493
+    - EN-53997
+    - EN-54001
+    - docs/cardo-wire-v2.md
+    - "docs/cardo-wire-v2.md section 10"
+    - "docs/cardo-embedding-guide.md"
+    - "crates/cardo-runtime/src/wire.rs"
 
 law_disposition: >-
-  Creates cardo.wire-v2-idempotency as the approved producer contract for
-  the D1/F6 amendment. Leaves cardo.subscriptions-v1's durable C4 contract
-  and cardo.ecosystem-v1 unchanged. No risk exception is adopted or retired.
-  This record does not adopt repository-wide record governance or claim
-  any implementation gate has passed.
+  Refreshes the source snapshot and current citations of cardo.wire-v2-idempotency without changing its behavioral law.
+  Prior amendments and all other boundaries remain in force. No accepted
+  risk is created or retired; no implementation or gate result is asserted.
+
+as_built_review:
+  date: 2026-11-15
+  task: T-13531
+  submission: EN-53997
+  ruling: EN-54001
+  decision: APPROVE
+  scope:
+    - "Refresh the approval snapshot and current citations only; idempotency semantics are unchanged."
+  previous_approval:
+    decided_at: 2026-10-19
+    task: T-11424
+    task_slug: d1-idempotency-on-wire-ops
+    approved_source:
+      base_revision: d34b716
+      draft: r2
+      source_state: Working-tree amendment reviewed before its implementation commit.
+      contract: docs/cardo-wire-v2.md
+      normative_sections: "10 and the idempotency row in section 0"
+      submission: EN-32487
+      factual_clarification: EN-32493
+    verification:
+      method: >-
+        Source and document reading across r1, r2 and EN-32493's factual
+        clarifications, including wire fence/response code and the F6 class.
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - docs/cardo-wire-v2.md section 10 amendment r2, working tree
+        - architecture/contracts/cardo-subscriptions-v1.yaml
+        - architecture/contracts/cardo-ecosystem-v1.yaml
+        - docs/cardo-subscriptions-v1.md section 4
+        - docs/explorations/pre-hrc-cardo-gaps.md sections 6-7
+        - docs/explorations/restart-contract.md K6
+        - docs/cardo-runtime-v1.md
+        - crates/cardo-runtime/src/lib.rs
+        - crates/cardo-runtime/src/core_adapter.rs
+        - crates/cardo-runtime/src/wire.rs
+        - conformance/wire_suite.py
+        - crates/cardo-runtime/Cargo.toml
+        - crates/cardo-store/src/idempotency.rs
+        - EN-32485
+        - EN-32486
+        - EN-32487
+        - EN-32493
+    law_disposition: >-
+      Creates cardo.wire-v2-idempotency as the approved producer contract for
+      the D1/F6 amendment. Leaves cardo.subscriptions-v1's durable C4 contract
+      and cardo.ecosystem-v1 unchanged. No risk exception is adopted or retired.
+      This record does not adopt repository-wide record governance or claim
+      any implementation gate has passed.

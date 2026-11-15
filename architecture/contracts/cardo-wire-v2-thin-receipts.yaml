@@ -5,19 +5,16 @@ owner: cardo
 title: Wire v2 thin receipts
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-11-04
-task: T-12539
-task_slug: thin-receipts
+decided_at: 2026-11-15
+task: T-13531
+task_slug: docs-as-built-amendments
 
 approved_source:
-  draft: r2
-  task_specification: T-12539
-  task_specification_etag: 5
-  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-12539/spec.md
-  submission: EN-45826
-  documentation_targets:
-    - docs/cardo-wire-v2.md section 16 and section 2.4 correction
-    - docs/cardo-runtime-v1.md subscriptions
+  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  draft: as-built amendment 2026-11-15
+  contract: docs/cardo-wire-v2.md
+  normative_sections: "16 and section 2.4"
+  submission: EN-53997
 
 scope: >-
   Approves D5 r2's receipt/readback contract and coordinated consumer
@@ -100,36 +97,74 @@ review_disposition:
     exercises that sequence against a Full inspection oracle.
 
 verification:
-  method: Source, active-contract and submitted-specification reading.
-  source_revision: f662043d2508b72d26f69a2cc9b9a91385ffc2b6
+  method: Source, contract, submitted diff and recorded-evidence reading.
+  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
   gates_run: []
-  implementation_grade: Not assessed by this ruling.
+  implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
-    - EN-45819
-    - EN-45823
-    - EN-45826
-    - EN-45817
-    - T-12539 r2 task specification at etag 5
-    - crates/cardo-core/src/doms.rs
-    - crates/cardo-core/src/document.rs
-    - crates/cardo-runtime/src/core_adapter.rs
-    - crates/cardo-runtime/src/core_adapter/ingest.rs
-    - crates/cardo-runtime/src/service/contracts.rs
-    - crates/cardo-runtime/src/wire.rs
-    - crates/cardo-runtime/src/query.rs
-    - foundry/crates/foundry-kernel/src/watches.rs
-    - foundry/crates/foundry-kernel/src/recovery.rs
-    - foundry/crates/foundry-domain/src/lib.rs
-    - praesidium-kernel/crates/praesidium-kernel/src/adapter.rs
-    - architecture/contracts/cardo-ecosystem-v1.yaml
-    - architecture/contracts/cardo-subscriptions-v1.yaml
-    - architecture/contracts/cardo-projections-v1.yaml
-    - architecture/contracts/cardo-wire-v2-ring-lanes.yaml
+    - EN-53997
+    - EN-54001
+    - docs/cardo-wire-v2.md
+    - "docs/cardo-wire-v2.md sections 2.4 and 16"
+    - "docs/cardo-embedding-guide.md section 6"
+    - "crates/cardo-runtime/src/service/mod.rs"
 
 law_disposition: >-
-  Creates cardo.wire-v2-thin-receipts as the approved producer contract
-  amending wire receipt/readback extent. Leaves cardo.ecosystem-v1,
-  cardo.subscriptions-v1, cardo.projections-v1 and
-  cardo.wire-v2-ring-lanes unchanged. No accepted risk is created or
-  retired. This record does not adopt repository-wide record governance
-  or claim any implementation, gate or performance result.
+  Refreshes the source snapshot and current citations of cardo.wire-v2-thin-receipts without changing its behavioral law.
+  Prior amendments and all other boundaries remain in force. No accepted
+  risk is created or retired; no implementation or gate result is asserted.
+
+as_built_review:
+  date: 2026-11-15
+  task: T-13531
+  submission: EN-53997
+  ruling: EN-54001
+  decision: APPROVE
+  scope:
+    - "Refresh the approval snapshot and current citations only; thin-receipt semantics are unchanged."
+  previous_approval:
+    decided_at: 2026-11-04
+    task: T-12539
+    task_slug: thin-receipts
+    approved_source:
+      draft: r2
+      task_specification: T-12539
+      task_specification_etag: 5
+      artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-12539/spec.md
+      submission: EN-45826
+      documentation_targets:
+        - docs/cardo-wire-v2.md section 16 and section 2.4 correction
+        - docs/cardo-runtime-v1.md subscriptions
+    verification:
+      method: Source, active-contract and submitted-specification reading.
+      source_revision: f662043d2508b72d26f69a2cc9b9a91385ffc2b6
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - EN-45819
+        - EN-45823
+        - EN-45826
+        - EN-45817
+        - T-12539 r2 task specification at etag 5
+        - crates/cardo-core/src/doms.rs
+        - crates/cardo-core/src/document.rs
+        - crates/cardo-runtime/src/core_adapter.rs
+        - crates/cardo-runtime/src/core_adapter/ingest.rs
+        - crates/cardo-runtime/src/service/contracts.rs
+        - crates/cardo-runtime/src/wire.rs
+        - crates/cardo-runtime/src/query.rs
+        - foundry/crates/foundry-kernel/src/watches.rs
+        - foundry/crates/foundry-kernel/src/recovery.rs
+        - foundry/crates/foundry-domain/src/lib.rs
+        - praesidium-kernel/crates/praesidium-kernel/src/adapter.rs
+        - architecture/contracts/cardo-ecosystem-v1.yaml
+        - architecture/contracts/cardo-subscriptions-v1.yaml
+        - architecture/contracts/cardo-projections-v1.yaml
+        - architecture/contracts/cardo-wire-v2-ring-lanes.yaml
+    law_disposition: >-
+      Creates cardo.wire-v2-thin-receipts as the approved producer contract
+      amending wire receipt/readback extent. Leaves cardo.ecosystem-v1,
+      cardo.subscriptions-v1, cardo.projections-v1 and
+      cardo.wire-v2-ring-lanes unchanged. No accepted risk is created or
+      retired. This record does not adopt repository-wide record governance
+      or claim any implementation, gate or performance result.

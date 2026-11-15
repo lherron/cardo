@@ -5,25 +5,33 @@ owner: cardo
 title: Per-unit ingest commit isolation
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-11-09
-task: T-12769
-task_slug: per-subtree-commit-isolation
+decided_at: 2026-11-15
+task: T-13531
+task_slug: docs-as-built-amendments
 
 approved_source:
-  draft: r2
-  task_specification: T-12769
-  task_specification_etag: 6
-  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-12769/spec.md
-  submission: EN-48397
-  normative_sections: "1-7 and Explicitly unsupported"
+  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  draft: as-built amendment 2026-11-15
+  contract: docs/cardo-ingest-v1.md
+  normative_sections: "3.3, 6 and 7.1; original unit isolation approval retained"
+  submission: EN-53994
 
 scope: >-
   Approves the submitted ingest isolation design, not its implementation.
   Amends ingest v1's whole-run atomicity for edit refusals and qualifies
   cardo.projections-v1's resync recorded-key and repair semantics for
-  quarantined nodes. Implementation is a separate dispatch.
+  quarantined nodes. The as-built review additionally approves ingest v1
+  sections 3.3, 6 and 7.1 scheduling, discard and replay clarifications,
+  without changing unit isolation. No implementation grade is asserted.
 
 boundaries:
+  - >-
+    The owner waits for the adapter's next deadline or a notification,
+    bounded by RuntimeConfig.control_poll_millis even under traffic.
+    A registry-generation change discards the old run and reruns it
+    immediately without error backoff. Scheduled retries retain backoff;
+    a real wake resets it, and a successful settlement clears it.
+    Ingest events support the wire's existing cursor replay.
   - >-
     Successful whole-batch staging retains the existing fast path. Only
     an edit refusal triggers partitioning, after expiry and sweeps. Units
@@ -108,27 +116,67 @@ review_disposition:
     child's status when only its former unit's parent commits.
 
 verification:
-  method: Submitted-specification diff, source and active-contract reading.
-  source_revision: 01409955cef8cb5897f3b6bd6511bea7bf4651a4
+  method: Source, contract, submitted diff and recorded-evidence reading.
+  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
   gates_run: []
-  implementation_grade: Not assessed by this ruling.
+  implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
-    - EN-48394
-    - EN-48395
-    - EN-48397
-    - T-12769 r2 task specification at etag 6
-    - crates/cardo-runtime/src/core_adapter/ingest.rs:621-625
-    - crates/cardo-runtime/src/core_adapter/ingest.rs:889-959
-    - crates/cardo-runtime/src/core_adapter/ingest.rs:999-1015
-    - crates/cardo-runtime/src/ingest.rs:395-410
-    - crates/cardo-proof/src/seats.rs:330-343
-    - architecture/contracts/cardo-projections-v1.yaml
-    - architecture/contracts/cardo-upsert-keyed-targets-v1.yaml
-    - architecture/contracts/cardo-wire-v2-thin-receipts.yaml
+    - EN-53994
+    - EN-53995
+    - docs/cardo-ingest-v1.md
+    - "crates/cardo-runtime/src/service/mod.rs:776-824"
+    - "crates/cardo-runtime/src/ingest.rs:461-496"
+    - "crates/cardo-runtime/src/ingest.rs:579-608"
+    - "crates/cardo-runtime/src/core_adapter/ingest.rs:791-794"
+    - "docs/cardo-wire-v2.md section 3"
 
 law_disposition: >-
-  Creates cardo.ingest-unit-isolation-v1 and amends cardo.projections-v1
-  for partial ingest settlement, per-node quarantine and its effect on
-  resync recording and repair. Other producer contracts remain unchanged.
-  No separate risk exception, repository-wide governance adoption or
-  implementation validation is asserted.
+  Approves the submitted ingest v1 scheduler, discard and event-replay clarifications. Leaves cardo.ingest-unit-isolation-v1 isolation and quarantine semantics unchanged.
+  Prior amendments and all other boundaries remain in force. No accepted
+  risk is created or retired; no implementation or gate result is asserted.
+
+as_built_review:
+  date: 2026-11-15
+  task: T-13531
+  submission: EN-53994
+  ruling: EN-53995
+  decision: APPROVE
+  scope:
+    - "Approve ingest v1 scheduler and registry-generation discard clarifications: owner waits on adapter deadlines and notifications under the control-poll ceiling; discarded runs rerun immediately without error backoff."
+    - "Only a wake resets retry backoff; successful settlement still clears it. Wire event replay exists."
+    - "The per-unit isolation, quarantine and combined passing-set commit contract is unchanged."
+  previous_approval:
+    decided_at: 2026-11-09
+    task: T-12769
+    task_slug: per-subtree-commit-isolation
+    approved_source:
+      draft: r2
+      task_specification: T-12769
+      task_specification_etag: 6
+      artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-12769/spec.md
+      submission: EN-48397
+      normative_sections: "1-7 and Explicitly unsupported"
+    verification:
+      method: Submitted-specification diff, source and active-contract reading.
+      source_revision: 01409955cef8cb5897f3b6bd6511bea7bf4651a4
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - EN-48394
+        - EN-48395
+        - EN-48397
+        - T-12769 r2 task specification at etag 6
+        - crates/cardo-runtime/src/core_adapter/ingest.rs:621-625
+        - crates/cardo-runtime/src/core_adapter/ingest.rs:889-959
+        - crates/cardo-runtime/src/core_adapter/ingest.rs:999-1015
+        - crates/cardo-runtime/src/ingest.rs:395-410
+        - crates/cardo-proof/src/seats.rs:330-343
+        - architecture/contracts/cardo-projections-v1.yaml
+        - architecture/contracts/cardo-upsert-keyed-targets-v1.yaml
+        - architecture/contracts/cardo-wire-v2-thin-receipts.yaml
+    law_disposition: >-
+      Creates cardo.ingest-unit-isolation-v1 and amends cardo.projections-v1
+      for partial ingest settlement, per-node quarantine and its effect on
+      resync recording and repair. Other producer contracts remain unchanged.
+      No separate risk exception, repository-wide governance adoption or
+      implementation validation is asserted.

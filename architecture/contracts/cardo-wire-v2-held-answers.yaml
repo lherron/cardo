@@ -5,17 +5,16 @@ owner: cardo
 title: Wire v2 held operations answered by id
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-11-12
-task: T-13445
-task_slug: wire-held-answers
+decided_at: 2026-11-15
+task: T-13531
+task_slug: docs-as-built-amendments
 
 approved_source:
-  base_revision: 716cfce0e07320903ecbaddd291fadebcc90842b
-  draft: r1
-  source_state: Working-tree amendment reviewed before implementation.
+  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
-  normative_sections: "17, including H10's amendment to wire v1 section 1"
-  submission: EN-52657
+  normative_sections: "17, including H10 amendment to wire v1 section 1"
+  submission: EN-53997
 
 scope: >-
   Approves declared held command operations, discovery, connection-local
@@ -84,32 +83,68 @@ required_tests:
     must fail against that v1 behavior.
 
 verification:
-  method: Source, submitted amendment, producer contracts and room-history reading.
-  source_revision: 716cfce0e07320903ecbaddd291fadebcc90842b
+  method: Source, contract, submitted diff and recorded-evidence reading.
+  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
   gates_run: []
-  implementation_grade: Not assessed by this ruling.
+  implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
-    - EN-52657
-    - EN-52660
-    - EN-52661
-    - docs/cardo-wire-v2.md section 17 amendment r1, working tree
-    - docs/cardo-wire-v1.md section 1, working tree
-    - docs/cardo-runtime-v1.md
-    - crates/cardo-runtime/src/wire.rs
-    - crates/cardo-runtime/src/service/mod.rs
-    - crates/cardo-runtime/src/service/contracts.rs
-    - crates/cardo-core/src/registry.rs
-    - conformance/wire_suite.py
-    - architecture/contracts/cardo-wire-v2-owner-routing.yaml
-    - architecture/contracts/cardo-wire-v2-idempotency.yaml
-    - architecture/contracts/cardo-ecosystem-v1.yaml
+    - EN-53997
+    - EN-54001
+    - docs/cardo-wire-v2.md
+    - "docs/cardo-wire-v2.md section 17"
+    - "docs/cardo-embedding-guide.md"
+    - "crates/cardo-runtime/src/wire.rs"
 
 law_disposition: >-
-  Creates cardo.wire-v2-held-answers as the approved producer contract.
-  Amends cardo.wire-v2-owner-routing with the pre-router calls_outstanding
-  selection refusal; all other routing boundaries remain unchanged.
-  Changes wire response order only for declared held operations. Existing
-  admission, fence, receipt, cancellation and owner-local boundaries
-  remain unchanged. No accepted risk is created or retired. This record
-  does not adopt repository-wide architecture record governance or claim
-  any gate passed.
+  Refreshes the source snapshot and current citations of cardo.wire-v2-held-answers without changing its behavioral law.
+  Prior amendments and all other boundaries remain in force. No accepted
+  risk is created or retired; no implementation or gate result is asserted.
+
+as_built_review:
+  date: 2026-11-15
+  task: T-13531
+  submission: EN-53997
+  ruling: EN-54001
+  decision: APPROVE
+  scope:
+    - "Refresh the approval snapshot and current citations only; held-answer semantics are unchanged."
+  previous_approval:
+    decided_at: 2026-11-12
+    task: T-13445
+    task_slug: wire-held-answers
+    approved_source:
+      base_revision: 716cfce0e07320903ecbaddd291fadebcc90842b
+      draft: r1
+      source_state: Working-tree amendment reviewed before implementation.
+      contract: docs/cardo-wire-v2.md
+      normative_sections: "17, including H10's amendment to wire v1 section 1"
+      submission: EN-52657
+    verification:
+      method: Source, submitted amendment, producer contracts and room-history reading.
+      source_revision: 716cfce0e07320903ecbaddd291fadebcc90842b
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - EN-52657
+        - EN-52660
+        - EN-52661
+        - docs/cardo-wire-v2.md section 17 amendment r1, working tree
+        - docs/cardo-wire-v1.md section 1, working tree
+        - docs/cardo-runtime-v1.md
+        - crates/cardo-runtime/src/wire.rs
+        - crates/cardo-runtime/src/service/mod.rs
+        - crates/cardo-runtime/src/service/contracts.rs
+        - crates/cardo-core/src/registry.rs
+        - conformance/wire_suite.py
+        - architecture/contracts/cardo-wire-v2-owner-routing.yaml
+        - architecture/contracts/cardo-wire-v2-idempotency.yaml
+        - architecture/contracts/cardo-ecosystem-v1.yaml
+    law_disposition: >-
+      Creates cardo.wire-v2-held-answers as the approved producer contract.
+      Amends cardo.wire-v2-owner-routing with the pre-router calls_outstanding
+      selection refusal; all other routing boundaries remain unchanged.
+      Changes wire response order only for declared held operations. Existing
+      admission, fence, receipt, cancellation and owner-local boundaries
+      remain unchanged. No accepted risk is created or retired. This record
+      does not adopt repository-wide architecture record governance or claim
+      any gate passed.

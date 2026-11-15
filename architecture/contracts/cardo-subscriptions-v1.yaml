@@ -5,21 +5,21 @@ owner: cardo
 title: Cardo subscriptions v1
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-10-19
-task: T-11411
-task_slug: cardo-subscriptions-v1
+decided_at: 2026-11-15
+task: T-13531
+task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 4e0fa760a7c4fb2b59bec7a2734d1f4be1aab98c
-  draft: r3.1
+  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  draft: as-built amendment 2026-11-15
   contract: docs/cardo-subscriptions-v1.md
-  normative_sections: "0-12"
-  submission: EN-32427
+  normative_sections: "0-10 and 12"
+  submission: EN-53994
 
 scope: >-
   Approves spec 1: S1-S4, S6, S9, C3, C4 and C7, with guards F0, F1,
   F3 and F4 and the LedgerSource conformance kit. This fixes the producer
-  contract for the builds in section 11; it does not grade an implementation.
+  contract; it does not grade an implementation.
   Spec 2, durable wire replay S7, C6, the deferred journal and provider
   implementation remain outside this approval.
 
@@ -65,13 +65,17 @@ boundaries:
     accept pruning and their declared reset policy.
   - >-
     DB-only effects and cursor advancement commit together in the product
-    transaction. External mode commits an intent and begin_attempt before
-    every perform, then settles the outcome and cursor. Replays consult
+    transaction. Zero outcomes commit nothing and are re-read; excess outcomes
+    refuse handler_outcomes. External mode commits an intent and
+    begin_attempt before every perform, then settles the outcome and cursor. Replays consult
     evidence: landing completes, positive NotWritten permits retry, and
     Unknown remains owned uncertainty. Rearm never deletes the intent;
     reconciliation covers uncertain rows and in_flight retries behind the
-    cursor and owns their terminal reporting. Stalling effects use DB-only
-    intents plus a separate C6-shaped worker, outside external mode.
+    cursor, including skip_through, and owns their terminal reporting. Redo
+    preserves an existing settle_by; Unknown in_flight rows become uncertain
+    with now plus uncertain_ttl. A reset resamples the catch-up target.
+    Stalling effects use DB-only intents plus a separate C6-shaped worker,
+    outside external mode.
   - >-
     The idempotency key alone identifies the effect; there is no request
     hash or request-content mismatch comparison. Keys survive replay and
@@ -104,7 +108,7 @@ boundaries:
     changing their respective effect/cursor transaction boundaries.
 
 required_tests:
-  source: docs/cardo-subscriptions-v1.md section 10 at 4e0fa76
+  source: docs/cardo-subscriptions-v1.md section 10
   ledger_conformance: >-
     S1's kit preserves hole tolerance, consistent reads, scan coverage,
     compaction, head deletion and incarnation replacement.
@@ -137,31 +141,73 @@ review_disposition:
   F1_commentary: The fake target records perform attempts, exposing retries.
 
 verification:
-  method: Source and document reading, including the submitted revision diffs.
+  method: Source, contract, submitted diff and recorded-evidence reading.
+  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
   gates_run: []
-  implementation_grade: Not assessed by this ruling.
+  implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
-    - docs/cardo-subscriptions-v1.md at 4e0fa76
-    - docs/explorations/g1-durable-consumer-subscriptions.md r2
-    - docs/explorations/q3-delivery-semantics.md r2
-    - docs/explorations/restart-contract.md C1-C7
-    - docs/explorations/pre-hrc-cardo-gaps.md r6
-    - architecture/contracts/cardo-ecosystem-v1.yaml r5.1
-    - crates/cardo-store/src/lib.rs
-    - HRC docs/proposals/hrc-rust-migration.md r2.2
-    - HRC packages/hrc-store-sqlite/src/lifecycle-append-hub.ts
-    - EN-32353
-    - EN-32356
-    - EN-32387
-    - EN-32395
-    - EN-32408
-    - EN-32420
-    - EN-32427
+    - EN-53994
+    - EN-53995
+    - docs/cardo-subscriptions-v1.md
+    - "crates/cardo-store/src/subscribe/external.rs:159-223"
+    - "crates/cardo-store/src/subscribe/external.rs:331-348"
+    - "crates/cardo-store/src/subscribe/driver.rs:100-114"
+    - "crates/cardo-store/src/subscribe/driver.rs:441-444"
+    - "crates/cardo-store/src/subscribe/driver.rs:572-587"
+    - "crates/cardo-store/src/subscribe/mod.rs"
+    - "crates/cardo-store/src/error.rs"
+    - "crates/cardo-store/src/ledger/reference.rs:114-126"
 
 law_disposition: >-
-  Creates cardo.subscriptions-v1 as the approved producer contract and
-  preserves its specified future conformance obligations. Leaves
-  cardo.ecosystem-v1 r5.1 unchanged. No accepted risk is created or retired;
-  the escalated R5 flaw is resolved by the submitted revision rather than
-  accepted. This record neither adopts repository-wide record governance
-  nor claims an implementation gate has passed.
+  Amends cardo.subscriptions-v1 only for the as-built deltas listed in as_built_review.
+  Prior amendments and all other boundaries remain in force. No accepted
+  risk is created or retired; no implementation or gate result is asserted.
+
+as_built_review:
+  date: 2026-11-15
+  task: T-13531
+  submission: EN-53994
+  ruling: EN-53995
+  decision: APPROVE
+  scope:
+    - "Reconciler redo preserves an existing settle_by; Unknown in_flight rows behind the cursor become uncertain, including rows passed by skip_through."
+    - "Reset resamples catch-up; panicked is a visible driver failure. Zero DB outcomes commit nothing; excess outcomes refuse handler_outcomes."
+    - "Accept the listed handle/config/error surfaces and reference-ledger prune without vacuum."
+  previous_approval:
+    decided_at: 2026-10-19
+    task: T-11411
+    task_slug: cardo-subscriptions-v1
+    approved_source:
+      revision: 4e0fa760a7c4fb2b59bec7a2734d1f4be1aab98c
+      draft: r3.1
+      contract: docs/cardo-subscriptions-v1.md
+      normative_sections: "0-12"
+      submission: EN-32427
+    verification:
+      method: Source and document reading, including the submitted revision diffs.
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - docs/cardo-subscriptions-v1.md at 4e0fa76
+        - docs/explorations/g1-durable-consumer-subscriptions.md r2
+        - docs/explorations/q3-delivery-semantics.md r2
+        - docs/explorations/restart-contract.md C1-C7
+        - docs/explorations/pre-hrc-cardo-gaps.md r6
+        - architecture/contracts/cardo-ecosystem-v1.yaml r5.1
+        - crates/cardo-store/src/lib.rs
+        - HRC docs/proposals/hrc-rust-migration.md r2.2
+        - HRC packages/hrc-store-sqlite/src/lifecycle-append-hub.ts
+        - EN-32353
+        - EN-32356
+        - EN-32387
+        - EN-32395
+        - EN-32408
+        - EN-32420
+        - EN-32427
+    law_disposition: >-
+      Creates cardo.subscriptions-v1 as the approved producer contract and
+      preserves its specified future conformance obligations. Leaves
+      cardo.ecosystem-v1 r5.1 unchanged. No accepted risk is created or retired;
+      the escalated R5 flaw is resolved by the submitted revision rather than
+      accepted. This record neither adopts repository-wide record governance
+      nor claims an implementation gate has passed.

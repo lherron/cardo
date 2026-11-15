@@ -5,17 +5,16 @@ owner: cardo
 title: Wire v2 per-connection owner routing
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-10-29
-task: T-12144
-task_slug: owner-routing-r2-host-hooks
+decided_at: 2026-11-15
+task: T-13531
+task_slug: docs-as-built-amendments
 
 approved_source:
-  base_revision: 89b8e8d761927cec8a642ac10605e30fbe1b6044
-  draft: r2
-  source_state: Working-tree amendment reviewed before implementation.
+  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "15"
-  submission: EN-38783
+  submission: EN-53997
 
 decision_history:
   - draft: r1
@@ -149,17 +148,21 @@ required_tests:
     rebinding, old-stream termination before the reply and a new-owner
     subscription afterward. Targets without this fixture report N/A.
   routing_r2: >-
-    Add exactly four product assertions: host operations answer and appear
+    Preserve the first four product assertions: host operations answer and appear
     in discovery before selection; selected client labels appear in
     owner.list and disappear on disconnect; selection refusal details pass
     through and owner_required carries router details; retirement closes
     the selected subscription and subsequent owner requests refuse
     owner_retired with name details while another owner remains usable.
+    Two further product assertions cover the owner document.inspect dialect
+    and session.shutdown without owner selection. The fixture also declares
+    routed.revive; replacement owner reuse retains fresh receipt tracking.
   red_proof: >-
     The routing break now swallows the fixture retirement operation and
     answers success without retiring. The fourth r2 assertion must fail
     on the retirement claim rather than setup. Preserve a repeatable
-    red-log artifact. Its expected frequency is every routing-class run
+    red-log artifact. owner_inspect and unowned_detach additionally break
+    their respective product assertions. Its expected frequency is every routing-class run
     under this break, because the selected owner is never retired.
   gates: >-
     The requester runs just check and just conformance, including routing,
@@ -176,39 +179,74 @@ review_disposition:
     available. No additional conformance assertion or race gate is added.
 
 verification:
-  method: Source and specification reading across r2 submissions; record re-read.
+  method: Source, contract, submitted diff and recorded-evidence reading.
+  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
   gates_run: []
-  implementation_grade: Not assessed by this ruling.
+  implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
-    - docs/cardo-wire-v2.md section 15 r2, working tree at base_revision
-    - docs/cardo-wire-v1.md section 9
-    - architecture/contracts/cardo-ecosystem-v1.yaml
-    - architecture/contracts/cardo-wire-v2-ring-lanes.yaml
-    - architecture/contracts/cardo-wire-v2-ledger-replay.yaml
-    - architecture/contracts/cardo-wire-v2-idempotency.yaml
-    - architecture/contracts/cardo-wire-v2-perf-snapshot.yaml
-    - crates/cardo-runtime/src/wire.rs lines 62-186, 392-445, 870-964, 1024-1102
-    - crates/cardo-runtime/src/core_adapter.rs lines 289-295, 382-395, 1001-1044, 1098-1105
-    - crates/cardo-runtime/src/core_adapter/discovery.rs lines 688-717
-    - crates/cardo-core/src/registry.rs lines 510-528, 775-829, 1227-1273
-    - crates/cardo-host/src/lib.rs lines 231-359
-    - crates/cardo-runtime/src/ledger.rs lines 302-323
-    - crates/cardo-runtime/src/service/mod.rs lines 296-338
-    - conformance/wire_suite.py
-    - conformance/break_proxy.py
-    - Arris codex-prototype/crates/arris-agent-arris/src/kernel_socket.rs lines 41-55, 197-299, 386-443
-    - Arris gui/app/crates/arris-gui-shell/src/cli/serve.rs lines 20-38, 263-285
-    - T-12073 comment C-32623
-    - EN-38777
-    - EN-38782
-    - EN-38783
+    - EN-53997
+    - EN-54001
+    - docs/cardo-wire-v2.md
+    - "conformance/wire_suite.py:4930-5117"
+    - "conformance/break_proxy.py"
 
 law_disposition: >-
-  Amends cardo.wire-v2-owner-routing from r1 to r2 for section 15's host
-  operations, snapshot admission, selection metadata/release, refusal
-  details, owner retirement and standalone shutdown helpers. Replaces the
-  routing red proof with the retirement break while retaining r1 isolation
-  and rebinding coverage. Existing owner-local ring, ledger, fence,
-  idempotency and process-diagnostic contracts remain unchanged. No accepted
-  risk is created or retired. This record does not adopt repository-wide
-  record governance or claim that any implementation gate has passed.
+  Amends cardo.wire-v2-owner-routing only for the as-built deltas listed in as_built_review.
+  Prior amendments and all other boundaries remain in force. No accepted
+  risk is created or retired; no implementation or gate result is asserted.
+
+as_built_review:
+  date: 2026-11-15
+  task: T-13531
+  submission: EN-53997
+  ruling: EN-54001
+  decision: APPROVE
+  scope:
+    - "The routing class has six product assertions, three breaks routing/owner_inspect/unowned_detach, and fixture operation routed.revive."
+  previous_approval:
+    decided_at: 2026-10-29
+    task: T-12144
+    task_slug: owner-routing-r2-host-hooks
+    approved_source:
+      base_revision: 89b8e8d761927cec8a642ac10605e30fbe1b6044
+      draft: r2
+      source_state: Working-tree amendment reviewed before implementation.
+      contract: docs/cardo-wire-v2.md
+      normative_sections: "15"
+      submission: EN-38783
+    verification:
+      method: Source and specification reading across r2 submissions; record re-read.
+      gates_run: []
+      implementation_grade: Not assessed by this ruling.
+      evidence:
+        - docs/cardo-wire-v2.md section 15 r2, working tree at base_revision
+        - docs/cardo-wire-v1.md section 9
+        - architecture/contracts/cardo-ecosystem-v1.yaml
+        - architecture/contracts/cardo-wire-v2-ring-lanes.yaml
+        - architecture/contracts/cardo-wire-v2-ledger-replay.yaml
+        - architecture/contracts/cardo-wire-v2-idempotency.yaml
+        - architecture/contracts/cardo-wire-v2-perf-snapshot.yaml
+        - crates/cardo-runtime/src/wire.rs lines 62-186, 392-445, 870-964, 1024-1102
+        - crates/cardo-runtime/src/core_adapter.rs lines 289-295, 382-395, 1001-1044, 1098-1105
+        - crates/cardo-runtime/src/core_adapter/discovery.rs lines 688-717
+        - crates/cardo-core/src/registry.rs lines 510-528, 775-829, 1227-1273
+        - crates/cardo-host/src/lib.rs lines 231-359
+        - crates/cardo-runtime/src/ledger.rs lines 302-323
+        - crates/cardo-runtime/src/service/mod.rs lines 296-338
+        - conformance/wire_suite.py
+        - conformance/break_proxy.py
+        - Arris codex-prototype/crates/arris-agent-arris/src/kernel_socket.rs lines 41-55, 197-299, 386-443
+        - Arris gui/app/crates/arris-gui-shell/src/cli/serve.rs lines 20-38, 263-285
+        - T-12073 comment C-32623
+        - EN-38777
+        - EN-38782
+        - EN-38783
+    law_disposition: >-
+      Amends cardo.wire-v2-owner-routing from r1 to r2 for section 15's host
+      operations, snapshot admission, selection metadata/release, refusal
+      details, owner retirement and standalone shutdown helpers. Replaces the
+      routing red proof with the retirement break while retaining r1 isolation
+      and rebinding coverage. Existing owner-local ring, ledger, fence,
+      idempotency and process-diagnostic contracts remain unchanged. No accepted
+      risk is created or retired. This record does not adopt repository-wide
+      record governance or claim that any implementation gate has passed.
