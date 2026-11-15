@@ -12,7 +12,7 @@ pub mod registry;
 pub mod schema;
 
 pub use graph::{
-    CommitStore, CoreEdit, CoreRules, FenceForm, Graph, HistoryPolicy, Origin, Receipt,
+    Batch, CommitStore, CoreEdit, CoreRules, FenceForm, Graph, HistoryPolicy, Origin, Receipt,
     ReceiptKind, Rules, Stage, decode_batch, decode_core_edit,
 };
 pub use persist::{FileStore, Format};

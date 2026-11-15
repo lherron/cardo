@@ -411,6 +411,10 @@ pub struct Stage<E> {
     extension_checks: BTreeSet<String>,
     /// Set by [`Graph::rebase_for_commit`]: the receipt reports `rebased`.
     rebased: bool,
+    /// A queued batch's stage ([`Graph::finish_batch`]): its candidate holds
+    /// its calls' edits in their order, which a rebase would not keep, so
+    /// commit refuses it stale rather than rebase it.
+    batched: bool,
 }
 
 impl<E> Stage<E> {
@@ -440,6 +444,31 @@ impl<E> Stage<E> {
     }
     pub fn extension_checks_passed(&mut self) {
         self.extension_checks.clear();
+    }
+}
+
+/// A queued batch being built (design `cardo-lattice-v1.md` §5.7): several
+/// calls' edits applied in order to one candidate, each call seeing what
+/// the calls before it left. Dropping it discards everything.
+pub struct Batch<E> {
+    target: Target,
+    fence: FenceForm,
+    origin: Origin,
+    generation: u64,
+    candidate: Candidate,
+    edits: Vec<E>,
+    core: Vec<CoreEdit>,
+}
+
+impl<E> Batch<E> {
+    pub fn candidate(&self) -> &Candidate {
+        &self.candidate
+    }
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 }
 
@@ -760,6 +789,145 @@ impl<D: Rules> Graph<D> {
             fence,
             extension_checks,
             rebased: false,
+            batched: false,
+        })
+    }
+
+    /// Begin a queued batch (design `cardo-lattice-v1.md` §5.7) under
+    /// `target`, checked now. Pure: the graph is unchanged until the stage
+    /// [`finish_batch`](Self::finish_batch) answers is committed.
+    pub fn begin_batch(
+        &self,
+        target: &Target,
+        origin: Origin,
+        context: &Context,
+    ) -> Result<Batch<D::Edit>, Refusal> {
+        let fence = self.check_target(target)?;
+        Ok(Batch {
+            target: target.clone(),
+            fence,
+            origin,
+            generation: context.generation(),
+            candidate: self.graph_data.candidate(),
+            edits: Vec::new(),
+            core: Vec::new(),
+        })
+    }
+
+    /// Apply one call's rules edits to the batch's candidate, with the
+    /// candidate's key, schema and structure checks. The whole-graph rules
+    /// wait for [`finish_batch`](Self::finish_batch).
+    pub fn batch_apply(
+        &self,
+        batch: &mut Batch<D::Edit>,
+        edits: Vec<D::Edit>,
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        self.rules.apply(&mut batch.candidate, &edits, context)?;
+        batch.candidate.sync_keys(context)?;
+        batch.candidate.validate_incremental(context)?;
+        batch.edits.extend(edits);
+        Ok(())
+    }
+
+    /// [`batch_apply`](Self::batch_apply) for one call's kernel edits.
+    pub fn batch_apply_core(
+        &self,
+        batch: &mut Batch<D::Edit>,
+        core: Vec<CoreEdit>,
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        for (index, edit) in core.iter().enumerate() {
+            edit.apply(&mut batch.candidate, context)
+                .map_err(|refusal| refusal.in_edit(index))?;
+        }
+        batch.candidate.sync_keys(context)?;
+        batch.candidate.validate_incremental(context)?;
+        batch.core.extend(core);
+        Ok(())
+    }
+
+    /// The graph as the batch's calls so far have left it, for the next
+    /// call to read: this graph's id, session and revision over the
+    /// candidate's nodes, with no history and no store. Ids it provisions
+    /// are taken back with [`batch_adopt_ids`](Self::batch_adopt_ids).
+    pub fn batch_view(&self, batch: &Batch<D::Edit>, rules: D) -> Graph<D> {
+        Graph {
+            rules,
+            graph_data: self.graph_data.with_candidate(&batch.candidate),
+            session: self.session.clone(),
+            policy: self.policy,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            next_receipt: self.next_receipt,
+            store: None,
+            rebuildable: self.rebuildable,
+        }
+    }
+
+    /// Ids a call provisioned on its [`batch_view`](Self::batch_view) are
+    /// issued in this graph, whether or not the batch commits (an id taken
+    /// by a refused call is a gap), and the candidate mints none of them.
+    pub fn batch_adopt_ids(&mut self, batch: &mut Batch<D::Edit>, view: &Graph<D>) {
+        self.graph_data
+            .adopt_issued(&mut batch.candidate, &view.graph_data);
+    }
+
+    /// The batch's stage: the rebuildable check and the rules' whole-graph
+    /// validation, once, on the final candidate, and the extension checks
+    /// it needs. Its commit makes one revision and one undo step. It is
+    /// never rebased: a graph that moved under it refuses `stale_revision`.
+    pub fn finish_batch(
+        &self,
+        batch: Batch<D::Edit>,
+        context: &Context,
+    ) -> Result<Stage<D::Edit>, Refusal> {
+        let Batch {
+            target,
+            fence,
+            origin,
+            generation,
+            candidate,
+            edits,
+            core,
+        } = batch;
+        let changes = candidate.changes();
+        self.check_rebuildable(
+            candidate.nodes(),
+            changes.created.iter().chain(&changes.changed),
+            context,
+        )?;
+        self.rules
+            .validate_staged(candidate.nodes(), candidate.changes(), context)?;
+        let changes = candidate.changes();
+        let extension_checks = changes
+            .created
+            .iter()
+            .chain(&changes.changed)
+            .filter(|id| {
+                candidate.get(id).is_some_and(|node| {
+                    context
+                        .registry()
+                        .node_type(&node.type_name, node.schema_version)
+                        .is_some_and(|entry| entry.declaration.validate)
+                })
+            })
+            .cloned()
+            .collect();
+        Ok(Stage {
+            graph_id: self.graph_id().into(),
+            session: self.session.clone(),
+            base_revision: candidate.base_revision(),
+            generation,
+            candidate,
+            edits,
+            core,
+            target,
+            origin,
+            fence,
+            extension_checks,
+            rebased: false,
+            batched: true,
         })
     }
 
@@ -834,6 +1002,7 @@ impl<D: Rules> Graph<D> {
     /// same registry generation, no extension checks pending.
     fn needs_rebase(&self, stage: &Stage<D::Edit>, context: &Context) -> bool {
         stage.fence == FenceForm::NodeScoped
+            && !stage.batched
             && stage.base_revision != self.revision()
             && stage.generation == context.generation()
             && stage.extension_checks.is_empty()

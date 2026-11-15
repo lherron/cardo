@@ -316,6 +316,33 @@ impl GraphData {
         self.revision += 1;
         Ok(())
     }
+    /// This graph's id and revision over a candidate's state: what a queued
+    /// batch's next call reads (`Graph::batch_view`).
+    pub(crate) fn with_candidate(&self, candidate: &Candidate) -> GraphData {
+        GraphData {
+            graph_id: self.graph_id.clone(),
+            revision: self.revision,
+            nodes: candidate.nodes.clone(),
+            issued: candidate.issued.clone(),
+            next_id: candidate.next_id,
+            keys: candidate.keys.clone(),
+        }
+    }
+    /// Ids `view` issued beyond `candidate`'s (a batch call provisioned
+    /// them): issued here, and never minted by the candidate.
+    pub(crate) fn adopt_issued(&mut self, candidate: &mut Candidate, view: &GraphData) {
+        if view.next_id == candidate.next_id {
+            return;
+        }
+        for id in view.issued.iter() {
+            if !candidate.issued.contains(id) {
+                self.issued.insert(id.clone());
+                candidate.issued.insert(id.clone());
+            }
+        }
+        self.next_id = self.next_id.max(view.next_id);
+        candidate.next_id = candidate.next_id.max(view.next_id);
+    }
     /// Undo and redo: restore captured nodes verbatim as a new revision.
     pub(crate) fn restore(&mut self, nodes: OrdMap<String, Arc<Node>>) {
         self.keys.invalidate();
