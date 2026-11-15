@@ -1788,11 +1788,29 @@ pub(crate) fn dispatch_inner(
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
     id: Value,
     operation: &str,
+    arguments: Value,
+    cause: Option<Value>,
+    caller: Option<Value>,
+    pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
+    dialect: bool,
+) -> (Value, bool) {
+    dispatch_admitted(
+        client, current, id, operation, arguments, cause, caller, pending, dialect, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_admitted(
+    client: &KernelClient,
+    current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
+    id: Value,
+    operation: &str,
     mut arguments: Value,
     cause: Option<Value>,
     caller: Option<Value>,
     pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
     dialect: bool,
+    admission: Option<&dyn Fn(&str) -> Result<(), Refusal>>,
 ) -> (Value, bool) {
     // Only document.inspect may use an owner's declared dialect. Read the
     // owner's discovery each time so provider enable/reload/disable applies.
@@ -1862,6 +1880,18 @@ pub(crate) fn dispatch_inner(
     {
         map.insert("document_id".into(), json!(graph_id));
         map.insert("target".into(), json!("current"));
+    }
+    // The owner will dispatch to the fence's graph, or the resolved current/
+    // flat graph when unfenced. Wire policy belongs at this resolved boundary,
+    // after parsing every supported fence form and applying current routing.
+    if let Some(admit) = admission
+        && let Some(graph) = fence
+            .as_ref()
+            .and_then(|f| f.graph_id.as_deref())
+            .or_else(|| arguments["document_id"].as_str())
+        && let Err(failure) = admit(graph)
+    {
+        return (json!({"id":id,"ok":false,"error":failure}), false);
     }
     let command = KernelCommand {
         caller,

@@ -17,14 +17,18 @@ pub fn run() -> Exit {
     let (app, ()) = App::with_arguments("conversion-fixture", "conversion-fixture", |_| Ok(()));
     let mut commit = declaration("conversion.commit");
     commit.fences = cardo_core::OperationFences::Graph;
-    app.graph(GraphSpec::new("world", Format::new("conversion", 1)).app_written())
+    app.current(|op| (op == "conversion.owned").then(|| "world".to_string()))
+        .graph(GraphSpec::new("world", Format::new("conversion", 1)).app_written())
         .provider_json(
-            json!({"provider":"conversion", "version":"1", "operations":[commit], "node_types":[{
+            json!({"provider":"conversion", "version":"1", "operations":[declaration("conversion.owned"), commit], "node_types":[{
                 "name":"conversion.item", "schema_version":1,"root":true,"edits":"generic",
                 "payload":{"kind":"object","fields":{}}
             }]}),
         )
         .handlers::<cardo_app::Handler<cardo_core::CoreRules>>([
+            cardo_app::GraphHandler::<cardo_core::CoreRules>::new("conversion.owned", "conversion", |_,_,_| {
+                Ok(cardo_app::OperationResult::write(json!(true), vec![]))
+            }).into(),
             cardo_app::GraphHandler::<cardo_core::CoreRules>::new("conversion.commit", "conversion", |_,_,_| {
                 Ok(cardo_app::OperationResult::write(json!(true), vec![cardo_core::CoreEdit::PutById {
                     id:"handled".into(), type_name:"conversion.item".into(), payload:json!({}), domain:json!({})

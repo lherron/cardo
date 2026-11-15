@@ -24,8 +24,11 @@ pub struct Failure {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "read_details"
     )]
-    details: Option<serde_json::Map<String, Value>>,
+    details: Option<Box<serde_json::Map<String, Value>>>,
 }
+
+// Failure is returned by public handler closures: stay below clippy::result_large_err.
+const _: () = assert!(std::mem::size_of::<Failure>() <= 80);
 
 impl Failure {
     pub fn new(code: &str, message: impl Into<String>, fix: impl Into<String>) -> Failure {
@@ -47,12 +50,12 @@ impl Failure {
             !details.contains_key("violations"),
             "Failure details reserve violations"
         );
-        self.details = Some(details.clone());
+        self.details = Some(Box::new(details.clone()));
         self
     }
 
     pub(crate) fn refusal(&self, path: &str) -> cardo_runtime::wire::Refusal {
-        let mut details = self.details.clone().unwrap_or_default();
+        let mut details = self.details.as_deref().cloned().unwrap_or_default();
         details.insert(
             "violations".into(),
             json!([{"path":path, "rule":self.code,
@@ -72,8 +75,8 @@ impl Failure {
 
 fn read_details<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<serde_json::Map<String, Value>>, D::Error> {
-    let details = Option::<serde_json::Map<String, Value>>::deserialize(deserializer)?;
+) -> Result<Option<Box<serde_json::Map<String, Value>>>, D::Error> {
+    let details = Option::<Box<serde_json::Map<String, Value>>>::deserialize(deserializer)?;
     if details
         .as_ref()
         .is_some_and(|d| d.contains_key("violations"))

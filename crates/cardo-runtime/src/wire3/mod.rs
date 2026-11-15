@@ -630,23 +630,6 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             .flatten()
             .any(|entry| entry["name"] == op2 && entry["effect"] == "write")
             || matches!(op2.as_str(), "document.undo" | "document.redo");
-        let write_graph = writes
-            .then(|| {
-                args["document_id"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| endpoint.current.as_deref().and_then(|f| f(&op2)))
-            })
-            .flatten();
-        if let Some(graph) = write_graph.as_deref()
-            && let Kind::Routed { router, .. } = &owners.kind
-            && let Err(failure) = router.admit_graph_write(&name, graph)
-        {
-            if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
-                break;
-            }
-            continue;
-        }
         if op2 == "resync" {
             let answer =
                 names::reply_out(&op2, wire::resync_jobs(&endpoint.client, request.id, &args));
@@ -679,7 +662,14 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 .or_else(|| endpoint.current.as_deref().and_then(|f| f(name)))
         };
         let mut pending = None;
-        let (answer, _) = wire::dispatch_inner(
+        let admit = |graph: &str| {
+            if writes && let Kind::Routed { router, .. } = &owners.kind {
+                router.admit_graph_write(&name, graph)
+            } else {
+                Ok(())
+            }
+        };
+        let (answer, _) = wire::dispatch_admitted(
             &endpoint.client,
             Some(&current),
             request.id,
@@ -689,6 +679,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             request.caller,
             Some(&mut pending),
             false,
+            Some(&admit),
         );
         if let Some((id, submitted)) = pending {
             held.submit(HeldCall {
