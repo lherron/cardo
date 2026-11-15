@@ -1528,7 +1528,8 @@ CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generat
 CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence", "refusal_detail"]
 # The wire v2 classes the red leg proves red behind break_proxy.py --mode
 # <class> (wire v2 §0).
-RED_CLASSES = ["discovery", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
+RED_CLASSES = ["envelope", "fence", "revision", "atomicity", "persistence", "generation",
+               "discovery", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
                "idempotency", "subscriptions"]
 
 
@@ -5230,7 +5231,10 @@ def prove_red(args, profile, workdir):
     """Each RED_CLASSES class behind its break must go red on a class
     assertion. A crash is not red, and a proxy that never serves is a harness
     failure, never evidence."""
-    selected = [name for name in RED_CLASSES if not args.only or name in args.only]
+    # ingest is a profile extra (the reference host's own provider), red-proven
+    # where the profile runs it.
+    classes = RED_CLASSES + [name for name in getattr(profile, "EXTRA", []) if name == "ingest"]
+    selected = [name for name in classes if not args.only or name in args.only]
     if profile.name != "cardo":
         selected = [name for name in selected if name != "routing"]
     wire = Wire(args.socket)
