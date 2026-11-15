@@ -161,8 +161,7 @@ impl Health {
 }
 
 /// What a service is given: the in-process kernel client, the app's paths,
-/// a logger and its stop signal. The store handle arrives with the managed
-/// store (T-13546).
+/// a logger, its stop signal and the optional managed store.
 #[derive(Clone)]
 pub struct Context {
     pub(crate) inner: Arc<Inner>,
@@ -174,6 +173,7 @@ pub(crate) struct Inner {
     pub(crate) service: String,
     pub(crate) paths: Paths,
     pub(crate) client: Option<KernelClient>,
+    pub(crate) store: Option<cardo_store::Store>,
     pub(crate) log: Logger,
     pub(crate) stop: StopSignal,
     pub(crate) triggers: Sender<Trigger>,
@@ -203,6 +203,10 @@ impl Context {
     /// app with several). `None` only for a routed app with no default.
     pub fn client(&self) -> Option<&KernelClient> {
         self.inner.client.as_ref()
+    }
+
+    pub fn store(&self) -> Option<&cardo_store::Store> {
+        self.inner.store.as_ref()
     }
 
     /// The kernel log, as component `<app>.<service>`.

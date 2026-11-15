@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+cardo-store = { path = "../cardo-store" }
 cardo-core = { path = "../cardo-core" }
 cardo-runtime = { path = "../cardo-runtime" }
 crossbeam-channel.workspace = true

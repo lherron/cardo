@@ -96,6 +96,8 @@ pub struct Paths {
     pub run: PathBuf,
     /// `state/<app>/<instance>/`, with `default` for the unnamed instance.
     pub state: PathBuf,
+    /// `state/<app>/<instance>.db` (default for the unnamed instance).
+    pub database: PathBuf,
     /// `state/<app>/<instance>/graphs/`: saved graphs.
     pub graphs: PathBuf,
     /// `logs/<app>/`.
@@ -134,6 +136,10 @@ impl Paths {
             lock: lock_path(&socket),
             log: logs.join(instance.map_or("kernel.log".into(), |name| format!("{name}.log"))),
             graphs: state.join("graphs"),
+            database: root
+                .join("state")
+                .join(app)
+                .join(format!("{}.db", instance.unwrap_or("default"))),
             root,
             socket,
             run,

@@ -49,6 +49,7 @@ pub struct Unfenced {
 pub struct Call<'a> {
     pub args: &'a Value,
     pub client: Option<&'a KernelClient>,
+    pub store: Option<&'a cardo_store::Store>,
 }
 
 impl Unfenced {
@@ -184,6 +185,8 @@ where
     pub(crate) owner_name: Option<String>,
     pub(crate) format: Option<Format>,
     pub(crate) current: Option<Current>,
+    pub(crate) store: Option<cardo_store::Store>,
+    pub(crate) store_migrations: Option<cardo_store::Migrations>,
     pub(crate) errors: Vec<Failure>,
 }
 
@@ -248,6 +251,8 @@ where
             owner_name: None,
             format: None,
             current: None,
+            store: None,
+            store_migrations: None,
             errors: Vec::new(),
         }
     }
@@ -288,6 +293,8 @@ where
             owner_name: self.owner_name,
             format: self.format,
             current: self.current,
+            store: self.store,
+            store_migrations: self.store_migrations,
             errors,
         }
     }
@@ -379,7 +386,30 @@ where
         self.format = Some(format);
     }
 
-    /// The stored directories and migrations, for the tasks that apply them.
+    /// Product migrations for the managed database.
+    pub fn store(&mut self, migrations: cardo_store::Migrations) {
+        self.store_migrations = Some(migrations);
+    }
+
+    /// Supply an already opened managed database when composing the parts.
+    pub fn managed_store(&mut self, store: cardo_store::Store) {
+        self.store = Some(store);
+    }
+
+    pub(crate) fn needs_store(&self) -> bool {
+        self.store_migrations.is_some()
+            || self
+                .unfenced
+                .iter()
+                .any(|u| u.declaration.idempotency.is_some())
+            || self.providers.iter().any(|p| {
+                p["operations"]
+                    .as_array()
+                    .is_some_and(|ops| ops.iter().any(|o| !o["idempotency"].is_null()))
+            })
+    }
+
+    /// Stored directories for the directory loader.
     pub fn dirs(&self) -> &[PathBuf] {
         &self.dirs
     }
@@ -401,15 +431,32 @@ pub struct Setup {
 }
 
 /// Retires a routed owner after the wire is bound (wire v2 §15).
-#[derive(Clone, Default)]
-pub struct OwnerControl(Arc<OnceLock<RoutedHandle>>);
+#[derive(Clone)]
+pub struct OwnerControl {
+    handle: Arc<OnceLock<RoutedHandle>>,
+    keys: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync>,
+}
+impl Default for OwnerControl {
+    fn default() -> Self {
+        Self {
+            handle: Arc::default(),
+            keys: Arc::new(|| None),
+        }
+    }
+}
 
 impl OwnerControl {
+    /// Pass this table to RuntimeOwner::start_with_keys for each routed owner.
+    /// It shares the app database with unfenced calls, opening it on demand.
+    pub fn idempotency_keys(&self) -> Keys {
+        Keys::lazy(self.keys.clone())
+    }
+
     /// Ends the owner's subscriptions; requests naming it refuse
     /// `owner_unknown` until the router lists it again. Before the wire is
     /// bound there is nothing to end.
     pub fn retire(&self, name: &str) {
-        if let Some(handle) = self.0.get() {
+        if let Some(handle) = self.handle.get() {
             handle.retire(name);
         }
     }
@@ -430,20 +477,53 @@ impl Kernel {
     /// Starts the owner, enables the providers and opens the graphs. A
     /// refused step stops what was started and returns its failure.
     pub fn start<R: Rules + Send + 'static>(
-        openings: Openings<R>,
+        mut openings: Openings<R>,
         setup: Setup,
         health: Health,
     ) -> Result<Kernel, Failure>
     where
         R::Edit: Send,
     {
-        if let Some(failure) = openings.errors.into_iter().next() {
+        if let Some(failure) = openings.errors.first().cloned() {
             return Err(failure);
         }
         let (stop_tx, stop_requests) = crossbeam_channel::unbounded();
         check_described(&openings.providers, &openings.unfenced)?;
-        let control = OwnerControl::default();
         check_unfenced(&openings.unfenced)?;
+        let mut database = setup
+            .graphs
+            .parent()
+            .unwrap_or(&setup.graphs)
+            .as_os_str()
+            .to_os_string();
+        database.push(".db");
+        let database = PathBuf::from(database);
+        if openings.store.is_none() && openings.needs_store() {
+            openings.store = Some(cardo_store::Store::open(&database, openings.store_migrations).map_err(|error| Failure::new(
+                "store_start_failed", error.to_string(), "use a binary matching the database schema or repair the named migration"))?);
+        }
+        let store = openings.store.clone();
+        let shared = Arc::new(OnceLock::new());
+        if let Some(store) = &store {
+            let _ = shared.set(store.clone());
+        }
+        let open_lock = Mutex::new(());
+        let open: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync> = Arc::new(move || {
+            // A single shared opener prevents one table user treating another
+            // user's live claims as interrupted calls during lazy activation.
+            let _guard = open_lock.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(store) = shared.get() {
+                return Some(store.clone());
+            }
+            let store = cardo_store::Store::open(&database, None).ok()?;
+            let _ = shared.set(store.clone());
+            Some(store)
+        });
+        let keys = || Keys::lazy(open.clone());
+        let control = OwnerControl {
+            handle: Arc::default(),
+            keys: open.clone(),
+        };
         let unfenced = openings.unfenced;
         if let Some(make) = openings.owners {
             let single_only = !openings.bindings.is_empty()
@@ -467,7 +547,8 @@ impl Kernel {
                 health,
                 setup: setup.clone(),
                 status: Mutex::new(json!({})),
-                keys: Mutex::default(),
+                keys: Mutex::new(keys()),
+                store: store.clone(),
             };
             return Ok(Kernel {
                 router: Arc::new(router),
@@ -509,23 +590,29 @@ impl Kernel {
             adapter = adapter.with_format(Format::new(&identity, version));
         }
         for binding in openings.bindings {
-            adapter.bind(binding.into_binding()).map_err(|failure| {
-                Failure::new(
-                    &failure.code,
-                    format!("two handlers for {}", failure.message),
-                    "bind one handler per operation",
-                )
-            })?;
+            adapter
+                .bind(binding.into_binding_with_store(store.clone()))
+                .map_err(|failure| {
+                    Failure::new(
+                        &failure.code,
+                        format!("two handlers for {}", failure.message),
+                        "bind one handler per operation",
+                    )
+                })?;
         }
         adapter.ledger_sources(openings.ledger_sources.clone());
+        if let Some(store) = &store {
+            adapter.subscriptions(store.subscriptions().clone());
+        }
         for compose in openings.compose {
             compose(&mut adapter);
         }
-        let owner = RuntimeOwner::start(
+        let owner = RuntimeOwner::start_with_keys(
             adapter,
             openings.executor.unwrap_or_else(|| Arc::new(NoWork)),
             Box::new(Idle),
             openings.limits.runtime(),
+            keys(),
         );
         let client = owner.client(ClientRole::Tui);
         let fail = |owner: RuntimeOwner, failure: Failure| {
@@ -635,7 +722,8 @@ impl Kernel {
             health,
             setup,
             status: Mutex::new(json!({})),
-            keys: Mutex::default(),
+            keys: Mutex::new(keys()),
+            store: store.clone(),
         };
         Ok(Kernel {
             router: Arc::new(router),
@@ -692,7 +780,7 @@ impl Kernel {
             )
         })?;
         if let Some(handle) = server.routed_handle() {
-            let _ = self.control.0.set(handle);
+            let _ = self.control.handle.set(handle);
         }
         let stop = server.stop_handle();
         let (ended_tx, ended) = crossbeam_channel::bounded(1);
@@ -889,6 +977,7 @@ pub(crate) struct AppRouter {
     status: Mutex<Value>,
     /// Unfenced calls' idempotency keys (keys.rs's table).
     keys: Mutex<Keys>,
+    store: Option<cardo_store::Store>,
 }
 
 const KERNEL_PROVIDER: &str = "kernel";
@@ -1032,14 +1121,20 @@ impl AppRouter {
             }
         }
         let client = self.default_client();
+        cardo_store::managed::begin_call();
+        let call_store = self.store.as_ref().map(cardo_store::Store::for_call);
         let call = Call {
             args,
             client: client.as_ref(),
+            store: call_store.as_ref(),
         };
         let (answer, outcome) = match guard::guarded(name, || (unfenced.handler)(&call)) {
             Ok(Ok(value)) => (Ok(value.clone()), CommandOutcome::Succeeded { value }),
             Ok(Err(failure)) => {
-                let refusal = failure_refusal(&failure, "");
+                let mut refusal = failure_refusal(&failure, "");
+                if cardo_store::managed::call_wrote() {
+                    refusal.details["effect"] = json!("unknown");
+                }
                 (
                     Err(refusal.clone()),
                     CommandOutcome::Refused { failure: refusal },

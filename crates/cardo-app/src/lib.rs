@@ -29,6 +29,7 @@ pub mod test;
 pub use args::{Args, Paths};
 pub use cardo_runtime::core_adapter::OperationResult;
 pub use cardo_runtime::operation::{GraphHandler, GraphView};
+pub use cardo_store::{Migrations as StoreMigrations, Store};
 pub use kernel::{
     Call, Durability, GraphSpec, Handler, Migration, OwnerControl, Unfenced, decode_core_edits,
 };
@@ -267,6 +268,13 @@ where
         self
     }
 
+    /// Open the instance database and apply these product migrations after
+    /// cardo-store's schema. Handlers and services share its handle.
+    pub fn store(mut self, migrations: cardo_store::Migrations) -> Self {
+        self.openings.store(migrations);
+        self
+    }
+
     /// A graph opened at start, zero or more times.
     pub fn graph(mut self, spec: GraphSpec) -> Self {
         self.openings.graph(spec);
@@ -430,7 +438,7 @@ where
     pub(crate) fn serve(self, args: Args, mode: Mode) -> Exit {
         let App {
             name,
-            openings,
+            mut openings,
             services,
             main_thread,
             argv,
@@ -556,6 +564,19 @@ where
         if main_thread.is_some() {
             health.register(MAIN_THREAD, true, true);
         }
+        if openings.store.is_none() && openings.needs_store() {
+            match Store::open(&paths.database, openings.store_migrations) {
+                Ok(store) => openings.managed_store(store),
+                Err(error) => {
+                    return failed_start(Failure::new(
+                        "store_start_failed",
+                        format!("{}: {error}", paths.database.display()),
+                        "use a binary that knows this database schema; repair a failed migration before starting again (do not delete the database)",
+                    ));
+                }
+            }
+        }
+        let store = openings.store.clone();
         let setup = Setup {
             mount: mount.clone(),
             owner: name.clone(),
@@ -587,6 +608,7 @@ where
                 service: service.into(),
                 paths: paths.clone(),
                 client: client.clone(),
+                store: store.clone(),
                 log: logger.component(&format!("{name}.{service}")),
                 stop: StopSignal::default(),
                 triggers: trigger_tx.clone(),
