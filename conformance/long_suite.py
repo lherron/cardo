@@ -34,6 +34,7 @@ def ping() -> dict:
 class Wire:
     def __init__(self, path):
         self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.settimeout(15)
         self.socket.connect(str(path))
         self.file = self.socket.makefile('rwb', buffering=0)
         self.next = 0
@@ -151,11 +152,25 @@ def timeout(binary, root, mode=None):
         events = host.events(); wire = host.wire()
         before = wire.result('longpy.ping')['pid']
         wire.send('longpy.timeout')
-        started = host.event(events,'call.started'); progress = host.event(events,'call.progress',started['call'])
+        started = host.event(events,'call.started')
         reply = wire.recv()
         check(reply.get('error',{}).get('code') == 'call_timeout' and reply['error']['details']['effect'] == 'unknown','timeout answers with effect unknown',reply)
         refusal_fix(reply)
-        check(gone(progress['value']['pid']),'timed-out process is gone',progress)
+        # Startup counts toward the deadline. A short deadline can expire before
+        # the independent process emits progress; consume through the terminal
+        # event rather than waiting for progress that will never arrive.
+        progress = []
+        while True:
+            event = events.recv().get('event', {})
+            if event.get('call') != started['call']:
+                continue
+            if event.get('kind') == 'call.progress' and event.get('value', {}).get('pid'):
+                host.pids.add(event['value']['pid'])
+                progress.append(event)
+            if event.get('kind') == 'call.ended':
+                break
+        check(all(gone(event['value']['pid']) for event in progress),
+              'timed-out process is gone', progress)
         after = wire.call('longpy.ping')
         check(after.get('ok') and before == after.get('result',{}).get('pid'), 'long-timeout: timeout preserves shared handler process',{'before':before,'after':after})
     finally: host.stop()
