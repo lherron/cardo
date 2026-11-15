@@ -42,7 +42,7 @@ Each spec describes built behaviour and lists what it specifies but does not bui
 
 ## Approval records
 
-`../architecture/contracts/*.yaml` are Daedalus's approval records. Each is a snapshot of what was approved, pinned to the commit and sources of that day, so a record may cite a file or a line that has since moved or been removed. The doc is the current text; the record is the evidence of approval.
+`../architecture/contracts/*.yaml` are Daedalus's approval records. Each pins the commit it approved and keeps its earlier approvals under `previous_approval`, so that history may cite a file that has since been removed. The doc is the current text; the record is the evidence of approval. All were refreshed as built on 2026-11-15.
 
 | Record | Approves |
 |---|---|
@@ -60,3 +60,4 @@ Each spec describes built behaviour and lists what it specifies but does not bui
 | [`cardo-wire-v2-owner-routing.yaml`](../architecture/contracts/cardo-wire-v2-owner-routing.yaml) | wire v2 §15 |
 | [`cardo-wire-v2-thin-receipts.yaml`](../architecture/contracts/cardo-wire-v2-thin-receipts.yaml) | wire v2 §16 |
 | [`cardo-wire-v2-held-answers.yaml`](../architecture/contracts/cardo-wire-v2-held-answers.yaml) | wire v2 §17 |
+| [`cardo-wire-v2-as-built-amendments.yaml`](../architecture/contracts/cardo-wire-v2-as-built-amendments.yaml) | the as-built clarifications to wire v2 §1, §7, §8 and §18 |
