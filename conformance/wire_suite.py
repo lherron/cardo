@@ -9,6 +9,13 @@ The contract it grades is docs/cardo-wire-v1.md.
     wire_suite.py --target aspd --workdir DIR [--aspd-release DIR]
     wire_suite.py --target praesidium --workdir DIR [--socket PATH]
     wire_suite.py ... --prove-red [--log-dir DIR]
+    wire_suite.py --target cardo|cardo-ui --protocol 3 ...
+
+--protocol 3 grades docs/cardo-wire-v3.md against a host serving protocol 3
+(`serve ... --protocol 3`): requests are built and replies read in its names
+(Vocab, below), the hosts the suite serves itself get `--protocol 3`, and the
+`owners` class grades per-request owner addressing. Protocol 2 is the
+default and is graded exactly as before.
 
 praesidium grades the installed max3 projection read-only (P-00919, T-12361),
 including attach descriptors without executing their argv. It starts no host.
@@ -49,6 +56,7 @@ import contextlib
 import copy
 import json
 import os
+import re
 import select
 import shutil
 import socket
@@ -72,8 +80,72 @@ REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 ATTRIBUTION = identify("cardo-wire-suite", "cardo-wire-suite")
 
 
+class Vocab:
+    """The names the wire speaks on the protocol the suite grades. On
+    protocol 2 every name is cardo-wire-v2.md's; on protocol 3 it is
+    cardo-wire-v3.md's (`graph` for `document`). The suite builds requests and
+    reads replies through these names, so a kernel graded on 3 is graded on
+    3's spelling. Set once, in main, before any class runs."""
+
+    OPS = ("open", "close", "save", "inspect", "query", "undo", "redo")
+    CODES = {"document_unknown": "graph_unknown", "document_open": "graph_open",
+             "document_id_mismatch": "graph_name_mismatch", "document_mismatch": "graph_mismatch",
+             "document_id_required": "graph_required", "cross_document_batch": "cross_graph_batch",
+             "document_not_open": "graph_not_open"}
+    KINDS = {"document.opened": "graph.opened", "document.closed": "graph.closed",
+             "document.replaced": "graph.replaced", "document.bootstrapping": "graph.bootstrapping"}
+
+    def __init__(self):
+        self.set(2)
+
+    def set(self, protocol):
+        self.protocol = protocol
+        v3 = protocol == 3
+        self.G = "graph" if v3 else "document_id"        # the address field
+        self.GS = "graphs" if v3 else "documents"        # subscribe filter, resync key
+        self.WHOLE = "whole_graph" if v3 else "whole_document"
+        self.DOC = "graph" if v3 else "document"         # fences_on, ring.per
+        self.READBACK = "readback" if v3 else "document"  # an event body's readback
+
+    @property
+    def v3(self):
+        return self.protocol == 3
+
+    def op(self, name):
+        family, _, verb = name.partition(".")
+        return f"graph.{verb}" if self.v3 and family == "document" and verb in self.OPS else name
+
+    def code(self, code):
+        return self.CODES.get(code, code) if self.v3 else code
+
+    def kind(self, kind):
+        return self.KINDS.get(kind, kind) if self.v3 else kind
+
+    def host_flags(self):
+        """What a host the suite serves needs to speak this protocol."""
+        return ["--protocol", "3"] if self.v3 else []
+
+
+V = Vocab()
+
+
 class Wire(harness.Wire):
     attribution = ATTRIBUTION
+
+    def __init__(self, path, timeout=60, owner=None):
+        super().__init__(path, timeout)
+        # Protocol 3 names the owner on every request (wire v3 §owners).
+        self.owner = owner
+
+    def line(self, text):
+        if self.owner is not None:
+            try:
+                value = json.loads(text)
+            except ValueError:
+                value = None
+            if isinstance(value, dict) and "owner" not in value:
+                text = json.dumps({**value, "owner": self.owner})
+        return super().line(text)
 
 
 # --- profiles -------------------------------------------------------------------
@@ -84,10 +156,10 @@ class Profile:
     responses; they assert nothing."""
 
     def query_fence(self, doc):
-        return {"document_id": doc["id"], "session": doc["session"], "revision": doc["revision"]}
+        return {V.G: doc["id"], "session": doc["session"], "revision": doc["revision"]}
 
     def write_at_read_fence(self, run, doc, fence, edits):
-        return run.wire.call(self.write_op, dict(edits=edits, target={"fence": dict(kind="whole_document", **fence)}))
+        return run.wire.call(self.write_op, dict(edits=edits, target={"fence": dict(kind=V.WHOLE, **fence)}))
 
     def fence_revision(self, fence):
         return fence["revision"]
@@ -96,11 +168,11 @@ class Profile:
         return "session"
 
     def reset_session(self, wire, doc):
-        wire.ok("document.close", {"document_id": doc["id"]})
+        wire.ok(V.op("document.close"), {V.G: doc["id"]})
         return None
 
     def builtin_operations(self):
-        return {name: (name, "cardo", fences, effect) for name, (fences, effect) in BUILT_INS.items()}
+        return {name: (name, "cardo", fences, effect) for name, (fences, effect) in built_ins().items()}
 
     def discovery_lifecycle(self, run):
         _discovery_probe(run)
@@ -211,26 +283,26 @@ class CardoProfile(Profile):
     def open(self, wire, document_id):
         path = os.path.join(self.workdir, f"{document_id}.cardo.json")
         result = wire.ok(
-            "document.open",
-            {"document_id": document_id, "durability": {"mode": "explicit_save", "path": path}},
+            V.op("document.open"),
+            {V.G: document_id, "durability": {"mode": "explicit_save", "path": path}},
         )["result"]
         return {"id": document_id, "session": result["session"], "revision": result["revision"]}
 
     def inspect(self, wire, doc):
-        result = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]
+        result = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]
         return result["session"], result["revision"], {node["id"] for node in result["nodes"]}
 
     def fenced(self, doc, args, session=None, revision=None, document_id=None):
         fence = {
-            "kind": "whole_document",
-            "document_id": document_id or doc["id"],
+            "kind": V.WHOLE,
+            V.G: document_id or doc["id"],
             "session": session or doc["session"],
             "revision": doc["revision"] if revision is None else revision,
         }
         return dict(args, target={"fence": fence})
 
     def unfenced(self, doc, args):
-        return dict(args, document_id=doc["id"])
+        return dict(args, **{V.G: doc["id"]})
 
     def new_edit(self, node_id):
         return {"kind": "nonvisual.put", "id": node_id, "family": "metric", "value": 1}
@@ -253,7 +325,7 @@ class CardoProfile(Profile):
         return {"kind": "nonvisual.remove", "id": node_id}
 
     def node_scoped(self, doc, args, reads):
-        fence = {"kind": "node_scoped", "document_id": doc["id"], "session": doc["session"], "reads": reads}
+        fence = {"kind": "node_scoped", V.G: doc["id"], "session": doc["session"], "reads": reads}
         return dict(args, target={"fence": fence})
 
     def committed_revision(self, response):
@@ -263,27 +335,27 @@ class CardoProfile(Profile):
         return response["receipt"]["receipt_id"]
 
     def undo(self, wire, doc, redo=False):
-        return wire.call("document.redo" if redo else "document.undo", self.fenced(doc, {}))
+        return wire.call(V.op("document.redo") if redo else V.op("document.undo"), self.fenced(doc, {}))
 
     def discovered(self, wire):
         entries = wire.ok(self.discover_op)["result"]["operations"]
         return [(entry["name"], entry["input"]) for entry in entries]
 
     def save(self, wire, doc, path):
-        wire.ok("document.save", {"document_id": doc["id"], "path": path})
+        wire.ok(V.op("document.save"), {V.G: doc["id"], "path": path})
 
     def load(self, wire, doc, path):
-        wire.ok("document.close", {"document_id": doc["id"]})
+        wire.ok(V.op("document.close"), {V.G: doc["id"]})
         result = wire.ok(
-            "document.open",
-            {"document_id": doc["id"], "source": path, "durability": {"mode": "explicit_save"}},
+            V.op("document.open"),
+            {V.G: doc["id"], "source": path, "durability": {"mode": "explicit_save"}},
         )["result"]
         return result["session"], result["revision"]
 
     def load_foreign(self, wire, doc, path, file_document_id):
         return wire.call(
-            "document.open",
-            {"document_id": file_document_id, "source": path, "durability": {"mode": "explicit_save"}},
+            V.op("document.open"),
+            {V.G: file_document_id, "source": path, "durability": {"mode": "explicit_save"}},
         )
 
     NVEXT = {
@@ -295,7 +367,7 @@ class CardoProfile(Profile):
                         "required": ["count"]},
         }],
         "operations": [{
-            "name": "nvext.wait", "holds": True, "effect": "read", "fences": "document",
+            "name": "nvext.wait", "holds": True, "effect": "read", "fences": "document",  # spelled at use: _nvext
             "input": {"kind": "object", "fields": {
                 "marker": {"kind": "string"}, "hold_ms": {"kind": "integer", "minimum": 0.0}}},
             "output": {"kind": "object", "fields": {}},
@@ -327,7 +399,7 @@ class CardoProfile(Profile):
 
     def idempotent_reload(self, wire, horizon_s=None):
         """Reloads the keyed op's provider, optionally with another horizon."""
-        declarations = copy.deepcopy(self.NVEXT)
+        declarations = self._nvext()
         if horizon_s is not None:
             next(op for op in declarations["operations"] if op["name"] == "nvext.stamp")["idempotency"]["horizon_s"] = horizon_s
         return wire.ok("registry.reload", declarations)
@@ -336,7 +408,15 @@ class CardoProfile(Profile):
         return wire.ok("registry.disable", {"provider": "nvext"})["result"]["generation"]
 
     def provider_on(self, wire):
-        return wire.ok("registry.enable", self.NVEXT)["result"]["generation"]
+        return wire.ok("registry.enable", self._nvext())["result"]["generation"]
+
+    def _nvext(self):
+        """NVEXT with each operation's fences in the graded protocol's names."""
+        declarations = copy.deepcopy(self.NVEXT)
+        for op in declarations["operations"]:
+            if op.get("fences") == "document":
+                op["fences"] = V.DOC
+        return declarations
 
     # A keyed node type the refusal_detail class writes: (type, its natural
     # key field, the rest of a valid payload, its domain attributes).
@@ -467,7 +547,7 @@ class FoundryProfile(CardoProfile):
         kernel's own observations binding reads the same file)."""
         def behind():
             lines = self.lines()
-            return [{key: b.get(key) for key in ("binding", "document_id", "state", "cursor", "last_error")}
+            return [{key: b.get(key) for key in ("binding", V.G, "state", "cursor", "last_error")}
                     for b in wire.ok("ingest.status")["result"]["bindings"]
                     if b["state"] != "idle" or b["current_run"] is not None or b["cursor"] != lines]
         deadline = time.time() + 30
@@ -477,26 +557,26 @@ class FoundryProfile(CardoProfile):
 
     def open(self, wire, document_id):
         if self.attached:  # one fixture feeds one scratch binding at a time
-            wire.call("ingest.detach", {"document_id": self.attached, "binding": self.BINDING})
+            wire.call("ingest.detach", {V.G: self.attached, "binding": self.BINDING})
         open(self.fixture, "w").close()
         doc = super().open(wire, document_id)
-        wire.ok("ingest.attach", {"document_id": document_id, "binding": self.BINDING, "operation": self.write_op,
+        wire.ok("ingest.attach", {V.G: document_id, "binding": self.BINDING, "operation": self.write_op,
                                   "config": {"project": "wiresuite", "wrkp_bin": "wrkp"}, "interval_ms": 3600000})
         self.attached = document_id
         self.settle(wire, "the scratch binding bootstraps")
-        doc["revision"] = wire.ok("document.inspect", {"document_id": document_id})["result"]["revision"]
+        doc["revision"] = wire.ok(V.op("document.inspect"), {V.G: document_id})["result"]["revision"]
         return doc
 
     def write(self, run, doc, edits, args=None):
         check(args is None, "foundry writes only through ingest; a fenced write needs a client write op", args)
         wire = run.wire
         before = wire.ok("resync")["result"]["cursor"]
-        revision = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
+        revision = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]["revision"]
         with open(self.fixture, "a") as handle:  # one write, so the source never sees half a batch
             handle.write("".join(json.dumps(edit) + "\n" for edit in edits))
-        wire.ok("ingest.wake", {"document_id": doc["id"], "binding": self.BINDING})
+        wire.ok("ingest.wake", {V.G: doc["id"], "binding": self.BINDING})
         self.settle(wire, "the binding ingests the written lines")
-        stream = Stream(run.socket_path, {"after": before, "documents": [doc["id"]], "kinds": ["receipt"]})
+        stream = Stream(run.socket_path, {"after": before, V.GS: [doc["id"]], "kinds": ["receipt"]})
         try:
             receipts = wait_for(lambda: len(stream.of("receipt")) >= stream.response["result"]["replayed"]
                                 and stream.of("receipt"), 5, "the write's receipt is on the ring",
@@ -627,7 +707,7 @@ class ServedProductProfile(FoundryProfile):
         super().setup(wire)
 
     def binding(self, wire):
-        bindings = wire.ok("ingest.status", {"document_id": self.attached})["result"]["bindings"]
+        bindings = wire.ok("ingest.status", {V.G: self.attached})["result"]["bindings"]
         return next((b for b in bindings if b["binding"] == self.BINDING), None)
 
 
@@ -652,7 +732,7 @@ class AspdProfile(ServedProductProfile):
     format = "aspd"
     RING = CardoProfile.RING
     IDEMPOTENCY_KEY = True
-    read_op = "document.inspect"
+    read_op = "document.inspect"  # spelled at use: V.op(p.read_op)
     write_op = "aspd.observe"
     SCRATCH = "ws-aspd."
     LOG = "raspd.log"
@@ -731,28 +811,28 @@ class AspdProfile(ServedProductProfile):
 
     def open(self, wire, document_id):
         if self.attached:  # one scratch binding at a time
-            wire.call("ingest.detach", {"document_id": self.attached, "binding": self.BINDING})
+            wire.call("ingest.detach", {V.G: self.attached, "binding": self.BINDING})
         doc = CardoProfile.open(self, wire, document_id)
-        wire.ok("ingest.attach", {"document_id": document_id, "binding": self.BINDING, "operation": self.write_op,
+        wire.ok("ingest.attach", {V.G: document_id, "binding": self.BINDING, "operation": self.write_op,
                                   "config": {}, "interval_ms": 3600000})
         self.attached = document_id
         self.settle(wire, "the scratch binding bootstraps", runs=1)
-        doc["revision"] = wire.ok("document.inspect", {"document_id": document_id})["result"]["revision"]
+        doc["revision"] = wire.ok(V.op("document.inspect"), {V.G: document_id})["result"]["revision"]
         return doc
 
     def write(self, run, doc, edits, args=None):
         # Read the commit from ingest.status and the document.
         check(args is None, "aspd writes only through ingest; a fenced write needs a client write op", args)
         wire = run.wire
-        revision = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
+        revision = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]["revision"]
         before = self.binding(wire)
         for _ in edits:
             self.aspc(run.socket_path, "health")
-        wire.ok("ingest.wake", {"document_id": doc["id"], "binding": self.BINDING})
+        wire.ok("ingest.wake", {V.G: doc["id"], "binding": self.BINDING})
         self.settle(wire, "the binding ingests the request", runs=before["runs"]["settled"] + 1)
         after = self.binding(wire)
         last = after["last_run"] or {}
-        now_at = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
+        now_at = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]["revision"]
         check(after["runs"]["settled"] == before["runs"]["settled"] + 1 and last.get("result") == "committed"
               and now_at == revision + 1, "one aspc request commits exactly once",
               {"before": revision, "after": now_at, "runs": [before["runs"], after["runs"]], "last_run": last})
@@ -777,7 +857,7 @@ class UiProfile(CardoProfile):
     write_op = "ui.apply_batch"
     idempotent_op = None
     fixture_document = "ui"
-    read_op = "document.inspect"
+    read_op = "document.inspect"  # spelled at use: V.op(p.read_op)
     edit_kinds = ["ui.create", "ui.patch", "ui.move", "ui.remove", "upsert", "remove_by_key"]
     codes = dict(CardoProfile.codes, batch_refused="ui.unknown_node")
 
@@ -908,7 +988,7 @@ class UiProfile(CardoProfile):
 class ArrisProfile(Profile):
     name = "arris"
     WIRE = 2
-    read_op = "document.inspect"
+    read_op = "document.inspect"  # spelled at use: V.op(p.read_op)
     edit_kinds = []  # Arris's edit vocabulary is on discovery.geometry_contract.
     stale_codes = ["revision_conflict", "session_mismatch"]
     # arris projects cardo's discovery unchanged, so the ring is cardo's shape.
@@ -937,16 +1017,16 @@ class ArrisProfile(Profile):
     def builtin_operations(self):
         # Arris's existing lifecycle vocabulary; absent verbs are not added
         # to its protocol merely to imitate the reference host.
-        aliases = {"document.open": "document.create", "document.undo": "history.undo",
-                   "document.redo": "history.redo", "registry.enable": "provider.enable",
+        aliases = {V.op("document.open"): "document.create", V.op("document.undo"): "history.undo",
+                   V.op("document.redo"): "history.redo", "registry.enable": "provider.enable",
                    "registry.disable": "provider.disable", "registry.reload": "provider.reload"}
-        absent = {"document.close", "ids.provision", "registry.reload"}
+        absent = {V.op("document.close"), "ids.provision", "registry.reload"}
         result = {}
-        for name, (fences, effect) in BUILT_INS.items():
+        for name, (fences, effect) in built_ins().items():
             if name in absent:
                 continue
             actual = aliases.get(name, name)
-            provider = "cardo" if actual in {"document.query", "query.subscribe", "registry.discover", "resync", "events.subscribe"} else "arris"
+            provider = "cardo" if actual in {V.op("document.query"), "query.subscribe", "registry.discover", "resync", "events.subscribe"} else "arris"
             result[name] = (actual, provider, fences, effect)
         return result
 
@@ -1019,15 +1099,15 @@ class ArrisProfile(Profile):
 
     def open(self, wire, document_id):
         self.query_nodes.clear()
-        active = wire.call("document.inspect")
+        active = wire.call(V.op("document.inspect"))
         if active.get("ok"):
-            previous = active["result"]["document_id"]
-            wire.ok("document.save", {"document_id": previous, "path": os.path.join(self.workdir, "previous.arris.json")})
-        result = wire.ok("document.create", {"document_id": document_id, "page": {"width": 100, "height": 100}})["result"]
+            previous = active["result"][V.G]
+            wire.ok(V.op("document.save"), {V.G: previous, "path": os.path.join(self.workdir, "previous.arris.json")})
+        result = wire.ok("document.create", {V.G: document_id, "page": {"width": 100, "height": 100}})["result"]
         return {"id": document_id, "session": result["session_token"], "revision": result["revision"]}
 
     def inspect(self, wire, doc):
-        result = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]
+        result = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]
         ids = {group["group_id"] for group in result.get("groups", [])}
         ids |= {obj["object_id"] for obj in result["objects"]}
         return result["session_token"], result["revision"], ids
@@ -1035,13 +1115,13 @@ class ArrisProfile(Profile):
     def fenced(self, doc, args, session=None, revision=None, document_id=None):
         return dict(
             args,
-            document_id=document_id or doc["id"],
+            **{V.G: document_id or doc["id"]},
             session_token=session or doc["session"],
             expected_revision=doc["revision"] if revision is None else revision,
         )
 
     def unfenced(self, doc, args):
-        return dict(args, document_id=doc["id"], expected_revision=doc["revision"])
+        return dict(args, **{V.G: doc["id"]}, expected_revision=doc["revision"])
 
     def new_edit(self, node_id):
         return {"kind": "create_group", "group_id": node_id, "display_name": node_id}
@@ -1063,7 +1143,7 @@ class ArrisProfile(Profile):
         return [(entry["name"], entry["input"]) for entry in entries]
 
     def save(self, wire, doc, path):
-        wire.ok("document.save", {"document_id": doc["id"], "path": path})
+        wire.ok(V.op("document.save"), {V.G: doc["id"], "path": path})
 
     def load(self, wire, doc, path):
         result = wire.ok("document.load", {"path": path})["result"]
@@ -1163,7 +1243,7 @@ class Run:
 
     def refused_write(self, doc, args, code, claim):
         before = self.state(doc)
-        error = self.wire.refused(self.p.write_op, args, self.p.codes[code], claim)
+        error = self.wire.refused(self.p.write_op, args, V.code(self.p.codes[code]), claim)
         self.unchanged(doc, before, claim)
         return error
 
@@ -1199,6 +1279,33 @@ def envelope(run):
     wire.refused("trial.begin", {}, p.codes["unknown_operation"], "the removed trial operation")
     error = wire.refused("no.such.operation", {}, p.codes["unknown_operation"], "an unknown operation")
     check(isinstance(error.get("message"), str) and error["message"], "a refusal carries a message", error)
+    if V.v3:
+        _envelope_owner(run)
+
+
+def _envelope_owner(run):
+    """wire v3: the envelope's optional owner names an owner from owner.list."""
+    wire, p = run.wire, run.p
+    listed = wire.result("owner.list")
+    names = [row.get("name") for row in listed.get("owners", [])]
+    check(names and all(isinstance(name, str) and name for name in names)
+          and (listed.get("default") is None or listed["default"] in names),
+          "owner.list answers {owners: [{name, ...}], default}", listed)
+    owned, unknown = Wire(run.socket_path, owner=names[0]), Wire(run.socket_path, owner="no-such-owner")
+    try:
+        check(owned.call(p.discover_op).get("ok") is True, "a request naming a listed owner is served", names)
+        error = unknown.refused(p.discover_op, {}, "owner_unknown", "a request naming no listed owner")
+        check((error.get("details") or {}).get("owners") == names, "owner_unknown names the live owners", error)
+    finally:
+        owned.sock.close()
+        unknown.sock.close()
+    response = wire.line(json.dumps({"id": "e-4", "op": p.discover_op, "args": {}, "owner": 5}))
+    check(response.get("ok") is False and response["error"].get("code") == "malformed_request",
+          "an owner that is not a string is malformed_request", response)
+    response = wire.call("owner.select", {"name": names[0]})
+    check(response.get("ok") is False
+          and response["error"].get("code") in ("unknown_operation", p.codes["unknown_operation"]),
+          "owner.select, which protocol 3 does not have, is an unknown operation", response)
 
 
 def discovery(run):
@@ -1208,7 +1315,7 @@ def discovery(run):
         _discovery_v2(run)
     if run.p.name in ("cardo", "cardo-ui"):
         rows = run.wire.ok("registry.discover")["result"]["operations"]
-        inspect_rows = [row for row in rows if row["name"] == "document.inspect"]
+        inspect_rows = [row for row in rows if row["name"] == V.op("document.inspect")]
         check(len(inspect_rows) == 1 and inspect_rows[0]["provider"] == "cardo",
               "reference discovery keeps wire-served inspect", inspect_rows)
     entries = run.p.discovered(run.wire)
@@ -1225,21 +1332,25 @@ def discovery(run):
 
 # --- discovery, wire v2 §1 -------------------------------------------------------------
 
-DISCOVERY_KEYS = {"wire", "generation", "providers", "ring", "operations", "node_types", "node_families",
+DISCOVERY_KEYS = {"generation", "providers", "ring", "operations", "node_types", "node_families",
                   "hierarchies", "edit_kinds", "errors", "fence_kinds"}
 NODE_TYPE_KEYS = {"name", "provider", "schema_version", "family", "description", "payload", "parents", "root",
                   "natural_key", "observation", "capabilities", "ports", "edits", "hints"}
 HINT_KEYS = {"title_field", "summary_fields", "icon", "sort"}
-DOC, NONE, READ, WRITE = "document", "none", "read", "write"
-# Built-in -> (fences_on, effect), wire v2 §1.1.
-BUILT_INS = {
-    "document.open": (DOC, WRITE), "document.close": (DOC, WRITE), "document.save": (DOC, WRITE),
-    "document.inspect": (DOC, READ), "document.query": (DOC, READ), "query.subscribe": (NONE, READ),
-    "document.undo": (DOC, WRITE), "document.redo": (DOC, WRITE), "ids.provision": (DOC, WRITE),
-    "registry.discover": (NONE, READ), "registry.enable": (NONE, WRITE), "registry.disable": (NONE, WRITE),
-    "registry.reload": (NONE, WRITE), "resync": (NONE, READ), "events.subscribe": (NONE, READ),
-    "session.shutdown": (NONE, READ),
-}
+NONE, READ, WRITE = "none", "read", "write"
+
+
+def built_ins():
+    """Built-in -> (fences_on, effect), wire v2 §1.1, in the graded protocol's names."""
+    return {
+        V.op("document.open"): (V.DOC, WRITE), V.op("document.close"): (V.DOC, WRITE),
+        V.op("document.save"): (V.DOC, WRITE), V.op("document.inspect"): (V.DOC, READ),
+        V.op("document.query"): (V.DOC, READ), "query.subscribe": (NONE, READ),
+        V.op("document.undo"): (V.DOC, WRITE), V.op("document.redo"): (V.DOC, WRITE), "ids.provision": (V.DOC, WRITE),
+        "registry.discover": (NONE, READ), "registry.enable": (NONE, WRITE), "registry.disable": (NONE, WRITE),
+        "registry.reload": (NONE, WRITE), "resync": (NONE, READ), "events.subscribe": (NONE, READ),
+        "session.shutdown": (NONE, READ),
+    }
 # A suite-owned provider: check 8 enables and disables it, and a bad hint on
 # it must refuse activation. It declares no operation, which would need a
 # worker; the generation class covers operations coming and going. Its two
@@ -1291,10 +1402,15 @@ def _discovery_v2(run):
     # 1. one object with exactly the §1.1 keys
     # `sources` (§3.7) is optional: a kernel that has not taken it (arris) omits it.
     # So is `subscriptions` (subscriptions §7): only a kernel given a registry has it.
-    check(isinstance(result, dict) and set(result) - {"sources", "subscriptions"} == DISCOVERY_KEYS,
+    marker = "protocol" if V.v3 else "wire"
+    check(isinstance(result, dict) and set(result) - {"sources", "subscriptions"} == DISCOVERY_KEYS | {marker},
           "discovery answers one object with exactly the wire v2 keys",
           sorted(result) if isinstance(result, dict) else result)
-    check(result["wire"] == 2, "the shape marker is wire: 2", result["wire"])
+    if V.v3:
+        check(result["protocol"] == {"major": 3, "minor": 0}, "the shape marker is protocol: {major: 3, minor: 0}",
+              result["protocol"])
+    else:
+        check(result["wire"] == 2, "the shape marker is wire: 2", result["wire"])
     check(isinstance(result["generation"], int), "discovery carries the registry generation", result["generation"])
     for family, key in [("operations", "name"), ("node_types", "name"), ("node_families", "name"),
                         ("hierarchies", "name"), ("edit_kinds", "name"), ("errors", "code"), ("providers", "name")]:
@@ -1308,7 +1424,7 @@ def _discovery_v2(run):
     # 2. every operation is fully described; every built-in is present as listed
     operations = _named(result["operations"])
     for name, op in operations.items():
-        check(op.get("fences_on") in (DOC, NONE) and op.get("effect") in (READ, WRITE)
+        check(op.get("fences_on") in (V.DOC, NONE) and op.get("effect") in (READ, WRITE)
               and op.get("kind") in ("command", "ingest") and isinstance(op.get("description"), str)
               and isinstance(op.get("input"), dict) and op["input"].get("kind") == "object"
               and isinstance(op.get("output"), dict) and isinstance(op["output"].get("kind"), str),
@@ -1328,7 +1444,7 @@ def _discovery_v2(run):
     write = operations.get(p.write_op)
     check(write is not None and write.get("effect") == WRITE, "the write operation's effect is write",
           {"write_op": p.write_op, "entry": write})
-    for name in (p.read_op, "document.inspect"):
+    for name in (V.op(p.read_op), V.op("document.inspect")):
         check(operations.get(name, {}).get("effect") == READ, f"{name}'s effect is read", operations.get(name))
     # 4. node types are fully described
     node_types = result["node_types"]
@@ -1353,19 +1469,19 @@ def _discovery_v2(run):
               f"edit kind {name} has an object schema", kind)
     # 6. the error vocabulary
     errors = _named(result["errors"], "code")
-    for code in p.stale_codes + ["lag"]:
+    for code in p.stale_codes + ["lag"] + (["owner_required", "owner_unknown"] if V.v3 else []):
         check(code in errors and isinstance(errors[code].get("description"), str) and errors[code]["description"],
               f"error {code} is declared with a description", sorted(errors))
     # 7. the ring bound (the replay class cross-checks it against behaviour)
     ring = result["ring"]
     check(isinstance(ring, dict) and {"events", "bytes"} <= set(ring) <= {"events", "bytes", "per", "class"}
           and all(isinstance(ring[k], int) and ring[k] >= 1 for k in ("events", "bytes"))
-          and ring.get("per", "kernel") in ("kernel", "document")
+          and ring.get("per", "kernel") in ("kernel", V.DOC)
           and ring.get("class", "live") == "live",
           "ring is {events, bytes, per?, class?}, both positive, per kernel or document (§3.6), "
           "of the live class (subscriptions §7)", ring)
     kinds = result["fence_kinds"]
-    check(isinstance(kinds, list) and kinds and set(kinds) <= {"whole_document", "node_scoped"},
+    check(isinstance(kinds, list) and kinds and set(kinds) <= {V.WHOLE, "node_scoped"},
           "discovery declares supported fence kinds", kinds)
     # 8. A profile supplies its kernel's provider lifecycle vocabulary.
     p.discovery_lifecycle(run)
@@ -1450,7 +1566,7 @@ def revision(run):
 
 
 def _history(p, doc, redo=False):
-    op = {("cardo", False): "document.undo", ("cardo", True): "document.redo",
+    op = {("cardo", False): V.op("document.undo"), ("cardo", True): V.op("document.redo"),
           ("arris", False): "history.undo", ("arris", True): "history.redo"}[(p.name == "arris" and "arris" or "cardo", redo)]
     return op, p.fenced(doc, {})
 
@@ -1580,7 +1696,7 @@ def client_write_ops(run):
     fences_on document."""
     operations = run.wire.ok("registry.discover")["result"].get("operations", [])
     return sorted(op["name"] for op in operations if isinstance(op, dict) and op.get("provider") != "cardo"
-                  and op.get("kind") == "command" and op.get("effect") == WRITE and op.get("fences_on") == DOC)
+                  and op.get("kind") == "command" and op.get("effect") == WRITE and op.get("fences_on") == V.DOC)
 
 
 def query(run):
@@ -1592,8 +1708,8 @@ def query(run):
                       p.put_edit("l-1", ledger, {"name": "loc"})])
 
     # 1. Every row, by id, at the inspected fence and the resync cursor.
-    inspected = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]
-    result = wire.ok("document.query", {"document_id": doc["id"]})["result"]
+    inspected = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]
+    result = wire.ok(V.op("document.query"), {V.G: doc["id"]})["result"]
     _by_id(run, result["rows"], ["l-1", "m-1", "m-2"], "an unfiltered query returns every row ordered by id")
     check(all(set(row) == ROW_KEYS for row in result["rows"]), "a row is {id, type, revision, payload, domain, links}",
           result["rows"])
@@ -1612,37 +1728,37 @@ def query(run):
 
     # 2. Filter, projection, numeric order and paging.
     _write(run, doc, [p.put_edit("m-3", metric, {"name": "files", "n": 2})])
-    typed = wire.ok("document.query", {"document_id": doc["id"], "type": metric})["result"]
+    typed = wire.ok(V.op("document.query"), {V.G: doc["id"], "type": metric})["result"]
     _by_id(run, typed["rows"], ["m-1", "m-2", "m-3"], "type filters")
     check(all(row["type"] == metric for row in typed["rows"]), "type filters to that type only", typed)
-    where = wire.ok("document.query", {"document_id": doc["id"], "where": {path("name"): "files"}})["result"]
+    where = wire.ok(V.op("document.query"), {V.G: doc["id"], "where": {path("name"): "files"}})["result"]
     check(_ids(run, where["rows"]) == ["m-3"], "where filters on a nested payload path", where)
-    projected = wire.ok("document.query", {"document_id": doc["id"], "type": metric,
+    projected = wire.ok(V.op("document.query"), {V.G: doc["id"], "type": metric,
                                            "fields": [path("n")]})["result"]
     check([row["id"] for row in projected["rows"]] == [row["id"] for row in typed["rows"]]
           and [row["payload"] for row in projected["rows"]]
           == [_nested(path("n"), {"m-1": 9, "m-2": 10, "m-3": 2}[p.logical(row)]) for row in typed["rows"]],
           "fields projects the payload", projected)
-    ordered = wire.ok("document.query", {"document_id": doc["id"], "type": metric,
+    ordered = wire.ok(V.op("document.query"), {V.G: doc["id"], "type": metric,
                                          "order": [{"field": path("n"), "dir": "desc"}]})["result"]
     check(_ids(run, ordered["rows"]) == ["m-2", "m-1", "m-3"], "order desc on a numeric path orders numerically",
           ordered)
     seen, after = [], None
     while True:
-        args = {"document_id": doc["id"], "limit": 1}
+        args = {V.G: doc["id"], "limit": 1}
         if after:
             args["after"] = after
-        page = wire.ok("document.query", args)["result"]
+        page = wire.ok(V.op("document.query"), args)["result"]
         check(len(page["rows"]) <= 1, "a page holds at most limit rows", page)
         seen += page["rows"]
         after = page["next"]
         if after is None:
             break
     _by_id(run, seen, ["l-1", "m-1", "m-2", "m-3"], "paging yields every row exactly once")
-    first = wire.ok("document.query", {"document_id": doc["id"], "limit": 1})["result"]
+    first = wire.ok(V.op("document.query"), {V.G: doc["id"], "limit": 1})["result"]
     check(first["next"], "limit 1 over four rows yields next", first)
     _write(run, doc, [p.put_edit("l-2", ledger, {"name": "other"})])
-    stale = wire.refused("document.query", {"document_id": doc["id"], "limit": 1, "after": first["next"]}, "stale_page",
+    stale = wire.refused(V.op("document.query"), {V.G: doc["id"], "limit": 1, "after": first["next"]}, "stale_page",
                          "a page after a commit")
     check(stale.get("details", {}).get("fence") == p.query_fence(doc),
           "stale_page carries the native current read fence", stale)
@@ -1650,7 +1766,7 @@ def query(run):
     # 3. A row's revision is a node read predicate. A fenced read needs a
     # client write op; a kernel without one (wire v2 §0 ruling) has no write
     # to present it on.
-    rows = wire.ok("document.query", {"document_id": doc["id"]})["result"]["rows"]
+    rows = wire.ok(V.op("document.query"), {V.G: doc["id"]})["result"]["rows"]
     actual = {p.logical(row): row["id"] for row in rows}
     if client_write_ops(run) and "node_scoped" in _discover(run)["fence_kinds"]:
         row = next(row for row in rows if p.logical(row) == "m-1")
@@ -1662,22 +1778,22 @@ def query(run):
         print(f"N/A   {p.name} query check 3: no client write op or node_scoped fence declared")
 
     # 6. Refusals.
-    wire.refused("document.query", p.fenced(doc, {"document_id": doc["id"]}), p.QUERY_FENCE_REFUSAL,
+    wire.refused(V.op("document.query"), p.fenced(doc, {V.G: doc["id"]}), p.QUERY_FENCE_REFUSAL,
                  "a fence on document.query")
     bad = Wire(run.socket_path)
     try:
-        bad.refused("query.subscribe", {"document_id": doc["id"], "order": [{"field": "id"}]}, "invalid_argument",
+        bad.refused("query.subscribe", {V.G: doc["id"], "order": [{"field": "id"}]}, "invalid_argument",
                     "order on query.subscribe")
     finally:
         bad.sock.close()
 
     # 4. Subscribe: snapshot, then diffs tagged with the causing receipt.
-    loc = {"document_id": doc["id"], "type": metric, "where": {path("name"): "loc"}}
+    loc = {V.G: doc["id"], "type": metric, "where": {path("name"): "loc"}}
     stream = Stream(run.socket_path, loc, op="query.subscribe")
     try:
         check(stream.response.get("ok") is True, "query.subscribe succeeds", stream.response)
         snapshot = stream.response["result"]
-        expected = wire.ok("document.query", loc)["result"]
+        expected = wire.ok(V.op("document.query"), loc)["result"]
         check(snapshot["rows"] == expected["rows"] and snapshot["fence"] == expected["fence"],
               "the subscribe reply is the matching snapshot", [snapshot, expected])
         stream.wire.file.write(json.dumps({**ATTRIBUTION, "id": "again", "op": "resync", "args": {}}) + "\n")
@@ -1733,7 +1849,7 @@ def query(run):
         if reset_fence is None:
             check(diff["rows"] == [], "closing resets to no rows", diff)
         else:
-            expected = wire.ok("document.query", loc)["result"]
+            expected = wire.ok(V.op("document.query"), loc)["result"]
             check(diff["rows"] == expected["rows"], "replacement resets to the new session rows", diff)
     finally:
         stream.close()
@@ -1748,7 +1864,7 @@ def _receipts(stream, count, claim):
 
 
 def _resume(path, doc, after):
-    stream = Stream(path, {"after": after, "documents": [doc["id"]], "kinds": ["receipt"]})
+    stream = Stream(path, {"after": after, V.GS: [doc["id"]], "kinds": ["receipt"]})
     check(stream.response.get("ok") is True and isinstance(stream.response["result"].get("replayed"), int),
           f"events.subscribe {{after: {after}}} on the ring replies {{cursor, replayed}}", stream.response)
     return stream, stream.response["result"]
@@ -1758,7 +1874,7 @@ def replay(run):
     """wire v2 §3.3: events.subscribe {after} replays from the bounded ring."""
     path = run.socket_path
     doc = run.doc("replay")
-    filtered = {"documents": [doc["id"]], "kinds": ["receipt"]}
+    filtered = {V.GS: [doc["id"]], "kinds": ["receipt"]}
     # 1. Three commits seen live, then replayed after c0 byte-identically.
     first = Stream(path, filtered)
     c0 = first.response["result"]["cursor"]
@@ -1804,8 +1920,9 @@ def replay(run):
         wire.sock.close()
     # 4. The declared bound: discovery's ring is the bound the kernel was composed with.
     ring = run.wire.ok(run.p.discover_op)["result"].get("ring")
-    check(ring == run.p.RING, "discovery's ring is the bound the kernel was composed with",
-          {"ring": ring, "composed": run.p.RING})
+    composed = dict(run.p.RING, per=V.DOC) if run.p.RING.get("per") == "document" else run.p.RING
+    check(ring == composed, "discovery's ring is the bound the kernel was composed with",
+          {"ring": ring, "composed": composed})
     # 5. Overflow: a stalled reader ends with lag {after}; resuming from it loses no receipt.
     probe = Stream(path)
     before = probe.response["result"]["cursor"]
@@ -1838,7 +1955,7 @@ def replay(run):
     tail = _receipts(recovered, result["replayed"], "the resumed stream replays the receipts after the lag")
     recovered.close()
     early = [line["event"] for _, line in stalled.events
-             if line.get("event", {}).get("kind") == "receipt" and line["event"].get("document_id") == doc["id"]]
+             if line.get("event", {}).get("kind") == "receipt" and line["event"].get(V.G) == doc["id"]]
     revisions = sorted(event["detail"]["revision_after"] for event in early + tail[:result["replayed"]])
     expected = list(range(head["revision"] + 1, head["revision"] + commits + 1))
     check(revisions == expected, "the stalled stream plus the resume hold every receipt once, with no resync",
@@ -1857,6 +1974,8 @@ class Host:
     """A kernel process the suite owns, on its own socket and state."""
 
     def __init__(self, argv, log, env=None):
+        if "serve" in argv:
+            argv = list(argv) + V.host_flags()
         with open(log, "a") as stderr:
             self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)
         ready = self.process.stdout.readline()
@@ -2080,7 +2199,7 @@ def durable(run):
                 {"source": LEDGER, "after": expected[5], "floor": expected[10]}, "a resume below the ledger's floor")
             for args, code, claim in [
                 ({"source": LEDGER, "after": c0}, "invalid_argument", "after without incarnation on a ledger source"),
-                ({"source": LEDGER, "documents": []}, "invalid_argument", "documents on a ledger source"),
+                ({"source": LEDGER, V.GS: []}, "invalid_argument", "documents on a ledger source"),
                 ({"source": "no-such-source"}, "source_unknown", "an unknown source"),
             ]:
                 wire = Wire(path)
@@ -2334,7 +2453,7 @@ def cause(run):
             wire = Wire(path)
             leg = Run(wire, run.p, run.workdir, path)
             doc = leg.doc("cause")
-            stream = Stream(path, {"documents": [doc["id"], SEATS_DOC], "kinds": ["receipt", "ingest.settled"]})
+            stream = Stream(path, {V.GS: [doc["id"], SEATS_DOC], "kinds": ["receipt", "ingest.settled"]})
             check(stream.response.get("ok") is True, "a kernel stream for the document starts", stream.response)
             incarnation = Stream(path, {"source": LEDGER})
             incarnation.close()
@@ -2351,7 +2470,7 @@ def cause(run):
                   "answers a receipt whose cause is that object", response["receipt"])
             receipt_id = response["receipt"]["receipt_id"]
             event = _receipt_event(stream, "the write's receipt event arrives",
-                                   lambda d: d.get("document_id") == doc["id"] and d.get("receipt_id") == receipt_id)
+                                   lambda d: d.get(V.G) == doc["id"] and d.get("receipt_id") == receipt_id)
             check(event.get("cause") == supplied, "the receipt event carries the cause under detail", event)
             _reads_back(path, supplied, "a product-supplied cause")
             # 2. product-supplied, other forms; none; not an object
@@ -2363,7 +2482,7 @@ def cause(run):
             doc["revision"] = run.p.committed_revision(response)
             action = {"action_id": f"A-{os.getpid()}"}
             fenced = run.p.fenced(doc, {})
-            response = _caused(wire, "document.undo", fenced, action)
+            response = _caused(wire, V.op("document.undo"), fenced, action)
             check(response.get("ok") is True and response.get("receipt", {}).get("cause") == action
                   and response["receipt"].get("kind") == "undo",
                   "document.undo carries its own command's cause on the undo receipt", response)
@@ -2385,12 +2504,12 @@ def cause(run):
             check(row.get("kind") == CAUSE_KIND and (row.get("payload") or {}).get("document_id") == doc["id"],
                   "the S3 cause's row is the proof.cause row naming the document", row)
             # 4. ingest.settled: the seat projection's run carries its newest row
-            wire.ok("document.open", {"document_id": SEATS_DOC, "durability": {"mode": "none"}, "rebuildable": True})
-            wire.ok("ingest.attach", {"document_id": SEATS_DOC, "binding": "seats", "operation": SEATS_OP,
+            wire.ok(V.op("document.open"), {V.G: SEATS_DOC, "durability": {"mode": "none"}, "rebuildable": True})
+            wire.ok("ingest.attach", {V.G: SEATS_DOC, "binding": "seats", "operation": SEATS_OP,
                                       "config": {}, "interval_ms": 60000})
             _seats_caught_up(wire, ledger, "the seat projection bootstraps")
             head = _seats(binary, ledger, "put", "cause-seat", "live")["head"]
-            wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+            wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
             status = _seats_caught_up(wire, ledger, "the seat projection replays the put")
             seats_cause = {"source": "seats", "incarnation": status["cursor"]["incarnation"], "seq": head}
             settled = wait_for(lambda: next((e["detail"] for _, e in stream.of("ingest.settled")
@@ -2403,7 +2522,7 @@ def cause(run):
                   {"settled": settled, "expected": seats_cause})
             # Receipt ids are per document.
             receipt = _receipt_event(stream, "the run's receipt arrives",
-                                     lambda d: d.get("document_id") == SEATS_DOC
+                                     lambda d: d.get(V.G) == SEATS_DOC
                                      and d.get("receipt_id") == settled.get("receipt_id"))
             check(receipt.get("cause") == seats_cause, "the run's receipt carries the same cause", receipt)
     finally:
@@ -2435,12 +2554,12 @@ def generic_types(run):
 
 
 def _nodes(run, doc):
-    result = run.wire.ok("document.inspect", {"document_id": doc["id"]})["result"]
+    result = run.wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]
     return result["session"], result["revision"], {node["id"]: node for node in result["nodes"]}
 
 
 def _verb_args(run, doc, args):
-    return run.p.fenced(doc, dict(args, document_id=doc["id"]))
+    return run.p.fenced(doc, dict(args, **{V.G: doc["id"]}))
 
 
 def _verb(run, doc, op, args, target=None):
@@ -2470,7 +2589,7 @@ def node_verbs(run):
     operations = _named(result["operations"])
     for name in VERBS:
         op = operations.get(name, {})
-        check(op.get("provider") == "cardo" and (op.get("fences_on"), op.get("effect")) == (DOC, WRITE),
+        check(op.get("provider") == "cardo" and (op.get("fences_on"), op.get("effect")) == (V.DOC, WRITE),
               f"{name} is discovered under cardo, fences_on document, effect write", op)
     check(p.verb_type in generic_types(run) and p.domain_only_type not in generic_types(run),
           "the profile's generic type is declared generic and its domain_only type is not", generic_types(run))
@@ -2613,6 +2732,11 @@ def _violations(error, claim):
           and all(isinstance(v, dict) and isinstance(v.get("path"), str) and isinstance(v.get("rule"), str)
                   and isinstance(v.get("message"), str) and v["message"] for v in violations),
           f"{claim}: details.violations lists {{path, rule, message}}", error)
+    if V.v3:
+        # Protocol 3: every violation is {path, rule, message, fix}, fix one
+        # sentence saying what to send instead ("" only from a provider).
+        check(all(set(v) == {"path", "rule", "message", "fix"} and isinstance(v["fix"], str) for v in violations),
+              f"{claim}: every violation is exactly {{path, rule, message, fix}} with a string fix", error)
     return violations
 
 
@@ -2641,10 +2765,16 @@ def refusal_detail(run):
     error = _refused(run, doc, [p.new_edit("fine"), p.create_edit("bad", keyed, dict(fill, **{field: 5}))],
                      "a payload field of the wrong kind", "schema_refused")
     first = _violations(error, "schema_refused")[0]
-    check(first["path"] == f"edits[1].payload.{field}" and first["rule"].startswith("schema/")
-          and isinstance(first.get("fix"), dict) and "expected" in first["fix"],
-          "the violation's path names the edit index and field, its rule is schema/*, and it carries fix.expected",
-          first)
+    if V.v3:
+        check(first["path"] == f"edits[1].payload.{field}" and first["rule"].startswith("schema/")
+              and first["fix"] and "string" in first["fix"],
+              "the violation's path names the edit index and field, its rule is schema/*, and its fix names the "
+              "expected kind", first)
+    else:
+        check(first["path"] == f"edits[1].payload.{field}" and first["rule"].startswith("schema/")
+              and isinstance(first.get("fix"), dict) and "expected" in first["fix"],
+              "the violation's path names the edit index and field, its rule is schema/*, and it carries fix.expected",
+              first)
     # 2. one violation per bad edit, in edit order
     error = _refused(run, doc, [dict(p.new_edit("x"), id=7), p.new_edit("ok"), dict(p.new_edit("y"), id=8)],
                      "two bad edits in one batch")
@@ -2656,9 +2786,14 @@ def refusal_detail(run):
     error = run.refused_write(doc, p.fenced(doc, {"edits": [p.new_edit("late")]}, revision=doc["revision"] + 1),
                               "stale_revision", "a write at a future revision")
     stale = _violations(error, "stale_revision")
-    check(len(stale) == 1 and stale[0]["path"] == "target.fence.revision" and stale[0]["rule"] == "stale_revision"
-          and stale[0].get("fix") == {"use": doc["revision"]},
-          "stale_revision is one violation at target.fence.revision with fix.use the current revision", error)
+    if V.v3:
+        check(len(stale) == 1 and stale[0]["path"] == "target.fence.revision" and stale[0]["rule"] == "stale_revision"
+              and str(doc["revision"]) in stale[0]["fix"],
+              "stale_revision is one violation at target.fence.revision whose fix names the current revision", error)
+    else:
+        check(len(stale) == 1 and stale[0]["path"] == "target.fence.revision" and stale[0]["rule"] == "stale_revision"
+              and stale[0].get("fix") == {"use": doc["revision"]},
+              "stale_revision is one violation at target.fence.revision with fix.use the current revision", error)
     # 4. a natural-key conflict names the key and the node holding it
     key = f"k-{os.getpid()}"
     payload = dict(fill, **{field: key})
@@ -2668,9 +2803,13 @@ def refusal_detail(run):
     error = _refused(run, doc, [p.create_edit("dup", keyed, payload)], "a create of a held key",
                      "natural_key_conflict")
     conflict = _violations(error, "natural_key_conflict")[0]
-    check(conflict["rule"] == "natural_key_conflict" and existing == [conflict.get("fix", {}).get("use")]
-          and conflict["fix"].get("key") == {field: key},
-          "natural_key_conflict's fix carries the key and the existing node id", {"error": error, "held": existing})
+    if V.v3:
+        check(conflict["rule"] == "natural_key_conflict" and len(existing) == 1 and existing[0] in conflict["fix"],
+              "natural_key_conflict's fix names the existing node id", {"error": error, "held": existing})
+    else:
+        check(conflict["rule"] == "natural_key_conflict" and existing == [conflict.get("fix", {}).get("use")]
+              and conflict["fix"].get("key") == {field: key},
+              "natural_key_conflict's fix carries the key and the existing node id", {"error": error, "held": existing})
     # 5. a refused activation names the declaration field
     run.wire.call("registry.disable", {"provider": PROBE["provider"]})
     bad = json.loads(json.dumps(PROBE))
@@ -2767,7 +2906,7 @@ def _tmux(tmux, socket_path, *args):
 
 def _attach(run, doc, node_id, **extra):
     """A resource.attach that must answer; answers its result."""
-    response = run.wire.call("resource.attach", dict(extra, document_id=doc["id"], id=node_id))
+    response = run.wire.call("resource.attach", dict(extra, **{V.G: doc["id"]}, id=node_id))
     check(response.get("ok") is True and "receipt" not in response,
           "resource.attach answers without a receipt (effect read)", response)
     return response["result"]
@@ -2775,7 +2914,7 @@ def _attach(run, doc, node_id, **extra):
 
 def _not_attachable(run, doc):
     plain = run.p.plain_node(run, doc)
-    run.wire.refused("resource.attach", {"document_id": doc["id"], "id": plain}, "not_attachable",
+    run.wire.refused("resource.attach", {V.G: doc["id"], "id": plain}, "not_attachable",
                      "resource.attach on a type that declares no attachable")
 
 
@@ -2793,7 +2932,7 @@ def resources(run):
               and all(isinstance(field, str) for field in attachable["fence"]),
               f"{name}'s attachable is {{transport: tmux-attach, fence: [fields]}}", attachable)
     op = _named(result["operations"]).get("resource.attach", {})
-    check(op.get("provider") == "cardo" and (op.get("fences_on"), op.get("effect")) == (DOC, READ),
+    check(op.get("provider") == "cardo" and (op.get("fences_on"), op.get("effect")) == (V.DOC, READ),
           "resource.attach is discovered under cardo, fences_on document, effect read", op)
     errors = _named(result["errors"], "code")
     for code in ("not_attachable", "resource_unavailable"):
@@ -2812,7 +2951,7 @@ def resources(run):
         doc = run.doc("resources")
         node_id = p.attach_node(run, doc, "term-1", None, None, None)
         before = _nodes(run, doc)
-        error = wire.refused("resource.attach", {"document_id": doc["id"], "id": node_id}, "resource_unavailable",
+        error = wire.refused("resource.attach", {V.G: doc["id"], "id": node_id}, "resource_unavailable",
                              "resource.attach on an attachable row with no terminal behind it")
         check(error["details"].get("reason") == "ended", "resource_unavailable's details.reason is ended", error)
         check(_nodes(run, doc) == before, "resource.attach changes nothing (session, revision, nodes)", None)
@@ -2871,7 +3010,7 @@ def resources(run):
         # 5. an ended window refuses resource_unavailable {reason: ended}
         ended_socket, ended_target = p.attach_window(run, doc, node_id, socket_path, session, window)
         _tmux(tmux, ended_socket, "kill-session", "-t", ended_target.partition(":")[0])
-        error = wire.refused("resource.attach", {"document_id": doc["id"], "id": node_id}, "resource_unavailable",
+        error = wire.refused("resource.attach", {V.G: doc["id"], "id": node_id}, "resource_unavailable",
                              "resource.attach on an ended window")
         check(error["details"].get("reason") == "ended", "resource_unavailable's details.reason is ended", error)
     finally:
@@ -3005,8 +3144,9 @@ class Stream:
     with its arrival time, unless it is opened stopped."""
 
     def __init__(self, path, args=None, read=True, op="events.subscribe", owner=None):
-        self.wire = Wire(path)
-        if owner is not None:
+        # Protocol 3 names the owner on the subscribe itself (wire v3).
+        self.wire = Wire(path, owner=owner if V.v3 else None)
+        if owner is not None and not V.v3:
             self.wire.ok("owner.select", {"name": owner})
         self.response = self.wire.call(op, args or {})
         self.wire.sock.settimeout(None)
@@ -3095,10 +3235,10 @@ class Ingest:
         return document_id
 
     def open(self, document_id, rebuildable=False):
-        args = {"document_id": document_id, "durability": {"mode": "explicit_save"}}
+        args = {V.G: document_id, "durability": {"mode": "explicit_save"}}
         if rebuildable:
             args.update(rebuildable=True, durability={"mode": "none"})
-        return self.wire.ok("document.open", args)["result"]
+        return self.wire.ok(V.op("document.open"), args)["result"]
 
     def file(self, stem, *lines):
         path = self.run.path(f"ingest-{stem}-{os.getpid()}-{self.count}.jsonl")
@@ -3113,13 +3253,13 @@ class Ingest:
 
     def close_all(self):
         for document_id in self.opened:
-            self.wire.call("document.close", {"document_id": document_id})
+            self.wire.call(V.op("document.close"), {V.G: document_id})
         self.opened = []
 
     # bindings
 
     def attach(self, document_id, binding, path, interval_ms=None, source=None, **config):
-        args = {"document_id": document_id, "binding": binding, "operation": "nvingest.tail",
+        args = {V.G: document_id, "binding": binding, "operation": "nvingest.tail",
                 "config": dict(config, path=path)}
         if interval_ms is not None:
             args["interval_ms"] = interval_ms
@@ -3128,10 +3268,10 @@ class Ingest:
         return self.wire.ok("ingest.attach", args)
 
     def wake(self, document_id, binding):
-        return self.wire.ok("ingest.wake", {"document_id": document_id, "binding": binding})["result"]
+        return self.wire.ok("ingest.wake", {V.G: document_id, "binding": binding})["result"]
 
     def status(self, document_id, binding):
-        bindings = self.wire.ok("ingest.status", {"document_id": document_id})["result"]["bindings"]
+        bindings = self.wire.ok("ingest.status", {V.G: document_id})["result"]["bindings"]
         return next((b for b in bindings if b["binding"] == binding), None)
 
     def quiet(self, document_id, binding, timeout=5):
@@ -3144,7 +3284,7 @@ class Ingest:
                         lambda: self.status(document_id, binding))
 
     def nodes(self, document_id):
-        return self.wire.ok("document.inspect", {"document_id": document_id})["result"]["nodes"]
+        return self.wire.ok(V.op("document.inspect"), {V.G: document_id})["result"]["nodes"]
 
     def facts(self, document_id, binding=None):
         return {node["payload"]["key"]: node for node in self.nodes(document_id)
@@ -3261,7 +3401,7 @@ def wake_commit_latency(ing, samples=5):
     Leaves the stream for stream_order."""
     doc = ing.doc("latency")
     path = ing.file("latency", up("seed"))
-    stream = Stream(ing.run.socket_path, {"documents": [doc], "kinds": ["receipt", "ingest.settled"]})
+    stream = Stream(ing.run.socket_path, {V.GS: [doc], "kinds": ["receipt", "ingest.settled"]})
     ing.stream = stream
     ing.attach(doc, "lat", path)
     ing.quiet(doc, "lat")
@@ -3315,7 +3455,7 @@ def burst(ing):
         # which tests a sustained stream rather than wake coalescing.
         wire = Wire(ing.run.socket_path)
         requests = [{"id": f"burst-{i}", "op": "ingest.wake",
-                     "args": {"document_id": doc, "binding": "burst"}} for i in range(50)]
+                     "args": {V.G: doc, "binding": "burst"}} for i in range(50)]
         try:
             wire.file.writelines(json.dumps(request) + "\n" for request in requests)
             wire.file.flush()
@@ -3352,15 +3492,15 @@ def wake_over_wire(ing):
     ing.attach(doc, "w", path)
     ing.quiet(doc, "w")
     ing.append(path, up("woken"))
-    wire, args = ing.wire, {"document_id": doc, "binding": "w"}
-    wire.refused("ingest.wake", dict(args, target={"fence": {"kind": "whole_document", "document_id": doc,
+    wire, args = ing.wire, {V.G: doc, "binding": "w"}
+    wire.refused("ingest.wake", dict(args, target={"fence": {"kind": V.WHOLE, V.G: doc,
                                                              "session": "s-0-0-0", "revision": 0}}),
                  "invalid_target", "a fenced ingest.wake")
     wire.refused("ingest.wake", dict(args, extra=1), "invalid_input", "an ingest.wake with an unknown argument")
     wire.refused("ingest.wake", dict(args, binding="no-such-binding"), "binding_unknown", "a wake of an unknown binding")
     check(not {"woken"} & set(ing.facts(doc)), "a refused wake runs nothing", sorted(ing.facts(doc)))
     result = ing.wake(doc, "w")
-    check(result.get("document_id") == doc and result.get("binding") == "w" and result.get("state"),
+    check(result.get(V.G) == doc and result.get("binding") == "w" and result.get("state"),
           "ingest.wake answers the binding and its state", result)
     ing.lands(doc, ["woken"], "an unfenced wake commits the append", timeout=2)
 
@@ -3387,14 +3527,14 @@ def none_rebuild(ing):
     first = sorted(ing.nodes(doc), key=lambda node: node["id"])
     check(sorted(n["payload"].get("key") for n in first if n["type"] == "nvingest.fact") == ["a", "b"],
           "the none document holds the folded facts", first)
-    ing.wire.ok("document.close", {"document_id": doc})
+    ing.wire.ok(V.op("document.close"), {V.G: doc})
     ing.open(doc, rebuildable=True)
     check(ing.nodes(doc) == [], "a none document reopens empty", ing.nodes(doc))
     ing.attach(doc, "n", path)
     ing.quiet(doc, "n")
     second = sorted(ing.nodes(doc), key=lambda node: node["id"])
     check(second == first, "the reopened none document rebuilds to the same nodes", {"first": first, "second": second})
-    ing.wire.refused("document.save", {"document_id": doc, "path": ing.run.path("none.json")}, "save_mode",
+    ing.wire.refused(V.op("document.save"), {V.G: doc, "path": ing.run.path("none.json")}, "save_mode",
                      "saving a none document")
 
 
@@ -3423,7 +3563,7 @@ def undeclared_type(ing):
     check("ingest_edit_refused" in json.dumps(status["last_error"]) and status["cursor"] == cursor
           and "t" not in ing.facts(doc) and status["backoff_ms"] > 0,
           "an ingest edit on a type the operation does not write is refused, keeps the cursor and backs off", status)
-    ing.wire.ok("ingest.detach", {"document_id": doc, "binding": "u"})
+    ing.wire.ok("ingest.detach", {V.G: doc, "binding": "u"})
     fenced = ing.run.p.fenced({"id": doc, **_head(ing, doc)}, {"edits": [
         {"kind": "upsert", "type": "no.such.type", "key": {"key": "z"}, "payload": {"key": "z"}}]})
     before = ing.nodes(doc)
@@ -3433,7 +3573,7 @@ def undeclared_type(ing):
 
 
 def _head(ing, doc):
-    result = ing.wire.ok("document.inspect", {"document_id": doc})["result"]
+    result = ing.wire.ok(V.op("document.inspect"), {V.G: doc})["result"]
     return {"session": result["session"], "revision": result["revision"]}
 
 
@@ -3506,9 +3646,9 @@ def lag_recovery(ing, commits=3000):
     kinds = [line.get("event", {}).get("kind") for _, line in stalled.events]
     check(kinds and kinds[-1] == "lag" and kinds.count("lag") == 1, "the overflowed stream ends with one lag", kinds[-3:])
     # Recover: subscribe again, resync, drop events at or before the resync cursor.
-    fresh = Stream(ing.run.socket_path, {"documents": [doc], "kinds": ["receipt"]})
+    fresh = Stream(ing.run.socket_path, {V.GS: [doc], "kinds": ["receipt"]})
     synced = wire.ok("resync")["result"]
-    entry = synced["documents"][doc]
+    entry = synced[V.GS][doc]
     head = _head(ing, doc)
     check(entry["revision"] == head["revision"] and entry["session"] == head["session"],
           "resync's document matches its readback", {"resync": {k: entry[k] for k in ("session", "revision")},
@@ -3539,7 +3679,7 @@ def source_append_no_wake(ing, samples=3):
 def source_kill_no_loss(ing):
     doc = ing.doc("kill")
     path = ing.file("kill", up("seed"))
-    stream = Stream(ing.run.socket_path, {"documents": [doc], "kinds": ["ingest.source"]})
+    stream = Stream(ing.run.socket_path, {V.GS: [doc], "kinds": ["ingest.source"]})
     ing.attach(doc, "k", path, source=True)
     first = ing.source_running(doc, "k")
     ing.quiet(doc, "k")
@@ -3688,13 +3828,13 @@ def _seat_model(path):
 
 def _projected(wire):
     """The projection's observation nodes: (kind, key) -> (node id, payload)."""
-    nodes = wire.ok("document.inspect", {"document_id": SEATS_DOC})["result"]["nodes"]
+    nodes = wire.ok(V.op("document.inspect"), {V.G: SEATS_DOC})["result"]["nodes"]
     return {(n["type"].split(".")[1], n["payload"][n["type"].split(".")[1]]): (n["id"], n["payload"])
             for n in nodes if n["type"] in ("proofseat.seat", "proofseat.runtime")}
 
 
 def _seat_binding(wire):
-    bindings = wire.ok("ingest.status", {"document_id": SEATS_DOC})["result"]["bindings"]
+    bindings = wire.ok("ingest.status", {V.G: SEATS_DOC})["result"]["bindings"]
     return bindings[0] if bindings else None
 
 
@@ -3735,7 +3875,7 @@ def ingest_ledger(run):
     # Every projector read holds 25 ms, so a catch-up of 600 rows in reads of
     # 20 takes 30 runs and the suite can kill the host in the middle of it.
     env = dict(os.environ, CARDO_PROOF_SEAT_PAUSE_MS="25")
-    attach = {"document_id": SEATS_DOC, "binding": "seats", "operation": SEATS_OP, "config": {},
+    attach = {V.G: SEATS_DOC, "binding": "seats", "operation": SEATS_OP, "config": {},
               "interval_ms": 60000}
     durability = {"mode": "per_commit", "path": saved}
     evidence = {}
@@ -3751,7 +3891,7 @@ def ingest_ledger(run):
             #    cursor is the ledger's {incarnation, seq}.
             _seats(binary, ledger, "bulk", "a", 120)
             _seats(binary, ledger, "runtime", "a-00001", "r-1", "live")
-            wire.ok("document.open", {"document_id": SEATS_DOC, "durability": durability})
+            wire.ok(V.op("document.open"), {V.G: SEATS_DOC, "durability": durability})
             wire.ok("ingest.attach", attach)
             status = _seats_caught_up(wire, ledger, "the bootstrap projects every seat and runtime")
             check(status["runs"]["settled"] >= 3, "120 seats bootstrap in pages of 50: three runs at least",
@@ -3762,7 +3902,7 @@ def ingest_ledger(run):
             _seats(binary, ledger, "put", "a-00002", "idle")
             _seats(binary, ledger, "runtime", "a-00003", "r-3", "live")
             _seats(binary, ledger, "remove", "a-00001")
-            wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+            wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
             _seats_caught_up(wire, ledger, "rows project: an update, a new runtime and a removal")
             projected = _projected(wire)
             check(("seat", "a-00001") not in projected and ("runtime", "r-1") not in projected
@@ -3771,7 +3911,7 @@ def ingest_ledger(run):
             # 3. Killed mid-catch-up.
             before = _seat_binding(wire)["cursor"]["seq"]
             head = _seats(binary, ledger, "bulk", "b", 600)["head"]
-            wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+            wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
             mid = wait_for(lambda: (lambda c: c if c.get("bootstrap") is None and before < c.get("seq", 0) < head
                                     else None)(_seat_binding(wire)["cursor"] or {}),
                            30, "the binding is mid-catch-up", lambda: _seat_binding(wire))
@@ -3785,7 +3925,7 @@ def ingest_ledger(run):
             #    the binding resumes from the cursor in it.
             host = Host(argv, log, env)
             wire = Wire(path)
-            wire.ok("document.open", {"document_id": SEATS_DOC, "source": saved, "durability": durability})
+            wire.ok(V.op("document.open"), {V.G: SEATS_DOC, "source": saved, "durability": durability})
             resumed = wire.ok("ingest.attach", attach)["result"]
             evidence["reattach"] = resumed
             check(resumed.get("resumed") is True and resumed.get("reset") is False,
@@ -3895,18 +4035,18 @@ class SeatHost:
 
     def open(self):
         """The projection: rebuildable, ingest_only, never persisted."""
-        return self.wire.ok("document.open", {"document_id": SEATS_DOC, "durability": {"mode": "none"},
+        return self.wire.ok(V.op("document.open"), {V.G: SEATS_DOC, "durability": {"mode": "none"},
                                               "rebuildable": True, "ingest_only": True})["result"]
 
     def attach(self, binding="seats", resync_every_ms=None):
-        args = {"document_id": SEATS_DOC, "binding": binding, "operation": SEATS_OP, "config": {},
+        args = {V.G: SEATS_DOC, "binding": binding, "operation": SEATS_OP, "config": {},
                 "interval_ms": 60000}
         if resync_every_ms:
             args["resync_every_ms"] = resync_every_ms
         return self.wire.ok("ingest.attach", args)["result"]
 
     def status(self, binding="seats"):
-        bindings = self.wire.ok("ingest.status", {"document_id": SEATS_DOC})["result"]["bindings"]
+        bindings = self.wire.ok("ingest.status", {V.G: SEATS_DOC})["result"]["bindings"]
         return next((b for b in bindings if b["binding"] == binding), None)
 
     def head(self):
@@ -3953,7 +4093,7 @@ def _observations(wire):
     their payload, domain attributes and lineage parent (F2's snapshot). A
     runtime's `seat_ref` reference and parent are ids minted per build, so they
     compare as the seat's key."""
-    nodes = [n for n in wire.ok("document.inspect", {"document_id": SEATS_DOC})["result"]["nodes"]
+    nodes = [n for n in wire.ok(V.op("document.inspect"), {V.G: SEATS_DOC})["result"]["nodes"]
              if n["type"] in ("proofseat.seat", "proofseat.runtime")]
     seat_of = {n["id"]: n["payload"]["seat"] for n in nodes if n["type"] == "proofseat.seat"}
     observed = {}
@@ -3977,7 +4117,7 @@ def _rebuilt(seats, live, head, claim, evidence):
     none, so it opens empty), bootstrap and catch up to the same head, and
     diff by (type, natural key). The binding is detached first, so nothing
     moves the snapshot."""
-    seats.wire.ok("ingest.detach", {"document_id": SEATS_DOC, "binding": "seats"})
+    seats.wire.ok("ingest.detach", {V.G: SEATS_DOC, "binding": "seats"})
     seats.kill()
     seats.start()
     seats.open()
@@ -4016,7 +4156,7 @@ def _f2_main(run, path, work, evidence):
         seats.seats("put", "a-00002", "idle")
         seats.seats("remove", "a-00003")
         read = seats.seats("runtime", "a-00004", "r-4", "live")["head"]
-        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+        seats.wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
         seats.quiet("the main leg applies its updates")
         seats.seats("delete", read)
         seats.seats("compact", read - 1)
@@ -4029,7 +4169,7 @@ def _f2_main(run, path, work, evidence):
         seats.set_clock(45)
         mark = now_ms()
         head = seats.seats("put", "a-00005", "idle")["head"]
-        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+        seats.wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
         status = seats.quiet("the main leg settles after the clock passes x-1's live_until", after_ms=mark)
         evidence["main"] = {"live_until_next_ms": status["live_until_next_ms"], "cursor": status["cursor"]}
         live = _observations(seats.wire)
@@ -4064,7 +4204,7 @@ def _f2_deleted_unread(run, path, work, evidence):
             seats.seats("delete", seq)
         head = seats.seats("put", "l-1", "live")["head"]
         mark = now_ms()
-        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+        seats.wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
 
         def passed():
             status = seats.status()
@@ -4107,7 +4247,7 @@ def _f2_interleaving(run, path, work, evidence):
             raise RuntimeError(f"the suite missed the window between pages: {running}")
         updated = now_ms()
         head = seats.seats("put", "z-k", "new")["head"]
-        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+        seats.wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
 
         def finished():
             last = (seats.status().get("resync") or {}).get("last") or {}
@@ -4155,12 +4295,12 @@ def rebuild_live(run):
 
 
 def _flag(wire):
-    return wire.ok("document.query", {"document_id": SEATS_DOC, "limit": 1})["result"].get("bootstrapping")
+    return wire.ok(V.op("document.query"), {V.G: SEATS_DOC, "limit": 1})["result"].get("bootstrapping")
 
 
 def _flag_events(stream, after_ms=0):
-    return [event["detail"]["bootstrapping"] for at, event in stream.of("document.bootstrapping")
-            if at >= after_ms and event["detail"]["document_id"] == SEATS_DOC]
+    return [event["detail"]["bootstrapping"] for at, event in stream.of(V.kind("document.bootstrapping"))
+            if at >= after_ms and event["detail"][V.G] == SEATS_DOC]
 
 
 def bootstrapping(run):
@@ -4202,7 +4342,7 @@ def bootstrapping(run):
             check(_flag(wire) is False, "after the event, document.query reads bootstrapping: false")
             # Resume from a stored cursor behind a backlog, with a writer that
             # outpaces ingest: the target is the head at the attach.
-            wire.ok("ingest.detach", {"document_id": SEATS_DOC, "binding": "seats"})
+            wire.ok("ingest.detach", {V.G: SEATS_DOC, "binding": "seats"})
             check(_flag(wire) is True, "with no binding left, the ingest_only document is bootstrapping again")
             seats.seats("bulk", "b", 400)
             binary = os.path.join(REPO, "target", "debug", run.p.host_binary)
@@ -4295,7 +4435,7 @@ CURSOR_ID = "ingest-cursor:seats"
 
 def _seat_nodes(wire, doc=SEATS_DOC):
     """The seat and runtime nodes by (kind, natural key), whole."""
-    nodes = wire.ok("document.inspect", {"document_id": doc})["result"]["nodes"]
+    nodes = wire.ok(V.op("document.inspect"), {V.G: doc})["result"]["nodes"]
     return {(n["type"].split(".")[1], n["payload"][n["type"].split(".")[1]]): n
             for n in nodes if n["type"] in (SEAT_TYPE, RUNTIME_TYPE)}
 
@@ -4338,7 +4478,7 @@ def _keyed(run, name, leg):
 
 def _settle(seats, claim, mark):
     """Wake the binding and wait for a run that settled after `mark`."""
-    seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+    seats.wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
 
     def settled():
         seats.alive()
@@ -4373,7 +4513,7 @@ def keyed_one_batch(run):
             nodes = _seat_nodes(wire)
             ids = {key: node["id"] for key, node in nodes.items()}
             created = [d for _, e in events.of("receipt") for d in [e.get("detail") or {}]
-                       if d.get("document_id") == SEATS_DOC and set(ids.values()) <= set(d.get("created") or [])]
+                       if d.get(V.G) == SEATS_DOC and set(ids.values()) <= set(d.get("created") or [])]
             evidence["g1"] = {"lineage": _lineage(nodes), "receipt": created[:1]}
             check(len(created) == 1, "G1: one ingest run's receipt creates both seats and all three runtimes",
                   [d for _, e in events.of("receipt") for d in [e.get("detail")]])
@@ -4393,7 +4533,7 @@ def keyed_one_batch(run):
                   "G1: ingest still stamps source", [n["domain_attributes"] for n in nodes.values()])
             # G2: rows re-naming s-1 and its runtimes, whose state is unchanged.
             for type_name in (SEAT_TYPE, RUNTIME_TYPE):
-                stream = Stream(path, {"document_id": SEATS_DOC, "type": type_name}, op="query.subscribe")
+                stream = Stream(path, {V.G: SEATS_DOC, "type": type_name}, op="query.subscribe")
                 check(stream.response.get("ok") is True, "query.subscribe on a proofseat type", stream.response)
                 subscribers.append(stream)
             mark = now_ms()
@@ -4401,7 +4541,7 @@ def keyed_one_batch(run):
             _settle(seats, "G2: the replayed batch settles", mark)
             seats.quiet("G2: the replay catches up")
             receipt = wait_for(lambda: next((d for at, e in events.of("receipt") if at >= mark
-                                             for d in [e.get("detail") or {}] if d.get("document_id") == SEATS_DOC),
+                                             for d in [e.get("detail") or {}] if d.get(V.G) == SEATS_DOC),
                                             None), 15, "G2: the replay's receipt arrives", lambda: events.events[-3:])
             time.sleep(0.5)
             after = _seat_nodes(wire)
@@ -4446,7 +4586,7 @@ def keyed_unknown_target(run):
         check(("runtime", "r-g") not in _seat_nodes(seats.wire), "G3: the refused batch committed nothing")
         # Once the seat exists, the same rows commit.
         seats.seats("put", "ghost", "live")
-        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+        seats.wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
         seats.quiet("the binding recovers once the seat exists")
         check(_lineage(_seat_nodes(seats.wire)).get("r-g") == {"parent": "ghost", "seat": "ghost"},
               "the recovered run places r-g under its seat", _lineage(_seat_nodes(seats.wire)))
@@ -4502,7 +4642,7 @@ def keyed_cascade(run):
         evidence["rows"] = rows
         check(rows == [("seat.removed", {"seat": "s-1"})], "G4: a removed seat appends one row, naming the seat only",
               rows)
-        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+        seats.wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
         status = seats.quiet("the removal settles", after_ms=mark)
         nodes = _seat_nodes(seats.wire)
         evidence["after"] = {"projected": sorted(nodes), "last_error": status["last_error"]}
@@ -4529,7 +4669,7 @@ def keyed_relink(run):
               _lineage(before))
         mark = now_ms()
         seats.seats("runtime", "s-2", "r-1", "live")
-        seats.wire.ok("ingest.wake", {"document_id": SEATS_DOC, "binding": "seats"})
+        seats.wire.ok("ingest.wake", {V.G: SEATS_DOC, "binding": "seats"})
         seats.quiet("the move settles", after_ms=mark)
         after = _seat_nodes(seats.wire)
         evidence["lineage"] = {"before": _lineage(before), "after": _lineage(after)}
@@ -4584,12 +4724,12 @@ def _perf_leg(run, path):
     try:
         doc = w.doc("perf")
         a = _perf(path, "snapshot A")
-        stream = Stream(path, {"documents": [doc["id"]], "kinds": ["receipt"]})
+        stream = Stream(path, {V.GS: [doc["id"]], "kinds": ["receipt"]})
         check(stream.response.get("ok") is True, "S subscribes to the class's document", stream.response)
         w.commit(doc, "perf-1")
         wait_for(lambda: stream.of("receipt"), 15, "S receives the write's event", lambda: stream.events[-3:])
         for _ in range(PERF_INSPECTS):
-            w.wire.ok("document.inspect", {"document_id": doc["id"]})
+            w.wire.ok(V.op("document.inspect"), {V.G: doc["id"]})
         w.wire.ok(run.p.discover_op)
         b = _perf(path, "snapshot B")
         return a, b
@@ -4636,7 +4776,7 @@ def perf(run):
         check(count(b, name) >= count(a, name) + by, claim,
               {"span": name, "a": a["spans"].get(name), "b": b["spans"].get(name), "at_least": by})
 
-    grew("op.document.inspect", PERF_INSPECTS, "inspect calls are counted")
+    grew("op." + V.op("document.inspect"), PERF_INSPECTS, "inspect calls are counted")
     grew("commit", 1, "the write's commit is counted")
     grew("subscription.deliver", 1, "the write's delivery to S is counted")
     grew("op.perf.snapshot", 1, "snapshot A is counted")
@@ -4762,10 +4902,10 @@ def arris_load_refuses_envelope_version_unsupported(run):
 
 
 def _aspd_rows(run, node_type, where=None):
-    args = {"document_id": "aspd", "type": node_type}
+    args = {V.G: "aspd", "type": node_type}
     if where:
         args["where"] = where
-    return run.wire.ok("document.query", args)["result"]["rows"]
+    return run.wire.ok(V.op("document.query"), args)["result"]["rows"]
 
 
 def _aspd_op(run, op):
@@ -4836,14 +4976,14 @@ def aspd_projection(run):
               and rows[0]["payload"]["servedBy"] == "bun", "a compile row carries its plan's id, hash and recipe", rows)
 
     # 4. Order on a numeric path.
-    ordered = wire.ok("document.query", {"document_id": "aspd", "type": "aspd.op",
+    ordered = wire.ok(V.op("document.query"), {V.G: "aspd", "type": "aspd.op",
                                          "order": [{"field": "native", "dir": "desc"}]})["result"]["rows"]
     natives = [row["payload"]["native"] for row in ordered]
     check(len(natives) >= len(ops) and natives == sorted(natives, reverse=True),
           "order desc on native orders numerically", natives)
 
     # 5. query.subscribe: a health request yields a diff upserting its row.
-    stream = Stream(kernel, {"document_id": "aspd", "type": "aspd.op", "where": {"op": "health"}},
+    stream = Stream(kernel, {V.G: "aspd", "type": "aspd.op", "where": {"op": "health"}},
                     op="query.subscribe")
     try:
         check(stream.response.get("ok") is True, "query.subscribe succeeds", stream.response)
@@ -4862,7 +5002,7 @@ def aspd_projection(run):
         target = _aspd_op(run, "health")["native"] + 1
         p.aspc(kernel, "health")
         wait_for(lambda: _aspd_op(run, "health")["native"] == target, 10, f"health request {n} commits")
-    resumed = Stream(kernel, {"after": cursor, "documents": ["aspd"], "kinds": ["receipt"]})
+    resumed = Stream(kernel, {"after": cursor, V.GS: ["aspd"], "kinds": ["receipt"]})
     try:
         check(resumed.response.get("ok") is True and resumed.response["result"].get("replayed", 0) >= 3,
               "events.subscribe {after} replays the receipts since", resumed.response)
@@ -4879,9 +5019,9 @@ def aspd_projection(run):
     for _ in range(4):
         p.aspc(kernel, "health")
     p.aspc(kernel, "aspc.compileHarnessInvocation", {"compileRequest": {"identity": {"runtimeId": compiles[0] + "-b"}}})
-    wire.ok("ingest.wake", {"document_id": doc["id"], "binding": p.BINDING})
+    wire.ok("ingest.wake", {V.G: doc["id"], "binding": p.BINDING})
     p.settle(wire, "the batch is ingested", runs=before + 1)
-    revision = wire.ok("document.inspect", {"document_id": doc["id"]})["result"]["revision"]
+    revision = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]["revision"]
     check(revision == doc["revision"] + 1 and p.binding(wire)["runs"]["settled"] == before + 1,
           "a drained batch of five requests commits exactly once", {"before": doc["revision"], "after": revision})
 
@@ -4915,7 +5055,7 @@ def break_proxy(listen, upstream, mode, write_op):
     `listen`; None when it never prints its ready line."""
     proxy = subprocess.Popen(
         [sys.executable, os.path.join(REPO, "conformance", "break_proxy.py"), "--listen", listen,
-         "--upstream", upstream, "--mode", mode, "--write-op", write_op],
+         "--upstream", upstream, "--mode", mode, "--write-op", write_op] + (["--protocol", "3"] if V.v3 else []),
         stdout=subprocess.PIPE, text=True)
     if '"serving"' in (proxy.stdout.readline() or ""):
         return proxy
@@ -4929,6 +5069,8 @@ def break_proxy(listen, upstream, mode, write_op):
 
 def routing(run):
     """Two owners, one socket; selection is the only address."""
+    if V.v3:
+        return _routing_v3(run)
     binary = os.path.join(REPO, "target", "debug", "cardo-proof")
     env = None
     with tempfile.TemporaryDirectory(prefix="cr-route-", dir="/tmp") as work:
@@ -4968,16 +5110,16 @@ def routing(run):
                     rb, db = runs[1]
                     for w, provider in [(a, "cardo"), (b, "nvext")]:
                         rows = w.ok("registry.discover")["result"]["operations"]
-                        rows = [row for row in rows if row["name"] == "document.inspect"]
+                        rows = [row for row in rows if row["name"] == V.op("document.inspect")]
                         check(len(rows) == 1 and rows[0]["provider"] == provider,
                               "routing inspect discovery: selected owner provider", rows)
-                    builtin = a.ok("document.inspect", {"document_id": "same-document"})["result"]
-                    check(all(key in builtin for key in ("document_id", "session", "revision", "registry_generation", "nodes")),
+                    builtin = a.ok(V.op("document.inspect"), {V.G: "same-document"})["result"]
+                    check(all(key in builtin for key in (V.G, "session", "revision", "registry_generation", "nodes")),
                           "routing inspect fallback: cardo shape", builtin)
                     # The worker fixture returns an empty batch; use a separate
                     # document so its receipt cannot move the isolation fence.
                     rb.p.open(b, "inspect-probe")
-                    product = b.ok("document.inspect", {"document_id": "inspect-probe", "target": "current", "probe": {"dialect": [1, True]}})["result"]
+                    product = b.ok(V.op("document.inspect"), {V.G: "inspect-probe", "target": "current", "probe": {"dialect": [1, True]}})["result"]
                     check(product == {"owner": "b", "arguments": {"probe": {"dialect": [1, True]}}},
                           "routing owner inspect: declared shape and arguments", product)
                     sa = Stream(path, {"kinds": ["receipt"]}, owner="a")
@@ -4994,7 +5136,7 @@ def routing(run):
                     check(after_a["cursor"] == baseline_a["cursor"] and after_b["cursor"] > baseline_b["cursor"],
                           "routing isolation: only b cursor advances", [baseline_a, baseline_b, after_a, after_b])
                     check(seen[0]["cursor"] <= after_b["cursor"], "b event cursor belongs to b resync", seen)
-                    check("only-b" not in ra.state(da)[2] and "only-b" in {node["id"] for node in after_b["documents"][db["id"]]["nodes"]},
+                    check("only-b" not in ra.state(da)[2] and "only-b" in {node["id"] for node in after_b[V.GS][db["id"]]["nodes"]},
                           "routing isolation: identical document ids remain owner local")
                     b.refused("owner.select", {"name": "missing"}, "owner_unknown", "unknown owner")
                     check(b.ok("resync")["result"]["host_incarnation"] == before_b["host_incarnation"],
@@ -5109,12 +5251,251 @@ def routing(run):
             host.stop()
 
 
+def _routing_v3(run):
+    """wire v3: two owners, one socket; each request names its owner, and a
+    subscribe's stream stays with the owner it named."""
+    binary = os.path.join(REPO, "target", "debug", "cardo-proof")
+    with tempfile.TemporaryDirectory(prefix="cr-route-", dir="/tmp") as work:
+        upstream = os.path.join(work, "host.sock")
+        host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
+        try:
+            with run.front(upstream) as path:
+                with contextlib.ExitStack() as stack:
+                    def wire(owner=None):
+                        w = Wire(path, owner=owner)
+                        stack.callback(w.file.close)
+                        stack.callback(w.sock.close)
+                        return w
+                    a, b = wire("a"), wire("b")
+                    before_a = a.ok("resync")["result"]
+                    before_b = b.ok("resync")["result"]
+                    check(before_a["host_incarnation"] != before_b["host_incarnation"],
+                          "routing isolation: named owners have distinct incarnations", [before_a, before_b])
+                    inventory = wire().ok("owner.list")["result"]
+                    check(inventory == {"owners": [{"name": "a", "started": True},
+                                                   {"name": "b", "started": True}], "default": "a"},
+                          "owner.list reports inventory and default", inventory)
+                    check(wire().ok("resync")["result"]["host_incarnation"] == before_a["host_incarnation"],
+                          "requests naming no owner use default a")
+                    mixed = wire()
+                    seen = []
+                    for name in ("b", "a", "b"):
+                        mixed.owner = name
+                        seen.append(mixed.ok("resync")["result"]["host_incarnation"])
+                    check(seen == [before_b["host_incarnation"], before_a["host_incarnation"],
+                                   before_b["host_incarnation"]],
+                          "routing per-request owner: one connection addresses each owner in turn", seen)
+                    runs = []
+                    for name, w in [("a", a), ("b", b)]:
+                        docs = os.path.join(work, name)
+                        os.makedirs(docs)
+                        p = CardoProfile(docs)
+                        r = Run(w, p, docs, path)
+                        runs.append((r, p.open(w, "same-document")))
+                    ra, da = runs[0]
+                    rb, db = runs[1]
+                    for w in (a, b):
+                        rows = [row for row in w.ok("registry.discover")["result"]["operations"]
+                                if row["name"] == V.op("document.inspect")]
+                        check(len(rows) == 1 and rows[0]["provider"] == "cardo",
+                              "routing inspect discovery: graph.inspect is the wire's on every owner", rows)
+                    builtin = b.ok(V.op("document.inspect"), {V.G: "same-document"})["result"]
+                    check(all(key in builtin for key in (V.G, "session", "revision", "registry_generation", "nodes")),
+                          "routing inspect: every owner answers the built-in shape", builtin)
+                    sa = Stream(path, {"kinds": ["receipt"]}, owner="a")
+                    sb = Stream(path, {"kinds": ["receipt"]}, owner="b")
+                    stack.callback(sa.close)
+                    stack.callback(sb.close)
+                    baseline_a = a.ok("resync")["result"]
+                    baseline_b = b.ok("resync")["result"]
+                    rb.commit(db, "only-b")
+                    seen = _receipts(sb, 1, "routing isolation: b subscriber sees b commit")
+                    time.sleep(0.2)
+                    check(not sa.of("receipt"), "routing isolation: a never receives b commit", sa.events)
+                    after_a, after_b = a.ok("resync")["result"], b.ok("resync")["result"]
+                    check(after_a["cursor"] == baseline_a["cursor"] and after_b["cursor"] > baseline_b["cursor"],
+                          "routing isolation: only b cursor advances", [baseline_a, baseline_b, after_a, after_b])
+                    check(seen[0]["cursor"] <= after_b["cursor"], "b event cursor belongs to b resync", seen)
+                    check("only-b" not in ra.state(da)[2]
+                          and "only-b" in {node["id"] for node in after_b[V.GS][db["id"]]["nodes"]},
+                          "routing isolation: identical graph names remain owner local")
+                    # owner.list stays answered on a subscribed connection.
+                    sa.wire.file.write(json.dumps({**ATTRIBUTION, "id": "ol", "op": "owner.list", "args": {}}) + "\n")
+                    sa.wire.file.flush()
+                    listed = wait_for(lambda: [line for _, line in sa.events if line.get("id") == "ol"], 5,
+                                      "owner.list on a subscribed connection is answered", lambda: sa.events)[0]
+                    check(listed.get("ok") is True and listed["result"] == inventory,
+                          "routing subscribed: owner.list is answered on a subscribed connection", listed)
+                    # Host operations need no owner.
+                    host_wire = wire()
+                    host_result = host_wire.call("routed.inventory")
+                    catalog = host_wire.ok("registry.discover")["result"]
+                    check(host_result.get("ok") is True and any(
+                        op["name"] == "routed.inventory" and op["provider"] == "routed"
+                        for op in catalog["operations"]),
+                        "routing host operations: answer and discover with no owner", [host_result, catalog])
+                    # Retirement ends b's stream; requests naming b are refused.
+                    retiring = Stream(path, {"kinds": ["receipt"]}, read=False, owner="b")
+                    stack.callback(retiring.close)
+                    retiring.wire.sock.settimeout(3)
+                    host_wire.ok("routed.retire", {"name": "b"})
+                    # The retiring owner's own shutdown lines may come first.
+                    closed = None
+                    try:
+                        for _ in range(64):
+                            line = Wire.observe(json.loads(retiring.wire.file.readline()))
+                            if line.get("event", {}).get("kind") == "closed":
+                                closed = line
+                                break
+                    except (OSError, ValueError):
+                        pass
+                    retired = b.call("resync")
+                    other = a.call("resync")
+                    check(closed == {"event": {"kind": "closed"}} and
+                          retired.get("error", {}).get("code") == "owner_unknown" and
+                          retired.get("error", {}).get("details", {}).get("owners") == ["a"] and
+                          other.get("ok") is True,
+                          "routing owner retirement: closes subscription, refuses retired owner, preserves other owner",
+                          [closed, retired, other])
+                    retiring.wire.owner = "a"
+                    fresh = retiring.wire.call("resync")
+                    check(fresh.get("ok") is True and fresh["result"]["host_incarnation"] == before_a["host_incarnation"],
+                          "routing retirement: the closed connection is a fresh request connection", fresh)
+                    host_wire.ok("routed.revive", {"name": "b"})
+                    names = [row["name"] for row in host_wire.ok("owner.list")["result"]["owners"]]
+                    check("b" in names, "routing owner reuse: replacement is listed", names)
+                    replacement = b.ok("resync")["result"]
+                    check(replacement["host_incarnation"] != before_b["host_incarnation"],
+                          "routing owner reuse: requests naming b reach the replacement, a fresh incarnation",
+                          replacement)
+                    new_doc = rb.p.open(b, "replacement")
+                    response = rb.p.write(rb, new_doc, [rb.p.new_edit("new-owner")])
+                    check(response.get("ok") is True and
+                          response.get("receipt", {}).get("revision_after") == new_doc["revision"] + 1,
+                          "routing owner reuse: replacement commit carries its receipt", response)
+        finally:
+            host.stop()
+        host = Host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
+        try:
+            w = Wire(upstream)
+            try:
+                check(w.ok("owner.list")["result"]["default"] is None, "no-default inventory")
+                required = w.refused("resync", {}, "owner_required", "a request naming no owner")
+                check((required.get("details") or {}).get("owners") == ["a", "b"],
+                      "routing refusal details: owner_required names the live owners", required)
+                w.owner = "b"
+                w.ok("resync")
+            finally:
+                w.file.close()
+                w.sock.close()
+            with run.front(upstream) as path:
+                control = Wire(path)
+                try:
+                    detached = control.call("session.shutdown", {})
+                    check(detached.get("ok") is True and detached.get("result") == {"detached": True},
+                          "routing detach: session.shutdown needs no owner", detached)
+                    check(control.file.readline() == "", "routing detach: the server closes the detached connection", None)
+                finally:
+                    control.file.close()
+                    control.sock.close()
+        finally:
+            host.stop()
+
+
+def _named_owner_fix(error):
+    """owner_required/owner_unknown's violation: at `owner`, with a fix that
+    names a live owner (quoted, as the address to send)."""
+    violations = (error.get("details") or {}).get("violations") or []
+    return any(isinstance(v, dict) and v.get("path") == "owner" and isinstance(v.get("fix"), str)
+               and re.search(r"[\"'`](a|b)[\"'`]", v["fix"]) for v in violations)
+
+
+def owners(run):
+    """wire v3: owners are named on every request. Two owners each hold a
+    graph of the same name, each reached from its own connection; an unknown
+    owner refuses owner_unknown and, with no default, a request naming no
+    owner refuses owner_required, each with the live owners and a fix."""
+    binary = os.path.join(REPO, "target", "debug", "cardo-proof")
+    with tempfile.TemporaryDirectory(prefix="cr-own-", dir="/tmp") as work:
+        upstream = os.path.join(work, "host.sock")
+        host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
+        try:
+            with run.front(upstream) as path:
+                with contextlib.ExitStack() as stack:
+                    def wire(owner=None):
+                        w = Wire(path, owner=owner)
+                        stack.callback(w.file.close)
+                        stack.callback(w.sock.close)
+                        return w
+                    a, b = wire("a"), wire("b")
+                    profiles = {}
+                    for name in ("a", "b"):
+                        docs = os.path.join(work, name)
+                        os.makedirs(docs)
+                        profiles[name] = CardoProfile(docs)
+                    pa, pb = profiles["a"], profiles["b"]
+                    ra, rb = Run(a, pa, work, path), Run(b, pb, work, path)
+                    graph = f"owners-{os.getpid()}"
+                    da = pa.open(a, graph)
+                    opened = b.call(V.op("document.open"), {V.G: graph, "durability": {
+                        "mode": "explicit_save", "path": os.path.join(work, "b", f"{graph}.cardo.json")}})
+                    check(opened.get("ok") is True,
+                          "each owner answers its own graph: b opens a graph of the name a already holds", opened)
+                    db = {"id": graph, "session": opened["result"]["session"], "revision": opened["result"]["revision"]}
+                    ra.commit(da, "only-a")
+                    rb.commit(db, "only-b")
+                    rb.commit(db, "also-b")
+                    ids_a, ids_b = ra.state(da)[2], rb.state(db)[2]
+                    check("only-a" in ids_a and not {"only-b", "also-b"} & ids_a
+                          and {"only-b", "also-b"} <= ids_b and "only-a" not in ids_b
+                          and (da["revision"], db["revision"]) == (1, 2),
+                          "each owner answers its own graph: the same name reads back each owner's own nodes",
+                          {"a": sorted(ids_a), "b": sorted(ids_b), "revisions": [da["revision"], db["revision"]]})
+                    rows = {name: [row["id"] for row in w.ok(V.op("document.query"), {V.G: graph})["result"]["rows"]]
+                            for name, w in (("a", a), ("b", b))}
+                    check(rows == {"a": ["only-a"], "b": ["also-b", "only-b"]},
+                          "each owner answers its own graph: a query reads its owner's rows", rows)
+                    # A fence one owner answered means nothing to the other.
+                    before = rb.state(db)
+                    crossed = b.call(pb.write_op, pb.fenced(da, {"edits": [pb.new_edit("crossed")]}))
+                    check(crossed.get("ok") is False, "a fence read from owner a is refused by owner b", crossed)
+                    rb.unchanged(db, before, "a fence from the other owner")
+                    unknown = wire("missing").refused("resync", {}, "owner_unknown", "a request naming no listed owner")
+                    check((unknown.get("details") or {}).get("owners") == ["a", "b"] and _named_owner_fix(unknown),
+                          "owner_unknown names the live owners and fixes the address", unknown)
+                    check(wire().ok("owner.list")["result"]["default"] == "a", "the routed fixture's default is a")
+        finally:
+            host.stop()
+        host = Host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
+        try:
+            with run.front(upstream) as path:
+                w = Wire(path)
+                try:
+                    listed = w.ok("owner.list")["result"]
+                    check(listed["default"] is None and [row["name"] for row in listed["owners"]] == ["a", "b"],
+                          "with no default, owner.list answers default null", listed)
+                    required = w.refused("resync", {}, "owner_required", "a request naming no owner, with no default")
+                    check((required.get("details") or {}).get("owners") == ["a", "b"] and _named_owner_fix(required),
+                          "owner_required names the live owners and fixes the address", required)
+                    w.owner = "b"
+                    check(w.call("resync").get("ok") is True, "the same request naming an owner is served", None)
+                finally:
+                    w.file.close()
+                    w.sock.close()
+        finally:
+            host.stop()
+
+
 V2_CLASSES.append(routing)
 RED_CLASSES.append("routing")
 RED_CLAIMS["routing"] = "routing owner retirement:"
 RED_LEGS["routing"] = [("routing", "routing owner retirement:"),
                        ("owner_inspect", "routing owner inspect:"),
                        ("unowned_detach", "routing detach: session.shutdown needs no owner")]
+# Protocol 3 only: per-request owner addressing on the routed fixture.
+V2_CLASSES.append(owners)
+RED_CLASSES.append("owners")
+RED_CLAIMS["owners"] = "each owner answers its own graph"
 
 
 def held_ops(run):
@@ -5130,8 +5511,12 @@ def held_answers(run):
               "held discovery: nvext.wait holds and every other operation does not", op)
     check(any(op["name"] == "nvext.wait" for op in catalog["operations"]),
           "held discovery: nvext.wait is declared", catalog["operations"])
-    check(any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
-          "held discovery: calls_outstanding is a base error", catalog["errors"])
+    if V.v3:
+        check(not any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
+              "held discovery: protocol 3 has no calls_outstanding (no owner.select)", catalog["errors"])
+    else:
+        check(any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
+              "held discovery: calls_outstanding is a base error", catalog["errors"])
 
     with contextlib.ExitStack() as stack:
         def connection(path):
@@ -5140,8 +5525,11 @@ def held_answers(run):
             stack.callback(w.file.close)
             return w
 
-        def send(w, request_id, op, args=None):
-            w.file.write(json.dumps({**ATTRIBUTION, "id": request_id, "op": op, "args": args or {}}) + "\n")
+        def send(w, request_id, op, args=None, owner=None):
+            line = {**ATTRIBUTION, "id": request_id, "op": op, "args": args or {}}
+            if owner is not None:
+                line["owner"] = owner
+            w.file.write(json.dumps(line) + "\n")
             w.file.flush()
 
         def receive(w):
@@ -5171,7 +5559,7 @@ def held_answers(run):
         doc = run.doc("held-query")
         hold(w, "ordered")
         for i in range(3):
-            send(w, f"q{i}", "document.query", {"document_id": doc["id"]})
+            send(w, f"q{i}", V.op("document.query"), {V.G: doc["id"]})
         answers = [receive(w) for _ in range(3)]
         check([a.get("id") for a in answers] == ["q0", "q1", "q2"]
               and all(a.get("ok") is True for a in answers),
@@ -5208,6 +5596,20 @@ def held_answers(run):
             try:
                 with run.front(upstream) as path:
                     routed = connection(path)
+                    if V.v3:
+                        # 5 on protocol 3: a held call on one owner does not
+                        # hold a request naming the other.
+                        probe = Wire(path, owner="b")
+                        stack.callback(probe.sock.close)
+                        incarnation_b = probe.ok("resync")["result"]["host_incarnation"]
+                        hold(routed, "owner")
+                        send(routed, "s1", "resync", owner="b")
+                        other = receive(routed)
+                        check(other.get("id") == "s1" and other.get("ok") is True
+                              and other["result"]["host_incarnation"] == incarnation_b,
+                              "a request naming owner b answers behind owner a's held call", other)
+                        check(receive(routed).get("id") == "h1", "owner a's held answer follows by id")
+                        return
                     routed.ok("owner.select", {"name": "a"})
                     hold(routed, "select")
                     send(routed, "s1", "owner.select", {"name": "b"})
@@ -5236,7 +5638,9 @@ def prove_red(args, profile, workdir):
     classes = RED_CLASSES + [name for name in getattr(profile, "EXTRA", []) if name == "ingest"]
     selected = [name for name in classes if not args.only or name in args.only]
     if profile.name != "cardo":
-        selected = [name for name in selected if name != "routing"]
+        selected = [name for name in selected if name not in ("routing", "owners")]
+    if not V.v3:
+        selected = [name for name in selected if name != "owners"]
     wire = Wire(args.socket)
     try:
         if not held_ops(Run(wire, profile, workdir)):
@@ -5266,6 +5670,8 @@ def prove_red(args, profile, workdir):
     proofs = []
     for name in selected:
         legs = RED_LEGS.get(name) or [(RED_BREAKS.get(name, name), RED_CLAIMS.get(name, ""))]
+        if V.v3:  # protocol 3 removed the owner-dialect inspect (wire v3)
+            legs = [leg for leg in legs if leg[0] != "owner_inspect"]
         proofs.extend((name, mode, claim, len(legs) > 1) for mode, claim in legs)
     failures = 0
     for name, mode, claim, several in proofs:
@@ -5323,7 +5729,12 @@ def main():
     parser.add_argument("--prove-red", action="store_true", help="run each RED_CLASSES class under its break; expect red")
     parser.add_argument("--log-dir", default=os.path.join(REPO, "var", "wire-red"),
                         help="with --prove-red: where <class>.red.log goes")
+    parser.add_argument("--protocol", type=int, choices=[2, 3], default=2,
+                        help="the wire protocol to grade (3: docs/cardo-wire-v3.md; cardo and cardo-ui only)")
     args = parser.parse_args()
+    if args.protocol == 3 and args.target not in ("cardo", "cardo-ui"):
+        parser.error(f"--protocol 3 grades cardo's reference hosts only; {args.target} speaks protocol 2")
+    V.set(args.protocol)
     os.makedirs(args.workdir, exist_ok=True)
     workdir = os.path.realpath(args.workdir)
     if args.target == "praesidium":
@@ -5407,6 +5818,11 @@ def grade(args, profile, workdir):
         if name == "routing" and profile.name != "cardo":
             na += 1
             print(f"N/A   {args.target} {name}: no two-owner routing fixture")
+            continue
+        if name == "owners" and not (V.v3 and profile.name == "cardo"):
+            na += 1
+            print(f"N/A   {args.target} {name}: " + ("no two-owner routing fixture" if V.v3 else
+                  "protocol 2 selects an owner per connection; per-request owners are protocol 3"))
             continue
         if name in RESTART_CLASSES and not profile.host_binary:
             na += 1

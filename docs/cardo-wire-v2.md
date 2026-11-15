@@ -1,6 +1,6 @@
 # cardo wire v2
 
-Status: authored by mable, 2026-10-15, under the approved ecosystem contract (`architecture/contracts/cardo-ecosystem-v1.yaml`), and amended through 2026-11-12. Each amendment's approval record is under `architecture/contracts/cardo-wire-v2-*.yaml`.
+Status: authored by mable, 2026-10-15, under the approved ecosystem contract (`architecture/contracts/cardo-ecosystem-v1.yaml`), and amended through 2026-11-12. Each amendment's approval record is under `architecture/contracts/cardo-wire-v2-*.yaml`. This page and its companion describe protocol 2; protocol 3 is `docs/cardo-wire-v3.md`, served beside it.
 
 It cites `cardo-ecosystem-contract-v1.md` ("the contract") and `cardo-wire-v1.md` ("v1") and restates neither. **RULED** marks a detail this page fixes that the contract left open.
 

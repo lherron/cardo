@@ -1,6 +1,6 @@
 # cardo wire contract v1
 
-Status: approved by mable (EN-17232). This is the base wire contract: the envelope, the fence, revisions, atomic batches, persistence, registry generation and the product projections. `docs/cardo-wire-v2.md` holds everything added since.
+Status: approved by mable (EN-17232). This is the base wire contract: the envelope, the fence, revisions, atomic batches, persistence, registry generation and the product projections. `docs/cardo-wire-v2.md` holds everything added since. This page and its companion describe protocol 2; protocol 3 is `docs/cardo-wire-v3.md`, served beside it.
 
 It builds on `docs/cardo-core-semantics-v1.md`, which is the authority on meaning. This document fixes only what a host has to show on a socket, so that a host written in any language can be graded against it.
 

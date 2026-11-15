@@ -32,12 +32,14 @@ install-ui prefix=(env_var('HOME') / ".cargo"):
     install -d {{prefix}}/bin
     install -m 0755 {{mac_release}}/cardo-ui {{prefix}}/bin/cardo-ui
 
-# Grade the reference hosts: the cardo wire (docs/cardo-wire-v1.md, T-08877) and
-# the cardo-agent effect wire (docs/cardo-agent-v1.md §3.6). The effect suite
+# Grade the reference hosts: the cardo wire on both protocols (protocol 2:
+# docs/cardo-wire-v1.md and v2, T-08877; protocol 3: docs/cardo-wire-v3.md,
+# T-13537) and the cardo-agent effect wire (docs/cardo-agent-v1.md §3.6). The effect suite
 # owns its served processes (it SIGKILLs them), then proves every class red
 # behind its break and leaves one <class>.red.log each in `red_logs`. The wire
 # red leg (docs/cardo-wire-v2.md §0) proves each wire v2 class red behind
-# break_proxy.py and leaves its <class>.red.log in `wire_red_logs`. A host
+# break_proxy.py and leaves its <class>.red.log in `wire_red_logs`; protocol 3's
+# red leg (docs/cardo-wire-v3.md §0) leaves its logs in `wire_red_logs`/v3. A host
 # break (projections v1 §8) needs cardo-proof's redproof build, kept beside
 # the shipped one as target/debug/cardo-proof-redproof.
 conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
@@ -53,18 +55,30 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     work=$(mktemp -d /tmp/cardo-wire.XXXXXX)
     socket="$work/host.sock"
     ui_socket="$work/ui.sock"
+    socket3="$work/host3.sock"
+    ui_socket3="$work/ui3.sock"
     ./target/debug/cardo-proof serve --socket "$socket" --routed > "$work/serve.log" 2>&1 &
     host=$!
     ./target/debug/cardo-ui serve --socket "$ui_socket" --state "$work/ui-state" > "$work/ui-serve.log" 2>&1 &
     ui_host=$!
-    trap 'kill $host $ui_host 2>/dev/null; wait $host $ui_host 2>/dev/null || true; rm -rf "$work"' EXIT
-    for _ in $(seq 100); do [ -S "$socket" ] && [ -S "$ui_socket" ] && break; sleep 0.1; done
+    ./target/debug/cardo-proof serve --socket "$socket3" --routed --protocol 3 > "$work/serve3.log" 2>&1 &
+    host3=$!
+    ./target/debug/cardo-ui serve --socket "$ui_socket3" --state "$work/ui3-state" --protocol 3 > "$work/ui3-serve.log" 2>&1 &
+    ui_host3=$!
+    trap 'kill $host $ui_host $host3 $ui_host3 2>/dev/null; wait $host $ui_host $host3 $ui_host3 2>/dev/null || true; rm -rf "$work"' EXIT
+    for _ in $(seq 100); do [ -S "$socket" ] && [ -S "$ui_socket" ] && [ -S "$socket3" ] && [ -S "$ui_socket3" ] && break; sleep 0.1; done
     python3 conformance/wire_suite.py --target cardo --socket "$socket" --workdir "$work/docs"
     python3 conformance/wire_suite.py --target cardo --socket "$socket" --workdir "$work/docs-red" \
         --prove-red --log-dir "{{wire_red_logs}}"
     python3 conformance/wire_suite.py --target cardo-ui --socket "$ui_socket" --workdir "$work/ui-docs"
     python3 conformance/wire_suite.py --target cardo-ui --socket "$ui_socket" --workdir "$work/ui-docs-red" \
         --prove-red --log-dir "{{wire_red_logs}}/cardo-ui"
+    python3 conformance/wire_suite.py --protocol 3 --target cardo --socket "$socket3" --workdir "$work/docs3"
+    python3 conformance/wire_suite.py --protocol 3 --target cardo --socket "$socket3" --workdir "$work/docs3-red" \
+        --prove-red --log-dir "{{wire_red_logs}}/v3"
+    python3 conformance/wire_suite.py --protocol 3 --target cardo-ui --socket "$ui_socket3" --workdir "$work/ui3-docs"
+    python3 conformance/wire_suite.py --protocol 3 --target cardo-ui --socket "$ui_socket3" --workdir "$work/ui3-docs-red" \
+        --prove-red --log-dir "{{wire_red_logs}}/v3/cardo-ui"
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent"
     python3 conformance/agent_effect_suite.py --binary ./target/debug/cardo-proof --workdir "$work/agent-red" \
         --prove-red --log-dir "{{red_logs}}"

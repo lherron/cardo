@@ -67,9 +67,15 @@ Modes (the class each one breaks):
                connection, as a wire that routes the detach to an owner would
   held         withholds requests behind a declared held operation until its
                answer has passed, learning holds from forwarded discovery
+  owners       protocol 3's per-request owner, forgotten: strips the
+               top-level owner from every request, so each lands on the
+               default owner (or refuses owner_required where there is none)
   cause        a kernel without D2: strips cause from every request envelope,
                reply receipt and receipt result, and from every receipt and
                ingest.settled event's detail (wire v2 §12)
+
+--protocol 3 speaks cardo-wire-v3.md's names (graph.* for document.*, graph
+for document_id); every mode breaks the same class there.
 """
 
 import argparse
@@ -79,6 +85,25 @@ import socket
 import threading
 
 STALE = {"stale_revision", "stale_session", "revision_conflict", "session_mismatch"}
+# The graded protocol's names, set from --protocol in main.
+NAMES = {"save": "document.save", "open": "document.open", "inspect": "document.inspect", "graph": "document_id"}
+
+
+def protocol(number):
+    if number == 3:
+        NAMES.update(save="graph.save", open="graph.open", inspect="graph.inspect", graph="graph")
+
+
+def ownerless(line):
+    """--mode owners: a request line without its top-level owner."""
+    try:
+        request = json.loads(line)
+    except ValueError:
+        return line
+    if isinstance(request, dict) and "owner" in request:
+        del request["owner"]
+        return json.dumps(request) + ("\n" if line.endswith("\n") else "")
+    return line
 # --mode idempotency: operation -> its declared key field, shared by every
 # connection, learned from discovery replies.
 KEY_FIELDS = {}
@@ -117,7 +142,7 @@ def broken(mode, write_op, upstream, text):
             response["id"] = "0"
         return response
     op, args = request.get("op"), request.get("args") or {}
-    if mode == "owner_inspect" and op == "document.inspect":
+    if mode == "owner_inspect" and op == NAMES["inspect"]:
         return {"id": request.get("id"), "ok": True, "result": {
             "document_id": args.get("document_id"), "session": "wire",
             "revision": 0, "registry_generation": 1, "nodes": []}}
@@ -135,11 +160,12 @@ def broken(mode, write_op, upstream, text):
     if mode == "no_resync" and op == "ingest.attach" and isinstance(args, dict) and "resync_every_ms" in args:
         del args["resync_every_ms"]
         text = json.dumps(dict(request, args=args))
-    if mode == "drop_cursor_write" and op == "document.open" and isinstance(args.get("source"), str):
+    if mode == "drop_cursor_write" and op == NAMES["open"] and isinstance(args.get("source"), str):
         drop_cursors(args["source"])
     if mode == "ingest" and op == "ingest.wake":
         return {"id": request.get("id"), "ok": True,
-                "result": {"document_id": args.get("document_id"), "binding": args.get("binding"), "state": "running"}}
+                "result": {NAMES["graph"]: args.get(NAMES["graph"]), "binding": args.get("binding"),
+                           "state": "running"}}
     response = json.loads(upstream.send(text))
     ok, result, error = response.get("ok"), response.get("result"), response.get("error") or {}
     if mode == "idempotency" and ok and op == "registry.discover" and isinstance(result, dict):
@@ -170,7 +196,7 @@ def broken(mode, write_op, upstream, text):
             result["revision"] += 1
     elif mode == "atomicity" and ok is False and op == write_op and len(args.get("edits") or []) > 1:
         upstream.send(json.dumps(dict(request, args=dict(args, edits=args["edits"][:1]))))
-    elif mode == "persistence" and ok and op == "document.save":
+    elif mode == "persistence" and ok and op == NAMES["save"]:
         path = (result or {}).get("path") or args.get("path")
         with open(path) as handle:
             saved = json.load(handle)
@@ -197,7 +223,7 @@ def broken(mode, write_op, upstream, text):
             error["details"]["reason"] = "internal"
         if op == "document.load" and ok:
             result.pop("surfaces", None)
-        if op == "document.save" and ok and isinstance(result, dict) and "revision" in result:
+        if op == NAMES["save"] and ok and isinstance(result, dict) and "revision" in result:
             with open(result["path"]) as handle:
                 saved = json.load(handle)
             saved["revision"] += 1
@@ -290,7 +316,7 @@ def subscribed(client, reader, upstream, first, mode):
     upstream.file.flush()
     for line in reader:
         # A refused subscribe leaves the connection free to subscribe again.
-        upstream.file.write(forgetful(line) if mode == "restart" else line)
+        upstream.file.write(forgetful(line) if mode == "restart" else ownerless(line) if mode == "owners" else line)
         upstream.file.flush()
 
 
@@ -369,8 +395,11 @@ def serve_client(client, args):
             continue
         if args.mode == "restart":
             line = forgetful(line)
+        if args.mode == "owners":
+            line = ownerless(line)
         if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions", "cause",
-                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach")
+                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
+                          "owners")
                 and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
@@ -389,9 +418,12 @@ def main():
         "held", "envelope", "discovery", "discovery_errors", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
-        "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach"])
+        "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
+        "owners"])
     parser.add_argument("--write-op", required=True)
+    parser.add_argument("--protocol", type=int, choices=[2, 3], default=2)
     args = parser.parse_args()
+    protocol(args.protocol)
     if os.path.exists(args.listen):
         os.unlink(args.listen)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
