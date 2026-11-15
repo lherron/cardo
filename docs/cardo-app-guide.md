@@ -98,7 +98,9 @@ Every opening is a builder method on `App`. All of them are optional.
 
 ### 3.3 Graphs
 
-`GraphSpec::new(graph, format)` is a per-commit graph: every commit is written before it is acknowledged. `.durability(Durability::ExplicitSave)` saves on `graph.save`; `Durability::None` with `.rebuildable(ingest_only)` is a projection (§10). `.history(json!({"bounded": 200}))` sets the undo history. The saved file keeps the `cardo_doms` key and layout, so it reads in any cardo version.
+`GraphSpec::new(graph, format)` is a per-commit graph: every commit is written before it is acknowledged. `.durability(Durability::ExplicitSave)` saves on `graph.save`; `Durability::None` with `.rebuildable(ingest_only)` is a projection (§10). `.history(json!({"bounded": 200}))` sets the undo history. Use `.existing()` when the graph is an existing store: startup refuses `graph_missing` if the saved file is absent, naming its expected path and a fix to restore it. Without it, a missing file opens empty.
+
+The saved file keeps the `cardo_doms` key and layout, so it reads in any cardo version.
 
 ### 3.4 Services
 

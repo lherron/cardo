@@ -114,6 +114,7 @@ pub struct GraphSpec {
     pub history: Option<Value>,
     pub rebuildable: bool,
     pub ingest_only: bool,
+    pub existing: bool,
 }
 
 impl GraphSpec {
@@ -126,7 +127,15 @@ impl GraphSpec {
             history: None,
             rebuildable: false,
             ingest_only: false,
+            existing: false,
         }
+    }
+
+    /// Require the saved graph to exist; never silently start it empty.
+    /// A missing file refuses startup with `graph_missing` and its path.
+    pub fn existing(mut self) -> GraphSpec {
+        self.existing = true;
+        self
     }
 
     pub fn durability(mut self, durability: Durability) -> GraphSpec {
@@ -634,6 +643,23 @@ impl Kernel {
         let mut graphs = Vec::new();
         for spec in &openings.graphs {
             let path = spec.path(&setup.graphs);
+            if spec.existing && !path.exists() {
+                return fail(
+                    owner,
+                    Failure::new(
+                        "graph_missing",
+                        format!(
+                            "graph {} requires the saved file at {}",
+                            spec.graph,
+                            path.display()
+                        ),
+                        format!(
+                            "restore the saved graph to {}, then start again",
+                            path.display()
+                        ),
+                    ),
+                );
+            }
             let mut open = json!({"document_id": spec.graph});
             open["durability"] = match spec.durability {
                 Durability::PerCommit => json!({"mode": "per_commit", "path": path}),

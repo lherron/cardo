@@ -578,7 +578,7 @@ Free to every app, with no product code:
 | Python | interpreter pin, the `cardo` package, program supervision |
 | Testing | `cardo_app::test::start(app)` runs the whole app in-process on a scratch root; `cardo <mount> conform` |
 
-Paths come from one root, `~/praesidium/var` by default and `--root` otherwise: `run/cardo/kernels/`, `run/<app>/`, `state/<app>/`, `logs/<app>/`. Saved graphs are `state/<app>/<instance>/graphs/`; a directory's Python environment is `state/<directory name>/venv/`, shared by every kernel that loads it (§3.7). An app names no path of its own for these.
+Paths come from one root, `~/praesidium/var` by default and `--root` otherwise: `run/cardo/kernels/`, `run/<app>/`, `state/<app>/`, `logs/<app>/`. Saved graphs are `state/<app>/<instance>/graphs/`; a directory's Python environment is `state/<directory name>/venv/`, shared by every kernel that loads it (§3.7). An app names no path of its own for these. A Rust app may mark a graph spec `.existing()`: startup refuses `graph_missing` when its saved file is absent, naming the expected path and how to restore it. An unmarked graph still starts empty when absent.
 
 ### 9.2 The openings
 

@@ -302,9 +302,14 @@ pub fn run() -> Exit {
     };
     let (mut graph, mut undescribed, mut bad_current, mut services) =
         (false, false, false, Vec::new());
+    let mut existing = false;
     while let Some(word) = words.next() {
         match (word.as_str(), words.clone().next()) {
             ("--graph", _) => graph = true,
+            ("--existing", _) => {
+                graph = true;
+                existing = true;
+            }
             ("--undescribed", _) => undescribed = true,
             ("--bad-current", _) => bad_current = true,
             ("--optional" | "--essential" | "--fail-start", Some(service)) => {
@@ -338,7 +343,10 @@ pub fn run() -> Exit {
                 mark("fixture.mark"),
                 mark("fixture.mark_unmapped"),
             ])
-            .graph(GraphSpec::new("gate", Format::new("fixture", 1)))
+            .graph({
+                let spec = GraphSpec::new("gate", Format::new("fixture", 1));
+                if existing { spec.existing() } else { spec }
+            })
             .current(move |op| (op == "fixture.mark").then(|| target.to_string()));
     }
     for (kind, service) in services {
