@@ -526,3 +526,47 @@ def fetch(ctx, request: str) -> dict:
 `app.json` accepts `"limits": {"long_calls": 8}`. `cardo <mount> calls` lists running calls; `cardo <mount> cancel CALL` waits for one to stop. Timeout and cancel reclaim only the per-call process; unload and stop cancel their outstanding calls. Progress goes to the kernel event stream; durable output belongs in a ledger. The wire shapes, refusals and effect field are owned by wire v3 §28.1.
 
 Rust uses `Long::new(declaration, timeout, handler)` in `.handlers`, or `Openings::handler` when composing `cardo_app::parts`. The declaration may be unfenced or a graph read. `LongCall` provides `args`, an optional captured `snapshot`, `app` (the own `KernelClient`), `progress(value)` and `cancel`. Rust must honour `cancel.is_cancelled()` or `cancel.wait()` and return; it may call `cancel.effect(Effect::None)` when it knows no effect was taken. The kernel cannot kill a Rust thread and waits for it before announcing the call ended. `Limits::long_calls` bounds these calls.
+
+## 14. Directory ledgers
+
+Add `ledgers/activity.json` to a directory named `notes`:
+
+```json
+{"name":"notes.activity","row":{"kind":"object","fields":{"text":{"kind":"string","description":"What happened."}},"required":["text"]}}
+```
+
+The directory gets a managed store automatically. An unfenced short handler
+can request context as its first parameter:
+
+```python
+from cardo import operation
+
+@operation("notes.record", graph=None)
+def record(ctx, text: str) -> dict:
+    """Record one activity.
+
+    :param text: What happened.
+    """
+    return ctx.ledger("notes.activity").append({"text": text})
+```
+
+`append` checks the row before writing and returns `{incarnation, seq}`.
+`read(after=cursor, limit=256)` returns `{rows: [{cursor, row}], cursor}`;
+omit `after` to read from the start. Resume with its returned cursor to skip
+and repeat nothing. Limits range from 1 to 10000. Every row field needs a
+description. Rows failing the schema refuse `ledger_row_invalid` with a fix.
+
+Long operations and programs expose the same `ctx.ledger(NAME)` method.
+To append output then change a graph, use a long operation: append each row,
+then call a short write through `ctx.app`. A short graph handler requesting
+`ctx` refuses at load with `ledger_in_write`; its result is one graph commit.
+
+`cardo notes follow notes.activity --after start --for 5` prints durable rows.
+Pass the final cursor to `--after` to resume, including after a kernel restart.
+`ledgers/` is watched: adding a declaration or optional row field hot reloads.
+Any other schema change refuses `ledger_schema_changed`, with a fix to declare
+a new ledger; the running declaration keeps serving. Accepted schemas survive
+unload and restart. Unload retains rows but new follows refuse `source_unknown`;
+load again to read the same rows. Ledger rows do not move with `graphs move`.
+
+Code: `cardo-app::dir::ledger`, `cardo.ledgers.Ledger`, `cardo.handlers.Context`.

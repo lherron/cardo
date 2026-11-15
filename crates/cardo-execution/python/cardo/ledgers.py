@@ -1,0 +1,31 @@
+"""Narrow managed-ledger access for directory handlers and programs."""
+import json
+import socket
+
+class Ledger:
+    def __init__(self, config, name):
+        self._config, self.name = config, name
+
+    def _call(self, op, **args):
+        from cardo.handlers import Refusal
+        if not self._config:
+            raise Refusal('ledger_unavailable', 'this context has no ledger access',
+                          'declare a ledger and use an unfenced handler, long operation or program')
+        request = {**self._config, 'name': self.name, 'op': op, **args}
+        with socket.socket(socket.AF_UNIX) as stream:
+            stream.connect(request.pop('socket'))
+            stream.sendall((json.dumps(request, allow_nan=False)+'\n').encode())
+            with stream.makefile('rb') as source:
+                reply = json.loads(source.readline())
+        if not reply['ok']:
+            error = reply['error']
+            raise Refusal(error['code'], error['message'], error['fix'])
+        return reply['result']
+
+    def append(self, row):
+        """Validate and durably append one row; return its {incarnation, seq} cursor."""
+        return self._call('append', row=row)
+
+    def read(self, after=None, limit=256):
+        """Return {rows: [{cursor, row}], cursor}; after is exclusive."""
+        return self._call('read', after=after, limit=limit)

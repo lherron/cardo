@@ -1,0 +1,375 @@
+//! Directory ledgers use the managed store and its existing LedgerSource.
+//! Python gets a narrow local append/read door, never SQL or its own app client.
+use super::{Refused, lock, violation};
+use cardo_core::schema::Schema;
+use cardo_runtime::ledger::LedgerSources;
+use cardo_store::{
+    Store,
+    ledger::{Ledger, LedgerSource},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader, Write},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread::JoinHandle,
+};
+
+type Open = Arc<dyn Fn() -> Option<Store> + Send + Sync>;
+struct State {
+    open: Open,
+    sources: LedgerSources,
+    active: Mutex<BTreeMap<String, Value>>,
+}
+pub(crate) struct Ledgers {
+    state: Arc<State>,
+    path: PathBuf,
+    thread: Option<JoinHandle<()>>,
+}
+
+fn failed(message: impl ToString) -> Value {
+    json!({"code":"ledger_unavailable", "message":message.to_string(), "fix":"check the managed store and kernel log, then retry"})
+}
+fn incompatible(old: &Value, new: &Value) -> bool {
+    if old == new {
+        return false;
+    }
+    if old["kind"] != "object" || new["kind"] != "object" {
+        return true;
+    }
+    let (Some(a), Some(b)) = (old["fields"].as_object(), new["fields"].as_object()) else {
+        return true;
+    };
+    // Only adding optional fields is free, including at nested object fields.
+    let mut before = old.clone();
+    let mut after = new.clone();
+    before.as_object_mut().unwrap().remove("fields");
+    after.as_object_mut().unwrap().remove("fields");
+    if before != after
+        || a.iter()
+            .any(|(key, val)| b.get(key).is_none_or(|n| incompatible(val, n)))
+    {
+        return true;
+    }
+    b.keys().any(|key| {
+        !a.contains_key(key)
+            && new["required"]
+                .as_array()
+                .is_some_and(|r| r.contains(&json!(key)))
+    })
+}
+
+pub(super) fn declarations(dir: &Path, directory: &str) -> Result<Vec<Value>, Refused> {
+    let mut bad = Vec::new();
+    let mut rows = Vec::new();
+    for file in super::sorted_files(&dir.join("ledgers"), "json") {
+        let at = format!(
+            "ledgers/{}",
+            file.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let parsed = std::fs::read(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string()));
+        let value = match parsed {
+            Ok(v) => v,
+            Err(e) => {
+                bad.push(violation(
+                    &at,
+                    "ledger_invalid",
+                    &e,
+                    "write one JSON object with name and row",
+                ));
+                continue;
+            }
+        };
+        let name = value["name"].as_str().unwrap_or("");
+        if !name.starts_with(&format!("{directory}.")) || name.len() <= directory.len() + 1 {
+            bad.push(violation(
+                &at,
+                "foreign_prefix",
+                "a ledger name must be <directory>.<ledger>",
+                "prefix the ledger name with the directory's name",
+            ));
+        }
+        if !value
+            .as_object()
+            .is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "name" | "row")))
+        {
+            bad.push(violation(
+                &at,
+                "ledger_invalid",
+                "a ledger takes name and row",
+                "remove unknown fields",
+            ));
+        }
+        match serde_json::from_value::<Schema>(value["row"].clone()) {
+            Ok(schema) => {
+                bad.extend(schema.check_declaration(&at).into_iter().map(|v| {
+                    violation(
+                        &v.path,
+                        &v.rule,
+                        &v.message,
+                        "fix the row schema declaration",
+                    )
+                }));
+                describe(&value["row"], &format!("{at}.row"), &mut bad, true);
+            }
+            Err(e) => bad.push(violation(
+                &at,
+                "ledger_invalid",
+                &e.to_string(),
+                "declare row as a cardo schema",
+            )),
+        }
+        if rows.iter().any(|v: &Value| v["name"] == value["name"]) {
+            bad.push(violation(
+                &at,
+                "duplicate_ledger",
+                "the ledger is declared twice",
+                "give each ledger one declaration",
+            ));
+        }
+        rows.push(value);
+    }
+    if bad.is_empty() {
+        Ok(rows)
+    } else {
+        Err(Refused::new(dir, bad))
+    }
+}
+fn describe(schema: &Value, path: &str, bad: &mut Vec<Value>, root: bool) {
+    if !root
+        && schema["description"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        bad.push(violation(
+            path,
+            "undescribed_field",
+            "a row field has no description",
+            "describe what the row field means",
+        ));
+    }
+    if let Some(fields) = schema["fields"].as_object() {
+        for (key, val) in fields {
+            describe(val, &format!("{path}.{key}"), bad, false);
+        }
+    }
+    for key in ["items", "values"] {
+        if let Some(val) = schema.get(key) {
+            describe(val, &format!("{path}.{key}"), bad, true);
+        }
+    }
+}
+impl Ledgers {
+    pub(crate) fn new(open: Open, sources: LedgerSources) -> std::io::Result<Self> {
+        let path = PathBuf::from(format!(
+            "/tmp/cardo-ledger-{}.sock",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let listener = UnixListener::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let state = Arc::new(State {
+            open,
+            sources,
+            active: Mutex::default(),
+        });
+        let serving = state.clone();
+        let thread = std::thread::Builder::new()
+            .name("cardo-directory-ledgers".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else {
+                        break;
+                    };
+                    let mut line = String::new();
+                    if BufReader::new(&mut stream).read_line(&mut line).is_err() {
+                        continue;
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                    let answer = serde_json::from_str::<Value>(&line)
+                        .map_err(failed)
+                        .and_then(|v| serving.request(&v));
+                    let reply = match answer {
+                        Ok(v) => json!({"ok":true,"result":v}),
+                        Err(e) => json!({"ok":false,"error":e}),
+                    };
+                    let _ = writeln!(stream, "{reply}");
+                }
+            })?;
+        Ok(Self {
+            state,
+            path,
+            thread: Some(thread),
+        })
+    }
+    pub(super) fn config(&self, name: &str) -> Value {
+        json!({"socket":self.path,"directory":name})
+    }
+    pub(super) fn check(&self, dir: &Path, declarations: &[Value]) -> Result<(), Refused> {
+        if declarations.is_empty() {
+            return Ok(());
+        }
+        let store = (self.state.open)().ok_or_else(|| {
+            Refused::one(
+                dir,
+                "ledgers",
+                "ledger_unavailable",
+                "the managed store did not open".into(),
+                "check the kernel log and store permissions".into(),
+            )
+        })?;
+        let schemas: BTreeMap<String, String> = store
+            .read(|conn| {
+                let mut statement =
+                    conn.prepare("SELECT ledger, row_schema FROM cardo_ledger_schemas")?;
+                Ok(statement
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?)
+            })
+            .map_err(|e| {
+                Refused::one(
+                    dir,
+                    "ledgers",
+                    "ledger_unavailable",
+                    e.to_string(),
+                    "check the managed store schema".into(),
+                )
+            })?;
+        let bad = declarations
+            .iter()
+            .filter(|d| {
+                schemas
+                    .get(d["name"].as_str().unwrap_or(""))
+                    .is_some_and(|s| {
+                        serde_json::from_str::<Value>(s)
+                            .is_ok_and(|old| incompatible(&old, &d["row"]))
+                    })
+            })
+            .map(|d| {
+                violation(
+                    d["name"].as_str().unwrap_or(""),
+                    "ledger_schema_changed",
+                    "only adding optional row fields is compatible",
+                    "declare a new ledger name; existing rows are never rewritten",
+                )
+            })
+            .collect::<Vec<_>>();
+        if bad.is_empty() {
+            Ok(())
+        } else {
+            Err(Refused::new(dir, bad))
+        }
+    }
+    pub(super) fn activate(&self, directory: &str, declarations: &[Value]) -> Result<(), Value> {
+        if declarations.is_empty() {
+            self.remove(directory);
+            return Ok(());
+        }
+        let store = (self.state.open)().ok_or_else(|| failed("managed store did not open"))?;
+        let mut readers = Vec::new();
+        store.write(|tx| {
+            for d in declarations {
+                let name = d["name"].as_str().unwrap();
+                tx.execute("INSERT INTO cardo_ledger_schemas (ledger,row_schema) VALUES (?1,?2) ON CONFLICT(ledger) DO UPDATE SET row_schema=excluded.row_schema",[name,&d["row"].to_string()])?;
+                Ledger::new(name).open(tx)?;
+            } Ok(())
+        }).map_err(failed)?;
+        for d in declarations {
+            readers.push((
+                d.clone(),
+                Arc::new(store.ledger(d["name"].as_str().unwrap()).map_err(failed)?),
+            ));
+        }
+        self.remove(directory);
+        for (d, reader) in readers {
+            self.state.sources.clone().register(reader,json!({"kind":"object","fields":{"kinds":{"kind":"array","items":{"kind":"string"}}}}),"append-only; rows retained after unload").map_err(failed)?;
+            lock(&self.state.active).insert(d["name"].as_str().unwrap().into(), d["row"].clone());
+        }
+        Ok(())
+    }
+    pub(super) fn remove(&self, directory: &str) {
+        lock(&self.state.active).retain(|name, _| {
+            if name.starts_with(&format!("{directory}.")) {
+                self.state.sources.unregister(name);
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+impl Drop for Ledgers {
+    fn drop(&mut self) {
+        // Wake the blocking listener without a timer; an empty request ends it.
+        if let Ok(stream) = UnixStream::connect(&self.path) {
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+impl State {
+    fn request(&self, request: &Value) -> Result<Value, Value> {
+        let name = request["name"].as_str().unwrap_or("");
+        let directory = request["directory"].as_str().unwrap_or("");
+        let active = lock(&self.active);
+        let schema=active.get(name).filter(|_|name.starts_with(&format!("{directory}."))).ok_or_else(||json!({"code":"source_unknown","message":format!("no declared ledger {name}"),"fix":"load the directory declaring this ledger"}))?;
+        let store = (self.open)().ok_or_else(|| failed("managed store did not open"))?;
+        let ledger = Ledger::new(name);
+        match request["op"].as_str() {
+            Some("append") => {
+                let row = &request["row"];
+                let schema: Schema = serde_json::from_value(schema.clone()).map_err(failed)?;
+                if !cardo_runtime::redproof::broken("ledger_invalid_row")
+                    && let Err(bad) = schema.check(row, name)
+                {
+                    return Err(
+                        json!({"code":"ledger_row_invalid","message":"the row fails its declared schema","fix":"append a row matching the declared ledger schema","violations":bad.iter().map(|v|violation(&v.path,&v.rule,&v.message,"append a value matching the ledger schema")).collect::<Vec<_>>()}),
+                    );
+                }
+                let seq = store
+                    .write(|tx| ledger.append(tx, name, &Default::default(), row))
+                    .map_err(failed)?;
+                let incarnation = store
+                    .read(|conn| Ok(ledger.position(conn)?.incarnation))
+                    .map_err(failed)?;
+                Ok(json!({"incarnation":incarnation,"seq":seq}))
+            }
+            Some("read") => {
+                let limit=request["limit"].as_u64().filter(|n|*n>0 && *n<=10000).ok_or_else(||json!({"code":"invalid_argument","message":"limit must be between 1 and 10000","fix":"pass limit=256 or another positive limit up to 10000"}))?;
+                let after = &request["after"];
+                let cursor = if after.is_null() {
+                    0
+                } else {
+                    after["seq"].as_i64().filter(|n|*n>=0).ok_or_else(||json!({"code":"invalid_argument","message":"after needs an incarnation and nonnegative seq","fix":"pass the cursor returned by append or read"}))?
+                };
+                let reader = store.ledger(name).map_err(failed)?;
+                let batch = reader
+                    .read_after(cursor, &json!({}), limit as usize)
+                    .map_err(failed)?;
+                if !after.is_null() && after["incarnation"] != batch.incarnation {
+                    return Err(
+                        json!({"code":"lag","message":"cursor belongs to a different ledger incarnation","fix":"read without after to start again"}),
+                    );
+                }
+                let rows:Vec<Value>=batch.rows.iter().map(|r|json!({"cursor":{"incarnation":batch.incarnation,"seq":r.seq},"row":r.payload})).collect();
+                Ok(
+                    json!({"rows":rows,"cursor":{"incarnation":batch.incarnation,"seq":batch.scanned_through}}),
+                )
+            }
+            _ => Err(
+                json!({"code":"invalid_argument","message":"unknown ledger operation","fix":"use append or read"}),
+            ),
+        }
+    }
+}

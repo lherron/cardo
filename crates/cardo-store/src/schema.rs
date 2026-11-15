@@ -21,7 +21,7 @@ pub const CURSORS: u32 = 2;
 /// (docs/cardo-subscriptions-v1.md §2.4).
 pub const LEDGER: u32 = 3;
 
-const MIGRATIONS: [Migration; 3] = [
+const MIGRATIONS: [Migration; 4] = [
     Migration {
         version: TIMERS,
         name: "timers",
@@ -106,6 +106,13 @@ const MIGRATIONS: [Migration; 3] = [
                  incarnation TEXT NOT NULL,
                  floor       INTEGER NOT NULL DEFAULT 0
              );",
+        ),
+    },
+    Migration {
+        version: 4,
+        name: "directory-ledger-schemas",
+        step: Step::Sql(
+            "CREATE TABLE cardo_ledger_schemas (ledger TEXT PRIMARY KEY, row_schema TEXT NOT NULL);",
         ),
     },
 ];

@@ -169,7 +169,7 @@ This is slower than Rust rules: one process round trip per commit. That is the a
 
 ### 3.5 Hot modification
 
-As built (T-13566): `crates/cardo-app/src/dir/reload.rs` and `dir/watch.rs`, with `docs/cardo-app-guide.md` §11 listing each step. The watched set is `app.json`, `types/`, `operations/` and `guides/`; `rules.py` is included; `ledgers/` joins it with its task, and until the stored-node check of §3.9 lands a changed type is checked as a load checks it. A change is found by comparing the directory's bytes with what it last loaded, so a reload with nothing changed is a no-op that says so. A refused hot change is also a `registry.reloaded` event, with `outcome: refused` and the generation still serving.
+As built (T-13566): `crates/cardo-app/src/dir/reload.rs` and `dir/watch.rs`, with `docs/cardo-app-guide.md` §11 listing each step. The watched set is `app.json`, `types/`, `operations/`, `ledgers/` and `guides/`; `rules.py` is included; and until the stored-node check of §3.9 lands a changed type is checked as a load checks it. A change is found by comparing the directory's bytes with what it last loaded, so a reload with nothing changed is a no-op that says so. A refused hot change is also a `registry.reloaded` event, with `outcome: refused` and the generation still serving.
 
 This is the hot level of the reload contract (§3.6). The kernel watches `app.json`, `types/`, `operations/`, `ledgers/`, `rules.py` and `guides/` of each loaded directory. On a change it loads that directory's new declarations in a fresh handler process and issues one `registry.reload`. A graph, feed or ledger added to the directory is opened, started or declared by that reload; one removed is closed, stopped or no longer declared, and what it saved is kept. A change under `programs/` is the warm level, and restarts only that program. `requirements.txt` is not watched; it is compared at each reload of its directory, and a difference refuses that reload (§3.7).
 
@@ -222,7 +222,7 @@ cardo's own Python package is standard library only. A directory that needs othe
 
 ### 3.8 The directory is the unit of growth
 
-As built (T-13541): loading, unloading, remembering a loaded directory in `state/<app>/<instance>/dirs.json` and the record's `dirs` are `crates/cardo-app/src/dir.rs`; `docs/cardo-app-guide.md` §11 lists each check and its refusal code. A remembered directory that does not load at a later start is reported by `status` (`dirs_failed`) and the app serves without it; a `.dir()` directory that does not load refuses the start. Long calls, ledgers, the environment check and `graphs move` arrive with their own tasks.
+As built (T-13541): loading, unloading, remembering a loaded directory in `state/<app>/<instance>/dirs.json` and the record's `dirs` are `crates/cardo-app/src/dir.rs`; `docs/cardo-app-guide.md` §11 lists each check and its refusal code. A remembered directory that does not load at a later start is reported by `status` (`dirs_failed`) and the app serves without it; a `.dir()` directory that does not load refuses the start. Long calls and directory ledgers are available; the environment check and `graphs move` have their own tasks.
 
 An app is one or more directories. The layout of §3.1 is the same whether a directory is served alone or loaded into another app, and so are the names of everything it declares, because they carry the directory's own name and not the app's.
 
@@ -297,6 +297,9 @@ A graph is state. A record of what happened (a transcript, an audit trail, outpu
 - **A write handler does not append.** A graph commit and a store write are two transactions (§9.3), and a write handler's whole result is one commit. An operation that must do both is a long operation (§3.10) or a program: in a process of its own it appends, then calls a write operation as a client. A short handler cannot, because it may not call its own app (§3.3).
 - **Changing the row.** A new optional field is free. Any other change is a new ledger; rows are never rewritten.
 - **Moving.** A ledger's rows live in the instance's database and do not move with `graphs move` (§13).
+
+As built: `cardo-app::dir::ledger::Ledgers` checks declarations and persisted row schemas and registers the managed store's `LedgerSource`. A local, instance-owned ledger endpoint gives Python processes append/read access through `cardo.ledgers.Ledger`; it uses the same pinned SQLite writer, immediate transactions and post-commit hub as Rust handlers. An unfenced short handler requests context by naming its first parameter `ctx`; existing handlers without it keep their signatures. Long contexts and programs expose the same `ledger(NAME)` method. A short graph handler that requests context refuses at load with `ledger_in_write` and a fix line. `append` returns `{incarnation, seq}`; `read` returns `{rows: [{cursor, row}], cursor}` and treats `after` as exclusive. Row schemas remain in `cardo_ledger_schemas` after unload and restart, so reloading an incompatible declaration cannot reinterpret retained rows.
+
 
 ### 3.12 An effect is an operation
 

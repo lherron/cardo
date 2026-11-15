@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::io::{self, BufReader, Write};
 use std::net::Shutdown;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 /// The kernel's own stream (§3.1–§3.6), the default `source`.
@@ -44,7 +44,7 @@ struct Registered {
 /// to serve them.
 #[derive(Clone, Default)]
 pub struct LedgerSources {
-    sources: Arc<BTreeMap<String, Registered>>,
+    sources: Arc<RwLock<BTreeMap<String, Registered>>>,
 }
 
 impl LedgerSources {
@@ -63,21 +63,39 @@ impl LedgerSources {
         retention: impl Into<String>,
     ) -> Result<(), String> {
         let name = source.source().to_owned();
-        if name.trim().is_empty() || name == KERNEL || self.sources.contains_key(&name) {
+        if name.trim().is_empty()
+            || name == KERNEL
+            || self
+                .sources
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&name)
+        {
             return Err(format!(
                 "a ledger source needs a nonblank name other than {KERNEL:?} that is not already \
                  registered, not {name:?}"
             ));
         }
-        Arc::make_mut(&mut self.sources).insert(
-            name,
-            Registered {
-                source,
-                filter,
-                retention: retention.into(),
-            },
-        );
+        self.sources
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                name,
+                Registered {
+                    source,
+                    filter,
+                    retention: retention.into(),
+                },
+            );
         Ok(())
+    }
+
+    /// Removes a declaration while retaining the ledger's durable rows.
+    pub fn unregister(&self, name: &str) {
+        self.sources
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name);
     }
 
     /// Discovery's `sources` (R2): `kernel` with `ring` as its retention,
@@ -85,6 +103,8 @@ impl LedgerSources {
     pub(crate) fn discovery(&self, ring: &Value) -> Value {
         let mut entries: Vec<Value> = self
             .sources
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(|(name, registered)| {
                 json!({"name": name, "durability": "ledger", "filter": registered.filter,
@@ -205,12 +225,18 @@ pub(crate) fn admit(
         ),
     };
     let filter = args.get("filter").cloned().unwrap_or_else(|| json!({}));
-    let Some(registered) = sources.sources.get(name) else {
+    let registered = sources
+        .sources
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(name)
+        .cloned();
+    let Some(registered) = registered else {
         return Err(refusal(
             &id,
             "source_unknown",
             format!("no event source {name:?}; discovery lists the sources"),
-            json!({"source": name}),
+            json!({"source": name, "fix": "load the directory declaring this ledger; discovery lists active sources"}),
         ));
     };
     let source = registered.source.clone();
@@ -219,7 +245,11 @@ pub(crate) fn admit(
     for _ in 0..ADMIT_ATTEMPTS {
         let (cursor, first) = match (&after, &incarnation) {
             (Some(after), Some(incarnation)) => {
-                let after = *after;
+                let after = if crate::redproof::broken("ledger_repeat_cursor") {
+                    after.saturating_sub(1)
+                } else {
+                    *after
+                };
                 let batch = source.read_after(after, &filter, BATCH).map_err(failed)?;
                 if &batch.incarnation != incarnation {
                     return Err(lag(

@@ -8,7 +8,7 @@ The application lock precedes this open. WAL, full synchronous writes, foreign
 keys and a bounded busy timeout apply. `Store::open` applies cardo-store's schema
 before the product component. A migration failure or a file ahead of this
 binary refuses startup with the database path and a fix line. An app declaring
-idempotency gets this database even without `.store(...)`.
+idempotency or a directory ledger gets this database even without `.store(...)`.
 
 Services receive `Context::store`; unfenced handlers receive `Call::store`;
 graph handlers receive `GraphView::store`. `Store::read` opens a read-only
@@ -85,3 +85,28 @@ are outside the transaction and need their own idempotency.
 
 Code: `cardo-store::managed::Store`, `migrate::Migrations`, `timers::Scheduler`,
 `cardo-runtime::keys::Keys`, `cardo-app::App::store`.
+
+## 5. Directory ledgers
+
+`ledgers/*.json` declares `{name, row}`. Names carry the directory prefix;
+row fields have descriptions and use the core schema checker. Declaring one
+lazily opens the same managed store as idempotency, with one shared opener.
+`cardo_ledger_schemas` retains each accepted row schema; only adding optional
+fields is compatible. Removing and loading a declaration again checks that
+persisted schema. Renaming a ledger starts a new ledger; old rows stay saved.
+
+Python handlers and programs use `ctx.ledger(NAME).append(row)` and
+`read(after=CURSOR, limit=N)`. The private instance endpoint checks each row
+with `cardo_core::schema::Schema` before `Store::write` appends through the
+reference `Ledger`. Concurrent Python processes use this same pinned SQLite
+writer and its immediate transactions; no Python SQLite writer is added.
+Appends return `{incarnation, seq}`. Reads return `{rows: [{cursor, row}], cursor}`;
+the cursor is exclusive and includes the ledger incarnation. Limits are 1–10000.
+The kernel registers each active ledger as a source for follow and clients.
+Unload removes that declaration, answering `source_unknown` to new follows,
+without deleting rows or changing the incarnation. Load registers it again.
+A short graph handler receives no ledger context: a graph commit and an
+append are separate transactions, so a long operation or program performs both.
+
+Code: `cardo-app::dir::ledger::Ledgers`, `cardo.ledgers.Ledger`,
+`cardo-runtime::ledger::LedgerSources`, `cardo-store::schema::schema`.
