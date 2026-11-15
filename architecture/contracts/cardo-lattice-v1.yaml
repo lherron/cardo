@@ -10,11 +10,11 @@ task: T-13535
 task_slug: lattice-rewrite-spec
 
 approved_source:
-  draft: r20
+  draft: r21
   contract: docs/cardo-lattice-v1.md
-  normative_sections: "0-28"
-  submission: EN-54204
-  repository_revision_reviewed: 210b708
+  normative_sections: "0-29"
+  submission: EN-54257
+  repository_revision_reviewed: 0561bed
 
 previous_approval:
   draft: r2
@@ -25,15 +25,67 @@ previous_approval:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the canonical r20 lattice v1 design at 210b708. It supersedes
+  Approves the canonical r21 lattice v1 design at 0561bed. It supersedes
   earlier lattice approval boundaries where the submitted revisions change
   them, including Lance's decisions carried in r6-r10. Those revisions had
-  no separate Daedalus approval; the complete r20 proposal now does. Earlier
+  no separate Daedalus approval; the complete r21 proposal now does. Earlier
   amendments below retain their historical scopes and evidence. This is
   design approval, not an implementation grade. The pinned canonical source
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: r21-current-write-opening-and-obsolete-payload-retention
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-15
+    task: T-13535
+    submission: EN-54257
+    draft: r21
+    source: docs/cardo-lattice-v1.md
+    repository_revision_reviewed: 0561bed
+    normative_sections: "9.2, 9.5 and 29"
+    scope: >-
+      Approves the Writes at current opening for single-owner and routed
+      apps and the correction to derived-result retention. Other r20
+      boundaries remain in force. The section 9 as-built notes are evidence,
+      not an implementation grade.
+    boundaries:
+      - >-
+        The app maps an operation to its graph when a write does not depend
+        on a caller's prior read. An omitted target uses the existing
+        owner-local current hook, with discovery fences: none. An explicit
+        client current target still refuses fence_required, and an explicit
+        fence is not replaced. Graph rules can refuse the resulting commit.
+      - >-
+        Obsolete jobs release payloads; a late completion retains facts and
+        diagnostics, not result bytes. Executor-owned data pending release
+        is released at retirement under the existing service's ownership
+        boundary. Only a product invalidation that retains a payload for
+        inspection makes it available through allow_stale. That lifetime
+        ends when the complete binding stops matching or a newer success
+        for that same binding lands. Another graph cannot release it.
+    law_disposition: >-
+      Amends cardo.lattice-v1's App openings and supersedes r20's promise
+      that obsolete completions retain readable late payloads. Preserves
+      graph session binding, eager obsolete state, owner-turn publication,
+      existing wire fence admission and protocol 2 contracts. No additional
+      accepted risk or implementation grade is created.
+    verification:
+      method: Submitted diff, active contracts and wire/execution/product source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-54257
+        - "docs/cardo-lattice-v1.md at 0561bed"
+        - "docs/cardo-wire-v3.md:241-253"
+        - "crates/cardo-app/src/kernel.rs:1135-1140"
+        - "crates/cardo-runtime/src/wire.rs:525-541, 1806-1821, 1873-1889"
+        - "crates/cardo-runtime/src/wire3/mod.rs:575-585"
+        - "crates/cardo-execution/src/service.rs:403-477, 675-719"
+        - "crates/cardo-execution/src/job.rs:515-578"
+        - "../arris/kernel-prototype/crates/arris-kernel-product/src/session/evaluation.rs:180-234"
+        - "../arris/kernel-prototype/crates/arris-kernel-product/src/session/evaluation/image_resources.rs:199-220"
+        - "../jobhunt/crates/jobhunt-kernel/src/main.rs:149"
   - id: r20-derived-work-and-session-currentness
     decision: APPROVE
     decided_by: daedalus
@@ -764,6 +816,12 @@ boundaries:
     the owner unchanged and is not used for derived work. Signal-pipeline extends
     in Rust; seraxis serve extends and its Unity plugin embeds through parts.
   - >-
+    Writes at current is an app-owned operation-to-graph map for every app,
+    including single-owner apps. Only mapped operations with omitted caller
+    targets receive the existing in-process current target; discovery shows
+    fences: none. Caller-sent current still refuses fence_required and an
+    explicit fence passes through unchanged. Commit rules still apply.
+  - >-
     Derived work uses one EvaluationService per owner with a product
     schedule hook and ExecutionDomain. Automatic scheduling after commits,
     undo and redo shares explicit job.start's path and reports scheduling
@@ -778,9 +836,12 @@ boundaries:
     Completion publication occurs on an owner turn and creates no graph
     commit or undo entry. Snapshot state alone establishes job currentness;
     succeeded means a current result is fetchable at that snapshot revision.
-    Obsolete completions are late and require allow_stale. Payload replacement
-    is scoped to the same graph and context, never another graph. Section
-    9.5 closes the former derived-work contract gap before Arris conversion.
+    Obsolete jobs release their payloads, with executor-owned data released
+    at retirement; late completions retain facts rather than result bytes.
+    Only explicitly retained inspection payloads are readable with allow_stale,
+    until their complete binding stops matching or a newer success for that
+    binding lands. Another graph never releases a payload. Section 9.5 closes
+    the former derived-work contract gap before Arris conversion.
   - >-
     Long operations hold no write lane: they are unfenced or read-only.
     Each Python call has a separate process and declared timeout, uses the
@@ -905,6 +966,11 @@ law_disposition:
       R19-r20 define Derived work over EvaluationService rather than
       WorkExecutor, with session-aware binding, eager obsolete state,
       owner-turn completion and graph-scoped result retention under 9.5.
+    - >-
+      R21 exposes the existing app-owned current map to every App without
+      changing wire fence admission, and replaces the r20 late-payload
+      retention promise with obsolete-payload release and explicitly retained
+      inspection payloads scoped to the complete binding.
   preserved: >-
     Protocol 2 kernels and their existing contracts are unchanged. Other
     routing, isolation and core-semantic boundaries remain in force except
@@ -950,10 +1016,20 @@ review_disposition:
     their intended destinations. Section 12 gate 4 exercises the cited path.
 
 verification:
-  method: Canonical r20, revision diffs, active contracts, execution and product source reading.
+  method: Canonical r21, revision diffs, active contracts, wire/execution and product source reading.
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
+    - EN-54257
+    - "docs/cardo-lattice-v1.md at 0561bed"
+    - "docs/cardo-wire-v3.md:241-253"
+    - "crates/cardo-app/src/kernel.rs:1135-1140"
+    - "crates/cardo-runtime/src/wire.rs:525-541, 1806-1821, 1873-1889"
+    - "crates/cardo-runtime/src/wire3/mod.rs:575-585"
+    - "crates/cardo-execution/src/service.rs:403-477, 675-719"
+    - "crates/cardo-execution/src/job.rs:515-578"
+    - "../arris/kernel-prototype/crates/arris-kernel-product/src/session/evaluation.rs:180-234"
+    - "../arris/kernel-prototype/crates/arris-kernel-product/src/session/evaluation/image_resources.rs:199-220"
     - EN-54203
     - EN-54204
     - "docs/cardo-lattice-v1.md at 210b708"
