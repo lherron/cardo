@@ -9,10 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 impl Dirs {
-    pub(crate) fn rules_changed(&self) -> Arc<dyn Fn(&str, bool) + Send + Sync> {
+    pub(crate) fn rules_changed(&self) -> Arc<dyn Fn(&str, bool, u64) + Send + Sync> {
         let active = self.rule_processes.clone();
         let staged = self.staged_rules.clone();
-        Arc::new(move |provider, enabled| {
+        let current = self.rules_generation.clone();
+        Arc::new(move |provider, enabled, generation| {
+            current.store(generation, std::sync::atomic::Ordering::SeqCst);
             let next = lock(&staged).remove(provider);
             let mut active = lock(&active);
             active.remove(provider);
@@ -27,8 +29,18 @@ impl Dirs {
 
     pub(crate) fn rules(&self, timeout: Duration) -> GraphValidator {
         let processes = self.rule_processes.clone();
-        Arc::new(move |graph, nodes, changes, _context| {
-            let process = lock(&processes)
+        let staged = self.staged_rules.clone();
+        let generation = self.rules_generation.clone();
+        Arc::new(move |graph, nodes, changes, context| {
+            let mut selected = lock(&processes).clone();
+            // Only a proposed registry is ahead of the serving generation.
+            // Live stages keep the active process even during a reload check.
+            if context.generation() > generation.load(std::sync::atomic::Ordering::SeqCst) {
+                for (provider, process) in lock(&staged).iter() {
+                    selected.insert(provider.clone(), process.clone());
+                }
+            }
+            let process = selected
                 .values()
                 .find(|p| p.rule_graphs().iter().any(|g| g == &graph.graph_id))
                 .cloned()?;
