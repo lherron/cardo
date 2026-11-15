@@ -93,7 +93,7 @@ def _serve(program):
 
 
 def _contribute(program, module):
-    from cardo.handlers import _DECLARED, _declare, _Process, _error
+    from cardo.handlers import _DECLARED, _declare, _Process, _error, Context
     directory = program.config.get('directory')
     base = program.config.get('dir') or os.path.dirname(module.__file__)
     process = _Process()
@@ -117,7 +117,8 @@ def _contribute(program, module):
     def handler(name):
         def call(args):
             sourced = 'arguments' in args or 'snapshot' in args
-            result = process.call(name, args if sourced else {'arguments': args})
+            context = Context(program.config['socket'], None, program.config.get('ledgers'))
+            result = process.call(name, args if sourced else {'arguments': args}, context)
             return result if sourced else result['value']
         return call
     program._operations = {name: handler(name) for name in process.handlers}

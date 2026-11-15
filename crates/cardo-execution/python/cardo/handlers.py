@@ -347,17 +347,12 @@ def _declare(entry, directory, base):
         bad.append(_violation(where, "annotation_invalid", f"{name}'s annotations do not resolve: {exc}",
                               "annotate with types the module imports"))
     parameters = list(inspect.signature(function).parameters.values())
-    context = bool(parameters and parameters[0].name == "ctx")
-    if context and not unfenced and not entry["long"]:
-        bad.append(_violation(where, "ledger_in_write", "a short graph handler is given no ledger context",
-                              "use an unfenced handler, long operation or program to append; a write handler returns one graph commit"))
-    entry["context"] = entry["long"] or (unfenced and context)
-    if entry["context"]:
-        if not parameters:
-            bad.append(_violation(where, "context_parameter", f"{name} takes no context",
-                                  "make the first parameter ctx"))
-        else:
-            parameters = parameters[1:]
+    context = any(p.name == "ctx" for p in parameters)
+    entry["context"] = context
+    if entry["long"] and not context:
+        bad.append(_violation(where, "context_parameter", f"{name} takes no context",
+                              "add a parameter named ctx"))
+    parameters = [p for p in parameters if p.name != "ctx"]
     if not unfenced:
         if not parameters or parameters[0].kind not in (parameters[0].POSITIONAL_ONLY,
                                                        parameters[0].POSITIONAL_OR_KEYWORD):
@@ -482,15 +477,20 @@ class _Process:
     def call(self, name, args, context=None):
         entry, declaration = self.handlers[name]
         arguments = args.get("arguments") or {}
-        prefix = [context] if entry.get("context") else []
+        if entry.get("context"):
+            context = context or Context(None, None)
+            context.caller = args.get("caller")
+            arguments = {**arguments, "ctx": context}
         if declaration["fences"] == "none":
-            result = entry["function"](*prefix, **arguments)
+            result = entry["function"](**arguments)
             if isinstance(result, Proposal):
                 raise Refusal("handler_contract", f"{name} is unfenced and proposed edits",
                               "an unfenced handler returns a value; write a graph through a graph operation")
             return {"value": result}
         graph = Graph(args["snapshot"])
-        result = entry["function"](*prefix, graph, **arguments)
+        graph_parameter = next(p for p in inspect.signature(entry["function"]).parameters
+                               if p != "ctx")
+        result = entry["function"](**{graph_parameter: graph, **arguments})
         if declaration["effect"] == "read":
             if isinstance(result, Proposal):
                 raise Refusal("handler_contract", f"{name} is a read and proposed edits",
@@ -543,8 +543,9 @@ def _error(exc):
 
 
 class Context:
-    """A long call's own-app client and ephemeral progress stream."""
-    def __init__(self, socket, progress, ledgers=None):
+    """Per-call caller, with capabilities supplied by the handler kind."""
+    def __init__(self, socket, progress, ledgers=None, caller=None):
+        self.caller = caller
         if socket:
             from cardo import mount
             self.app = mount(socket=socket)
@@ -611,7 +612,8 @@ def main(independent=False):
                 if entry.get("context"):
                     context = Context(process.socket if entry["long"] else None,
                         lambda value: worker._write(channel, {"id": request_id, "progress": value}),
-                        process.ledgers)
+                        process.ledgers if entry["graph"] is None or entry["long"] else None,
+                        args.get("caller"))
                 result = process.call(op, args, context)
             else:
                 worker._write(channel, {"id": request_id, "ok": False, "error": {
