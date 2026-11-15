@@ -18,6 +18,7 @@
 //! public in [`parts`] for a product that keeps its own lifecycle.
 
 pub mod args;
+pub mod derived;
 mod kernel;
 pub mod log;
 pub mod parts;
@@ -303,8 +304,25 @@ where
         self
     }
 
-    /// For an app that decides when derived work runs. The executor's
-    /// contract is its own task; this passes it to the owner.
+    /// One evaluation service per owner. Automatic and explicit starts call
+    /// the same schedule hook (lattice v1 §9.5).
+    pub fn derived<D, F>(mut self, domain: D, schedule: F) -> Self
+    where
+        D: derived::ExecutionDomain,
+        F: Fn(
+                &cardo_core::Graph<R>,
+                &derived::RegistryView,
+                &Value,
+            ) -> Result<Option<derived::JobInput<D::Submission>>, Refusal>
+            + Send
+            + 'static,
+    {
+        self.openings.derived(domain, schedule);
+        self
+    }
+
+    /// Passes an existing command executor to the owner unchanged.
+    /// Derived work uses [`Self::derived`].
     pub fn executor(mut self, executor: Arc<dyn WorkExecutor>) -> Self {
         self.openings.executor(executor);
         self

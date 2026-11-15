@@ -12,8 +12,8 @@
 //!   recorded as discarded, never published;
 //! * cancelling the executing job reclaims the worker (kill and replace),
 //!   cancelling a queued job only marks it;
-//! * retirement — not terminality — drives the retention policy, under the
-//!   same lock that publishes the outcome.
+//! * the owner records completions and releases obsolete payloads; only
+//!   explicit product invalidation may retain a finished payload for inspection.
 //!
 //! The two product seams are [`ExecutionDomain`], which runs one admitted
 //! request to a composed whole, and [`WorkerBackend`](crate::worker::WorkerBackend),
@@ -31,7 +31,6 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::error::{ExecutionError, codes};
-use crate::identity::IdentityMap;
 use crate::job::{ExecutionBinding, Job, JobState, Jobs};
 use crate::worker::{BackendStart, WorkerBackend, kill};
 
@@ -43,11 +42,33 @@ use crate::worker::{BackendStart, WorkerBackend, kill};
 /// same submission, and atomically admits all outputs against the
 /// submit-time declared port/result contract: partial successful result
 /// publication is forbidden. The returned value is the composed whole; the
-/// service records its `inputs` and publishes it, or records the error as a
-/// diagnostic. Associated submission types remain product-owned and never
+/// service publishes the opaque result and diagnostics, or records the error
+/// as a diagnostic. Associated submission types remain product-owned and never
 /// enter neutral persistence or branching.
+/// Immutable product input: only `worker` is sent across a worker boundary.
+#[derive(Clone)]
+pub struct JobInput<S> {
+    pub worker: Value,
+    pub private: S,
+}
+
+pub struct JobContext<'a> {
+    pub job_id: &'a str,
+    pub binding: &'a ExecutionBinding,
+    pub cancel: &'a AtomicBool,
+}
+
+pub struct JobOutput {
+    pub result: Value,
+    pub diagnostics: Value,
+}
+
 pub trait ExecutionDomain: Send + Sync + 'static {
     type Submission: Clone + Send + 'static;
+
+    fn backend_start(&self) -> BackendStart {
+        Arc::new(|_| Ok((Box::new(NoBackend), json!({}))))
+    }
 
     fn execute(
         &self,
@@ -55,13 +76,69 @@ pub trait ExecutionDomain: Send + Sync + 'static {
         request: &Value,
         submission: &Self::Submission,
     ) -> Result<Value, ExecutionError>;
+
+    /// Domains needing identity, cancellation and opaque diagnostics override
+    /// this entry. `execute` remains the minimal worker adapter opening.
+    fn execute_job(
+        &self,
+        backend: &mut dyn WorkerBackend,
+        _job: JobContext<'_>,
+        input: &JobInput<Self::Submission>,
+    ) -> Result<JobOutput, ExecutionError> {
+        self.execute(backend, &input.worker, &input.private)
+            .map(|result| JobOutput {
+                result,
+                diagnostics: Value::Null,
+            })
+    }
+}
+
+/// Native domains need no process backend. Worker-based domains override
+/// `backend_start`; cardo owns its lifecycle and replacement.
+struct NoBackend;
+impl WorkerBackend for NoBackend {
+    fn label(&self) -> &'static str {
+        "native"
+    }
+    fn call(&mut self, _: &str, _: Value) -> Result<Value, ExecutionError> {
+        Err(ExecutionError::new(
+            "worker_not_configured",
+            "the domain did not supply a backend",
+        ))
+    }
+    fn abort_pid(&self) -> Option<u32> {
+        None
+    }
+    fn replace(
+        &mut self,
+        _: &[PathBuf],
+    ) -> Result<crate::worker::ReplacementReport, ExecutionError> {
+        Ok(crate::worker::ReplacementReport {
+            registrations_dropped: 0,
+            interpreter_process_restarted: false,
+            state_before: Value::Null,
+            state_after: Value::Null,
+            elapsed_ns: 0,
+        })
+    }
+    fn cold_activation(&self) -> crate::worker::ColdActivation {
+        Default::default()
+    }
+    fn shutdown(&mut self) {}
+}
+
+enum Event {
+    Started(String, u128),
+    Finished(String, u128, Result<JobOutput, ExecutionError>),
+    Skipped(String, u128),
 }
 
 enum Command<D: ExecutionDomain> {
     Evaluate {
         job_id: String,
-        request: Value,
-        submission: D::Submission,
+        input: JobInput<D::Submission>,
+        binding: ExecutionBinding,
+        cancel: Arc<AtomicBool>,
     },
     Reload(Vec<PathBuf>),
     Shutdown,
@@ -101,6 +178,9 @@ pub struct CancelReport {
 /// The evaluation service: one executor thread, one backend, one queue.
 pub struct EvaluationService<D: ExecutionDomain> {
     jobs: Arc<Mutex<Jobs>>,
+    events: (Sender<Event>, Receiver<Event>),
+    changes: Vec<Value>,
+    waker: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     tx: Option<Sender<Command<D>>>,
     handle: Option<JoinHandle<()>>,
     /// The evaluation worker's pid, republished whenever the executor
@@ -137,6 +217,9 @@ impl<D: ExecutionDomain> EvaluationService<D> {
     pub fn new(domain: D) -> Self {
         EvaluationService {
             jobs: Arc::new(Mutex::new(Jobs::default())),
+            events: channel(),
+            changes: Vec::new(),
+            waker: Arc::new(Mutex::new(None)),
             tx: None,
             handle: None,
             abort: Arc::new(Mutex::new(None)),
@@ -152,8 +235,113 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         }
     }
 
+    /// The runtime sets this before starting the owner. Hints coalesce;
+    /// every event is retained until the owner drains it.
+    pub fn set_owner_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
+        *self.waker.lock().expect("waker") = Some(waker);
+    }
+
+    /// Apply executor messages on the owner thread. Never call from a reader
+    /// thread; snapshots and result reads observe the table already recorded.
+    pub fn poll(&mut self) -> Vec<Value> {
+        while let Ok(event) = self.events.1.try_recv() {
+            let (id, now) = match &event {
+                Event::Started(id, now) | Event::Finished(id, now, _) | Event::Skipped(id, now) => {
+                    (id.clone(), *now)
+                }
+            };
+            let mut table = self.jobs();
+            let before: Vec<_> = table
+                .iter()
+                .map(|j| (j.job_id.clone(), j.state, j.is_released()))
+                .collect();
+            let Some(job) = table.get_mut(&id) else {
+                continue;
+            };
+            let mut retire = false;
+            match event {
+                Event::Started(_, _) => {
+                    job.started_at_ns = Some(now);
+                    if job.state == JobState::Queued {
+                        job.state = JobState::Running;
+                    }
+                }
+                Event::Skipped(_, _) => {
+                    job.late_result = Some(
+                        json!({"discarded": true, "reason": job.state.as_str(), "never_started": true}),
+                    );
+                    job.finished_at_ns = Some(now);
+                    retire = true;
+                }
+                Event::Finished(_, _, outcome) => {
+                    job.finished_at_ns = Some(now);
+                    if job.state.terminal() {
+                        job.late_result = Some(match outcome {
+                            Ok(output) => {
+                                job.domain_diagnostics = output.diagnostics;
+                                json!({"discarded": true, "reason": job.state.as_str(), "arrived_after_ns": now, "succeeded": true})
+                            }
+                            Err(error) => {
+                                json!({"discarded": true, "reason": job.state.as_str(), "arrived_after_ns": now, "failure": error.to_wire()})
+                            }
+                        });
+                    } else {
+                        match outcome {
+                            Ok(output) => {
+                                job.payload_bytes = output.result.to_string().len();
+                                job.result = Some(Arc::new(output.result));
+                                job.domain_diagnostics = output.diagnostics;
+                                job.state = JobState::Succeeded;
+                            }
+                            Err(error) => {
+                                job.diagnostics.push(error.to_wire());
+                                job.state = JobState::Failed;
+                            }
+                        }
+                    }
+                    retire = true;
+                }
+            }
+            if retire {
+                table.retire(&id, now);
+            }
+            let mut changes = vec![table.get(&id).expect("present").status()];
+            for (other_id, state, released) in before {
+                let other = table.get(&other_id).expect("present");
+                if other_id != id && (state != other.state || released != other.is_released()) {
+                    changes.push(other.status());
+                }
+            }
+            drop(table);
+            self.changes.extend(changes);
+        }
+        std::mem::take(&mut self.changes)
+    }
+
     pub fn next_identity_nonce(&self) -> u64 {
         self.next_job + 1
+    }
+
+    pub fn shared_jobs(&self) -> Arc<Mutex<Jobs>> {
+        self.jobs.clone()
+    }
+
+    pub fn join(&self, binding: &ExecutionBinding) -> Option<SubmitReceipt> {
+        self.jobs()
+            .iter()
+            .find(|job| {
+                &job.binding == binding
+                    && !job.is_released()
+                    && matches!(
+                        job.state,
+                        JobState::Queued | JobState::Running | JobState::Succeeded
+                    )
+            })
+            .map(|job| SubmitReceipt {
+                job_id: job.job_id.clone(),
+                state: job.state,
+                queued_behind: 0,
+            })
     }
 
     pub fn jobs(&self) -> std::sync::MutexGuard<'_, Jobs> {
@@ -216,6 +404,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         let finished = Arc::clone(&self.finished);
         let started = self.started;
         let domain = Arc::clone(&self.domain);
+        let events = self.events.0.clone();
+        let waker = self.waker.clone();
         let mut dirs = dirs.to_vec();
         let handle = std::thread::Builder::new()
             .name("execution-evaluate".into())
@@ -232,6 +422,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
                     started,
                     start,
                     domain,
+                    events,
+                    waker,
                 );
                 backend.shutdown();
                 finished.store(true, Ordering::SeqCst);
@@ -248,46 +440,39 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         Ok(())
     }
 
-    /// Queue one job. Returns immediately; the provider call runs elsewhere.
-    #[allow(clippy::too_many_arguments)]
+    /// Queue one immutable product input, or join the same question.
     pub fn submit(
         &mut self,
         binding: ExecutionBinding,
-        presentation: Value,
-        page: Option<Value>,
-        requested: Vec<Value>,
-        image_resources: Value,
-        structure: Option<Value>,
-        request: Value,
-        submission: D::Submission,
-        identity: IdentityMap,
+        input: JobInput<D::Submission>,
     ) -> Result<SubmitReceipt, ExecutionError> {
+        if let Some(receipt) = self.join(&binding) {
+            return Ok(receipt);
+        }
         let tx = self.tx.as_ref().ok_or_else(|| {
             ExecutionError::new(codes::INTERNAL_ERROR, "evaluation service is not running")
         })?;
         self.next_job += 1;
-        let job_id = format!("job-{}", self.next_job);
-        let queued_behind = {
+        let id = format!("job-{}", self.next_job);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let queued_behind;
+        let status;
+        {
             let mut jobs = self.jobs();
-            let behind = jobs.active_count();
+            queued_behind = jobs.active_count();
             jobs.insert(Job {
-                job_id: job_id.clone(),
-                binding,
+                job_id: id.clone(),
+                binding: binding.clone(),
                 state: JobState::Queued,
-                object_count: requested.len(),
-                requested,
-                image_resources,
-                identity,
-                presentation,
-                page,
-                structure,
                 result: None,
-                inputs: Vec::new(),
+                payload_bytes: 0,
                 diagnostics: Vec::new(),
+                domain_diagnostics: Value::Null,
                 invalidation: None,
                 late_result: None,
                 worker_reclaimed: false,
                 cancel_requested: false,
+                cancel: cancel.clone(),
                 queued_at_ns: self.now_ns(),
                 started_at_ns: None,
                 finished_at_ns: None,
@@ -296,20 +481,35 @@ impl<D: ExecutionDomain> EvaluationService<D> {
                 release_pending: None,
                 released: None,
                 inspection_retained: false,
-                projected: false,
             });
-            behind
-        };
-        tx.send(Command::Evaluate {
-            job_id: job_id.clone(),
-            request,
-            submission,
-        })
-        .map_err(|_| {
-            ExecutionError::new(codes::INTERNAL_ERROR, "the evaluation executor has stopped")
-        })?;
+            status = jobs.get(&id).expect("inserted").status();
+        }
+        if tx
+            .send(Command::Evaluate {
+                job_id: id.clone(),
+                input,
+                binding,
+                cancel,
+            })
+            .is_err()
+        {
+            let mut jobs = self.jobs();
+            let job = jobs.get_mut(&id).expect("inserted");
+            job.state = JobState::Failed;
+            job.diagnostics
+                .push(ExecutionError::new(codes::INTERNAL_ERROR, "executor stopped").to_wire());
+            jobs.retire(&id, self.now_ns());
+            let status = jobs.get(&id).expect("present").status();
+            drop(jobs);
+            self.changes.push(status);
+            return Err(ExecutionError::new(
+                codes::INTERNAL_ERROR,
+                "executor stopped",
+            ));
+        }
+        self.changes.push(status);
         Ok(SubmitReceipt {
-            job_id,
+            job_id: id,
             state: JobState::Queued,
             queued_behind,
         })
@@ -342,6 +542,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
     /// terminal and *still inside its call*, and reading "terminal" as
     /// "finished" is exactly how obsolete work strands the queue.
     pub fn cancel(&mut self, job_id: &str) -> Result<CancelReport, ExecutionError> {
+        let recorded = self.poll();
+        self.changes.extend(recorded);
         let now = self.now_ns();
         let executing = self.executing();
         let is_executing = executing.as_deref() == Some(job_id);
@@ -352,6 +554,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             let job = jobs.get_mut(job_id).ok_or_else(|| unknown_job(job_id))?;
             let was = job.state;
             job.cancel_requested = true;
+            job.cancel.store(true, Ordering::SeqCst);
             if !was.terminal() {
                 job.state = JobState::Canceled;
                 job.finished_at_ns = Some(now);
@@ -379,6 +582,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             .get(job_id)
             .map(|job| job.state)
             .unwrap_or(JobState::Canceled);
+        let status = self.jobs().get(job_id).expect("present").status();
+        self.changes.push(status);
         Ok(CancelReport {
             job_id: job_id.to_string(),
             state,
@@ -400,80 +605,78 @@ impl<D: ExecutionDomain> EvaluationService<D> {
     /// Eager rather than lazy on purpose: the reason a graph went dirty is
     /// known here, at the edit or the provider change, and reconstructing it
     /// later from two revision numbers would be a guess.
-    pub fn invalidate<F>(&self, reason: &str, detail: Value, current: F) -> Vec<Value>
+    pub fn invalidate<F>(&mut self, reason: &str, detail: Value, current: F) -> Vec<Value>
     where
         F: Fn(&ExecutionBinding) -> bool,
     {
+        self.invalidate_with_retention(reason, detail, false, current)
+    }
+
+    /// The product explicitly elects to keep a finished payload for inspection.
+    pub fn invalidate_with_retention<F>(
+        &mut self,
+        reason: &str,
+        detail: Value,
+        keep_for_inspection: bool,
+        current: F,
+    ) -> Vec<Value>
+    where
+        F: Fn(&ExecutionBinding) -> bool,
+    {
+        self.invalidate_jobs(reason, detail, keep_for_inspection, |job| {
+            !current(&job.binding)
+        })
+    }
+
+    /// Invalidate exact job selections, including a single id even when
+    /// another retained record has the same binding.
+    pub fn invalidate_jobs<F>(
+        &mut self,
+        reason: &str,
+        detail: Value,
+        keep_for_inspection: bool,
+        selected: F,
+    ) -> Vec<Value>
+    where
+        F: Fn(&Job) -> bool,
+    {
         let now = self.now_ns();
+        let mut table = self.jobs();
         let mut invalidated = Vec::new();
-        let mut jobs = self.jobs();
-        for job_id in jobs.job_ids() {
-            let Some(job) = jobs.get_mut(&job_id) else {
-                continue;
-            };
-            // A job that already failed or was cancelled keeps that outcome:
-            // "it raised" says more than "it went stale afterwards".
-            let eligible = matches!(
-                job.state,
-                JobState::Queued | JobState::Running | JobState::Succeeded
-            );
-            // A resource-obsolete record kept for `allow_stale` inspection is
-            // already `Obsolete`, so the test above cannot see it. Its
-            // inspection lifetime ends exactly here, when its ORDINARY
-            // binding stops describing the world -- a graph edit, a
-            // provider epoch change, a
-            // graph or session replaced. Without this it would never be
-            // released by an edit at all.
-            let retained_inspection = job.inspection_retained && !job.is_released();
-            if (!eligible && !retained_inspection) || current(&job.binding) {
+        let mut changes = Vec::new();
+        for id in table.job_ids() {
+            let job = table.get_mut(&id).expect("present");
+            if !selected(job) {
                 continue;
             }
-            if retained_inspection {
-                // NOT re-invalidated. The state stays `Obsolete` and the
-                // original `resource_changed` diagnostic is left exactly as
-                // written -- it is why the result first stopped being
-                // current, and overwriting it here would replace the true
-                // cause with whatever happened to come second. Only the
-                // payload goes, and `payload_released` carries this later
-                // reason and time.
-                //
-                // It succeeded before it was made obsolete, so the executor
-                // finished with it long ago; the retirement flag is checked
-                // rather than assumed.
-                if job.executor_retired {
-                    job.release(reason, now, None);
-                } else {
-                    job.release_pending = Some(reason.to_string());
-                }
+            if job.inspection_retained {
+                job.release(reason, now, None);
+                changes.push(job.status());
+                continue;
+            }
+            if !matches!(
+                job.state,
+                JobState::Queued | JobState::Running | JobState::Succeeded
+            ) {
                 continue;
             }
             let previous = job.state;
             job.state = JobState::Obsolete;
-            if previous.terminal() {
-                job.finished_at_ns.get_or_insert(now);
-            }
-            job.invalidation = Some(json!({
-                "reason": reason,
-                "detail": detail,
-                "previous_state": previous.as_str(),
-                "callback_still_running": !previous.terminal(),
-                "at_ns": now,
-            }));
-            // The job stopped being current at this instant, so its payload
-            // goes at this instant -- unless the executor is still inside its
-            // provider call and will write to the record again, in which case
-            // the release is owed and taken at retirement.
-            if job.executor_retired {
+            job.cancel_requested = true;
+            job.cancel.store(true, Ordering::SeqCst);
+            job.invalidation = Some(json!({"reason": reason, "detail": detail,
+                "previous_state": previous.as_str(), "callback_still_running": !job.executor_retired, "at_ns": now}));
+            job.inspection_retained =
+                keep_for_inspection && previous == JobState::Succeeded && job.result.is_some();
+            if !job.inspection_retained {
                 job.release(reason, now, None);
-            } else {
-                job.release_pending = Some(reason.to_string());
             }
-            invalidated.push(json!({
-                "job_id": job_id,
-                "previous_state": previous.as_str(),
-                "reason": reason,
-            }));
+            changes.push(job.status());
+            invalidated
+                .push(json!({"job_id": id, "previous_state": previous.as_str(), "reason": reason}));
         }
+        drop(table);
+        self.changes.extend(changes);
         invalidated
     }
 
@@ -585,153 +788,82 @@ fn executor<D: ExecutionDomain>(
     started: Instant,
     start: BackendStart,
     domain: Arc<D>,
+    events: Sender<Event>,
+    waker: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 ) {
+    let emit = |event| {
+        let _ = events.send(event);
+        if let Some(wake) = &*waker.lock().expect("waker") {
+            wake();
+        }
+    };
+    let mut reload_error: Option<ExecutionError> = None;
     while let Ok(command) = rx.recv() {
         if stopping.load(Ordering::SeqCst) {
-            // The session is going away. Draining the queue would start work
-            // whose results nobody can ever read.
             return;
         }
         match command {
             Command::Shutdown => return,
             Command::Reload(new_dirs) => {
                 *dirs = new_dirs;
-                if let Err(error) = backend.replace(dirs) {
-                    eprintln!("[cardo-execution] evaluation backend reload failed: {error}");
-                }
-                *abort.lock().expect("abort handle poisoned") = backend.abort_pid();
+                reload_error = backend.replace(dirs).err();
+                *abort.lock().expect("abort") = backend.abort_pid();
             }
             Command::Evaluate {
                 job_id,
-                request,
-                submission,
+                input,
+                binding,
+                cancel,
             } => {
+                if jobs
+                    .lock()
+                    .expect("jobs")
+                    .get(&job_id)
+                    .is_none_or(|job| job.state.terminal())
                 {
-                    let mut table = jobs.lock().expect("evaluation job table poisoned");
-                    let Some(job) = table.get_mut(&job_id) else {
-                        continue;
-                    };
-                    if job.state.terminal() {
-                        // Cancelled or invalidated before it ever started.
-                        // Running it anyway would burn a provider call to
-                        // produce something that can never be published.
-                        job.late_result = Some(json!({
-                            "discarded": true,
-                            "reason": job.state.as_str(),
-                            "never_started": true,
-                        }));
-                        // The executor is done with it here and nowhere else:
-                        // this arm is the ONLY thing that will ever touch a
-                        // job that never started, so the retirement and the
-                        // release it owes have to happen on this line. The
-                        // discard diagnostic above is already written, which
-                        // is why this comes after it.
-                        let now = started.elapsed().as_nanos();
-                        table.retire(&job_id, now);
-                        continue;
-                    }
-                    job.state = JobState::Running;
-                    job.started_at_ns = Some(started.elapsed().as_nanos());
+                    emit(Event::Skipped(job_id, started.elapsed().as_nanos()));
+                    continue;
                 }
-
-                // Published before the call and cleared after it, so a cancel
-                // can tell "inside a provider call" from "terminal" -- which are
-                // not the same thing once an edit has intervened.
-                *executing.lock().expect("executing slot poisoned") = Some(job_id.clone());
-                // A cancel that RECLAIMED the worker killed it from the command
-                // thread, which holds only a pid and cannot touch the backend.
-                // The executor can, and this is the last moment before the call:
-                // replacing HERE is what stops the next caller-visible operation
-                // being spent discovering the corpse.
-                //
-                // Read immediately before the call rather than at the top of the
-                // arm: between the two sit the terminal check and the job-table
-                // write, and a reclaim landing in that window would otherwise
-                // send this job to the corpse.
-                //
-                // The `stopping` guard is the transport arm's, for the same
-                // reason it has one: a caller who cancels and immediately closes
-                // must not leave a freshly spawned worker behind the session
-                // that is tearing down. This is the one case where bringing a
-                // replacement up is wrong.
-                //
-                // Deliberately NOT a retry. An unexpected transport failure must
-                // still surface as one -- that error is the truth exactly when
-                // nobody asked for the worker to die.
+                *executing.lock().expect("executing") = Some(job_id.clone());
+                emit(Event::Started(job_id.clone(), started.elapsed().as_nanos()));
                 if reclaimed.swap(false, Ordering::SeqCst) && !stopping.load(Ordering::SeqCst) {
-                    bring_up_replacement(backend, dirs, &abort, &start, "a worker reclaim");
+                    bring_up_replacement(backend, dirs, &abort, &start, "worker reclaim");
                 }
-                // One domain call runs the whole admitted pipeline to a
-                // composed whole. There is no partial publication: the
-                // late-result rule below runs once, over the composed whole.
-                let outcome = domain.execute(backend.as_mut(), &request, &submission);
-                *executing.lock().expect("executing slot poisoned") = None;
-
-                let transport_broke =
-                    matches!(&outcome, Err(error) if error.is_transport_failure());
-
-                {
-                    let now = started.elapsed().as_nanos();
-                    let mut table = jobs.lock().expect("evaluation job table poisoned");
-                    let Some(job) = table.get_mut(&job_id) else {
-                        continue;
-                    };
-                    job.finished_at_ns = Some(now);
-                    match (&outcome, job.state.terminal()) {
-                        // The late-result rule: the job stopped being
-                        // publishable while its provider call ran, so the answer is
-                        // recorded as discarded and the result is dropped.
-                        (Ok(composed), true) => {
-                            job.late_result = Some(json!({
-                                "discarded": true,
-                                "reason": job.state.as_str(),
-                                "arrived_after_ns": now,
-                                "object_count": composed.get("object_count").cloned(),
-                                "note": "a result that arrives after its job stopped being \
-                                         current is never published",
-                            }));
-                        }
-                        (Err(error), true) => {
-                            job.late_result = Some(json!({
-                                "discarded": true,
-                                "reason": job.state.as_str(),
-                                "arrived_after_ns": now,
-                                "failure": error.to_wire(),
-                            }));
-                        }
-                        (Ok(composed), false) => {
-                            job.inputs = composed
-                                .get("inputs")
-                                .and_then(Value::as_array)
-                                .cloned()
-                                .unwrap_or_default();
-                            job.result = Some(composed.clone());
-                            job.state = JobState::Succeeded;
-                        }
-                        (Err(error), false) => {
-                            job.diagnostics.push(error.to_wire());
-                            job.state = JobState::Failed;
-                        }
-                    }
-                    // Every retained diagnostic for this job is now written,
-                    // and nothing in the executor will write to it again. So
-                    // this is the moment it is retired, and the moment the
-                    // retention policy runs -- under the same lock that just
-                    // published the outcome, so no reader can observe a
-                    // terminal job that still has to give its payload back.
-                    table.retire(&job_id, now);
-                }
-
-                if transport_broke && stopping.load(Ordering::SeqCst) {
-                    // The transport broke because shutdown killed the
-                    // backend. Starting a replacement here would spawn a
-                    // worker the session is in the middle of tearing down.
+                let outcome = if let Some(error) = &reload_error {
+                    Err(error.clone())
+                } else {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        domain.execute_job(
+                            backend.as_mut(),
+                            JobContext {
+                                job_id: &job_id,
+                                binding: &binding,
+                                cancel: &cancel,
+                            },
+                            &input,
+                        )
+                    }))
+                    .unwrap_or_else(|panic| {
+                        let payload = panic
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_else(|| "domain panic".into());
+                        Err(ExecutionError::new("domain_panicked", payload))
+                    })
+                };
+                let broken = matches!(&outcome, Err(error) if error.is_transport_failure());
+                *executing.lock().expect("executing") = None;
+                emit(Event::Finished(
+                    job_id,
+                    started.elapsed().as_nanos(),
+                    outcome,
+                ));
+                if broken && stopping.load(Ordering::SeqCst) {
                     return;
                 }
-                if transport_broke {
-                    // A dead or fenced backend serves no later job. Replace
-                    // it here rather than failing everything behind it.
-                    bring_up_replacement(backend, dirs, &abort, &start, "a transport failure");
+                if broken {
+                    bring_up_replacement(backend, dirs, &abort, &start, "transport failure");
                 }
             }
         }
@@ -748,7 +880,6 @@ mod tests {
     //! products instantiate.
 
     use super::*;
-    use crate::identity::{IdentityMap, ProjectionVocabulary, PublicIdentity};
     use crate::job::Currentness;
     use crate::worker::{ColdActivation, ReplacementReport, TransferBytes};
     use std::collections::BTreeMap;
@@ -825,25 +956,6 @@ mod tests {
         }
     }
 
-    fn vocabulary() -> ProjectionVocabulary {
-        ProjectionVocabulary {
-            direct_keys: &["object_id"],
-            reader_key: "read_by",
-            reader_ref_key: "read_by_ref",
-            producer_key: "producer_object_id",
-            producer_ref_key: "producer_ref",
-            transport_key: "transport_id",
-            member_key: "member_ref",
-            identity_kind_key: "identity_kind",
-            identity_kind_label: "test_member",
-            identities_key: "test_member_identities",
-            object_key: "object_id",
-            reference_kind: "reference",
-            reference_target_key: "target_object_id",
-            result_kind: "result",
-        }
-    }
-
     fn binding(revision: u64) -> ExecutionBinding {
         ExecutionBinding {
             fence: cardo_core::WholeGraphFence {
@@ -858,22 +970,6 @@ mod tests {
             applicability: BTreeMap::new(),
             context: json!({"purpose": "test"}),
         }
-    }
-
-    fn identity() -> IdentityMap {
-        IdentityMap::new(
-            [(
-                "private-1".to_string(),
-                PublicIdentity {
-                    evaluation_id: "private-1".into(),
-                    transport_id: "test-symbol-v1-0".into(),
-                    member: json!({"instance_id": "i-1"}),
-                },
-            )]
-            .into_iter()
-            .collect(),
-            vocabulary(),
-        )
     }
 
     fn start_service(
@@ -898,17 +994,15 @@ mod tests {
     }
 
     fn submit_simple(service: &mut EvaluationService<GatedDomain>, revision: u64) -> SubmitReceipt {
+        let mut question = binding(revision);
+        question.context = json!({"revision_case": revision});
         service
             .submit(
-                binding(revision),
-                json!({}),
-                None,
-                vec![json!({"object_id": "private-1"})],
-                json!([{"image": "bytes"}]),
-                Some(json!({"groups": []})),
-                json!({"objects": ["private-1"]}),
-                (),
-                identity(),
+                question,
+                JobInput {
+                    worker: json!({"objects": ["private-1"]}),
+                    private: (),
+                },
             )
             .expect("submit queues")
     }
@@ -928,15 +1022,22 @@ mod tests {
         }
     }
 
-    fn wait_until_terminal(service: &EvaluationService<GatedDomain>, job_id: &str) -> JobState {
+    fn wait_until_terminal(service: &mut EvaluationService<GatedDomain>, job_id: &str) -> JobState {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
+            service.poll();
             let state = service
                 .jobs()
                 .get(job_id)
                 .map(|job| job.state)
                 .expect("job present");
-            if state.terminal() && service.executing().as_deref() != Some(job_id) {
+            if state.terminal()
+                && service
+                    .jobs()
+                    .get(job_id)
+                    .expect("present")
+                    .executor_retired
+            {
                 // Terminal AND the executor published: retirement ran under
                 // the same lock, so retention already applied.
                 std::thread::sleep(Duration::from_millis(10));
@@ -981,7 +1082,7 @@ mod tests {
 
         drop(gate_tx);
         assert_eq!(
-            wait_until_terminal(&service, &first.job_id),
+            wait_until_terminal(&mut service, &first.job_id),
             JobState::Succeeded
         );
         // The cancelled job never started: the executor recorded the discard
@@ -1015,7 +1116,7 @@ mod tests {
 
         drop(gate_tx);
         assert_eq!(
-            wait_until_terminal(&service, &receipt.job_id),
+            wait_until_terminal(&mut service, &receipt.job_id),
             JobState::Canceled
         );
         let jobs = service.jobs();
@@ -1038,16 +1139,17 @@ mod tests {
         let mut service = start_service(None, composed());
         let first = submit_simple(&mut service, 1);
         assert_eq!(
-            wait_until_terminal(&service, &first.job_id),
+            wait_until_terminal(&mut service, &first.job_id),
             JobState::Succeeded
         );
         // Same binding, submitted later: the older success must give its
         // payload back, and the bytes must actually go away.
         let before = service.jobs().retained_bytes().payload();
         assert!(before > 0);
+        service.invalidate_with_retention("resource_changed", json!({}), true, |_| false);
         let second = submit_simple(&mut service, 1);
         assert_eq!(
-            wait_until_terminal(&service, &second.job_id),
+            wait_until_terminal(&mut service, &second.job_id),
             JobState::Succeeded
         );
 
@@ -1074,7 +1176,7 @@ mod tests {
         let mut service = start_service(None, composed());
         let receipt = submit_simple(&mut service, 1);
         assert_eq!(
-            wait_until_terminal(&service, &receipt.job_id),
+            wait_until_terminal(&mut service, &receipt.job_id),
             JobState::Succeeded
         );
 
@@ -1117,7 +1219,7 @@ mod tests {
         service.ensure(&[], start).expect("starts");
         let receipt = submit_simple(&mut service, 1);
         assert_eq!(
-            wait_until_terminal(&service, &receipt.job_id),
+            wait_until_terminal(&mut service, &receipt.job_id),
             JobState::Failed
         );
         let invalidated = service.invalidate("revision_changed", json!({}), |_| false);

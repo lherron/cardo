@@ -572,6 +572,14 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 continue;
             }
         };
+        if op2 == "resync" {
+            let answer =
+                names::reply_out(&op2, wire::resync_jobs(&endpoint.client, request.id, &args));
+            if send(&mut log, &answer, Some(&op)).is_err() {
+                break;
+            }
+            continue;
+        }
         let mut pending = None;
         let (answer, _) = wire::dispatch_inner(
             &endpoint.client,

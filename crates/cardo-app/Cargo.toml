@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 cardo-store = { path = "../cardo-store" }
+cardo-execution = { path = "../cardo-execution" }
 cardo-core = { path = "../cardo-core" }
 cardo-runtime = { path = "../cardo-runtime" }
 crossbeam-channel.workspace = true

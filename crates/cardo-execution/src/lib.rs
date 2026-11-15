@@ -11,7 +11,9 @@
 //!
 //! The public API and dependency graph contain no product domain, facade,
 //! renderer, GUI, Codex, HRC, page, geometry, scene, image, or output type.
-//! Product records travel as opaque [`serde_json::Value`]s and product error
+//! Product records travel as [`JobInput::worker`] and private
+//! [`JobInput::private`] values; the domain owns their interpretation and
+//! identity projection. Product error
 //! codes travel as opaque strings; the layer interprets exactly one
 //! predicate over them (transport failure, which decides worker
 //! replacement). Submit-time contracts are product-owned
@@ -34,7 +36,10 @@ pub use job::{
     Currentness, CurrentnessObserver, ExecutionBinding, Job, JobState, Jobs, RELEASABLE_FIELDS,
     RetainedBytes,
 };
-pub use service::{CancelReport, EvaluationService, ExecutionDomain, SubmitReceipt, unknown_job};
+pub use service::{
+    CancelReport, EvaluationService, ExecutionDomain, JobContext, JobInput, JobOutput,
+    SubmitReceipt, unknown_job,
+};
 pub use worker::{
     BackendStart, ColdActivation, ReplacementReport, RuntimeResources, TransferBytes, Transport,
     WorkerAbort, WorkerBackend, WorkerConfiguration, WorkerRuntime, map_backend_error,

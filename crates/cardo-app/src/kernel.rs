@@ -177,6 +177,7 @@ pub struct Openings<R: Rules + Send + 'static = CoreRules>
 where
     R::Edit: Send,
 {
+    pub(crate) jobs: crate::derived::Jobs,
     pub(crate) rules: RulesFactory<R>,
     pub(crate) decode: Decoder<R>,
     pub(crate) providers: Vec<Value>,
@@ -243,6 +244,7 @@ where
         decode: impl Fn(Value) -> Result<Vec<R::Edit>, Refusal> + Send + Sync + 'static,
     ) -> Self {
         Openings {
+            jobs: crate::derived::Jobs::default(),
             rules: Arc::new(rules),
             decode: Arc::new(decode),
             providers: Vec::new(),
@@ -285,6 +287,7 @@ where
             ));
         }
         Openings {
+            jobs: self.jobs,
             rules: Arc::new(rules),
             decode: Arc::new(decode),
             providers: self.providers,
@@ -344,6 +347,23 @@ where
     /// the adapter before the owner starts.
     pub fn compose(&mut self, compose: impl FnOnce(&mut CoreAdapter<R>) + Send + 'static) {
         self.compose.push(Box::new(compose));
+    }
+
+    /// The same derived-work opening an App fills.
+    pub fn derived<D, F>(&mut self, domain: D, schedule: F)
+    where
+        D: crate::derived::ExecutionDomain,
+        F: Fn(
+                &cardo_core::Graph<R>,
+                &crate::derived::RegistryView,
+                &Value,
+            ) -> Result<Option<crate::derived::JobInput<D::Submission>>, Refusal>
+            + Send
+            + 'static,
+    {
+        self.provider_json(crate::derived::declarations());
+        let service = crate::derived::Derived::new(domain, schedule, self.jobs.clone());
+        self.compose(move |adapter| adapter.derived(service));
     }
 
     pub fn executor(&mut self, executor: Arc<dyn WorkExecutor>) {
@@ -600,7 +620,7 @@ impl Kernel {
         }
         for binding in openings.bindings {
             adapter
-                .bind(binding.into_binding_with_store(store.clone()))
+                .bind(binding.into_binding_with_context(store.clone(), openings.jobs.clone()))
                 .map_err(|failure| {
                     Failure::new(
                         &failure.code,
@@ -616,6 +636,7 @@ impl Kernel {
         for compose in openings.compose {
             compose(&mut adapter);
         }
+        adapter.derived_directories(&openings.dirs);
         let owner = RuntimeOwner::start_with_keys(
             adapter,
             openings.executor.unwrap_or_else(|| Arc::new(NoWork)),

@@ -327,6 +327,9 @@ fn result_out(op: &str, result: &mut Value) {
         }
         "resync" => {
             rename(result, "documents", "graphs");
+            if let Some(jobs) = result.get_mut("jobs").and_then(Value::as_array_mut) {
+                jobs.iter_mut().for_each(job_out);
+            }
             if let Some(graphs) = result.get_mut("graphs").and_then(Value::as_object_mut) {
                 graphs.values_mut().for_each(readback_out);
             }
@@ -355,6 +358,13 @@ pub(super) fn line_out(mut line: Value) -> Value {
     line
 }
 
+fn job_out(job: &mut Value) {
+    graph_key(job);
+    if let Some(row) = job.as_object_mut() {
+        row.remove("current");
+    }
+}
+
 fn event_out(event: &mut Value) {
     let kind = event["kind"].as_str().unwrap_or("").to_owned();
     let kind = match kind.strip_prefix("document.") {
@@ -368,7 +378,7 @@ fn event_out(event: &mut Value) {
         readback_out(readback);
     }
     if let Some(job) = event.get_mut("job").filter(|j| j.is_object()) {
-        graph_key(job);
+        job_out(job);
     }
     let Some(detail) = event.get_mut("detail").filter(|d| d.is_object()) else {
         return;

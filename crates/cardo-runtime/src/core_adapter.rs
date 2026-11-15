@@ -383,6 +383,13 @@ where
         self.derived = Some(Box::new(service));
     }
 
+    /// Final app directories, also used by provider reloads.
+    pub fn derived_directories(&mut self, directories: &[PathBuf]) {
+        if let Some(service) = &mut self.derived {
+            service.directories(directories);
+        }
+    }
+
     /// All graph-changing paths (including worker and ingest commits) pass
     /// their changes here before the owner publishes them. Replacements
     /// made by future load/reload operations use GraphReplaced too.
@@ -390,7 +397,7 @@ where
         let service = self.derived.as_mut()?;
         let mut scheduled = None;
         let mut jobs = Vec::new();
-        for change in changes.iter() {
+        for change in changes.iter_mut() {
             let (reason, schedule) = match change.kind {
                 ChangeKind::Receipt | ChangeKind::AuthoredCommitted => ("revision_changed", true),
                 ChangeKind::GraphOpened => ("graph_opened", false),
@@ -408,6 +415,11 @@ where
             let (answer, emitted) =
                 service.changed(id, graph, &self.registry.snapshot(), reason, schedule);
             if schedule {
+                if let Some(answer) = &answer
+                    && let Some(detail) = change.detail.as_mut().and_then(Value::as_object_mut)
+                {
+                    detail.insert("scheduled".into(), answer.clone());
+                }
                 scheduled = answer;
             }
             jobs.extend(emitted);
@@ -423,6 +435,9 @@ where
             && let Some(value) = value.as_object_mut()
         {
             value.insert("scheduled".into(), scheduled);
+        }
+        if let Some(service) = &mut self.derived {
+            report.changes.extend(service.poll());
         }
     }
 
@@ -1108,6 +1123,15 @@ where
                 let declarations = ProviderDeclarations::from_json(&arguments).map_err(refused)?;
                 let provider = declarations.provider.clone();
                 if declarations.operations.iter().any(|operation| {
+                    if self.derived.is_some()
+                        && provider == "job"
+                        && matches!(
+                            operation.name.as_str(),
+                            "job.start" | "job.status" | "job.result" | "job.cancel"
+                        )
+                    {
+                        return false;
+                    }
                     self.bindings
                         .get(&operation.name)
                         .is_none_or(|binding| binding.provider != provider)
@@ -1478,7 +1502,10 @@ where
         };
     }
     fn set_owner_waker(&mut self, waker: OwnerWaker) {
-        self.ingest.set_owner_waker(waker);
+        self.ingest.set_owner_waker(waker.clone());
+        if let Some(service) = &mut self.derived {
+            service.set_owner_waker(waker);
+        }
     }
     fn next_deadline(&self) -> Option<std::time::Instant> {
         self.ingest.next_deadline(
@@ -1782,7 +1809,7 @@ fn rebase_guarded<D: Rules>(
 /// A core refusal on the wire: its code and message as before, and its
 /// violations in `details.violations` (wire v2 §8.1). A rule raised with a
 /// bare string is one violation at path "".
-fn refused(error: Refusal) -> DispatchFailure {
+pub fn refused(error: Refusal) -> DispatchFailure {
     let whole = |rule: &str, message: &str| vec![violation_json("", rule, message, None)];
     let listed = |violations: &[Violation], prefix: &str| {
         violations

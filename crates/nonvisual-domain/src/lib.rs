@@ -1186,7 +1186,7 @@ mod tests {
     use super::*;
     use cardo_execution::identity::IdentityMap;
     use cardo_execution::job::{Currentness, ExecutionBinding, JobState};
-    use cardo_execution::service::EvaluationService;
+    use cardo_execution::service::{EvaluationService, JobInput};
     use std::collections::BTreeMap;
     use std::time::Instant;
 
@@ -1218,38 +1218,38 @@ mod tests {
         service
             .submit(
                 binding(context, revision),
-                json!({"profile": context}),
-                None,
-                vec![json!({"record_id": "r-1"})],
-                json!([]),
-                None,
-                request,
-                NonvisualSubmission {
-                    family: "metric".into(),
-                    operation: operation.into(),
-                    expected_ports: expected,
+                JobInput {
+                    worker: request,
+                    private: NonvisualSubmission {
+                        family: "metric".into(),
+                        operation: operation.into(),
+                        expected_ports: expected,
+                    },
                 },
-                IdentityMap::new(
-                    BTreeMap::from([identity_entry("private-1", "nv-symbol-v1-0".into(), "r-1")]),
-                    NONVISUAL_VOCABULARY,
-                ),
             )
             .expect("submit queues")
             .job_id
     }
 
     fn wait_terminal<D: cardo_execution::service::ExecutionDomain>(
-        service: &EvaluationService<D>,
+        service: &mut EvaluationService<D>,
         job_id: &str,
     ) -> JobState {
         let deadline = Instant::now() + DIRECT_CALL_TIMEOUT;
         loop {
+            service.poll();
             let state = service
                 .jobs()
                 .get(job_id)
                 .map(|job| job.state)
                 .expect("job present");
-            if state.terminal() && service.executing().as_deref() != Some(job_id) {
+            if state.terminal()
+                && service
+                    .jobs()
+                    .get(job_id)
+                    .expect("present")
+                    .executor_retired
+            {
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 return service
                     .jobs()
@@ -1348,7 +1348,7 @@ mod tests {
             "nonvisual.summarize",
             vec!["summary".into()],
         );
-        assert_eq!(wait_terminal(&service, &job), JobState::Succeeded);
+        assert_eq!(wait_terminal(&mut service, &job), JobState::Succeeded);
         let jobs = service.jobs();
         let record = jobs.get(&job).expect("job kept");
         let summary = record
@@ -1372,7 +1372,7 @@ mod tests {
             "nonvisual.summarize",
             vec!["projection".into()],
         );
-        assert_eq!(wait_terminal(&service, &job), JobState::Failed);
+        assert_eq!(wait_terminal(&mut service, &job), JobState::Failed);
         let jobs = service.jobs();
         let record = jobs.get(&job).expect("job kept");
         assert!(record.result.is_none());
@@ -1401,8 +1401,8 @@ mod tests {
             "nonvisual.summarize",
             vec!["summary".into()],
         );
-        assert_eq!(wait_terminal(&service, &left), JobState::Succeeded);
-        assert_eq!(wait_terminal(&service, &right), JobState::Succeeded);
+        assert_eq!(wait_terminal(&mut service, &left), JobState::Succeeded);
+        assert_eq!(wait_terminal(&mut service, &right), JobState::Succeeded);
         let jobs = service.jobs();
         assert!(!jobs.get(&left).expect("left").is_released());
         assert!(!jobs.get(&right).expect("right").is_released());
@@ -1421,7 +1421,7 @@ mod tests {
         );
         // Native calls complete immediately; cancelling afterwards is a
         // terminal no-op that stays honest about publishability.
-        assert_eq!(wait_terminal(&service, &job), JobState::Succeeded);
+        assert_eq!(wait_terminal(&mut service, &job), JobState::Succeeded);
         let report = service.cancel(&job).expect("cancel accepted");
         assert!(report.already_terminal);
         assert!(report.publishable);
@@ -1528,21 +1528,14 @@ mod tests {
         let receipt = service
             .submit(
                 binding("a", 1),
-                json!({"profile": "a"}),
-                None,
-                vec![json!({"record_id": "r-1"})],
-                json!([]),
-                None,
-                json!({"inputs": []}),
-                NonvisualSubmission {
-                    family: "metric".into(),
-                    operation: "nonvisual.summarize".into(),
-                    expected_ports: vec!["summary".into()],
+                JobInput {
+                    worker: json!({"inputs": []}),
+                    private: NonvisualSubmission {
+                        family: "metric".into(),
+                        operation: "nonvisual.summarize".into(),
+                        expected_ports: vec!["summary".into()],
+                    },
                 },
-                IdentityMap::new(
-                    BTreeMap::from([identity_entry("private-1", "nv-symbol-v1-0".into(), "r-1")]),
-                    NONVISUAL_VOCABULARY,
-                ),
             )
             .expect("submit queues");
         // Wait until the provider call is actually in flight and gated.
@@ -1561,7 +1554,10 @@ mod tests {
         // Release the gate: the late answer arrives after cancel and must be
         // recorded as discarded, never published.
         drop(gate_tx);
-        assert_eq!(wait_terminal(&service, &receipt.job_id), JobState::Canceled);
+        assert_eq!(
+            wait_terminal(&mut service, &receipt.job_id),
+            JobState::Canceled
+        );
         let jobs = service.jobs();
         let record = jobs.get(&receipt.job_id).expect("job kept");
         assert!(record.result.is_none());

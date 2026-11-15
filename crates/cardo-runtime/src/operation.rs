@@ -70,6 +70,7 @@ impl<Receiver, Context, Result, Refusal, Declaration>
 /// returns, so a refusal or a panic before it returns leaves the committed
 /// graph as it was.
 pub struct GraphView<'a, D: cardo_core::Rules> {
+    pub jobs: crate::derived::Jobs,
     graph: &'a mut cardo_core::Graph<D>,
     store: Option<&'a cardo_store::Store>,
 }
@@ -139,8 +140,7 @@ impl<D: cardo_core::Rules + 'static> GraphHandler<D> {
         }
     }
 
-    /// The one adapter to the binding `CoreAdapter` takes. CoreAdapter runs
-    /// every binding inside the panic boundary (`crate::guard`).
+    /// Bind both product contexts to the same owner and per-call store.
     pub fn into_binding(
         self,
     ) -> OperationBinding<
@@ -149,12 +149,34 @@ impl<D: cardo_core::Rules + 'static> GraphHandler<D> {
         crate::core_adapter::OperationResult<D::Edit>,
         cardo_core::Refusal,
     > {
-        self.into_binding_with_store(None)
+        self.into_binding_with_context(None, crate::derived::Jobs::default())
     }
-
     pub fn into_binding_with_store(
         self,
         store: Option<cardo_store::Store>,
+    ) -> OperationBinding<
+        cardo_core::Graph<D>,
+        cardo_core::Context,
+        crate::core_adapter::OperationResult<D::Edit>,
+        cardo_core::Refusal,
+    > {
+        self.into_binding_with_context(store, crate::derived::Jobs::default())
+    }
+    pub fn into_binding_with_jobs(
+        self,
+        jobs: crate::derived::Jobs,
+    ) -> OperationBinding<
+        cardo_core::Graph<D>,
+        cardo_core::Context,
+        crate::core_adapter::OperationResult<D::Edit>,
+        cardo_core::Refusal,
+    > {
+        self.into_binding_with_context(None, jobs)
+    }
+    pub fn into_binding_with_context(
+        self,
+        store: Option<cardo_store::Store>,
+        jobs: crate::derived::Jobs,
     ) -> OperationBinding<
         cardo_core::Graph<D>,
         cardo_core::Context,
@@ -172,6 +194,7 @@ impl<D: cardo_core::Rules + 'static> GraphHandler<D> {
                     &mut GraphView {
                         graph,
                         store: call_store.as_ref(),
+                        jobs: jobs.clone(),
                     },
                     context,
                     arguments,

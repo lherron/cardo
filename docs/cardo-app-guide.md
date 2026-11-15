@@ -87,7 +87,8 @@ Every opening is a builder method on `App`. All of them are optional.
 | Migrations | `.migration(type, f)` | A rewrite for a changed type (design §3.9). Stored; applied by T-13559. |
 | Resources | `.attacher(type, f)` | The `resource.attach` answer for an attachable type (wire v2 §18). |
 | Owners | `.owners(\|control\| router)` | Several owners behind the product's `OwnerRouter` (design §5.4). The router builds and owns its owners, so the single-owner openings above refuse with it (`owners_exclusive`). `OwnerControl::retire` ends a retired owner's streams once the wire is bound. |
-| Executor | `.executor(Arc<dyn WorkExecutor>)` | Passed to the owner. `CoreAdapter` runs its own worker calls and does not use it; its contract is its own task. |
+| Derived work | `.derived(domain, schedule)` | One evaluation service per owner. The hook takes the committed graph, registry view and opaque context; see below. |
+| Executor | `.executor(Arc<dyn WorkExecutor>)` | Passed to the owner unchanged for pending commands. Derived work uses `.derived`. |
 | Ledger sources | `.ledger_sources(LedgerSources)` | Rust ledger sources (wire v2 §3.7), declared in discovery and served. |
 | Owner composition | `.compose(\|adapter\| …)` | What the named openings do not cover yet: Rust workers and ingest sources (`CoreAdapter::worker`, `source_worker`, `in_process_worker`), cursored subscriptions (`CoreAdapter::subscriptions`). Runs on the adapter before the owner starts. |
 | Clock | `.clock(Clock)` | Everything in the kernel that reads time reads this; the system clock by default. |
@@ -176,6 +177,18 @@ Beside the base operations of the wire (`docs/cardo-wire-v3.md`), every app answ
 ### 3.10 Testing an app
 
 `cardo_app::test::start(app)` runs the whole app in the test's process on a scratch root under `/tmp`, and returns once it serves (`Running`: `socket()`, `record()`, `paths`, `stop()`, `wait()`). It installs no signal handlers and prints no ready line. A start that refuses answers `Refused { exit, paths }`, whose `record()` is the failed record. `crates/cardo-app/tests/app.rs` is the example. `cardo <mount> conform` runs the wire suite's socket classes against a served app (`docs/cardo-cli.md` §4).
+
+### Derived work
+
+`App::derived` and `parts::Openings::derived` host `cardo-execution::EvaluationService` on the owner (`crates/cardo-app/src/derived.rs`, `Derived`). The hook takes `(&Graph<R>, &RegistryView, &Value)` and returns `Result<Option<JobInput<D::Submission>>, Refusal>`. `JobInput` has a `worker: Value` and a `private: D::Submission`; the domain passes only the worker part across its process boundary. Presentation, resource snapshots and identity projection belong in those product values. No product fields enter the shared job table.
+
+An `ExecutionDomain` implements `execute` for a minimal worker adapter, or overrides `execute_job` to receive `JobContext { job_id, binding, cancel }` and return `JobOutput { result, diagnostics }`. The domain is long-lived. A native domain needs no backend; a worker domain overrides `backend_start` with the factory that `EvaluationService` starts, owns and replaces. The service receives the final app directories at activation; registry changes queue a worker reload before later jobs. A reload failure fails jobs until a successful reload rather than running stale provider code. A domain panic fails that job and the next job can run.
+
+After each commit, undo and redo, the hook runs with `{}` context; `job.start {graph, target, context?}` uses the same hook. Equal whole-fence, registry-generation and context bindings join a queued, running or succeeded job before the expensive hook runs. The response's `scheduled` member carries `{job_id, binding}` or `{error}`; a hook refusal leaves the commit intact and explicit start returns that refusal. Receipt event details also carry `scheduled`, including for a product handler whose answer is a scalar.
+
+A graph handler's `GraphView` carries `jobs`. `ctx.jobs.result(job_id, allow_stale)` returns a shared `Arc<Value>` through the same authority as the wire; `ctx.jobs.status(job_id)` reads metadata without serializing the result. Payload byte counts are cached when recorded and zeroed on release. `ctx.jobs.invalidate(reason, Which::Job(id))` (or `Which::Graph(name)`, `Which::All`) requests product invalidation in that operation's change set. `ctx.jobs.keep_for_inspection(reason, which)` explicitly retains a completed result. Ordinary invalidation releases payloads; late results keep facts, never bytes. Inspection payloads remain fetchable with `job.result {job_id, allow_stale: true}` until their binding moves or a newer success for that same binding releases them. `job.status {job_id}` reports stored state, diagnostics, invalidation, late facts, finished status and retained payload bytes. `job.cancel {job_id}` signals cancellation and prevents pending publication.
+
+The worker wakes the owner immediately on start and completion; only the owner records events and results, without committing or extending undo history. Protocol 3 `resync` includes `jobs` rows with one state field and no `current` flag. Commit, undo, redo, graph close/open, registry reload and graph replacements invalidate in the originating change set. Load/reload implementations must report `GraphReplaced` through the adapter seam. See lattice design §9.5 (r21) for the contract, `crates/cardo-proof/src/derived.rs` for a complete fixture, and `conformance/derived_suite.py` for the commit and session regression classes and their break proxies.
 
 ### 3.11 Dropping down: the parts
 

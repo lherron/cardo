@@ -110,6 +110,8 @@ def main():
     ]
     agent = [sys.executable, os.path.join(HERE, "agent_effect_suite.py"), "--binary", proof]
     legs += [
+        ("derived", [sys.executable, os.path.join(HERE, "derived_suite.py"), "--binary", proof,
+                     "--prove-red", "--log-dir", os.path.join(red, "derived")], []),
         ("agent", agent + ["--workdir", os.path.join(args.work, "agent")], []),
         ("agent-red", agent + ["--workdir", os.path.join(args.work, "agent-red"),
                                "--prove-red", "--log-dir", args.red_logs], []),

@@ -8,6 +8,8 @@ carry no breakage switch.
     break_proxy.py --listen PATH --upstream PATH --mode MODE --write-op OP
 
 Modes (the class each one breaks):
+  derived_eager, derived_session
+               forget eager job invalidation at commit or graph close/open
   envelope     answers an unparseable line with id "0" instead of null
   discovery    drops the write operation from discovery and, on a wire v2
                discovery object, empties node_types
@@ -217,6 +219,13 @@ def broken(mode, write_op, upstream, text):
         saved["revision"] += 5
         with open(path, "w") as handle:
             handle.write(json.dumps(saved, indent=2) + "\n")
+    elif mode in ("derived_eager", "derived_session") and ok and op == "job.status":
+        # A host that forgot eager invalidation still exposes the previous
+        # publication state. The suite must fail on its own state assertion.
+        reason = (result.get("invalidation") or {}).get("reason")
+        reasons = {"revision_changed"} if mode == "derived_eager" else {"graph_closed", "graph_opened", "graph_replaced"}
+        if result.get("state") == "obsolete" and reason in reasons:
+            result["state"] = result["invalidation"]["previous_state"]
     elif mode == "generation" and ok and isinstance(result, dict):
         for key in ("generation", "epoch"):
             if key in result and op.startswith(("registry.", "provider.")) and op != "provider.inspect":
@@ -441,7 +450,7 @@ def main():
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
         "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
-        "owners", "undescribed", "example", "narrow", "card_budget"])
+        "owners", "undescribed", "example", "narrow", "card_budget", "derived_eager", "derived_session"])
     parser.add_argument("--write-op", required=True)
     parser.add_argument("--protocol", type=int, choices=[2, 3], default=2)
     args = parser.parse_args()

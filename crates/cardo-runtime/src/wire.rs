@@ -1925,6 +1925,15 @@ fn fence(
 
 /// Recover the current owner cursor and every graph's node readback.
 pub fn resync(client: &KernelClient, id: Value, arguments: &Value) -> Value {
+    resync_inner(client, id, arguments, false)
+}
+
+/// Protocol 3 includes the owner's recorded jobs in the same snapshot.
+pub(crate) fn resync_jobs(client: &KernelClient, id: Value, arguments: &Value) -> Value {
+    resync_inner(client, id, arguments, true)
+}
+
+fn resync_inner(client: &KernelClient, id: Value, arguments: &Value, jobs: bool) -> Value {
     if arguments.as_object().is_none_or(|args| !args.is_empty()) {
         return error(id, "invalid_argument", "resync takes no arguments");
     }
@@ -1940,8 +1949,12 @@ pub fn resync(client: &KernelClient, id: Value, arguments: &Value) -> Value {
                     )
                 })
                 .collect();
-            json!({"id": id, "ok": true, "result": {"cursor": snapshot.cursor,
-                "host_incarnation": snapshot.host_incarnation, "documents": graphs}})
+            let mut result = json!({"cursor": snapshot.cursor,
+                "host_incarnation": snapshot.host_incarnation, "documents": graphs});
+            if jobs {
+                result["jobs"] = json!(snapshot.jobs);
+            }
+            json!({"id": id, "ok": true, "result": result})
         }
         Err(failure) => error(id, &failure.code, &failure.message),
     }
