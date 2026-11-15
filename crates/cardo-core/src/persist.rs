@@ -350,3 +350,21 @@ impl<'de> Visitor<'de> for ExactVisitor {
         Ok(Value::Array(array))
     }
 }
+
+/// A cooperating open/move lock outside the saved file (which is replaced
+/// atomically on every save). Hold the returned file for the whole use.
+pub fn lock_graph_file(path: &Path) -> io::Result<File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(PathBuf::from(name))?;
+    file.try_lock().map_err(io::Error::other)?;
+    Ok(file)
+}

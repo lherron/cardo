@@ -462,6 +462,37 @@ impl Candidate {
         }
         Ok(())
     }
+    /// Internal migration: retain identity, creation revision, domain and links.
+    /// Normal edits still require content available at the current version.
+    pub(crate) fn migrate_payload(
+        &mut self,
+        id: &str,
+        from_version: u64,
+        to_version: u64,
+        payload: Value,
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        let original = self.nodes.get(id).ok_or_else(|| err("node_missing", id))?;
+        if original.schema_version != from_version || to_version <= from_version {
+            return Err(err("migration_version_mismatch", id));
+        }
+        if context
+            .registry()
+            .node_type(&original.type_name, to_version)
+            .is_none()
+        {
+            return Err(err("migration_version_undeclared", id));
+        }
+        let mut node = (**original).clone();
+        node.payload = payload;
+        node.schema_version = to_version;
+        node.updated_revision = self.base_revision + 1;
+        self.nodes.insert(id.into(), Arc::new(node));
+        self.unindexed.insert(id.into());
+        self.changes.changed.insert(id.into());
+        Ok(())
+    }
+
     pub fn replace_layer(
         &mut self,
         id: &str,

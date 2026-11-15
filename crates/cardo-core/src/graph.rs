@@ -65,6 +65,13 @@ pub trait Rules {
 #[derive(Clone, Debug)]
 pub enum CoreEdit {
     Create(Node),
+    /// Runtime-only migration; deliberately absent from every wire decoder.
+    MigratePayload {
+        id: String,
+        from_version: u64,
+        to_version: u64,
+        payload: Value,
+    },
     ReplaceLayer {
         id: String,
         layer: NodeLayer,
@@ -234,6 +241,14 @@ impl CoreEdit {
     pub fn apply(&self, candidate: &mut Candidate, context: &Context) -> Result<(), Refusal> {
         match self {
             Self::Create(node) => candidate.create(node.clone()),
+            Self::MigratePayload {
+                id,
+                from_version,
+                to_version,
+                payload,
+            } => {
+                candidate.migrate_payload(id, *from_version, *to_version, payload.clone(), context)
+            }
             Self::ReplaceLayer { id, layer, value } => {
                 candidate.replace_layer(id, *layer, value.clone(), context)
             }
@@ -562,6 +577,47 @@ impl<D: Rules> Graph<D> {
         let mut graph = Self::create(rules, graph_data.graph_id(), policy);
         graph.load(graph_data, context)?;
         Ok(graph)
+    }
+
+    /// Open saved data with an internal migration staged before rules see
+    /// it. The caller attaches durability and commits before serving it.
+    /// Ordinary load admission is unchanged when no migration is declared.
+    pub fn open_migrating(
+        rules: D,
+        mut data: GraphData,
+        policy: HistoryPolicy,
+        rebuildable: bool,
+        edits: Vec<CoreEdit>,
+        context: &Context,
+    ) -> Result<(Self, Stage<D::Edit>), Refusal> {
+        if edits.is_empty()
+            || !edits
+                .iter()
+                .all(|e| matches!(e, CoreEdit::MigratePayload { .. }))
+        {
+            return Err(Refusal::invalid(
+                "migration_edits_required",
+                "only internal migration edits",
+            ));
+        }
+        data.validate_loaded(context)?;
+        data.index_keys(context)?;
+        let mut graph = if rebuildable {
+            Self::create_rebuildable(rules, data.graph_id(), policy)
+        } else {
+            Self::create(rules, data.graph_id(), policy)
+        };
+        graph.graph_data = data;
+        let stage = graph.stage_core(
+            &Target::Current,
+            edits,
+            Origin::new("registry.migrate", "kernel"),
+            context,
+        )?;
+        // Opening judges the entire rewritten graph, including unchanged
+        // available nodes, just as normal load admission does.
+        stage.candidate.validate(context)?;
+        Ok((graph, stage))
     }
 
     /// Load or reset: a new session and history cleared, the revision
