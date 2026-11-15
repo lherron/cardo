@@ -260,13 +260,19 @@ fn graph_key(value: &mut Value) {
 
 fn fence_out(fence: &mut Value) {
     graph_key(fence);
-    if fence["kind"] == "whole_document" {
+    if fence["kind"] == "whole_document"
+        || (fence.get("kind").is_none() && fence.get("revision").is_some())
+    {
         fence["kind"] = json!("whole_graph");
     }
 }
 
 fn readback_out(readback: &mut Value) {
     graph_key(readback);
+    if readback.get("session").is_some() && readback.get("revision").is_some() {
+        readback["fence"] = json!({"kind": "whole_graph", "graph": readback["graph"],
+            "session": readback["session"], "revision": readback["revision"]});
+    }
     if let Some(error) = readback.get_mut("error") {
         error_out(error);
     }
@@ -309,8 +315,10 @@ fn result_out(op: &str, result: &mut Value) {
         return receipt_out(result);
     }
     match op {
-        "document.open" | "document.close" | "document.save" | "ingest.attach"
-        | "ingest.detach" | "ingest.wake" => graph_key(result),
+        "document.open" => fence_out(result),
+        "document.close" | "document.save" | "ingest.attach" | "ingest.detach" | "ingest.wake" => {
+            graph_key(result)
+        }
         "document.inspect" => readback_out(result),
         "document.query" | "query.subscribe" => {
             if let Some(fence) = result.get_mut("fence") {
@@ -357,7 +365,7 @@ fn event_out(event: &mut Value) {
     graph_key(event);
     rename(event, "document", "readback");
     if let Some(readback) = event.get_mut("readback").filter(|r| r.is_object()) {
-        graph_key(readback);
+        readback_out(readback);
     }
     if let Some(job) = event.get_mut("job").filter(|j| j.is_object()) {
         graph_key(job);

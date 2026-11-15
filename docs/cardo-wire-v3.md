@@ -240,6 +240,8 @@ cardo-proof's `nonvisual` provider has one operation of each file kind, so a cli
 
 ## 5. Fences on writes (class `fence`)
 
+Every read fence carries `kind: "whole_graph"` with `graph`, `session` and `revision`, and can be sent back unchanged as `target.fence`. `graph.inspect` includes it as `fence`, beside its existing identity and readback fields. Query snapshots, subscription diffs, resync readbacks and stale-page fences use the same shape.
+
 Every write presents a fence. `args.target = {"fence": {"kind": "whole_graph", "graph", "session", "revision"}}`, or the node-scoped form below.
 
 - Unknown keys and unknown kinds are refused `invalid_target`. `"current"` is for in-process callers only, and the wire refuses it `fence_required`.
@@ -270,7 +272,7 @@ A batch commits whole or not at all. The suite sends a batch whose second edit i
 - `graph.save` writes cardo's saved-graph file (semantics §8.1). Its on-disk format is unchanged by protocol 3: exactly the keys `{cardo_doms: 1, format, format_version: 1, document_id, revision, nodes}`, nodes in id order, then a trailing newline, `revision` the core revision. Arris natives and Loggia's UI state are saved in it.
 - Load restores the saved revision and nodes and mints a new session, whose token starts with `s-`. A write fenced by the session from before the load is refused as stale.
 - A file with another `format_version`, `cardo_doms` or `format` is refused `format_unsupported`, and the open graph is untouched.
-- `graph.open {graph, history?, source?, durability, rebuildable?, ingest_only?}` answers the new graph's fence `{graph, session, revision}`. `durability` is `{"mode": "explicit_save", "path"?}`, `{"mode": "per_commit", "path"}` or `{"mode": "none"}`. A `source` with `explicit_save` and no `path` becomes the save path. It refuses `graph_open` (already open), `format_required` (a `source` or `per_commit` on a kernel composed with no format) and `graph_name_mismatch` (the file's graph differs from the argument). `rebuildable: true` and `durability: {"mode": "none"}` open a rebuildable graph: `none` without `rebuildable` refuses `not_rebuildable`, `none` with a `source` refuses `invalid_argument`, and a `none` graph opens empty every time and cannot be saved (`save_mode`). A rebuildable graph refuses `not_rebuildable` for a type that is not `observation: true` (or `cardo.ingest_cursor`). `ingest_only` is §22's.
+- `graph.open {graph, history?, source?, durability, rebuildable?, ingest_only?}` answers the new graph's fence `{kind: "whole_graph", graph, session, revision}`. `durability` is `{"mode": "explicit_save", "path"?}`, `{"mode": "per_commit", "path"}` or `{"mode": "none"}`. A `source` with `explicit_save` and no `path` becomes the save path. It refuses `graph_open` (already open), `format_required` (a `source` or `per_commit` on a kernel composed with no format) and `graph_name_mismatch` (the file's graph differs from the argument). `rebuildable: true` and `durability: {"mode": "none"}` open a rebuildable graph: `none` without `rebuildable` refuses `not_rebuildable`, `none` with a `source` refuses `invalid_argument`, and a `none` graph opens empty every time and cannot be saved (`save_mode`). A rebuildable graph refuses `not_rebuildable` for a type that is not `observation: true` (or `cardo.ingest_cursor`). `ingest_only` is §22's.
 - `graph.save {graph, path?}` answers `{graph, path}` and remembers `path` as the save path. `graph.close {graph}` answers `{graph}`, or refuses `graph_unknown`.
 - All three refuse a fence (`invalid_target`) and an unknown field (`invalid_input`).
 
@@ -286,7 +288,7 @@ Both verbs are answered by the wire from an owner snapshot, not as registry oper
 
 **`graph.query`**: a read, `fences_on: graph`, no fence (`invalid_target` if present). Arguments, closed: `graph`; `type` (one node type name); `where` (equality on dotted paths into payload, or `domain.<attr>`; every pair must hold); `fields` (payload projection, dotted paths; absent or `[]` is the whole payload); `order` (`[{field, dir}]`, fields `id`, `revision` or a dotted payload path; default `[{field: "id", dir: "asc"}]`); `limit` (default 200, max 5000; above refuses `invalid_argument`); `after` (the previous page's `next`).
 
-Result: `{"fence": {"graph", "session", "revision"}, "cursor", "rows": [...], "next"}`.
+Result: `{"fence": {"kind": "whole_graph", "graph", "session", "revision"}, "cursor", "rows": [...], "next"}`.
 - `fence` is the whole-graph fence the rows were read at, from the same owner snapshot as `rows` and `cursor`; `cursor` is the event cursor of that snapshot, the number `events.subscribe {after: cursor}` continues from.
 - A row is `{id, type, revision, payload, domain, links}`: `revision` is the node's `updated_revision` (what a node read predicate compares), `payload` whole or projected (a projected path a row lacks is omitted from it), `domain` its family attributes (`{}` when none), `links` one `{parent, order}` per registered hierarchy.
 - `where` compares by JSON equality. Ordering compares numbers as numbers, strings as strings, `null`/absent last, ties by `id` ascending; mixed types compare by JSON type rank (`null < bool < number < string < array < object`) then value.
@@ -300,7 +302,7 @@ Result: `{"fence": {"graph", "session", "revision"}, "cursor", "rows": [...], "n
 - A graph that is not open refuses `graph_unknown`.
 
 **Class assertions.**
-1. `graph.query` with no filter on a graph of three committed nodes returns three rows by id with the six keys, a `fence` equal to `graph.inspect`'s `{graph, session, revision}`, and a `cursor` equal to a fresh `resync`'s when nothing moved.
+1. `graph.query` with no filter on a graph of three committed nodes returns three rows by id with the six keys, a `fence` equal to `graph.inspect`'s `fence`, and a `cursor` equal to a fresh `resync`'s when nothing moved.
 2. `type`, nested `where`, `fields`, numeric `order` desc (10 before 9) and paging with `limit: 1` (every row once); a commit between pages refuses `stale_page`.
 3. A row's `revision` as a node read predicate commits; after a commit touching that row the same predicate refuses `stale_read`.
 4. `query.subscribe` replies with the snapshot; a matching create yields one diff whose `receipt_id` is the commit's and `fence.revision` its `revision_after`; a non-matching commit yields no diff within 500 ms; a delete, and a change that leaves the filter, yield `remove`.
@@ -323,9 +325,9 @@ The reply is `{"id", "ok": true, "result": {"cursor", "host_incarnation"[, "repl
 - **Overflow** of a live subscriber: the stream emits the events already queued, then `{"event": {"kind": "lag", "after": <last delivered cursor>}}`, and closes. `events.subscribe {after}` with that cursor resumes without a resync when the gap is on the ring.
 - A close makes older cursors lag: a resume whose cursor predates the newest close refuses `lag` unless it names only graphs whose lanes predate the close.
 
-**`resync`** takes no arguments (`invalid_argument` otherwise) and answers `{cursor, host_incarnation, graphs}` from one owner snapshot. `graphs` is keyed by graph name; each available entry is `graph.inspect`'s result `{graph, session, revision, registry_generation, nodes}` plus `bootstrapping` where the graph has the flag; an unavailable entry has the identity and revision fields and `error: {code, message, details}` in place of `nodes`, and `graph.inspect` refuses that graph with the same error. To recover without a cursor on the ring: subscribe, resync, then discard stream events at or before the resync cursor.
+**`resync`** takes no arguments (`invalid_argument` otherwise) and answers `{cursor, host_incarnation, graphs}` from one owner snapshot. `graphs` is keyed by graph name; each available entry is `graph.inspect`'s result `{graph, session, revision, fence, registry_generation, nodes}` plus `bootstrapping` where the graph has the flag; an unavailable entry has the identity and revision fields and `error: {code, message, details}` in place of `nodes`, and `graph.inspect` refuses that graph with the same error. To recover without a cursor on the ring: subscribe, resync, then discard stream events at or before the resync cursor.
 
-**`graph.inspect {graph}`** is the readback: `{graph, session, revision, registry_generation, nodes}`; it takes exactly `graph` (`invalid_input` otherwise) and refuses `graph_unknown` for a graph that is not open.
+**`graph.inspect {graph}`** is the readback: `{graph, session, revision, fence, registry_generation, nodes}`; it takes exactly `graph` (`invalid_input` otherwise) and refuses `graph_unknown` for a graph that is not open.
 
 **Class assertions.**
 1. Subscribe, read `c0`; commit three times elsewhere; close. `{after: c0, kinds: ["receipt"]}` replays exactly 3, equal as parsed JSON to the lines the first stream saw, in order, with `cursor ≥` the third receipt's; a fourth commit arrives live.

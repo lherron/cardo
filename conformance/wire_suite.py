@@ -164,10 +164,11 @@ class Profile:
     responses; they assert nothing."""
 
     def query_fence(self, doc):
-        return {V.G: doc["id"], "session": doc["session"], "revision": doc["revision"]}
+        return {**({"kind": V.WHOLE} if V.v3 else {}),
+                V.G: doc["id"], "session": doc["session"], "revision": doc["revision"]}
 
     def write_at_read_fence(self, run, doc, fence, edits):
-        return run.wire.call(self.write_op, dict(edits=edits, target={"fence": dict(kind=V.WHOLE, **fence)}))
+        return run.wire.call(self.write_op, dict(edits=edits, target={"fence": fence if V.v3 else dict(kind=V.WHOLE, **fence)}))
 
     def fence_revision(self, fence):
         return fence["revision"]
