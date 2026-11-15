@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Derived work acceptance. --bin DIR defaults to the installed ~/.cargo/bin.
-With --only eager or session, runs that conformance class only.
+With --only eager, session or reload, runs that conformance class only.
 Break proofs are made by the conformance break proxy, not production flags.
 """
 import argparse, json, os, subprocess, tempfile, time, sys
@@ -121,6 +121,27 @@ def run(binary, only, broken=False):
     check(before['revision']==after['revision'] and before['session']!=after['session'],'replacement uses another session at same revision',after)
     check(status(old)['state']=='obsolete','session: close/open invalidates old job',status(old))
     check(old!=new,'session: replacement does not join old job',{'old':old,'new':new})
+   if only in (None,'reload'):
+    # A hot reload of a directory the app loaded (design §3.6) moves the
+    # generation; a job bound to the old one is obsolete in that change set.
+    commit(delay_ms=0); old=start()['job_id']; wait(old)
+    events=Wire(root+'/run/derived/kernel.sock')
+    events.ok('events.subscribe',{})
+    code=root+'/run/derived/derived-code'
+    os.makedirs(code+'/guides',exist_ok=True)
+    with open(code+'/guides/.reload.md.tmp','w') as f: f.write('# Reload\nA guide added while the app serves.\n')
+    os.replace(code+'/guides/.reload.md.tmp',code+'/guides/reload.md')
+    seen=[]
+    while not any(e.get('kind')=='registry.reloaded' for e in seen):
+     seen.append(json.loads(events.file.readline()).get('event',{}))
+    events.close()
+    reloaded=next(e for e in seen if e.get('kind')=='registry.reloaded')
+    changed=next((e for e in seen if e.get('kind')=='registry.changed'),{})
+    obsolete=next((e for e in seen if e.get('kind')=='job.changed' and (e.get('job') or {}).get('job_id')==old),{})
+    check(reloaded['detail']['outcome']=='reloaded' and status(old)['state']=='obsolete','reload: directory hot reload obsoletes the old job',status(old))
+    check(obsolete.get('cause') is not None and obsolete.get('cause')==changed.get('cause'),'reload: invalidation shares the reload change set',{'registry_cause':changed.get('cause'),'job_cause':obsolete.get('cause')})
+    new=start()['job_id']
+    check(new!=old and wait(new)['state']=='succeeded','reload: a job at the new generation succeeds',status(new))
    w.ok('kernel.stop');p.wait(timeout=15)
   finally:
    if proxy is not None: proxy.terminate();proxy.wait(timeout=10)
@@ -134,7 +155,8 @@ if __name__=='__main__':
  parser.add_argument('--log-dir')
  args=parser.parse_args()
  for case, assertion in [('eager','eager: old running job obsolete before second response'),
-                         ('session','session: close/open invalidates old job')]:
+                         ('session','session: close/open invalidates old job'),
+                         ('reload','reload: directory hot reload obsoletes the old job')]:
   run(args.binary,case)
   if args.prove_red:
    try: run(args.binary,case,True)

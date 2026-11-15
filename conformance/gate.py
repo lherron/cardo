@@ -112,6 +112,9 @@ def main():
     legs += [
         ("derived", [sys.executable, os.path.join(HERE, "derived_suite.py"), "--binary", proof,
                      "--prove-red", "--log-dir", os.path.join(red, "derived")], []),
+        ("reload", [sys.executable, os.path.join(HERE, "reload_suite.py"), "--binary", proof,
+                    "--workdir", os.path.join(args.work, "rl"), "--prove-red",
+                    "--log-dir", os.path.join(red, "reload")], []),
         ("agent", agent + ["--workdir", os.path.join(args.work, "agent")], []),
         ("agent-red", agent + ["--workdir", os.path.join(args.work, "agent-red"),
                                "--prove-red", "--log-dir", args.red_logs], []),

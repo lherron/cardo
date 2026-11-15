@@ -8,8 +8,12 @@ carry no breakage switch.
     break_proxy.py --listen PATH --upstream PATH --mode MODE --write-op OP
 
 Modes (the class each one breaks):
-  derived_eager, derived_session
-               forget eager job invalidation at commit or graph close/open
+  derived_eager, derived_session, derived_reload
+               forget eager job invalidation at commit, at graph close/open,
+               or at a directory's hot reload (registry_changed)
+  hot_replace  a failed hot load that replaces the generation: a kernel.status
+               whose last hot change was refused reads as reloaded, one
+               generation further (design §3.6's hot break mode)
   envelope     answers an unparseable line with id "0" instead of null
   discovery    drops the write operation from discovery and, on a wire v2
                discovery object, empties node_types
@@ -232,11 +236,17 @@ def broken(mode, write_op, upstream, text):
         saved["revision"] += 5
         with open(path, "w") as handle:
             handle.write(json.dumps(saved, indent=2) + "\n")
-    elif mode in ("derived_eager", "derived_session") and ok and op == "job.status":
+    elif mode == "hot_replace" and ok and op == "kernel.status" and isinstance(result, dict):
+        hot = (result.get("changes") or {}).get("hot") or {}
+        if hot.get("outcome") == "refused":
+            hot["outcome"] = "reloaded"
+            result["generation"] = (result.get("generation") or 0) + 1
+    elif mode in ("derived_eager", "derived_session", "derived_reload") and ok and op == "job.status":
         # A host that forgot eager invalidation still exposes the previous
         # publication state. The suite must fail on its own state assertion.
         reason = (result.get("invalidation") or {}).get("reason")
-        reasons = {"revision_changed"} if mode == "derived_eager" else {"graph_closed", "graph_opened", "graph_replaced"}
+        reasons = {"derived_eager": {"revision_changed"}, "derived_reload": {"registry_changed"}}.get(
+            mode, {"graph_closed", "graph_opened", "graph_replaced"})
         if result.get("state") == "obsolete" and reason in reasons:
             result["state"] = result["invalidation"]["previous_state"]
     elif mode == "generation" and ok and isinstance(result, dict):
@@ -464,7 +474,7 @@ def main():
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
         "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
         "owners", "undescribed", "example", "narrow", "card_budget", "derived_eager", "derived_session",
-        "batch_partial", "batch_blind"])
+        "derived_reload", "hot_replace", "batch_partial", "batch_blind"])
     parser.add_argument("--write-op", required=True)
     parser.add_argument("--protocol", type=int, choices=[2, 3], default=2)
     args = parser.parse_args()
