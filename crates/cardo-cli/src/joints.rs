@@ -72,6 +72,12 @@ fn addresses(schema: &Value, value: &Value, path: &str, field: &str, out: &mut V
 }
 fn error_value(error: &Fail) -> Value {
     match error {
+        Fail::Script(_) => refusal(
+            "script_failed",
+            "",
+            "script execution failed",
+            "read the script diagnostics",
+        ),
         Fail::Refused(e) | Fail::Unknown(e) | Fail::NotLive { error: e, .. } => e.clone(),
         Fail::Timeout(e) => e.clone(),
         Fail::Usage(message) => refusal(
