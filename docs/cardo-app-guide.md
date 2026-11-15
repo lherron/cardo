@@ -242,6 +242,7 @@ GraphHandler::new("notes.rename", "notes", |view, context, args| {
 ```
 
 - **The handler sees a `GraphView`, never the graph.** `view.graph()` reads the committed graph; `view.provision(count, prefix)` takes new ids. There is no `stage` and no `commit`: a handler changes the graph only through the edits it returns, which the runtime stages on a candidate and commits as one receipt. `OperationResult::read(value)` commits nothing.
+- **A read can return `view.fence_value()`**: `{kind: "whole_graph", graph, session, revision}`, ready for a protocol 3 caller to echo as `target.fence`. `view.graph().fence()` keeps its protocol 2 serialization.
 - **Declare every handled op** in a provider the app enables, under the same provider as the handler; a mismatch refuses the call `provider_mismatch`. A declared op with no Rust handler routes to that provider's worker (`.compose`, §3.2).
 - **Arguments** arrive checked against the declared input schema, with the routing fields (`graph`, `target`) removed. A graph op needs a fence (`target`) from a read, unless the app maps it to commit at current (`.current`, §3.2); without either it refuses `target_required`. The value it answers is checked against the declared output.
 - **Refuse with `Refusal::invalid(code, message)`**, or `Refusal::invalid_fix` to give the refusal its fix sentence (`crates/cardo-core/src/lib.rs`).

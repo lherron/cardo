@@ -240,7 +240,7 @@ fn take_id() -> GraphHandler<PanicRules> {
             panic!("fixture.take_id panicked after taking id {id}");
         }
         Ok(OperationResult::read(
-            json!({"id": id, "revision": view.graph().revision()}),
+            json!({"id": id, "revision": view.graph().revision(), "fence": view.fence_value()}),
         ))
     })
 }

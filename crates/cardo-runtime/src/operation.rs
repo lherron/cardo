@@ -85,6 +85,13 @@ impl<D: cardo_core::Rules> GraphView<'_, D> {
         self.graph
     }
 
+    /// The committed graph's protocol 3 fence, ready to echo as `target.fence`.
+    pub fn fence_value(&self) -> serde_json::Value {
+        let fence = self.graph.fence();
+        serde_json::json!({"kind": "whole_graph", "graph": fence.graph_id,
+            "session": fence.session, "revision": fence.revision})
+    }
+
     /// Ids unique in the graph and never issued in this session. An id
     /// taken by a call that then refuses or panics is never issued again;
     /// it is a gap.
