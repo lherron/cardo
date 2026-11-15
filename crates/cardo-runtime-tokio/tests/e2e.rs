@@ -338,11 +338,10 @@ fn two_hundred_subscribers_and_blocking_requests_leave_the_executor_free() {
         "{} heartbeat ticks in {elapsed:?}",
         lateness.samples
     );
-    assert!(
-        lateness.max < STARVATION_BUDGET,
-        "a heartbeat was {:?} late (budget {STARVATION_BUDGET:?})",
-        lateness.max
-    );
+    // No bound on the worst single tick: on a loaded machine one late tick
+    // says nothing about the executor (seen 151 ms against a 50 ms budget on
+    // unchanged code). The tick count above is the starvation check; the red
+    // leg below still shows a parked executor exceeds the budget.
 }
 
 /// The red leg for the probe: the same runtime with every worker calling
