@@ -1,6 +1,6 @@
 # cardo lattice v1: apps extend cardo, one CLI, discovery as the help
 
-Status: r18, 2026-11-15, approved by Daedalus (contract `cardo.lattice-v1`, record c5f13e5). r16 (§24) adds what the bypass study found the openings were missing; it was rejected on one flaw, which r17 answers (§25). r17 was rejected on one flaw of its own, which r18 answers (§26). r15 was approved by Daedalus (contract `cardo.lattice-v1`, record 696f6f9). r14 (§22) was rejected on one flaw, which r15 answers (§23). This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, r10 only removes text from it, and r11 answers the three flaws of that review (§19); Daedalus approved r11. r12 adds what an app needs to run work that takes minutes and to keep durable records without Rust (§20), and r13 answers the one flaw of its review (§21).
+Status: r19 draft, 2026-11-15, not yet submitted: r19 (§9.5, §27) writes the derived-work contract that r16 left as a known gap. r18 is approved by Daedalus (contract `cardo.lattice-v1`, record c5f13e5). r16 (§24) adds what the bypass study found the openings were missing; it was rejected on one flaw, which r17 answers (§25). r17 was rejected on one flaw of its own, which r18 answers (§26). r15 was approved by Daedalus (contract `cardo.lattice-v1`, record 696f6f9). r14 (§22) was rejected on one flaw, which r15 answers (§23). This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, r10 only removes text from it, and r11 answers the three flaws of that review (§19); Daedalus approved r11. r12 adds what an app needs to run work that takes minutes and to keep durable records without Rust (§20), and r13 answers the one flaw of its review (§21).
 
 Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
 
@@ -594,7 +594,8 @@ Paths come from one root, `~/praesidium/var` by default and `--root` otherwise: 
 | Owners | a router, for an app with several owners | §5.4 |
 | **Service** | `impl Service { start(ctx), stop() }` | a product thread or set of threads with a lifecycle: a watcher, an HTTP listener, a simulation |
 | **Main-thread service** | a function that takes the main thread | at most one; for a window toolkit that must own it. cardo's own work runs on other threads. Its return is a request to stop. |
-| **Executor** | `impl WorkExecutor` | for an app that decides when derived work runs (Arris's evaluation, a simulation step). Its contract is not yet written (§13.1). |
+| **Derived work** | `.derived(domain, schedule)` | work computed from a graph at a revision, off the owner, whose result is current only while the graph has not moved: Arris's evaluation. §9.5. |
+| **Executor** | `impl WorkExecutor` | passed through to the owner unchanged, for a product that already drives pending commands with one. Nothing in cardo calls it for derived work. |
 | Format | a name on a graph's open spec | a saved file without that name, or with another, refuses `format_required`. Graphs on one owner share one format. |
 | Clock | `impl Clock`, the system clock by default | everything in cardo that reads time uses it; `cardo_app::test::start` can pass one |
 | Limits | owner and ring sizes, the poll interval | under `limits` beside `long_calls`: `app.json` for a declared app, a builder call in Rust. Today's values are the defaults. |
@@ -619,6 +620,29 @@ This amends the rule that cardo never opens a product's database for writing: ca
 The pieces `run` is made of are public in `cardo_app::parts`: the lock, the record, the wire handle, the owner. `run` is written over them, so there is one implementation. A product that cannot give cardo its lifecycle composes them itself. The owner it builds takes the same openings an `App` does (handlers, including unfenced and long ones, rules, a directory), so an embedder writes no dispatch adapter. The parts install no signal handlers and never exit the process; every start step returns its error; the wire is a handle the embedder stops and joins from its own runtime, tokio included; teardown runs in the order the embedder calls it; and the parts may be started and stopped more than once in one process (a plugin loaded into a game engine). It inherits nothing, so the conformance suite grades it on every policy an `App` would have given it: the registry record and its states, the reload contract, the standard operations (`status`, `health`, `perf.snapshot`), §8's surface rules, the log line shape. A product either inherits a policy or proves it.
 
 The task that builds `cardo-app` first reads why four products bypassed `CoreAdapter` and records it (done: `bypass-reasons.md` in T-13564's artifact directory; §24 lists what it changed). A reason the openings do not answer is a flaw in the openings; dropping down is for a product that needs it, not for one the framework failed.
+
+### 9.5 Derived work
+
+Some results are computed from a graph and are only true of the revision they were computed from: Arris's layout and render evaluation is the case. `cardo-execution` already holds most of this (a job table, bindings, cancel, late results); `cardo-app` hosts one of its services per owner, and the product supplies two things:
+
+```rust
+.derived(ArrisExecutionDomain::new(), |graph: &Graph, args: &Args| -> Option<JobInput> { … })
+```
+
+- **The schedule hook** decides whether a commit needs a job and builds the job's whole input from the graph at the new revision. `None` means no job. It runs on the owner thread and must be quick; it reads, and changes nothing.
+- **The domain** (`ExecutionDomain`) does the work, off the owner, from that input alone. It never reads the live graph, which has moved on by the time it runs. It is given the job id, the binding, the input, the last current result for the same context so it can reuse what did not change, and a cancel signal.
+
+What cardo does, for every app that fills the opening:
+
+- **Starts the job.** After every commit, undo and redo, on the owner thread and before the response is written, cardo calls the hook and submits at most one job, bound to the new revision. The commit's response carries `scheduled: {job_id}`, or `scheduled: {error}` if the hook or the submit failed. The commit stands either way. A handler may also start a job; a start whose binding equals a queued, running or current job joins it and makes no second one.
+- **Binds it.** A binding is the graph, its revision, the registry generation and an opaque product context (Arris's render context). Two jobs are the same question only if all of it is equal.
+- **Marks it stale at the commit.** Every commit, undo, redo and reload sets `current: false` on every job bound to the earlier state, signals cancel to those still running, records why, and emits those job changes in the same change set as the commit. Currentness is never computed on read. A client that sees `current: true` on a job in a snapshot can fetch that job's result as current at that snapshot's revision.
+- **Takes the result.** A result returns to the owner as a completion and is recorded in the job table on the owner's next turn. It is not a commit: the revision does not move and undo history does not grow. If its binding still matches, the job is `succeeded` and current. If not, the result is kept as late, readable only with `allow_stale`, and a newer current result for the same context releases the older payload. An executor that fails or panics fails that job and nothing else.
+- **Shows it.** A snapshot's `jobs` rows are `{job_id, graph, revision, state, current}`, with `state` one of `queued`, `running`, `succeeded`, `failed`, `cancelled`. A job change is emitted when a job starts, when it ends, and when it stops being current. `job.status` and `job.result` are ordinary reads; `job.result` on a job that is not current refuses `result_not_current`, says why, and offers `allow_stale`. `job.cancel` cancels one.
+
+What stays the product's: when to schedule, what goes in the input, what the domain does with it, what the context is, and what a result is used for (Arris refuses to export a result that is not current).
+
+`cardo-execution`'s `submit` takes Arris's presentation arguments today and its job states include `obsolete` where this section says `current: false`. The task that builds this section makes the crate say what the section says, and moves Arris's arguments into the product's input.
 
 ## 10. Protocol version
 
@@ -687,7 +711,6 @@ Removed in r10, to be designed again if a case appears: a cardo supervisor of ke
 Known gaps this version does not close, named so that nothing is built around them by accident:
 
 - **Other nodes.** The registry, `cardo map` and a feed from another app see one node. Reaching a kernel on another node is the transport's job today.
-- **The Executor's contract.** §9.2 names the opening and nothing more, and `CoreAdapter` ignores an executor today. Who starts derived work after a commit, how a result returns and how an edit marks a job stale are to be written with Arris's seat, as a revision of this spec and a task of its own, before Arris converts (gate 5).
 - **Identity and authority.** The wire carries a `caller` and enforces nothing, so an app that must say who may do what carries that itself, as `prae` does. When a second app needs it, it becomes cardo's.
 
 ## 14. Build order
@@ -845,3 +868,7 @@ From Arris's Mable seat, asked whether refusing without quarantine is enough (it
 ## 26. What r18 changed
 
 The one flaw of Daedalus's review of r17 (ruling of 2026-11-15, thread T-13535), accepted: r17 released a panicked call's idempotency claim without condition, while also allowing a store write by that call to stay committed. A repeat with the same key would then run the effect a second time, against §3.12 and the rule that a key is released only when no effect landed. r18 ties the claim to the effect (§9.1): it is released only when the effect is `none`, which cardo can say only for an operation on a graph whose call wrote nothing to the store or had its writes rolled back. Otherwise the effect is `unknown` and the claim is kept as uncertain, so a repeat answers `idempotency_uncertain` and runs nothing. An unfenced operation that panics is always in the second case. §9.3 says the same from the store's side.
+
+## 27. What r19 changed
+
+r16 named the Executor opening's missing contract as a known gap. Arris's Mable seat, asked for the contract Arris needs, corrected the premise: Arris's derived work does not run through `WorkExecutor` at all but through `cardo-execution`'s evaluation service, started inside its session after each commit. r19 therefore adds a Derived work opening and §9.5, which makes that service part of `cardo-app`, and leaves `WorkExecutor` as a pass-through. The one rule that is new to the code as well as the spec: a job is marked not current at the commit that outdates it, in that commit's change set, and never on read. Arris computed it lazily and its GUI refetched an outdated job forever (Arris T-13552). It is built as a task of its own before Arris converts (gate 5).
