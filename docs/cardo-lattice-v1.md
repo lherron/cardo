@@ -1,6 +1,6 @@
 # cardo lattice v1: apps extend cardo, one CLI, discovery as the help
 
-Status: r12, 2026-11-15. This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, r10 only removes text from it, and r11 answers the three flaws of that review (§19); Daedalus approved r11. r12 adds what an app needs to run work that takes minutes and to keep durable records without Rust (§20), and is submitted for review.
+Status: r13, 2026-11-15. This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, r10 only removes text from it, and r11 answers the three flaws of that review (§19); Daedalus approved r11. r12 adds what an app needs to run work that takes minutes and to keep durable records without Rust (§20), and r13 answers the one flaw of its review (§21).
 
 Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
 
@@ -152,6 +152,7 @@ def archive(graph: Graph, older_than_days: int = 30) -> dict:
 - An unfenced handler (`graph=None` in the decorator) is addressed to the app, not to a graph, and may act outside cardo: call another system, or write the app's store when it has one (§9.3).
 - A handler never holds kernel state between calls. State lives in a graph, in a ledger (§3.11) or in the app's own store.
 - A handler is short by default: it runs in the app's one program process, one call at a time, under the program deadline. Work that takes longer is a long operation (§3.10).
+- **A short handler never calls its own app.** It is occupying the one process that would serve the call, so the call could only time out. A short handler is given no client for its own mount, and a call it makes there some other way is refused `reentrant_call` at once, with the fix line to declare the operation long. A long operation and a program each run in a process of their own, and call the app as any client does.
 
 ### 3.4 Rules
 
@@ -258,7 +259,7 @@ def exec_(ctx, call_id: str, argv: list[str]) -> dict:
     ...
 ```
 
-- **Only an operation that holds no write lane may be long**: an unfenced one, or a read. A long write is refused at load. A long operation that must change a graph calls a short write operation through `ctx.app` when it has its result.
+- **Only an operation that holds no write lane may be long**: an unfenced one, or a read. A long write is refused at load. A long operation that must change a graph calls a short write operation through `ctx.app` when it has its result; it can, because it is not in the handler process (§3.3). `ctx.app` exists only in a long operation and a program.
 - **Each call runs in a process of its own**, started from the app's interpreter and environment for that call and gone when it ends. Nothing it does blocks a short handler or another long call. `limits.long_calls` in `app.json` (8 by default) bounds how many run at once; one more refuses `long_calls_full`.
 - **`timeout` is the operation's own bound**, in seconds, declared in discovery. A call that passes it has its process killed and answers `call_timeout`. Killing it disturbs nothing else, so no program is restarted.
 - **The reply is held.** On the wire a long operation is declared `holds: true` (wire v3 §28): its response arrives when it ends, and later requests on the connection are answered meanwhile.
@@ -277,7 +278,7 @@ A graph is state. A record of what happened (a transcript, an audit trail, outpu
 
 - **Declaring a ledger gives the app a managed store** (§9.3) if it has none. The ledger is a ledger source of `cardo-store`, named `<directory>.<ledger>`, so everything that reads a ledger source reads it: `cardo <m> follow`, a client's `open_follow`, and a feed in another app (§7.1).
 - **Appending.** `ctx.ledger(NAME).append(row)` from an unfenced handler, a long operation or a program. The row is checked against the declared schema. `ctx.ledger(NAME).read(after=CURSOR, limit=N)` reads it back.
-- **A write handler does not append.** A graph commit and a store write are two transactions (§9.3), and a write handler's whole result is one commit. An operation that must do both is unfenced: it appends, then calls a write operation.
+- **A write handler does not append.** A graph commit and a store write are two transactions (§9.3), and a write handler's whole result is one commit. An operation that must do both is a long operation (§3.10) or a program: in a process of its own it appends, then calls a write operation as a client. A short handler cannot, because it may not call its own app (§3.3).
 - **Changing the row.** A new optional field is free. Any other change is a new ledger; rows are never rewritten.
 - **Moving.** A ledger's rows live in the instance's database and do not move with `graphs move` (§13).
 
@@ -286,7 +287,7 @@ A graph is state. A record of what happened (a transcript, an audit trail, outpu
 An effect is anything an app does outside its graphs: run a command, write a file, call a service. cardo has one way to do one:
 
 - It is an **unfenced operation**, long when it needs to be (§3.10).
-- It declares **`idempotency`** (wire v3 §16) when the caller must be able to ask again safely. The key is claimed before the handler runs and the outcome is stored when it ends, in the managed store. A repeat of a finished call answers the stored outcome and runs nothing. A repeat while it runs refuses `idempotency_in_flight`. A call the kernel was running when it died answers `idempotency_uncertain` on the repeat: cardo does not know whether the effect happened and does not run it again, and the caller decides.
+- It declares **`idempotency`** (wire v3 §16) when the caller must be able to ask again safely. The key is claimed before the handler runs and the outcome is stored when it ends, in the managed store. This is new: today the keys are held in memory and are lost at a restart, so an app that declares `idempotency` gets a managed store (§9.3) and its keys and outcomes are kept there. A repeat of a finished call answers the stored outcome and runs nothing. A repeat while it runs refuses `idempotency_in_flight`. A call the kernel was running when it died answers `idempotency_uncertain` on the repeat: cardo does not know whether the effect happened and does not run it again, and the caller decides.
 - Its record, when one must be kept, is a **ledger** (§3.11).
 
 `cardo-agent` and its effect wire are not an opening and gain nothing in this campaign. Arris and Foundry keep using those crates as they do today. At its conversion each product either moves its tool effects onto idempotent operations or keeps the crates as product code; when no product uses them they are retired.
@@ -713,6 +714,7 @@ One task at a time, in this order. Each leaves `just check` and `just conformanc
 | The registry: a reload checks declarations only, never stored nodes, and never writes a node | A reload checks stored nodes of each changed type. It refuses a change they fail unless the type's `schema_version` is raised, and refuses a raised version that would strand nodes unless a declared migration rewrites them; the rewrite sets payload and `schema_version` with the new generation as one commit per graph (§3.9). Semantics §8.2, undo and the cold load are unchanged. | proposed here, r9, corrected r11 |
 | Programs v1 §2: a call past its deadline kills and restarts the program, and a program runs one call at a time | Unchanged for short handlers. A long operation runs in a process of its own, and its timeout or cancel kills only that process (§3.10). A reload lets calls in flight finish (§3.6). | proposed here, r12 |
 | Embedding guide §4 and §9.3: a managed store is asked for with Rust migrations | A directory that declares a ledger gets one (§3.11) | proposed here, r12 |
+| Wire v3 §16: idempotency keys are held in memory for the life of the kernel | Kept in the managed store, so a stored outcome and an uncertain call are answered as such after a restart (§3.12) | proposed here, r12 |
 | cardo-agent v1: the effect authority for agent tool calls | Not an opening. New apps do effects as idempotent unfenced operations (§3.12); the crates stay for Arris and Foundry until their conversions | proposed here, r12 |
 | Ecosystem contract: an address is ordinary payload | It is a declared schema kind that discovery lists; its value is still not checked against the other app at commit (§7.1) | proposed here, r9 |
 | Ingest v1 §5, §9: sources are a product's programs | cardo ships one source of its own, another app's ledger or query (§7.1) | proposed here, r9 |
@@ -769,3 +771,7 @@ From a pressure test (Lance, 2026-11-15): could an app start as a small core and
 4. **An effect is an operation** (§3.12): unfenced, idempotent when it must be, recorded in a ledger. `cardo-agent` is not an opening.
 
 Also `app.tools()` (§7), the library half of the deferred tool-definition verb. No gate is added: each is graded by a conformance class with a break mode, in the task that builds it (§14 step 9). No app is added to the campaign.
+
+## 21. What r13 changed
+
+The one flaw of Daedalus's review of r12 (ruling of 2026-11-15, thread T-13535), accepted: r12 told a short unfenced handler to append to a ledger and then call a write operation, and a short handler that calls its own app waits on the one handler process it is occupying. Now a short handler never calls its own app and is refused `reentrant_call` if it tries, and an operation that must both append and write is a long operation or a program, each in a process of its own (§3.3, §3.10, §3.11). From the same review's commentary: §3.12 and §15 now say that keeping idempotency keys in the managed store is new, not as built.
