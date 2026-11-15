@@ -16,6 +16,13 @@ Modes (the class each one breaks):
   fence        answers a stale-fence refusal as a success
   revision     reports a commit one revision further than it landed
   atomicity    commits the first edit of a batch the host refused
+  batch_partial
+               a refused graph.batch whose refusal names call k > 0: sends
+               calls 0..k-1 again as their own batch, so the earlier calls
+               land, then answers the refusal (wire v3 §7.1)
+  batch_blind  sends every graph.batch with its calls reversed, as a kernel
+               that applied each call to the committed graph would leave
+               them: no call sees the ones before it
   persistence  rewrites a saved file's revision after the host wrote it
   generation   answers every registry change with generation 1
   cells        the named projection cells: blanks refusal reasons, drops
@@ -176,6 +183,8 @@ def broken(mode, write_op, upstream, text):
         text = json.dumps(dict(request, args=args))
     if mode == "drop_cursor_write" and op == NAMES["open"] and isinstance(args.get("source"), str):
         drop_cursors(args["source"])
+    if mode == "batch_blind" and op == "graph.batch" and isinstance(args.get("calls"), list):
+        text = json.dumps(dict(request, args=dict(args, calls=args["calls"][::-1])))
     if mode == "narrow" and op == "registry.discover" and args:
         text = json.dumps(dict(request, args={}))
     if mode == "ingest" and op == "ingest.wake":
@@ -212,6 +221,10 @@ def broken(mode, write_op, upstream, text):
             result["revision"] += 1
     elif mode == "atomicity" and ok is False and op == write_op and len(args.get("edits") or []) > 1:
         upstream.send(json.dumps(dict(request, args=dict(args, edits=args["edits"][:1]))))
+    elif mode == "batch_partial" and ok is False and op == "graph.batch":
+        index = ((error.get("details") or {}).get("call") or {}).get("index")
+        if isinstance(index, int) and index > 0:
+            upstream.send(json.dumps(dict(request, args=dict(args, calls=args["calls"][:index]))))
     elif mode == "persistence" and ok and op == NAMES["save"]:
         path = (result or {}).get("path") or args.get("path")
         with open(path) as handle:
@@ -450,7 +463,8 @@ def main():
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
         "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
-        "owners", "undescribed", "example", "narrow", "card_budget", "derived_eager", "derived_session"])
+        "owners", "undescribed", "example", "narrow", "card_budget", "derived_eager", "derived_session",
+        "batch_partial", "batch_blind"])
     parser.add_argument("--write-op", required=True)
     parser.add_argument("--protocol", type=int, choices=[2, 3], default=2)
     args = parser.parse_args()

@@ -462,6 +462,12 @@ class CardoProfile(Profile):
         domain has no whole-document rule a generic type can break."""
         return None
 
+    def batch_law(self, run, doc):
+        """graph.batch call lists whose calls one at a time would break a
+        whole-graph rule and whose result does not (wire v3 §7.1); None
+        where the domain has no such rule."""
+        return None
+
     # resources (wire v2 §18): cardo-proof's attachable probe type, whose node
     # names a window on a tmux server the suite starts.
     attach_type = "wiresuite.terminal"
@@ -971,6 +977,19 @@ class UiProfile(CardoProfile):
             ("node.remove", {"id": "pl-l1"}, "pane_law/container_arity"),
         ]
 
+    def batch_law(self, run, doc):
+        """A container and its two leaves in three calls: after the first
+        the container has no children, which pane_law/container_arity
+        refuses; the final candidate keeps the law."""
+        tab = self._tab(run, doc, "bl")
+        leaf = lambda node_id, order: {"op": "node.set", "args": {
+            "id": node_id, "type": "leaf", "payload": {"kind": "empty", "binding": {}, "state": {}},
+            "links": {"tree": {"parent": "bl-c", "order": order}}}}
+        return [[{"op": "ui.apply_batch", "args": {"edits": [
+                    {"kind": "ui.create", "id": "bl-c", "type": "container", "parent": tab, "order": "a",
+                     "payload": {"direction": "horizontal", "ratio": 0.5}}]}},
+                 leaf("bl-l1", "a"), leaf("bl-l2", "b")]]
+
     def provider_declared(self, wire):
         return any(name == self.write_op for name, _ in self.discovered(wire))
 
@@ -1382,6 +1401,7 @@ def built_ins():
         "registry.discover": (NONE, READ), "registry.enable": (NONE, WRITE), "registry.disable": (NONE, WRITE),
         "registry.reload": (NONE, WRITE), "resync": (NONE, READ), "events.subscribe": (NONE, READ),
         "session.shutdown": (NONE, READ),
+        **({"graph.batch": (V.DOC, WRITE)} if V.v3 else {}),
     }
 # A suite-owned provider: check 8 enables and disables it, and a bad hint on
 # it must refuse activation. It declares no operation, which would need a
@@ -1435,7 +1455,9 @@ def _discovery_v2(run):
     # `sources` (§3.7) is optional: a kernel that has not taken it (arris) omits it.
     # So is `subscriptions` (subscriptions §7): only a kernel given a registry has it.
     marker = "protocol" if V.v3 else "wire"
-    check(isinstance(result, dict) and set(result) - {"sources", "subscriptions"} == DISCOVERY_KEYS | {marker},
+    # Protocol 3 adds batch_seconds_max, the deadline of one graph.batch (wire v3 §7.1).
+    batch_key = {"batch_seconds_max"} if V.v3 else set()
+    check(isinstance(result, dict) and set(result) - {"sources", "subscriptions"} == DISCOVERY_KEYS | {marker} | batch_key,
           "discovery answers one object with exactly the wire v2 keys",
           sorted(result) if isinstance(result, dict) else result)
     if V.v3:
@@ -5657,6 +5679,126 @@ RED_BREAKS["held_answers"] = "held"
 RED_CLAIMS["held_answers"] = "the fast call answers before the held call"
 
 
+# --- batch, wire v3 §7.1 -----------------------------------------------------------
+
+
+def _batch(run, doc, calls, target=None):
+    return run.wire.call("graph.batch", target or run.p.fenced(doc, {V.G: doc["id"], "calls": calls}))
+
+
+def _batch_refused(run, doc, calls, code, claim, target=None):
+    before = _nodes(run, doc)
+    response = _batch(run, doc, calls, target)
+    error = response.get("error") if isinstance(response.get("error"), dict) else {}
+    check(response.get("ok") is False and error.get("code") == code, f"{claim}: graph.batch refuses {code}", response)
+    Wire.observe(response)
+    after = _nodes(run, doc)
+    check(after == before, f"{claim}: no call of a refused batch lands (session, revision, nodes)",
+          {"before": before[:2], "after": after[:2], "landed": sorted(set(after[2]) - set(before[2]))})
+    return error
+
+
+def _without_key(declarations, op):
+    for entry in declarations["operations"]:
+        if entry["name"] == op:
+            entry.pop("idempotency", None)
+    return declarations
+
+
+def batch(run):
+    """Queued batches (wire v3 §7.1, design §5.7): one commit or nothing."""
+    p, wire = run.p, run.wire
+    result = _discover(run)
+    op = _named(result["operations"]).get("graph.batch", {})
+    check(op.get("provider") == "cardo" and (op.get("fences_on"), op.get("effect"), op.get("kind")) ==
+          (V.DOC, WRITE, "command") and op.get("holds") is False and op.get("idempotency") is None,
+          "graph.batch is a cardo built-in: fences_on graph, effect write, command", op)
+    seconds = result.get("batch_seconds_max")
+    check(isinstance(seconds, int) and not isinstance(seconds, bool) and seconds >= 1,
+          "discovery declares batch_seconds_max, a positive integer", seconds)
+    set_path = p.verb_paths[0]
+
+    # 1. Calls apply in order to one candidate; one revision, receipt and undo step.
+    # Graph names are unique per run: the red leg's two breaks share a host.
+    stem = f"batch-{uuid.uuid4().hex[:6]}"
+    doc = run.doc(stem)
+    links = p.verb_scaffold(run, doc)
+    before = _nodes(run, doc)
+    calls = [{"op": "node.set", "args": {"id": "b-1", "type": p.verb_type, "payload": p.verb_payload(1),
+                                         "links": links}},
+             {"op": "node.patch", "args": {"id": "b-1", "set": {set_path: 7}}},
+             {"op": p.write_op, "args": {"edits": [p.new_edit("b-2")]}}]
+    response = _batch(run, doc, calls)
+    check(response.get("ok") is True and "receipt" in response,
+          "a later call sees what an earlier one left: node.patch (call 1) of the node call 0 set commits", response)
+    receipt = response["receipt"]
+    check(receipt["operation"] == "graph.batch" and receipt["revision_after"] == doc["revision"] + 1
+          and {"b-1", "b-2"} <= set(receipt["created"]),
+          "the batch commits one receipt and one revision naming every call's nodes", receipt)
+    results = response["result"].get("results")
+    check(isinstance(results, list) and len(results) == len(calls), "results has one entry per call, in order",
+          response["result"])
+    doc["revision"] = receipt["revision_after"]
+    node = _nodes(run, doc)[2].get("b-1") or {}
+    check(_at(node.get("payload", {}), set_path.rsplit(".", 1)[0]).get(set_path.rsplit(".", 1)[1]) == 7,
+          "the committed node carries the later call's patch", node)
+    undone = p.undo(wire, doc)
+    check(undone.get("ok") is True and _nodes(run, doc)[2] == before[2],
+          "one undo restores the graph as it was before the batch", undone)
+    doc["revision"] += 1
+
+    # 2. A refused call refuses the batch, names the call, and commits nothing.
+    error = _batch_refused(run, doc, [
+        {"op": "node.set", "args": {"id": "r-1", "type": p.verb_type, "payload": p.verb_payload(1), "links": links}},
+        {"op": p.write_op, "args": {"edits": [p.new_edit("r-2")]}},
+        {"op": p.write_op, "args": {"edits": [p.bad_edit()]}}],
+        V.code(p.codes["batch_refused"]), "a batch whose third call refuses")
+    check(error.get("details", {}).get("call") == {"index": 2, "op": p.write_op},
+          "the refusal carries details.call {index: 2, op}", error)
+
+    # 3. What a batch does not run, and its bounds.
+    for bad, why in [({"op": V.op(p.read_op), "args": {} if p.read_op != "document.inspect" else {}}, "a read"),
+                     ({"op": "ids.provision", "args": {"count": 1}}, "a built-in other than node.*")]:
+        error = _batch_refused(run, doc, [calls[0], bad], "batch_call_unsupported", f"a batch with {why}")
+        check(error.get("details", {}).get("call") == {"index": 1, "op": bad["op"]},
+              f"batch_call_unsupported names {why}'s index", error)
+    _batch_refused(run, doc, [calls[0]] * 1001, "batch_too_large", "a batch of 1,001 calls")
+    _batch_refused(run, doc, calls[:1], "stale_revision", "a batch under a stale fence",
+                   target=p.fenced(doc, {V.G: doc["id"], "calls": calls[:1]}, revision=doc["revision"] - 1))
+    _batch_refused(run, doc, calls[:1], V.code(p.codes["fence_missing"]), "a batch with no fence",
+                   target={V.G: doc["id"], "calls": calls[:1]})
+
+    # 4. The domain's rules run once, on the final candidate.
+    for law_calls in p.batch_law(run, doc) or []:
+        response = _batch(run, doc, law_calls)
+        check(response.get("ok") is True, "the rules judge the final candidate, not each call", response)
+        doc["revision"] = response.get("receipt", {}).get("revision_after", doc["revision"])
+
+    # 5. A worker's call reads the candidate the earlier calls left.
+    if p.provider_declared(wire) and p.idempotent_op == "nvext.stamp":
+        error = _batch_refused(run, doc, [calls[0], {"op": "nvext.stamp", "args": {"id": "s-0"}}],
+                               "batch_call_unsupported", "a batch with an idempotent operation")
+        wire.ok("registry.reload", _without_key(p._nvext(), "nvext.stamp"))
+        try:
+            work = run.doc(f"{stem}-worker")
+            response = _batch(run, work, [
+                {"op": "node.set", "args": {"id": "w-1", "type": "metric", "payload": p.verb_payload(1)}},
+                {"op": "node.set", "args": {"id": "w-2", "type": "metric", "payload": p.verb_payload(2)}},
+                {"op": "nvext.stamp", "args": {"id": "w-s"}}])
+            check(response.get("ok") is True and response["result"]["results"][2] == {"count": 2},
+                  "a worker call sees the two records the calls before it set", response)
+            check(set(response.get("receipt", {}).get("created", [])) == {"w-1", "w-2", "w-s"},
+                  "the worker's edits commit in the same receipt", response.get("receipt"))
+        finally:
+            p.idempotent_reload(wire)
+
+
+V2_CLASSES.append(batch)
+RED_CLASSES.append("batch")
+RED_LEGS["batch"] = [("batch_partial", "no call of a refused batch lands"),
+                     ("batch_blind", "a later call sees what an earlier one left")]
+
+
 def prove_red(args, profile, workdir):
     """Each RED_CLASSES class behind its break must go red on a class
     assertion. A crash is not red, and a proxy that never serves is a harness
@@ -5668,7 +5810,7 @@ def prove_red(args, profile, workdir):
     if profile.name != "cardo":
         selected = [name for name in selected if name not in ("routing", "owners")]
     if not V.v3:
-        selected = [name for name in selected if name != "owners"]
+        selected = [name for name in selected if name not in ("owners", "batch")]
     wire = Wire(args.socket)
     try:
         if not held_ops(Run(wire, profile, workdir)):
@@ -5894,6 +6036,10 @@ def grade(args, profile, workdir):
         if name == "routing" and profile.name != "cardo":
             na += 1
             print(f"N/A   {args.target} {name}: no two-owner routing fixture")
+            continue
+        if name == "batch" and not V.v3:
+            na += 1
+            print(f"N/A   {args.target} {name}: graph.batch is protocol 3's")
             continue
         if name == "owners" and not (V.v3 and profile.name == "cardo"):
             na += 1
