@@ -10,11 +10,11 @@ task: T-13535
 task_slug: lattice-rewrite-spec
 
 approved_source:
-  draft: r22
+  draft: r26
   contract: docs/cardo-lattice-v1.md
-  normative_sections: "0-30"
-  submission: EN-54528
-  repository_revision_reviewed: bc159f4
+  normative_sections: "0-34"
+  submission: EN-54868
+  repository_revision_reviewed: 0dbad23
 
 previous_approval:
   draft: r2
@@ -25,15 +25,100 @@ previous_approval:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the canonical r22 lattice v1 design at bc159f4. It supersedes
+  Approves the canonical r26 lattice v1 design at 0dbad23. It supersedes
   earlier lattice approval boundaries where the submitted revisions change
   them, including Lance's decisions carried in r6-r10. Those revisions had
-  no separate Daedalus approval; the complete r22 proposal now does. Earlier
+  no separate Daedalus approval; the complete r26 proposal now does. Earlier
   amendments below retain their historical scopes and evidence. This is
   design approval, not an implementation grade. The pinned canonical source
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: r26-batch-dry-run-and-disposable-prefix-cache
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-15
+    task: T-13535
+    submission: EN-54868
+    draft: r26, revised after rejections EN-54843 and EN-54866
+    source: docs/cardo-lattice-v1.md
+    repository_revision_reviewed: 0dbad23
+    normative_sections: "5.7, 13 and 32-34"
+    scope: >-
+      Approves graph.batch dry_run and client-carried call-list replay,
+      with the allocation correction of r25 and the deadline-claim
+      withdrawal of r26. Section 34 supersedes the historical deadline
+      equivalence claims of r24-r25. Section 31's implementation notes
+      receive no separate implementation grade. Other approved boundaries
+      remain in force.
+    boundaries:
+      - >-
+        A dry run uses the batch's fence, eligible calls, bounds and
+        deadline, applies calls to one candidate with per-call schema and
+        structure checks and final rules, and returns ordered results and
+        whole created/changed nodes plus deleted ids. It publishes no
+        revision, receipt, undo step, event or derived work. No lane or
+        transaction remains held between requests. Commit replays the
+        client's call list without dry_run; clients do not submit raw edits
+        for operation-only types.
+      - >-
+        Replay rests on handlers being functions of their candidate and
+        arguments. Ids from outside that candidate are supplied as arguments.
+        Kernel-minted ids are not stable across intervening provisioning:
+        the graph fence does not cover allocation state. A client needing
+        stable ids supplies them rather than depending on previewed kernel
+        allocation.
+      - >-
+        An optional single prefix candidate per connection is keyed by the
+        fence and exact call list, reused only for matching prefixes, and
+        may be discarded at will. Anything changing a fresh candidate
+        invalidates it, including commit, undo, redo, close, registry reload
+        and ids.provision for that graph. Entries are never shared between
+        connections, and cache hits are not guaranteed.
+      - >-
+        Cached call durations are charged against a resumed request's batch
+        deadline, so the bound counts the whole list rather than only its
+        new suffix. Wall-time timeout outcomes are not repeatable, whether
+        cached or replayed. Equivalence covers results, changed nodes and
+        refusals other than batch_timeout for runs that finish, not equal
+        timeout admission. No deterministic work clock is promised.
+    review_disposition:
+      F1: >-
+        Resolved in r25 by invalidation on provisioning and the explicit
+        limit on kernel-minted id stability across requests.
+      F2: >-
+        Resolved in r26 by withdrawing timeout-outcome equivalence. Charging
+        historical durations bounds cached work; it does not assert that
+        a fresh replay would take those same durations.
+    law_disposition: >-
+      Amends cardo.lattice-v1 with dry-run batches and disposable prefix
+      reuse. Extends the earlier queued-only operator API while preserving
+      operation-only writes, fenced commit authority, atomic publication
+      and the prohibition on transactions held across wire requests.
+      No separate accepted risk or implementation grade is created.
+    acceptance:
+      source: "docs/cardo-lattice-v1.md section 32 at 0dbad23"
+      gates: >-
+        The six submitted gates cover preview/commit parity and no
+        publication, refusal parity, cached/replayed non-timeout parity,
+        intervening commit staleness, provisioning invalidation, and charging
+        accumulated cached durations. Timeout equality is explicitly not
+        graded; equivalence fixtures finish comfortably within their bound.
+    verification:
+      method: Pinned revision diffs, active contract and batch/allocation source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-54810
+        - EN-54843
+        - EN-54858
+        - EN-54866
+        - EN-54868
+        - "docs/cardo-lattice-v1.md at 86af5af, 513d92f and 0dbad23"
+        - "crates/cardo-core/src/graph_data.rs:240-248, 278-300, 690-697, 778"
+        - "crates/cardo-core/src/graph.rs:919-1050"
+        - "crates/cardo-runtime/src/core_adapter.rs:1608-1629"
+        - "crates/cardo-runtime/src/core_adapter/batch.rs:185-193, 313-319, 410-423"
   - id: r22-handler-caller-and-owner-graph-paths
     decision: APPROVE
     decided_by: daedalus
@@ -946,6 +1031,16 @@ boundaries:
     most 1000 calls. Cross-graph batches and open stages across requests
     are unsupported.
   - >-
+    Graph.batch dry_run applies and validates one candidate, returns ordered
+    results and changed nodes, and publishes no commit, receipt, undo, event
+    or derived work. Clients carry and replay operation calls, never raw
+    edits on operation-only types. Per-connection prefix reuse is disposable
+    and invalidated by all fresh-candidate changes, including provisioning.
+    Stable ids needed across calls are supplied as arguments. Cached call
+    durations count toward the whole-list deadline. Completed replay agrees
+    on results, changes and non-timeout refusals; batch_timeout is a
+    wall-time outcome with no cross-run equivalence guarantee.
+  - >-
     Addresses hold mount, optional owner, graph and id; commit checks shape
     only and resolve routes to the named owner. Cross-app ledger/query
     feeds declare their source owner and run through a cardo-shipped source
@@ -1042,6 +1137,11 @@ law_disposition:
       schema, with an optional host replacement before dispatch. It defines
       standard owner-scoped graph paths and limits custom-directory moves
       to live routers. Wire identity/authority remains deferred.
+    - >-
+      R24-r26 add dry-run batch previews and disposable per-connection prefix
+      reuse with candidate-state invalidation and accumulated duration
+      charging. R26 withdraws repeatable timeout admission; it preserves
+      completed non-timeout replay equivalence and operation-only writes.
   preserved: >-
     Protocol 2 kernels and their existing contracts are unchanged. Other
     routing, isolation and core-semantic boundaries remain in force except
@@ -1087,10 +1187,18 @@ review_disposition:
     their intended destinations. Section 12 gate 4 exercises the cited path.
 
 verification:
-  method: Canonical r22, revision diffs, active contracts, wire/handler/path and product source reading.
+  method: Canonical r26, revision diffs, active contracts, batch/allocation and product source reading.
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
+    - EN-54843
+    - EN-54866
+    - EN-54868
+    - "docs/cardo-lattice-v1.md at 86af5af, 513d92f and 0dbad23"
+    - "crates/cardo-core/src/graph_data.rs:240-248, 278-300, 690-697, 778"
+    - "crates/cardo-core/src/graph.rs:919-1050"
+    - "crates/cardo-runtime/src/core_adapter.rs:1608-1629"
+    - "crates/cardo-runtime/src/core_adapter/batch.rs:185-193, 313-319, 410-423"
     - EN-54528
     - "docs/cardo-lattice-v1.md at bc159f4"
     - "docs/cardo-wire-v3.md:62-71, 545"
