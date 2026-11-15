@@ -527,7 +527,7 @@ def fetch(ctx, request: str) -> dict:
 
 Rust uses `Long::new(declaration, timeout, handler)` in `.handlers`, or `Openings::handler` when composing `cardo_app::parts`. The declaration may be unfenced or a graph read. `LongCall` provides `args`, an optional captured `snapshot`, `app` (the own `KernelClient`), `progress(value)` and `cancel`. Rust must honour `cancel.is_cancelled()` or `cancel.wait()` and return; it may call `cancel.effect(Effect::None)` when it knows no effect was taken. The kernel cannot kill a Rust thread and waits for it before announcing the call ended. `Limits::long_calls` bounds these calls.
 
-## 14. Directory ledgers
+### 11.4 Directory ledgers
 
 Add `ledgers/activity.json` to a directory named `notes`:
 

@@ -19,7 +19,13 @@ class Ledger:
                 reply = json.loads(source.readline())
         if not reply['ok']:
             error = reply['error']
-            raise Refusal(error['code'], error['message'], error['fix'])
+            from cardo.wire import Refused
+            violations = error.get('violations') or [{
+                'path': self.name, 'rule': error['code'], 'message': error['message'],
+                'fix': error['fix'],
+            }]
+            raise Refused(error['message'], {'violations': violations, 'fix': error['fix']},
+                          code=error['code'])
         return reply['result']
 
     def append(self, row):

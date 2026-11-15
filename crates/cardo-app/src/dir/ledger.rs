@@ -217,6 +217,26 @@ impl Ledgers {
         if declarations.is_empty() {
             return Ok(());
         }
+        let active = lock(&self.state.active);
+        let collisions = declarations
+            .iter()
+            .filter(|d| {
+                let name = d["name"].as_str().unwrap();
+                self.state.sources.contains(name) && !active.contains_key(name)
+            })
+            .map(|d| {
+                violation(
+                    d["name"].as_str().unwrap(),
+                    "duplicate_ledger",
+                    "this source is already declared by the app",
+                    "choose a new ledger name",
+                )
+            })
+            .collect::<Vec<_>>();
+        drop(active);
+        if !collisions.is_empty() {
+            return Err(Refused::new(dir, collisions));
+        }
         let store = (self.state.open)().ok_or_else(|| {
             Refused::one(
                 dir,
@@ -288,10 +308,26 @@ impl Ledgers {
                 Arc::new(store.ledger(d["name"].as_str().unwrap()).map_err(failed)?),
             ));
         }
-        self.remove(directory);
-        for (d, reader) in readers {
-            self.state.sources.clone().register(reader,json!({"kind":"object","fields":{"kinds":{"kind":"array","items":{"kind":"string"}}}}),"append-only; rows retained after unload").map_err(failed)?;
-            lock(&self.state.active).insert(d["name"].as_str().unwrap().into(), d["row"].clone());
+        let mut active = lock(&self.state.active);
+        let removed = active
+            .keys()
+            .filter(|name| name.starts_with(&format!("{directory}.")))
+            .cloned()
+            .collect::<Vec<_>>();
+        let added = readers.iter().map(|(_,reader)| (
+            reader.clone() as Arc<dyn LedgerSource>,
+            json!({"kind":"object","fields":{"kinds":{"kind":"array","items":{"kind":"string"}}}}),
+            "append-only; rows retained after unload".to_string(),
+        )).collect();
+        self.state
+            .sources
+            .replace(&removed, added)
+            .map_err(failed)?;
+        for name in removed {
+            active.remove(&name);
+        }
+        for (d, _) in readers {
+            active.insert(d["name"].as_str().unwrap().into(), d["row"].clone());
         }
         Ok(())
     }
@@ -360,6 +396,12 @@ impl State {
                 if !after.is_null() && after["incarnation"] != batch.incarnation {
                     return Err(
                         json!({"code":"lag","message":"cursor belongs to a different ledger incarnation","fix":"read without after to start again"}),
+                    );
+                }
+                if cursor < batch.floor || (batch.rows.is_empty() && cursor > batch.scanned_through)
+                {
+                    return Err(
+                        json!({"code":"lag","message":"cursor lies outside the ledger's retained range","fix":"read without after to start again"}),
                     );
                 }
                 let rows:Vec<Value>=batch.rows.iter().map(|r|json!({"cursor":{"incarnation":batch.incarnation,"seq":r.seq},"row":r.payload})).collect();

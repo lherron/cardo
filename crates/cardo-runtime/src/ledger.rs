@@ -90,6 +90,51 @@ impl LedgerSources {
         Ok(())
     }
 
+    /// Whether this source is currently declared.
+    pub fn contains(&self, name: &str) -> bool {
+        self.sources
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(name)
+    }
+
+    /// Publish a directory's sources as one change. Existing subscriptions
+    /// retain their admitted readers; new admissions see either complete set.
+    pub fn replace(
+        &self,
+        removed: &[String],
+        added: Vec<(Arc<dyn LedgerSource>, Value, String)>,
+    ) -> Result<(), String> {
+        let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
+        let mut names = std::collections::BTreeSet::new();
+        for (source, _, _) in &added {
+            let name = source.source();
+            if name.trim().is_empty()
+                || name == KERNEL
+                || !names.insert(name.to_string())
+                || (sources.contains_key(name) && !removed.iter().any(|n| n == name))
+            {
+                return Err(format!(
+                    "source {name:?} is reserved or already declared; choose another ledger name"
+                ));
+            }
+        }
+        for name in removed {
+            sources.remove(name);
+        }
+        for (source, filter, retention) in added {
+            sources.insert(
+                source.source().to_string(),
+                Registered {
+                    source,
+                    filter,
+                    retention,
+                },
+            );
+        }
+        Ok(())
+    }
+
     /// Removes a declaration while retaining the ledger's durable rows.
     pub fn unregister(&self, name: &str) {
         self.sources

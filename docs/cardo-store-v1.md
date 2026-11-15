@@ -110,3 +110,10 @@ append are separate transactions, so a long operation or program performs both.
 
 Code: `cardo-app::dir::ledger::Ledgers`, `cardo.ledgers.Ledger`,
 `cardo-runtime::ledger::LedgerSources`, `cardo-store::schema::schema`.
+
+The `directory-ledgers` conformance leg (`conformance/ledger_suite.py`) uses
+real directory handlers, long-call processes, programs and ledger follow.
+Its redproof modes are `CARDO_RUNTIME_BREAK=ledger_invalid_row` (append a row
+that fails its schema) and `ledger_repeat_cursor` (repeat a resumed row).
+Both must fail their named schema/resume assertion. `conformance/gate.py`
+runs the green and red legs with the rest of `just conformance`.
