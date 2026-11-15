@@ -1,3 +1,5 @@
+# wrkp: run.settled
+
 # Everything that compiles here runs on build1 through rbuild (installed by arris
 # `just install`) to keep that load off max3. clippy and test run natively there.
 # Binaries that run on this Mac (the install recipes, conformance's hosts) are
