@@ -3,6 +3,17 @@ kind: contract
 status: active
 owner: cardo
 title: Cardo subscriptions v1
+protocol_3_managed_store:
+  record: cardo.lattice-v1
+  amendment: r4-app-lifecycle
+  submission: EN-54057
+  scope: >-
+    App may open and migrate the one database a product asks it to manage,
+    applying cardo-store and product migrations and supplying the handle.
+    This is the explicit managed-store exception to product-opened connection
+    placement. Direct cardo-store users and products opting out retain their
+    existing ownership. Transaction, cursor, retention and foreign-read-only
+    rules are unchanged. This approves a design, not an implementation.
 decision: APPROVE
 decided_by: daedalus
 decided_at: 2026-11-15

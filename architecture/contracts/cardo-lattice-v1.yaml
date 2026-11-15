@@ -26,6 +26,86 @@ scope: >-
   not itself amend this approval.
 
 amendments:
+  - id: r4-app-lifecycle
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-15
+    task: T-13535
+    submission: EN-54057
+    draft: r4
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13535/cardo-lattice-v1.md
+    normative_sections: "9, 9.1-9.4 and the submitted terminology/call-site changes"
+    repository_revision_reviewed: 9bcb6f9
+    scope: >-
+      Replaces the r2 kernel builder with cardo-app's lifecycle-owning App,
+      following Lance's decision recorded in docs/decisions.md at 9bcb6f9.
+      Products retain their own binaries, processes and in-process state.
+      Existing r2 and r3 boundaries remain except as explicitly amended here.
+    boundaries:
+      - >-
+        App::run owns standard arguments, locking, startup records, logging,
+        owner/provider setup, migrations, graphs, directory loading, service
+        startup, wire bind and readiness in section 9.1's order. Shutdown
+        stops the wire, services in reverse order, programs and owner under
+        one watchdog, with record reporting. The stock directory server is
+        App::new(name).dir(DIR).run(), with no Rust opening filled.
+      - >-
+        Products supply the declared openings for types, hierarchies, rules,
+        handlers, programs/feeds, migrations, resources and owner routers.
+        Service supplies start(ctx) and stop for product threads; its context
+        includes an in-process kernel client, store handle, paths, logger and
+        stop signal. Essential is the default; its failure stops the app.
+        Optional service failures are logged and exposed by health while the
+        app keeps serving. The kernel is always essential at the App layer.
+      - >-
+        At most one main-thread service owns the main thread for a window
+        toolkit; cardo's work runs on other threads and its return requests
+        shutdown. WorkExecutor remains the opening for product-controlled
+        derived work. A service that needs tokio owns its runtime and may use
+        cardo-runtime-tokio adapters; cardo-app itself takes no tokio dependency.
+      - >-
+        App supplies the protocol, discovery, cards, reload/status policy,
+        health reports, standard logs, performance surface, Python supervision
+        and graph persistence. Paths for these come from the common root and
+        instance conventions in section 9.1. The r3 directory-loading surface
+        is named dir(dir), replacing programs(dir).
+      - >-
+        A managed store opens the one database the product requests at
+        state/<app>/<instance>.db with the workspace's pinned SQLite. It
+        applies cardo-store's schema followed by product migrations, and
+        provides a shared handle with cursors, idempotency, durable timers,
+        reference ledger and cursored subscriptions bound to that database.
+        Leaving the store opening empty opts out and retains product-owned
+        database setup. Store writes and graph commits remain two separate
+        transactions. Foreign readers retain projections-v1 rules.
+      - >-
+        Public cardo_app::parts retains the lower-level lifecycle pieces for
+        a product that cannot use App. Such a product inherits no App policy;
+        conformance grades its registry states, reload contract, standard
+        status/health/performance operations, section 8 surface and log shape.
+        This does not introduce a shared multi-product host process.
+    law_disposition: >-
+      Amends cardo.lattice-v1 section 9 and related terminology from embedding
+      through cardo-kernel to extending cardo through cardo-app. Amends the
+      database-opening boundary of cardo.subscriptions-v1 only for the store
+      a product asks App to manage. Direct cardo-store users and opted-out
+      products retain connection ownership. Protocol 2 contracts remain
+      unchanged. No additional accepted-risk record is created.
+    verification:
+      method: Submitted design, Lance's recorded decision and source/contract reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-54057
+        - docs/decisions.md at 9bcb6f9
+        - architecture/contracts/cardo-subscriptions-v1.yaml
+        - "crates/cardo-runtime/src/service/contracts.rs:385-391"
+        - "crates/cardo-store/src/migrate.rs:1-19, 173-190"
+        - "crates/cardo-store/src/schema.rs"
+        - "crates/cardo-store/src/subscribe/registry.rs:1-11"
+        - "docs/cardo-embedding-guide.md:77-87"
+        - "../arris/gui/app/crates/arris-gui-shell/src/main.rs:133-159"
+        - "../arris/gui/app/crates/arris-gui-shell/src/cli/serve.rs:157-159"
   - id: r3-common-reload
     decision: APPROVE
     decided_by: daedalus
