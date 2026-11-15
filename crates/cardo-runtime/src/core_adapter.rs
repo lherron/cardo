@@ -617,8 +617,12 @@ where
                     operation["replaces"] = json!(entry.declaration.replaces);
                 }
             }
+            for t in discovery["node_types"].as_array_mut().into_iter().flatten() {
+                t["address_fields"] = json!(crate::wire3::card::address_fields(&t["payload"]));
+            }
             discovery["guides"] = discovery::guides(&self.registry.snapshot());
             discovery["graphs"] = json!(self.graphs.keys().collect::<Vec<_>>());
+            discovery["feeds"] = self.app_feed_declarations();
             discovery::with_batch(&mut discovery, self.batch_seconds());
         }
         discovery

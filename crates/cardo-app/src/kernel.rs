@@ -1380,6 +1380,7 @@ impl AppRouter {
             }
         }
         status["unavailable"] = json!(unavailable);
+        status["feeds"] = self.health()["feeds"].clone();
         if let Value::Object(extra) = &*self
             .status
             .lock()

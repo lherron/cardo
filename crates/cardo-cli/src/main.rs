@@ -17,6 +17,7 @@ mod dirs;
 mod generated;
 mod graphs;
 mod help;
+mod joints;
 mod life;
 mod new;
 mod out;
@@ -38,7 +39,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 cardo [--root DIR] [--text] help [search WORDS]
-cardo [--root DIR] [--text] ls [--all] | apps
+cardo [--root DIR] [--text] ls [--all] | apps | map
 cardo [--root DIR] <app>[:instance] start [ARGS]
 cardo run [SCRIPT|-] [--timeout S] [--max-output BYTES]  run Python once
 cardo new DIR                         scaffold a declared app (new --help)
@@ -54,6 +55,8 @@ reads (each prints a fence token):
   <operation words> [--flag value]    live generated commands; --help at every level
   query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]] [--limit N] [--after NEXT]
   get ID                             one node and a node-scoped fence
+  resolve ID FIELD                   follow a declared address to its node
+  check-addresses [TYPE]             count destinations and report broken addresses
 writes (take --fence TOKEN from a read; print the fence after the commit):
   op NAME [ARGS-JSON | -] [--fence T]
   batch FILE|- --fence T             one commit from a file of {op, args} lines
@@ -139,6 +142,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
             return Ok(());
         }
         "ls" => return read::ls(&root, rest),
+        "map" => return joints::map(&root, rest),
         "apps" => return apps::list(&root, rest),
         "deps" => return deps::install(&root, rest),
         "graphs" => return graphs::run(&root, rest),
@@ -180,6 +184,8 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "describe" => read::describe,
         "query" => read::query,
         "get" => read::get,
+        "resolve" => joints::resolve,
+        "check-addresses" => joints::check,
         "perf" => read::perf,
         "op" => write::op,
         "batch" => batch::run,
