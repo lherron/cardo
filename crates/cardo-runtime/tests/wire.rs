@@ -49,6 +49,7 @@ fn object(fields: &[(&str, Schema)]) -> Schema {
             .collect(),
         required: vec![],
         nullable: Vec::new(),
+        description: String::new(),
     })
 }
 
@@ -91,6 +92,7 @@ fn demo_provider() -> ProviderDeclarations {
             source: None,
             input: object(&[]),
             output: object(&[("revision", Schema::Integer(Default::default()))]),
+            examples: Vec::new(),
         });
     }
     provider

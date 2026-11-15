@@ -75,6 +75,17 @@ def main():
             command += ["--prove-red", "--log-dir", red_logs]
         return leg, command, sockets
 
+    def discovery(leg, target, red_logs=None):
+        """discovery_suite.py (wire v3 §4.1 to §4.3) on a protocol 3 host of its own."""
+        short = f"d{target[-2:]}" + ("r" if red_logs else "")  # ddo, duir
+        argv = [proof, "serve"] if target == "cardo" else [ui, "serve"]
+        sockets = serve(short, 1, argv + ["--protocol", "3"])
+        command = [sys.executable, os.path.join(HERE, "discovery_suite.py"), "--target", target,
+                   "--socket", sockets[0], "--workdir", os.path.join(args.work, short)]
+        if red_logs:
+            command += ["--prove-red", "--log-dir", os.path.join(red_logs, target)]
+        return leg, command, sockets
+
     red = args.wire_red_logs
     legs = [
         wire("v2-cardo", "cardo", 2, GREEN_HOSTS),
@@ -85,6 +96,10 @@ def main():
         wire("v3-cardo-red", "cardo", 3, RED_HOSTS, os.path.join(red, "v3")),
         wire("v3-ui", "cardo-ui", 3, 1),
         wire("v3-ui-red", "cardo-ui", 3, 1, os.path.join(red, "v3", "cardo-ui")),
+        discovery("v3-disc", "cardo"),
+        discovery("v3-disc-red", "cardo", os.path.join(red, "v3", "discovery")),
+        discovery("v3-disc-ui", "cardo-ui"),
+        discovery("v3-disc-ui-red", "cardo-ui", os.path.join(red, "v3", "discovery")),
     ]
     agent = [sys.executable, os.path.join(HERE, "agent_effect_suite.py"), "--binary", proof]
     legs += [

@@ -39,6 +39,28 @@ pub struct ProviderDeclarations {
     /// product's routers or result kinds). The kernel only keeps them unique.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub families: BTreeMap<String, Vec<NamedSchema>>,
+    /// Prose an operator reads by name (design §6.1): a directory's
+    /// `guides/` files, or a provider's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<GuideDeclaration>,
+}
+
+/// One guide: a name and its text. The card lists the name and first line.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuideDeclaration {
+    pub name: String,
+    pub text: String,
+}
+
+/// A declared call of an operation (design §6.1). `args` is checked against
+/// the operation's input schema when the provider is enabled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationExample {
+    pub args: Value,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// An app's node family: the domain-attribute schema its node types share.
@@ -281,6 +303,8 @@ pub struct OperationDeclaration {
     /// `bootstrapping` flag; `more` keeps its scheduling meaning only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reports_catch_up: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<OperationExample>,
 }
 
 /// `field` names a top-level string input field; a settled key is kept for
@@ -406,6 +430,7 @@ impl ProviderDeclarations {
             errors: Vec::new(),
             ports: Vec::new(),
             families: BTreeMap::new(),
+            guides: Vec::new(),
         }
     }
 
@@ -466,6 +491,13 @@ impl ProviderDeclarations {
                 ));
             }
             object_schema(&node_type.payload, &format!("{path}.payload"), &mut out);
+            if node_type.payload.holds_file(true) || node_type.payload.holds_file(false) {
+                out.push(violation(
+                    &format!("{path}.payload"),
+                    "file_kind",
+                    "a file kind belongs in an operation's input or output, not a node",
+                ));
+            }
             for capability in &node_type.capabilities {
                 if capability.trim().is_empty() {
                     blank(&format!("{path}.capabilities"), &mut out);
@@ -530,6 +562,40 @@ impl ProviderDeclarations {
                 &[&operation.input, &operation.output],
                 &mut out,
             );
+            let path = format!("operation:{}", operation.name);
+            if operation.input.holds_file(false) {
+                out.push(violation(
+                    &format!("{path}.input"),
+                    "file_kind",
+                    "file_out belongs in an operation's output",
+                ));
+            }
+            if operation.output.holds_file(true) {
+                out.push(violation(
+                    &format!("{path}.output"),
+                    "file_kind",
+                    "file_in belongs in an operation's input",
+                ));
+            }
+            for (index, example) in operation.examples.iter().enumerate() {
+                let at = format!("{path}.examples[{index}].args");
+                if let Err(refused) = operation.input.check(&example.args, &at) {
+                    out.extend(refused.into_iter().map(|v| Violation {
+                        rule: "example",
+                        message: format!("the example does not match the input: {}", v.message),
+                        ..v
+                    }));
+                }
+            }
+        }
+        for guide in &self.guides {
+            let path = format!("guide:{}", guide.name);
+            if guide.name.trim().is_empty() {
+                blank(&path, &mut out);
+            }
+            if guide.text.trim().is_empty() {
+                out.push(violation(&path, "blank_guide", "the guide's text is blank"));
+            }
         }
         for error in &self.errors {
             named("error", &error.code, &[], &mut out);
@@ -554,6 +620,47 @@ impl ProviderDeclarations {
         }
         out
     }
+}
+
+/// The operations whose input has a field with no description (design
+/// §6.1, rule `undescribed_argument`), one violation per field, at
+/// `operations[i].input.<field>`. Protocol 3's `registry.enable` and
+/// `registry.reload` refuse a provider with any.
+pub fn undescribed_arguments(declarations: &ProviderDeclarations) -> Vec<Violation> {
+    fn walk(schema: &Schema, path: &str, out: &mut Vec<Violation>) {
+        match schema {
+            Schema::Object(object) => {
+                for (name, field) in &object.fields {
+                    let at = format!("{path}.fields.{name}");
+                    if field.description().trim().is_empty() {
+                        out.push(
+                            Violation::new(
+                                &at,
+                                "undescribed_argument",
+                                format!("input field {name:?} has no description"),
+                            )
+                            .with_fix(Value::String(format!(
+                                "give {name} a description: one sentence on what the value means"
+                            ))),
+                        );
+                    }
+                    walk(field, &at, out);
+                }
+            }
+            Schema::Array(array) => walk(&array.items, &format!("{path}.items"), out),
+            Schema::Map(map) => walk(&map.values, &format!("{path}.values"), out),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for (index, operation) in declarations.operations.iter().enumerate() {
+        walk(
+            &operation.input,
+            &format!("operations[{index}].input"),
+            &mut out,
+        );
+    }
+    out
 }
 
 fn violation(path: &str, rule: &'static str, message: impl Into<String>) -> Violation {
@@ -594,6 +701,7 @@ pub struct RegistrySnapshot {
     errors: BTreeMap<String, Entry<ErrorDeclaration>>,
     ports: BTreeMap<String, Entry<PortDeclaration>>,
     families: BTreeMap<String, BTreeMap<String, Entry<NamedSchema>>>,
+    guides: BTreeMap<String, Entry<GuideDeclaration>>,
 }
 
 fn require<'a, T>(
@@ -638,6 +746,9 @@ impl RegistrySnapshot {
     }
     pub fn families(&self) -> &BTreeMap<String, BTreeMap<String, Entry<NamedSchema>>> {
         &self.families
+    }
+    pub fn guides(&self) -> &BTreeMap<String, Entry<GuideDeclaration>> {
+        &self.guides
     }
 
     /// The type only if this snapshot interprets exactly `schema_version`.
@@ -834,6 +945,9 @@ impl RegistrySnapshot {
             }
             for item in &declarations.errors {
                 insert(&mut s.errors, "error", &item.code, provider, item, &mut out);
+            }
+            for item in &declarations.guides {
+                insert(&mut s.guides, "guide", &item.name, provider, item, &mut out);
             }
             for item in &declarations.ports {
                 insert(&mut s.ports, "port", &item.name, provider, item, &mut out);

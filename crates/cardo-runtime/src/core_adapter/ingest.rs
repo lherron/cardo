@@ -58,9 +58,24 @@ pub(super) fn cursor_declarations() -> ProviderDeclarations {
             fields: BTreeMap::from([
                 ("binding".into(), string()),
                 ("operation".into(), string()),
-                ("cursor".into(), Schema::Json(JsonSchema {})),
-                ("config".into(), Schema::Json(JsonSchema {})),
-                ("quarantine".into(), Schema::Json(JsonSchema {})),
+                (
+                    "cursor".into(),
+                    Schema::Json(JsonSchema {
+                        description: String::new(),
+                    }),
+                ),
+                (
+                    "config".into(),
+                    Schema::Json(JsonSchema {
+                        description: String::new(),
+                    }),
+                ),
+                (
+                    "quarantine".into(),
+                    Schema::Json(JsonSchema {
+                        description: String::new(),
+                    }),
+                ),
             ]),
             required: vec![
                 "binding".into(),
@@ -69,6 +84,7 @@ pub(super) fn cursor_declarations() -> ProviderDeclarations {
                 "config".into(),
             ],
             nullable: vec!["config".into()],
+            description: String::new(),
         }),
         capabilities: vec![],
         ports: BTreeMap::new(),

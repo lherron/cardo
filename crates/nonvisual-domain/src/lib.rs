@@ -16,13 +16,14 @@ use std::time::Duration;
 use cardo_core::graph_data::Placements;
 use cardo_core::graph_data::{Candidate, Node, NodeLayer};
 use cardo_core::schema::{
-    ArraySchema, EnumSchema, JsonSchema, NumberSchema, ObjectSchema, StringSchema,
+    ArraySchema, EnumSchema, FileSchema, JsonSchema, MapSchema, NumberSchema, ObjectSchema,
+    StringSchema,
 };
 use cardo_core::{
-    Context, CoreEdit, EditKindDeclaration, ErrorDeclaration, Graph, NamedSchema, NodeEdits,
-    NodeTypeDeclaration, NodeTypeHints, OperationDeclaration, OperationEffect, OperationFences,
-    OperationKind, PortDeclaration, ProviderDeclarations, Refusal, Registry, Rules, Schema,
-    decode_batch, decode_core_edit,
+    Context, CoreEdit, EditKindDeclaration, ErrorDeclaration, Graph, GuideDeclaration, NamedSchema,
+    NodeEdits, NodeTypeDeclaration, NodeTypeHints, OperationDeclaration, OperationEffect,
+    OperationExample, OperationFences, OperationKind, PortDeclaration, ProviderDeclarations,
+    Refusal, Registry, Rules, Schema, decode_batch, decode_core_edit,
 };
 use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
@@ -97,9 +98,14 @@ impl Rules for NonvisualRules {
                         .map_or_else(|| json!({}), |value| json!({"value": value}));
                     match candidate.get(id) {
                         Some(node) if node.type_name != *family => {
-                            return Err(Refusal::invalid(
+                            return Err(Refusal::invalid_fix(
                                 "family_changed",
+                                &format!("edits[{index}].family"),
                                 format!("{id} is a {}, not a {family}", node.type_name),
+                                format!(
+                                    "send family {} for {id}, or remove it and put a new record",
+                                    node.type_name
+                                ),
                             ));
                         }
                         Some(_) => {
@@ -188,6 +194,9 @@ fn edit_kind_schemas() -> &'static BTreeMap<String, Schema> {
     })
 }
 
+const KINDS_FIX: &str = "send kind as one of nonvisual.put, nonvisual.remove, nonvisual.create, \
+                         upsert or remove_by_key";
+
 /// Decode a wire batch `[{"kind": ..., ...}]`. Each edit is checked against
 /// its declared edit-kind schema first; unknown kinds and fields are refused.
 pub fn decode_edits(wire: Value) -> Result<Vec<NonvisualEdit>, Refusal> {
@@ -196,15 +205,19 @@ pub fn decode_edits(wire: Value) -> Result<Vec<NonvisualEdit>, Refusal> {
 
 fn decode_edit(wire: Value, subject: &str) -> Result<NonvisualEdit, Refusal> {
     let Value::Object(mut fields) = wire else {
-        return Err(Refusal::invalid(
+        return Err(Refusal::invalid_fix(
             "edit_rejected",
+            subject,
             "an edit must be an object",
+            "send each edit as an object with a kind, such as {\"kind\": \"nonvisual.put\", ...}",
         ));
     };
     let Some(Value::String(kind)) = fields.remove("kind") else {
-        return Err(Refusal::invalid(
+        return Err(Refusal::invalid_fix(
             "edit_rejected",
+            &format!("{subject}.kind"),
             "an edit needs a string kind",
+            KINDS_FIX,
         ));
     };
     if let Some(core) = decode_core_edit(&kind, Value::Object(fields.clone())) {
@@ -228,14 +241,26 @@ fn decode_edit(wire: Value, subject: &str) -> Result<NonvisualEdit, Refusal> {
             _ => unreachable!("decode_core_edit yields only wire kinds"),
         };
     }
-    let schema = edit_kind_schemas()
-        .get(&kind)
-        .ok_or_else(|| Refusal::invalid("edit_rejected", format!("unknown edit kind {kind:?}")))?;
+    let schema = edit_kind_schemas().get(&kind).ok_or_else(|| {
+        Refusal::invalid_fix(
+            "edit_rejected",
+            &format!("{subject}.kind"),
+            format!("unknown edit kind {kind:?}"),
+            KINDS_FIX,
+        )
+    })?;
     let body = Value::Object(fields);
     schema
         .check(&body, subject)
         .map_err(|violations| Refusal::SchemaRefused { violations })?;
-    let malformed = |e: serde_json::Error| Refusal::invalid("edit_rejected", e.to_string());
+    let malformed = |e: serde_json::Error| {
+        Refusal::invalid_fix(
+            "edit_rejected",
+            subject,
+            e.to_string(),
+            "send the fields the edit kind's schema in registry.discover declares",
+        )
+    };
     Ok(match kind.as_str() {
         "nonvisual.put" => {
             let PutWire { id, family, value } = serde_json::from_value(body).map_err(malformed)?;
@@ -321,6 +346,7 @@ fn object(fields: Vec<(&str, Schema)>, required: &[&str]) -> Schema {
             .collect(),
         required: required.iter().map(|name| name.to_string()).collect(),
         nullable: Vec::new(),
+        description: String::new(),
     })
 }
 fn json_value() -> Schema {
@@ -335,6 +361,7 @@ fn id() -> Schema {
 fn family() -> Schema {
     Schema::Enum(EnumSchema {
         values: RECORD_FAMILIES.iter().map(|f| f.to_string()).collect(),
+        description: String::new(),
     })
 }
 fn count() -> Schema {
@@ -347,13 +374,63 @@ fn array(items: Schema) -> Schema {
     Schema::Array(ArraySchema {
         items: Box::new(items),
         max_length: None,
+        description: String::new(),
     })
 }
 fn record() -> Schema {
     object(
-        vec![("id", id()), ("family", family()), ("value", json_value())],
+        vec![
+            ("id", id().described("The record's node id.")),
+            (
+                "family",
+                family().described("The record's family, which is its node type."),
+            ),
+            (
+                "value",
+                json_value().described("The record's value, any JSON; absent when unset."),
+            ),
+        ],
         &["id", "family"],
     )
+    .described("One record.")
+}
+fn file_in(description: &str) -> Schema {
+    Schema::FileIn(FileSchema::default()).described(description)
+}
+fn file_out(description: &str) -> Schema {
+    Schema::FileOut(FileSchema::default()).described(description)
+}
+fn example(args: Value, note: &str) -> OperationExample {
+    OperationExample {
+        args,
+        note: note.into(),
+    }
+}
+
+/// One declared nonvisual operation; every one is fenced on a graph.
+fn declare(
+    name: &str,
+    effect: OperationEffect,
+    description: &str,
+    input: Schema,
+    output: Schema,
+    examples: Vec<OperationExample>,
+) -> OperationDeclaration {
+    OperationDeclaration {
+        idempotency: None,
+        reports_catch_up: false,
+        holds: false,
+        effect,
+        fences: OperationFences::Graph,
+        description: description.into(),
+        name: name.into(),
+        kind: OperationKind::Command,
+        writes: Vec::new(),
+        source: None,
+        input,
+        output,
+        examples,
+    }
 }
 
 /// The operations the runtime binds to [`bindings`], with closed schemas.
@@ -366,79 +443,163 @@ fn operations() -> Vec<OperationDeclaration> {
             "upsert".into(),
             "remove_by_key".into(),
         ],
+        description: "The edit kind; the other fields are that kind's, as edit_kinds declares."
+            .into(),
     });
     // Each kind's own shape is checked when the batch is decoded.
     let wire_edit = object(
         vec![
             ("kind", edit_kinds),
-            ("id", id()),
-            ("family", family()),
-            ("value", json_value()),
-            ("type", id()),
-            ("payload", json_value()),
-            ("key", json_value()),
-            ("domain", json_value()),
+            (
+                "id",
+                id().described("The node id, for put, remove and create."),
+            ),
+            ("family", family().described("The record family, for put.")),
+            (
+                "value",
+                json_value().described("The record's value, for put."),
+            ),
+            (
+                "type",
+                id().described("The node type, for create, upsert and remove_by_key."),
+            ),
+            (
+                "payload",
+                json_value().described("The node's payload, for create and upsert."),
+            ),
+            (
+                "key",
+                json_value().described("The natural key, for upsert and remove_by_key."),
+            ),
+            (
+                "domain",
+                json_value().described("Domain attributes, for upsert."),
+            ),
         ],
         &["kind"],
-    );
-    let by_family = object(
-        RECORD_FAMILIES
-            .iter()
-            .map(|name| (*name, count()))
-            .collect(),
-        &[],
-    );
+    )
+    .described("One edit.");
+    let by_family = Schema::Map(MapSchema {
+        values: Box::new(count().described("How many records the family has.")),
+        description: "Records per family, for the families that have any.".into(),
+    });
+    let ids = |what: &str| array(id().described("A record id.")).described(what);
     vec![
-        OperationDeclaration {
-            idempotency: None,
-            reports_catch_up: false,
-            holds: false,
-            effect: OperationEffect::Read,
-            fences: OperationFences::Graph,
-            description: "read every record in the document".into(),
-            name: "nonvisual.inspect".into(),
-            kind: OperationKind::Command,
-            writes: Vec::new(),
-            source: None,
-            input: object(vec![], &[]),
-            output: object(vec![("records", array(record()))], &["records"]),
-        },
-        OperationDeclaration {
-            idempotency: None,
-            reports_catch_up: false,
-            holds: false,
-            effect: OperationEffect::Write,
-            fences: OperationFences::Graph,
-            description: "apply a batch of nonvisual edits".into(),
-            name: "nonvisual.apply_batch".into(),
-            kind: OperationKind::Command,
-            writes: Vec::new(),
-            source: None,
-            input: object(vec![("edits", array(wire_edit))], &["edits"]),
-            output: object(
-                vec![("touched", array(id())), ("deleted", array(id()))],
+        declare(
+            "nonvisual.inspect",
+            OperationEffect::Read,
+            "Read every record in the graph.",
+            object(vec![], &[]),
+            object(
+                vec![(
+                    "records",
+                    array(record()).described("Every record, in id order."),
+                )],
+                &["records"],
+            ),
+            vec![example(json!({}), "every record")],
+        ),
+        declare(
+            "nonvisual.apply_batch",
+            OperationEffect::Write,
+            "Apply a batch of nonvisual edits in one commit. Every edit applies or none does.",
+            object(
+                vec![(
+                    "edits",
+                    array(wire_edit).described("The edits, applied in order."),
+                )],
+                &["edits"],
+            ),
+            object(
+                vec![
+                    ("touched", ids("Records put or created.")),
+                    ("deleted", ids("Records removed.")),
+                ],
                 &["touched", "deleted"],
             ),
-        },
-        OperationDeclaration {
-            idempotency: None,
-            reports_catch_up: false,
-            holds: false,
-            effect: OperationEffect::Read,
-            fences: OperationFences::Graph,
-            description: "count the document's records by family".into(),
-            name: "nonvisual.summarize".into(),
-            kind: OperationKind::Command,
-            writes: Vec::new(),
-            source: None,
-            input: object(vec![], &[]),
-            output: object(
-                vec![("total", count()), ("by_family", by_family)],
+            vec![
+                example(
+                    json!({"edits": [{"kind": "nonvisual.put", "id": "m1", "family": "metric", "value": 3}]}),
+                    "put a metric record",
+                ),
+                example(
+                    json!({"edits": [{"kind": "nonvisual.remove", "id": "m1"}]}),
+                    "remove a record",
+                ),
+            ],
+        ),
+        declare(
+            "nonvisual.summarize",
+            OperationEffect::Read,
+            "Count the graph's records by family.",
+            object(vec![], &[]),
+            object(
+                vec![
+                    (
+                        "total",
+                        count().described("How many records the graph has."),
+                    ),
+                    ("by_family", by_family),
+                ],
                 &["total", "by_family"],
             ),
-        },
+            vec![example(json!({}), "the counts")],
+        ),
+        declare(
+            "nonvisual.import",
+            OperationEffect::Write,
+            "Put every record of a JSON file, as nonvisual.export writes one, in one commit.",
+            object(
+                vec![(
+                    "file",
+                    file_in(
+                        "A JSON array of {id, family, value?} records on the kernel's filesystem.",
+                    ),
+                )],
+                &["file"],
+            ),
+            object(
+                vec![("touched", ids("Records put, in file order."))],
+                &["touched"],
+            ),
+            vec![example(
+                json!({"file": {"path": "/tmp/records.json"}}),
+                "import records written by nonvisual.export",
+            )],
+        ),
+        declare(
+            "nonvisual.export",
+            OperationEffect::Read,
+            "Write every record to a new JSON file and answer its path.",
+            object(vec![], &[]),
+            object(
+                vec![
+                    (
+                        "file",
+                        file_out("The written file: a JSON array of {id, family, value?} records."),
+                    ),
+                    ("count", count().described("How many records were written.")),
+                ],
+                &["file", "count"],
+            ),
+            vec![example(json!({}), "export every record")],
+        ),
     ]
 }
+
+/// The provider's guide, listed on its card.
+const GUIDE: &str = "Records: put, read and move them
+A nonvisual graph holds records. Each is a node whose type is its family
+(metric, ledger, signal or memo) and whose payload is {value}.
+
+- Open a graph with graph.open, then read it with nonvisual.inspect or
+  graph.query; both answer a fence.
+- Write with nonvisual.apply_batch and that fence: nonvisual.put creates or
+  replaces a record, nonvisual.remove deletes one. A record never changes
+  family.
+- nonvisual.export writes every record to a file and answers its path;
+  nonvisual.import puts every record of such a file.
+";
 
 /// The nonvisual provider's declarations: one node type per record family,
 /// its edit kinds, ports, errors, operations and its `result` family.
@@ -452,7 +613,7 @@ pub fn contribution() -> ProviderDeclarations {
     declarations.node_types = RECORD_FAMILIES
         .iter()
         .map(|name| NodeTypeDeclaration {
-            description: format!("a nonvisual {name} record"),
+            description: format!("A nonvisual {name} record."),
             // The zero-hint path (contract §4), exercised on purpose.
             hints: NodeTypeHints::default(),
             attachable: None,
@@ -464,7 +625,13 @@ pub fn contribution() -> ProviderDeclarations {
             name: (*name).into(),
             schema_version: 1,
             family: None,
-            payload: object(vec![("value", json_value())], &[]),
+            payload: object(
+                vec![(
+                    "value",
+                    json_value().described("The record's value, any JSON; absent when unset."),
+                )],
+                &[],
+            ),
             capabilities: Vec::new(),
             ports: BTreeMap::new(),
             parents: BTreeMap::new(),
@@ -477,23 +644,44 @@ pub fn contribution() -> ProviderDeclarations {
         .collect();
     declarations.edit_kinds = vec![
         EditKindDeclaration {
-            description: "create or replace a record of one family".into(),
+            description: "Create or replace a record of one family.".into(),
             name: "nonvisual.put".into(),
             schema: object(
-                vec![("id", id()), ("family", family()), ("value", json_value())],
+                vec![
+                    ("id", id().described("The record's node id.")),
+                    (
+                        "family",
+                        family()
+                            .described("The record's family; an existing record keeps its own."),
+                    ),
+                    (
+                        "value",
+                        json_value().described("The record's value; absent unsets it."),
+                    ),
+                ],
                 &["id", "family"],
             ),
         },
         EditKindDeclaration {
-            description: "delete a record".into(),
+            description: "Delete a record.".into(),
             name: "nonvisual.remove".into(),
-            schema: object(vec![("id", id())], &["id"]),
+            schema: object(
+                vec![("id", id().described("The record's node id."))],
+                &["id"],
+            ),
         },
         EditKindDeclaration {
-            description: "create a node of any declared type with a payload".into(),
+            description: "Create a node of any declared type with a payload.".into(),
             name: "nonvisual.create".into(),
             schema: object(
-                vec![("id", id()), ("type", id()), ("payload", json_value())],
+                vec![
+                    ("id", id().described("The new node's id.")),
+                    ("type", id().described("A declared node type.")),
+                    (
+                        "payload",
+                        json_value().described("The payload, checked against the type's."),
+                    ),
+                ],
                 &["id", "type", "payload"],
             ),
         },
@@ -514,6 +702,10 @@ pub fn contribution() -> ProviderDeclarations {
     declarations.errors = [
         ("nonvisual.provider_failed", "a native provider call failed"),
         (
+            "nonvisual.file_unreadable",
+            "nonvisual.import could not read its file as a JSON array of records",
+        ),
+        (
             "nonvisual.admission_failed",
             "a provider response missed its submit-time ports",
         ),
@@ -525,6 +717,10 @@ pub fn contribution() -> ProviderDeclarations {
     })
     .collect();
     declarations.operations = operations();
+    declarations.guides = vec![GuideDeclaration {
+        name: "records".into(),
+        text: GUIDE.into(),
+    }];
     declarations.families.insert(
         "result".into(),
         vec![
@@ -575,6 +771,48 @@ fn records(graph: &Graph<NonvisualRules>) -> Vec<Value> {
         .collect()
 }
 
+/// Where `nonvisual.export` writes: a new file in the kernel's temporary
+/// directory, named by process and time so two exports never share one.
+fn export_path() -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    std::env::temp_dir().join(format!(
+        "nonvisual-export-{}-{nanos}.json",
+        std::process::id()
+    ))
+}
+
+/// The put edits for every record of the file at `path` (a `file_in` value's
+/// path, already checked absolute by the input schema).
+fn import(path: &Value) -> Result<Vec<NonvisualEdit>, Refusal> {
+    let path = path.as_str().unwrap_or_default();
+    let unreadable = |reason: String| {
+        Refusal::invalid_fix(
+            "nonvisual.file_unreadable",
+            "file.path",
+            format!("{path}: {reason}"),
+            "send the path of a JSON array of {id, family, value?} records, as nonvisual.export writes",
+        )
+    };
+    let text = std::fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
+    let wire: Value = serde_json::from_str(&text).map_err(|error| unreadable(error.to_string()))?;
+    let Value::Array(records) = wire else {
+        return Err(unreadable("the file is not a JSON array".into()));
+    };
+    let edits = records
+        .into_iter()
+        .map(|mut record| {
+            if let Some(map) = record.as_object_mut() {
+                map.insert("kind".into(), json!("nonvisual.put"));
+            }
+            record
+        })
+        .collect();
+    decode_edits(Value::Array(edits))
+        .map_err(|refusal| unreadable(format!("a record is not a nonvisual.put: {refusal}")))
+}
+
 fn count_by_family<'a>(families: impl Iterator<Item = &'a str>) -> BTreeMap<String, u64> {
     let mut by_family = BTreeMap::new();
     for family in families {
@@ -618,6 +856,33 @@ pub fn bindings() -> Vec<GraphHandler<NonvisualRules>> {
             Ok(OperationResult::write(
                 json!({"touched": touched, "deleted": deleted}),
                 edits,
+            ))
+        }),
+        binding("nonvisual.import", |_, _, arguments| {
+            let edits = import(&arguments["file"]["path"])?;
+            let touched: Vec<&str> = edits
+                .iter()
+                .filter_map(|edit| match edit {
+                    NonvisualEdit::Put { id, .. } => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            Ok(OperationResult::write(json!({"touched": touched}), edits))
+        }),
+        binding("nonvisual.export", |view, _, _| {
+            let records = records(view.graph());
+            let path = export_path();
+            let text = serde_json::to_string_pretty(&records).expect("records serialise");
+            std::fs::write(&path, text + "\n").map_err(|error| {
+                Refusal::invalid_fix(
+                    "nonvisual.file_unreadable",
+                    "",
+                    format!("could not write {}: {error}", path.display()),
+                    "free space in the kernel's temporary directory, then export again",
+                )
+            })?;
+            Ok(OperationResult::read(
+                json!({"file": {"path": path}, "count": records.len()}),
             ))
         }),
         binding("nonvisual.summarize", |view, _, _| {

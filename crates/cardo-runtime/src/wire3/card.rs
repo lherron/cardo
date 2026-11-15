@@ -1,0 +1,395 @@
+//! The card (design `cardo-lattice-v1.md` §6.3, wire v3 §4.2): the compact
+//! description of one owner that an operator loads to operate an app, and
+//! the base card that says, once, everything that is the same in every app.
+//!
+//! Both are generated from protocol 3 discovery, never written by hand. An
+//! owner's card has one line per declared type, operation and guide, and one
+//! line of its own error codes; the built-ins and base errors are on the base
+//! card. A card is measured with [`estimate_tokens`] against its budget
+//! ([`owner_budget`], [`BASE_BUDGET`]); one over budget is served with each
+//! description cut to its first sentence, and its first line says so.
+//!
+//! [`base`] builds the base card in process, from the base provider's
+//! discovery, so the `cardo` binary prints it with no kernel running.
+
+use serde_json::{Value, json};
+
+/// The base card's budget, in estimated tokens.
+pub const BASE_BUDGET: usize = 1500;
+
+/// An owner card's budget: 40 tokens per declared operation and type, plus 100.
+pub fn owner_budget(operations: usize, types: usize) -> usize {
+    40 * (operations + types) + 100
+}
+
+/// A generated card and its measure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub text: String,
+    /// [`estimate_tokens`] of `text`.
+    pub tokens: usize,
+    pub budget: usize,
+    /// Whether descriptions were cut to their first sentence to fit.
+    pub cut: bool,
+}
+
+impl Card {
+    pub fn to_json(&self) -> Value {
+        json!({"text": self.text, "tokens": self.tokens, "budget": self.budget, "cut": self.cut})
+    }
+}
+
+/// An estimate of the tokens a model reads for `text`, with no tokenizer: a
+/// word (a run of letters and `_`) counts one per six characters (rounded
+/// up), a run of digits one per three, and every other visible character
+/// one. Whitespace is free. It errs high on punctuation-dense text, which is
+/// the safe side of a budget.
+pub fn estimate_tokens(text: &str) -> usize {
+    let mut tokens = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        let word = |c: char| c.is_alphabetic() || c == '_';
+        let (per, alphabetic): (usize, bool) = if word(c) {
+            (6, true)
+        } else if c.is_ascii_digit() {
+            (3, false)
+        } else {
+            tokens += 1;
+            continue;
+        };
+        let mut run: usize = 1;
+        while let Some(&next) = chars.peek() {
+            let same = if alphabetic {
+                word(next)
+            } else {
+                next.is_ascii_digit()
+            };
+            if !same {
+                break;
+            }
+            run += 1;
+            chars.next();
+        }
+        tokens += run.div_ceil(per);
+    }
+    tokens
+}
+
+/// The first sentence of `text`: up to and including the first `.`, `!` or
+/// `?` that ends the text or is followed by whitespace.
+pub fn first_sentence(text: &str) -> &str {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    for (index, c) in text.char_indices() {
+        if matches!(c, '.' | '!' | '?')
+            && bytes
+                .get(index + 1)
+                .is_none_or(|next| next.is_ascii_whitespace())
+        {
+            return &text[..=index];
+        }
+    }
+    text
+}
+
+/// A schema's top-level fields as a signature: required fields bare,
+/// optional ones with `?`, a declared default as `=value`.
+fn signature(schema: &Value) -> String {
+    let Some(fields) = schema.get("fields").and_then(Value::as_object) else {
+        return String::new();
+    };
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut parts: Vec<String> = Vec::new();
+    // Required first, each group in declaration (key) order.
+    for want_required in [true, false] {
+        for (name, field) in fields {
+            if required.contains(&name.as_str()) != want_required {
+                continue;
+            }
+            let mut part = name.clone();
+            if !want_required {
+                part.push('?');
+            }
+            if let Some(default) = field.get("default") {
+                part.push('=');
+                part.push_str(&default.to_string());
+            }
+            parts.push(part);
+        }
+    }
+    parts.join(", ")
+}
+
+fn describe(text: &str, cut: bool) -> String {
+    let text = text.trim();
+    if cut {
+        first_sentence(text).to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// One section: its label in a fixed column on the first line only.
+fn section(out: &mut Vec<String>, label: &str, lines: Vec<String>) {
+    for (index, line) in lines.into_iter().enumerate() {
+        let head = if index == 0 { label } else { "" };
+        out.push(format!("{head:<10} {line}").trim_end().to_owned());
+    }
+}
+
+fn operation_line(op: &Value, cut: bool) -> String {
+    let name = op["name"].as_str().unwrap_or("");
+    let mut tags = vec![op["effect"].as_str().unwrap_or("write").to_owned()];
+    if op["kind"] == "ingest" {
+        tags.push("ingest".into());
+    }
+    if op["fences_on"] == "none" {
+        tags.push("no graph".into());
+    }
+    if op["holds"] == true {
+        tags.push("holds".into());
+    }
+    let examples = op["examples"].as_array().map_or(0, Vec::len);
+    if examples > 0 {
+        tags.push(format!(
+            "{examples} example{}",
+            if examples == 1 { "" } else { "s" }
+        ));
+    }
+    let description = describe(op["description"].as_str().unwrap_or(""), cut);
+    format!(
+        "{name}({}) {}  {description}",
+        signature(&op["input"]),
+        tags.join(", ")
+    )
+    .trim_end()
+    .to_owned()
+}
+
+fn type_line(node_type: &Value, cut: bool) -> String {
+    let name = node_type["name"].as_str().unwrap_or("");
+    let mut line = format!("{name}({})", signature(&node_type["payload"]));
+    if let Some(key) = node_type["natural_key"]
+        .as_array()
+        .filter(|key| !key.is_empty())
+    {
+        let key: Vec<&str> = key.iter().filter_map(Value::as_str).collect();
+        line.push_str(&format!(" key: {}", key.join(", ")));
+    }
+    if let Some(parents) = node_type["parents"]
+        .as_object()
+        .filter(|parents| !parents.is_empty())
+    {
+        let under: Vec<String> = parents
+            .iter()
+            .map(|(hierarchy, targets)| {
+                let types: Vec<&str> = targets["types"]
+                    .as_array()
+                    .map(|types| types.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                format!("{hierarchy}: {}", types.join("|"))
+            })
+            .collect();
+        line.push_str(&format!(" under {}", under.join(", ")));
+    }
+    if node_type["edits"] == "generic" {
+        line.push_str(" generic");
+    }
+    let description = describe(node_type["description"].as_str().unwrap_or(""), cut);
+    format!("{line}  {description}").trim_end().to_owned()
+}
+
+/// The first line of a guide's text.
+fn guide_summary(text: &str) -> &str {
+    text.lines()
+        .map(|line| line.trim().trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+}
+
+/// Generates the card, cutting descriptions when the whole is over `budget`.
+fn fit(budget: usize, render: impl Fn(bool) -> (String, Vec<String>)) -> Card {
+    let (head, body) = render(false);
+    let text = [head]
+        .into_iter()
+        .chain(body)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let tokens = estimate_tokens(&text);
+    if tokens <= budget {
+        return Card {
+            text,
+            tokens,
+            budget,
+            cut: false,
+        };
+    }
+    let (head, body) = render(true);
+    let head = format!("{head} · cut to first sentences: {tokens} tokens over {budget}");
+    let text = [head]
+        .into_iter()
+        .chain(body)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    Card {
+        tokens: estimate_tokens(&text),
+        text,
+        budget,
+        cut: true,
+    }
+}
+
+/// An owner's card, from its protocol 3 discovery (`catalog`), its open
+/// graphs and its guides (`{name, provider, text}`). Built-ins, base errors
+/// and the base provider's types are left to the base card.
+pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) -> Card {
+    let own = |family: &str| -> Vec<&Value> {
+        catalog[family]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter(|entry| entry["provider"] != "cardo")
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let operations = own("operations");
+    let types = own("node_types");
+    let errors = own("errors");
+    let providers: Vec<String> = catalog["providers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|provider| provider["name"] != "cardo")
+        .map(|provider| {
+            format!(
+                "{} {}",
+                provider["name"].as_str().unwrap_or(""),
+                provider["version"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let protocol = &catalog["protocol"];
+    let head = format!(
+        "{} · owner {owner} · protocol {}.{} · generation {} · graphs: {}",
+        if providers.is_empty() {
+            "(no providers)".to_owned()
+        } else {
+            providers.join(", ")
+        },
+        protocol["major"],
+        protocol["minor"],
+        catalog["generation"],
+        if graphs.is_empty() {
+            "none open".to_owned()
+        } else {
+            graphs.join(", ")
+        },
+    );
+    fit(owner_budget(operations.len(), types.len()), |cut| {
+        let mut body = Vec::new();
+        section(
+            &mut body,
+            "types",
+            types.iter().map(|t| type_line(t, cut)).collect(),
+        );
+        section(
+            &mut body,
+            "operations",
+            operations
+                .iter()
+                .map(|op| operation_line(op, cut))
+                .collect(),
+        );
+        section(
+            &mut body,
+            "guides",
+            guides
+                .iter()
+                .map(|guide| {
+                    let summary = guide_summary(guide["text"].as_str().unwrap_or(""));
+                    let summary = describe(summary, cut);
+                    format!("{}: {summary}", guide["name"].as_str().unwrap_or(""))
+                })
+                .collect(),
+        );
+        if !errors.is_empty() {
+            let codes: Vec<&str> = errors.iter().filter_map(|e| e["code"].as_str()).collect();
+            section(&mut body, "errors", vec![codes.join(", ")]);
+        }
+        (head.clone(), body)
+    })
+}
+
+/// What is the same in every app and is not in discovery: addressing,
+/// fences, the refusal shape and the CLI's exit codes (design §5.1, §6.2).
+const BASE_TEXT: &[&str] = &[
+    "address  cardo <mount>[@<owner>][/<graph>] <verb>. @owner when a kernel has several owners and no default; /graph when the owner serves several graphs.",
+    "learn    <mount> card: its types and operations; describe NAME: one in full, with examples; help TOPIC: a guide.",
+    "fences   every read prints a fence and a write presents it (--fence TOKEN); a stale one is refused and nothing changes: read again.",
+    "writes   an app's operations, or node.* on its generic types; a commit moves the revision by one and answers a receipt.",
+    "refusal  {code, message, details: {violations: [{path, rule, message, fix}]}}, printed `code: path: message -- fix: ...`.",
+    "exit     0 ok, 1 refused, 2 usage, 3 time bound, 4 script raised, 7 outcome unknown (read before retrying), 75 no live mount.",
+];
+
+/// The base card from the base provider's protocol 3 discovery (`catalog`):
+/// the fixed text, one line per built-in operation and base type, and the
+/// base error codes.
+pub fn from_base(catalog: &Value) -> Card {
+    let base = |family: &str| -> Vec<&Value> {
+        catalog[family]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter(|entry| entry["provider"] == "cardo")
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let protocol = &catalog["protocol"];
+    let head = format!(
+        "cardo base card · protocol {}.{}",
+        protocol["major"], protocol["minor"]
+    );
+    fit(BASE_BUDGET, |cut| {
+        let mut body: Vec<String> = BASE_TEXT.iter().map(|line| (*line).to_owned()).collect();
+        section(
+            &mut body,
+            "built-ins",
+            base("operations")
+                .iter()
+                .map(|op| operation_line(op, cut))
+                .collect(),
+        );
+        section(
+            &mut body,
+            "types",
+            base("node_types")
+                .iter()
+                .map(|t| type_line(t, cut))
+                .collect(),
+        );
+        let codes: Vec<&str> = base("errors")
+            .iter()
+            .filter_map(|e| e["code"].as_str())
+            .collect();
+        section(&mut body, "errors", vec![codes.join(" ")]);
+        (head.clone(), body)
+    })
+}
+
+/// The base card, built in process: what `cardo help` prints, with no kernel.
+pub fn base() -> Card {
+    from_base(&super::base_discovery())
+}

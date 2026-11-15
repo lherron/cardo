@@ -120,6 +120,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
                 .collect(),
             required: vec![],
             nullable: Vec::new(),
+            description: String::new(),
         }),
         output: Schema::Object(ObjectSchema {
             fields: [("revision".into(), Schema::Integer(Default::default()))]
@@ -127,7 +128,9 @@ fn host() -> (RuntimeOwner, KernelClient) {
                 .collect(),
             required: vec![],
             nullable: Vec::new(),
+            description: String::new(),
         }),
+        examples: Vec::new(),
     });
     let owner = RuntimeOwner::start(
         adapter,

@@ -66,6 +66,7 @@ fn object(fields: &[(&str, Schema)]) -> Schema {
             .collect(),
         required: vec![],
         nullable: Vec::new(),
+        description: String::new(),
     })
 }
 fn command(operation: &str, arguments: Value) -> Request {
@@ -221,6 +222,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             source: None,
             input: object(&[]),
             output: object(&[("before", Schema::Integer(Default::default()))]),
+            examples: Vec::new(),
         },
         OperationDeclaration {
             idempotency: None,
@@ -238,6 +240,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
                 ("stale", Schema::Boolean(BooleanSchema::default())),
             ]),
             output: object(&[]),
+            examples: Vec::new(),
         },
         OperationDeclaration {
             idempotency: None,
@@ -252,6 +255,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             source: None,
             input: object(&[]),
             output: object(&[]),
+            examples: Vec::new(),
         },
         OperationDeclaration {
             idempotency: None,
@@ -266,6 +270,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             source: None,
             input: object(&[("reject", Schema::Boolean(BooleanSchema::default()))]),
             output: object(&[]),
+            examples: Vec::new(),
         },
     ];
     value(call(&client, "registry.enable", provider.to_json()));
@@ -283,6 +288,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
         source: None,
         input: object(&[]),
         output: object(&[]),
+        examples: Vec::new(),
     });
     value(call(&client, "registry.enable", crash.to_json()));
     let mut cancel_provider = ProviderDeclarations::new("cancel", "1");
@@ -302,6 +308,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             ("marker", Schema::String(Default::default())),
         ]),
         output: object(&[]),
+        examples: Vec::new(),
     });
     let generation =
         value(call(&client, "registry.enable", cancel_provider.to_json()))["generation"]
@@ -667,6 +674,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             source: None,
             input: object(&[]),
             output: object(&[("before", Schema::Integer(Default::default()))]),
+            examples: Vec::new(),
         },
         OperationDeclaration {
             idempotency: None,
@@ -684,6 +692,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
                 ("marker", Schema::String(Default::default())),
             ]),
             output: object(&[]),
+            examples: Vec::new(),
         },
         OperationDeclaration {
             idempotency: None,
@@ -701,6 +710,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
                 ("marker", Schema::String(Default::default())),
             ]),
             output: object(&[]),
+            examples: Vec::new(),
         },
     ];
     value(call(&client, "registry.enable", provider.to_json()));

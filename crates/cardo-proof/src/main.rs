@@ -207,6 +207,7 @@ fn nvext_declarations() -> ProviderDeclarations {
                 .collect(),
             required: required.iter().map(|name| name.to_string()).collect(),
             nullable: Vec::new(),
+            description: String::new(),
         })
     };
     let count = || {
@@ -264,6 +265,7 @@ fn nvext_declarations() -> ProviderDeclarations {
             &["id"],
         ),
         output: object(vec![("count", count())], &["count"]),
+        examples: Vec::new(),
     });
     provider.operations.push(OperationDeclaration {
         name: "nvext.wait".into(),
@@ -284,6 +286,7 @@ fn nvext_declarations() -> ProviderDeclarations {
         source: None,
         idempotency: None,
         reports_catch_up: false,
+        examples: Vec::new(),
     });
     provider
 }
@@ -301,6 +304,7 @@ fn nvingest_declarations() -> ProviderDeclarations {
                 .collect(),
             required: required.iter().map(|name| name.to_string()).collect(),
             nullable: Vec::new(),
+            description: String::new(),
         })
     };
     let text = || {
@@ -323,7 +327,15 @@ fn nvingest_declarations() -> ProviderDeclarations {
         schema_version: 1,
         family: Some("nvingest.fact".into()),
         payload: object(
-            vec![("key", text()), ("value", Schema::Json(JsonSchema {}))],
+            vec![
+                ("key", text()),
+                (
+                    "value",
+                    Schema::Json(JsonSchema {
+                        description: String::new(),
+                    }),
+                ),
+            ],
             &["key"],
         ),
         capabilities: vec![],
@@ -372,6 +384,7 @@ fn nvingest_declarations() -> ProviderDeclarations {
             &["path"],
         ),
         output: object(vec![], &[]),
+        examples: Vec::new(),
     });
     provider
 }

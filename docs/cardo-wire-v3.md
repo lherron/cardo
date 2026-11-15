@@ -1,6 +1,6 @@
 # cardo wire, protocol 3
 
-Status: built under the approved design `cardo-lattice-v1` (contract `architecture/contracts/cardo-lattice-v1.yaml`; design §1, §5.4, §6.2, §8, §10), T-13537, 2026-11-15. This is the whole wire for protocol 3. It carries every rule of protocol 2 (`cardo-wire-v1.md`, `cardo-wire-v2.md`) that the design does not change, under the graph vocabulary. A kernel speaks protocol 3 or protocol 2, never both on one socket, and there are no aliases between them.
+Status: built under the approved design `cardo-lattice-v1` (contract `architecture/contracts/cardo-lattice-v1.yaml`; design §1, §5.4, §5.5, §6, §8, §10), T-13537 and T-13540 (discovery as the help, §4.1 to §4.4), 2026-11-15. This is the whole wire for protocol 3. It carries every rule of protocol 2 (`cardo-wire-v1.md`, `cardo-wire-v2.md`) that the design does not change, under the graph vocabulary. A kernel speaks protocol 3 or protocol 2, never both on one socket, and there are no aliases between them.
 
 It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fences, stage and commit, the registry, the write lane, history, receipts and persistence. This page fixes only what a kernel shows on a socket, so that a kernel written in any language can be graded against it. `cardo-ingest-v1.md`, `cardo-projections-v1.md` and `cardo-subscriptions-v1.md` own the semantics of ingest, projections and ledger sources; this page owns their wire shapes.
 
@@ -18,6 +18,10 @@ It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fe
 | `owners` | §2 | `owners` |
 | `routing` | §3 | `routing`, `unowned_detach` |
 | `discovery` | §4 | `discovery`, `discovery_errors` |
+| `undescribed_argument` | §4.3 | `undescribed` |
+| `examples` | §4.3 | `example` |
+| `narrow_reads` | §4.1 | `narrow` |
+| `card` | §4.2 | `card_budget` |
 | `fence` | §5 | `fence` |
 | `revision` | §6 | `revision` |
 | `atomicity` | §7 | `atomicity` |
@@ -43,6 +47,8 @@ It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fe
 | `perf` | §27 | `no_span` |
 | `held_answers` | §28 | `held` |
 | `resources` | §29 | `resources` |
+
+The four classes of §4.1 to §4.3 are graded by `conformance/discovery_suite.py --target cardo|cardo-ui --socket PATH` (green) and `--prove-red --log-dir DIR` (red, behind the same `break_proxy.py --protocol 3 --mode <mode>`), on a host of their own. `just conformance` runs them on both targets and leaves their red logs in `var/wire-red/v3/discovery/<target>`.
 
 ```sh
 just conformance    # both protocols: every class green, then every class with a break red
@@ -114,7 +120,7 @@ Breaks: `routing` swallows the fixture's retirement op and answers success witho
 
 ## 4. Discovery (class `discovery`)
 
-`registry.discover` takes `{}` and no fence (`invalid_argument` otherwise) and describes the owner the request reaches, with the router's host operations merged in. Its result is one object:
+`registry.discover` takes `{}` or one narrow read (§4.1) and no fence (`invalid_argument` otherwise), and describes the owner the request reaches, with the router's host operations merged in. With `{}` its result is one object:
 
 ```json
 {
@@ -128,7 +134,8 @@ Breaks: `routing` swallows the fixture's retirement op and answers success witho
      "fences_on": "graph", "effect": "write", "description": "apply a batch of nonvisual edits",
      "input": {"kind": "object", "fields": {"edits": {"kind": "array", "items": {"kind": "json"}}}, "required": ["edits"]},
      "output": {"kind": "object", "fields": {}},
-     "idempotency": null, "reports_catch_up": false, "holds": false}
+     "idempotency": null, "reports_catch_up": false, "holds": false,
+     "examples": [{"args": {"edits": []}, "note": "an empty batch"}]}
   ],
   "node_types": [{"name": "metric", "provider": "nonvisual", "schema_version": 1, "family": null,
      "description": "one measured value", "payload": {"kind": "object", "fields": {"value": {"kind": "json"}}},
@@ -168,7 +175,12 @@ Breaks: `routing` swallows the fixture's retirement op and answers success witho
 - `generation` is the registry generation, the number `registry.*` answers (§9).
 - `errors` lists the base codes, among them `owner_required`, `owner_unknown`, `lag`, `source_unknown`, `source_unavailable`, `idempotency_in_flight`, `idempotency_uncertain`, `not_attachable`, `resource_unavailable`, `edit_refused` and the graph codes `graph_unknown`, `graph_open`, `graph_mismatch`, `graph_name_mismatch`, `graph_required`, `graph_not_open`, `cross_graph_batch`.
 
-The `Schema` content model (`crates/cardo-core/src/schema.rs`) is what appears under `payload`, `input`, `output`, `schema` and `domain_attributes`.
+The `Schema` content model (`crates/cardo-core/src/schema.rs`) is what appears under `payload`, `input`, `output`, `schema` and `domain_attributes`. Its kinds are `number`, `integer`, `boolean`, `string`, `enum`, `object`, `array`, `reference`, `reference_or_literal`, `port_reference`, `json`, and three added for protocol 3 (design §5.5, §6.1):
+
+- **`map`**: `{"kind": "map", "values": <schema>}`. The value is an object of string keys whose values each satisfy `values`, checked at `<path>.<key>`. A map's values may not hold references (`activation_refused`, rule `map_reference`).
+- **`file_in`** and **`file_out`**: the value is `{"path": <absolute path>}`, a file on the kernel's filesystem, and nothing else: there is no bytes form and no size limit. Any other value is an ordinary schema violation (`schema/kind`, fix `send <path> as {"path": <an absolute path on the kernel's filesystem>}`). A `file_in` belongs in an operation's `input` and a `file_out` in its `output`; either elsewhere, or either in a node payload, refuses `activation_refused`, rule `file_kind`. The kernel never reads or writes the file for a provider; the handler does.
+
+Every schema node may carry `description`, a string, serialised only when non-empty. An operation entry carries `examples`, `[{args, note?}]` (`[]` when none, never absent); built-ins declare none. Each example's `args` is checked against the operation's `input` when the provider is enabled (§4.3). There is no `cli` hint on an operation: a client generates its commands from the schema alone.
 
 **Class assertions.**
 1. The result is an object with exactly the keys above (`sources` and `subscriptions` may be absent), and `protocol == {major: 3, minor: 0}`.
@@ -182,6 +194,49 @@ The `Schema` content model (`crates/cardo-core/src/schema.rs`) is what appears u
 9. Every refusal code the suite observed anywhere in the run, across connections and classes, is in `errors`, and so are `owner_required` and `owner_unknown`; discovery grades last.
 
 Breaks: `--mode discovery` removes the write op from `operations` and empties `node_types` (checks 3, 4, 5 red); `--mode discovery_errors` removes `malformed_request` from `errors` while leaving its refusal intact (check 9 red).
+
+### 4.1 Narrow reads (class `narrow_reads`)
+
+`registry.discover` takes at most one of these arguments. Each answers from the same owner catalog as `{}`, and every result carries `generation`.
+
+| argument | result |
+|---|---|
+| `{operation: NAME}` | `{generation, operation: <the entry of operations>}` |
+| `{type: NAME}` | `{generation, node_type: <the entry of node_types>}` |
+| `{guide: NAME}` | `{generation, guide: {name, provider, text}}` |
+| `{since: GENERATION}` | `{generation, since, whole: false, added, changed, removed}`, or `{generation, since, whole: true, discovery: <the whole result>}` |
+| `{card: true}` | `{generation, card: {owner, text, tokens, budget, cut}}` (§4.2) |
+| `{card: "base"}` | `{generation, card: {text, tokens, budget, cut}}`, the base card (§4.2) |
+
+- An unknown name refuses `unknown_declaration` with one violation at `operation`, `type` or `guide` whose fix names a declared one. Two arguments, an unknown argument, a blank name, a `since` that is not a non-negative integer and a `card` that is neither `true` nor `"base"` refuse `invalid_argument` with a fix listing the forms above.
+- `since` diffs the families `providers`, `operations`, `node_types`, `node_families`, `hierarchies`, `edit_kinds` (by `name`) and `errors` (by `code`). `added` and `changed` map a family to its whole entries, `removed` to the names gone; a family with nothing to report is absent. The wire keeps the last 16 discoveries it answered per owner (a retirement starts a new owner), so `since` names a generation this socket has answered; any other is answered whole. Only the registry generation versions discovery: graphs opening and closing change no entry.
+- **Guides** are declarations: `ProviderDeclarations.guides`, `[{name, text}]`, names unique across providers, text non-blank (`activation_refused`, rules `collision`, `blank_guide`). A directory's `guides/` files are declared this way. They are not a key of the whole result; the card lists them, and `{guide}` reads one.
+- `registry.discover`'s own entry in `operations` declares these arguments in its `input`.
+
+**Class assertions.** 1. `{operation}` for the write op and `graph.query` equals the entry in the whole result, beside its generation; `{type}` the same for a provider's type. 2. `{guide}` for the profile's guide (`records` on cardo-proof, `layout` on cardo-ui) answers its non-blank text under its provider. 3. Unknown names refuse `unknown_declaration` at their argument with a fix; two arguments refuse `invalid_argument`. 4. Enabling the suite's provider `discoverysuite` (two node types) and reading `{since}` the generation before answers exactly those types under `added`; disabling it and reading `{since}` the enable's generation answers their names under `removed`; a generation the kernel never answered is answered `whole: true`. Break: `--mode narrow` forwards every discover as `{}` (red on "answers that one entry").
+
+### 4.2 The card (class `card`)
+
+The card is what an operator loads to operate an app (design §6.3), generated by `cardo_runtime::wire3::card` from protocol 3 discovery, never written by hand.
+
+- **An owner's card** (`{card: true}`): a first line `<providers and versions> · owner <name> · protocol 3.0 · generation <n> · graphs: <open graphs>`, then one line per declared node type (`name(fields) key: … under <hierarchy>: <parents> generic  description`), per declared operation (`name(arguments) <effect>[, ingest][, no graph][, holds][, N examples]  description`), per guide (`name: first line`), and one line of the owner's own error codes. A signature lists required fields bare, then optional ones with `?`, and a declared `default` as `=value`. Built-ins, base errors and the base provider's types are left to the base card.
+- **The base card** (`{card: "base"}`, and `cardo_runtime::wire3::card::base()` with no kernel): what is the same in every app. Fixed lines for addressing, how to learn an app, fences, writes, the refusal shape and the CLI's exit codes (design §5.1), then one line per built-in every kernel has (not `resource.attach` or `subscriptions.status`), the base types, and the base error codes. It is built in process from the base provider's discovery, so it is identical on every kernel.
+- **Budget.** Tokens are estimated, not counted with a model's tokenizer (`card::estimate_tokens`): a word (letters and `_`) one token per six characters, rounded up; a run of digits one per three; every other visible character one; whitespace free. An owner's card is at most `40 × (declared operations + declared types) + 100`; the base card at most 1,500. A card over its budget is served with each description cut to its first sentence, and its first line ends `· cut to first sentences: <tokens> tokens over <budget>`. `tokens` is the served text's estimate, `cut` whether it was cut.
+
+**Class assertions.** 1. The card's estimate, measured by the suite with the same rule, is within the budget the suite computes from discovery, and the card reports both. 2. It has exactly one line per declared operation and per declared type in its sections, a line for the profile's guide, none for a built-in, and names its owner and protocol on its first line. 3. The base card is within 1,500, lists every built-in every kernel has, and states fences, exit codes, the fix and the `@<owner>` address. 4. With the suite's provider enabled with six types whose descriptions run to thirteen sentences, the card is cut: within budget, `cut: true`, said on its first line, and each probe type's line ends at its description's first sentence. Break: `--mode card_budget` pads every card past its budget (red on "within its budget").
+
+### 4.3 Described arguments and checked examples (classes `undescribed_argument`, `examples`)
+
+- **`undescribed_argument`.** Protocol 3's `registry.enable` and `registry.reload` refuse a provider whose operation's input has a field, at any depth (object fields, array items, map values), with no `description` (design §6.1): `activation_refused`, one violation per field at `operations[i].input.fields.<name>[.items.fields.<name>…]`, rule `undescribed_argument`, fix `give <name> a description: one sentence on what the value means`. The check is the wire's (`cardo_core::undescribed_arguments`, called in `wire3/names.rs`), before the owner sees the request, so a refused provider changes nothing. Protocol 2 does not apply it. A provider composed in process is not sent through `registry.enable`; cardo's reference providers describe every field, and a product composing its own is graded on its card.
+- **`examples`.** At enable and reload, every example's `args` is checked against its operation's input (`cardo_core` registry checks, both protocols): a mismatch refuses `activation_refused` with the schema violation re-rooted at `operations[i].examples[j].args.<path>`, rule `example`.
+
+**Class assertions (`undescribed_argument`).** 1. Every operation of the profile's provider describes every input field. 2. An operation with one undescribed top-level field and one undescribed field inside array items is refused `activation_refused` with exactly those two `undescribed_argument` violations, each with a fix, and the generation and operations are unchanged. 3. The same operation with both described is not refused `undescribed_argument`. Break: `--mode undescribed` answers that refusal as success.
+
+**Class assertions (`examples`).** 1. Every operation carries `examples`, each `{args: object, note?: string}`, and each operation of the profile's provider declares at least one. 2. Reloading the profile's provider with its write op carrying an example whose `args` name an undeclared field is refused `activation_refused` with an `example` violation at `operations[0].examples[0].args…` and a fix, and nothing changes. Break: `--mode example` answers that refusal as success.
+
+### 4.4 The file kinds on the reference host
+
+cardo-proof's `nonvisual` provider has one operation of each file kind, so a client and the suite have something real to call. `nonvisual.export {}` (a read) writes every record of the graph as a JSON array of `{id, family, value?}` to a new file in the kernel's temporary directory and answers `{file: {path}, count}`; `nonvisual.import {file: {path}}` (a fenced write) puts every record of such a file in one commit and answers `{touched}`. A file it cannot read, or that is not such an array, refuses `nonvisual.file_unreadable` at `file.path`. `nonvisual.summarize`'s `by_family` is a `map` of counts. Like the provider's other operations they are addressed by `graph` and present a fence.
 
 ## 5. Fences on writes (class `fence`)
 
@@ -344,7 +399,7 @@ A refusal whose cause has violations carries `details: {"violations": [{path, ru
 - `path` is a dotted path to the offending value relative to the request's `args` (`edits[1].value.n`, `target.fence.revision`, `payload.title`, `graph`, `owner`), or `""` for the whole request.
 - `rule` is the rule name (`schema/type`, `schema/required`, `schema/enum`, `natural_key_conflict`, `hierarchy_cycle`, `pane_law/one_main`, …).
 - `message` is the sentence for that one violation. A provider never puts structured data in it (design §8).
-- `fix` is a required string: one sentence that says what to send instead (design §6.2). Every violation cardo raises has one, built from what core knows: `stale_revision` names the current revision (`present revision 12 from a fresh read of the graph`), `stale_session` the current session, a schema rule the expected kind or values, `natural_key_conflict` the existing node's id and key, `owner_required`/`owner_unknown` an owner to name. A violation a provider raises with no fix is answered `fix: ""`, and the kernel logs `provider_contract_violation` (component `wire`).
+- `fix` is a required string: one sentence that says what to send instead (design §6.2). Every violation cardo raises has one, built from what core knows: `stale_revision` names the current revision (`present revision 12 from a fresh read of the graph`), `stale_session` the current session, a schema rule the expected kind or values, `natural_key_conflict` the existing node's id and key, `owner_required`/`owner_unknown` an owner to name. A violation a provider raises with no fix is answered `fix: ""`, and the kernel logs `provider_contract_violation` (component `wire`). A provider gives one with `Refusal::invalid_fix(rule, path, message, fix)` or `Violation::with_fix(Value::String(fix))`. A provider may not carry structured data in `message` (design §6.2): a refusal or violation message that is a JSON object or array is served as written and logged `provider_contract_violation` with reason `a provider put structured data in message`; a product's own codes belong in discovery's `errors`.
 
 A refusal keeps `code` and `message`; a refusal with no violations keeps whatever `details` it has (`{}` for `malformed_request` and `connection_subscribed`; §11's `lag` details). `activation_refused` carries one violation per rejected declaration with `path` into the declarations (`node_types[i]…`, a hint names its key, `hints.title_field`). `edit_rejected` from a provider's rules carries `{path: "", rule: <the provider's rule>, message}` unless the provider supplies paths (`ui` supplies the offending node id for the pane law). Node-payload paths are re-rooted to the edit that wrote the node (`edits[1].payload.title`); a domain-attribute violation re-roots under `payload`, a known imprecision.
 
@@ -465,7 +520,7 @@ Spans cardo-runtime records: `op.<operation>` per wire request, named by the pro
 - One hierarchy, `tree`: ordered, `sort_key: authored`, `on_delete: cascade`. Node ids are client-chosen (`ids.provision` is available).
 - Types: `window` (root; `{title}`), `workspace` (under `window`; `{name, color?, archived}`), `slot` (under `workspace`; `{placement: left | main | right | bottom, shown}`), `tab` (under `slot`; `{title?, layout?, color?, hidden, kind?: plain | project, project?}`), `container` (under `tab` or `container`; `{direction: horizontal | vertical, ratio (0 < r < 1)}`), `leaf` (under `tab` or `container`; `{kind: empty | island | resource | shell, binding: {pane?, instance?, mount?, document_id?, id?, type?, key?, cwd?}, state}`) and `mount` (root; `{name, socket, documents: [string], generation}`, natural key `name`). These are the provider's payloads and keep their field names under protocol 3. `leaf` and `mount` are `edits: generic`, the rest `domain_only`.
 - The graph holds structure, identity (`binding`), plugin-owned leaf `state` and a container's split `ratio`; window frames, slot widths, scroll, focus and selection are host state keyed by node id.
-- The pane law, checked in `UiRules::validate` on the whole candidate, refuses `edit_rejected` with `path` = the node id and rule `pane_law/one_main` (one `main` slot, at most one slot per placement per workspace), `pane_law/container_arity` (a container has exactly 2 children), `pane_law/island_binding` (an island leaf has `binding.pane`) or `pane_law/resource_binding` (a resource leaf has `binding.mount` and `binding.id`). Its violations carry no fix of their own, so they are answered `fix: ""` (§15). Its own error is `ui.unknown_node`.
+- The pane law, checked in `UiRules::validate` on the whole candidate, refuses `edit_rejected` with `path` = the node id and rule `pane_law/one_main` (one `main` slot, at most one slot per placement per workspace), `pane_law/container_arity` (a container has exactly 2 children), `pane_law/island_binding` (an island leaf has `binding.pane`) or `pane_law/resource_binding` (a resource leaf has `binding.mount` and `binding.id`). Each violation carries its own fix sentence, naming the node and what to send (`ui.create a slot with placement main under workspace ws1`). Its own error is `ui.unknown_node`, with the fix to name a node the graph holds. The provider declares a guide, `layout`.
 - One write operation, `ui.apply_batch {edits}` (`fences_on: graph`), answering `{}` beside the receipt, with the edit kinds `ui.create {id, type, payload, parent?, order?}` (`order` required with a parent, `order_missing`; a root type for no parent, `root_not_allowed`), `ui.patch {id, set, unset?}`, `ui.move {id, parent?, order?}` (a cycle is `hierarchy_cycle`), `ui.remove {id}` (children cascade), and the kernel's `upsert`/`remove_by_key` for `mount`. Reads are `graph.inspect` and `graph.query`; `order` values are the kernel's fractional keys, computed from the neighbours' `links.tree.order`.
 
 ## 32. Thin receipts
@@ -494,4 +549,4 @@ A graph readback has `extent` `full` or `changed`. Full readbacks carry `authore
 | Receipts that separate accepted / committed / persisted / replied | Not built; the journal is deferred (semantics §12). A receipt is the commit receipt. |
 | Currentness fields on results | Not built; semantics §9 gives currentness to cardo-execution. |
 | The `key`, `children` and `all` read predicates | Not built until a writer that contends needs them (ingest v1 §10). |
-| Per-field descriptions, examples, the open map kind, narrow discovery reads and the card | Design §6.1 and §6.3, a later task of the lattice build. |
+| `cardo help`, `help search`, `cardo <mount> card` and `describe` | The CLI verbs that print §4.1 and §4.2 (design §5.2), T-13565. |

@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""Discovery as the help, protocol 3 (docs/cardo-wire-v3.md §4.1 to §4.3; T-13540).
+
+    discovery_suite.py --target cardo|cardo-ui --socket PATH --workdir DIR
+    discovery_suite.py ... --prove-red --log-dir DIR
+
+Four classes, each graded against a protocol 3 kernel over its socket with
+the standard library only:
+
+  undescribed_argument  registry.enable refuses an operation input field
+                        with no description (rule undescribed_argument), and
+                        the profile's own provider describes every one
+  examples              every operation carries examples; an example that
+                        fails its operation's input schema refuses the
+                        provider at enable (rule example)
+  narrow_reads          registry.discover {operation}, {type}, {guide} and
+                        {since} answer one entry, one guide or a diff
+  card                  registry.discover {card: true} and {card: "base"}
+                        answer generated cards within their token budgets,
+                        cutting to first sentences when over
+
+--prove-red runs each class behind break_proxy.py --protocol 3 --mode <break>
+in front of the socket and requires it red on its claim; a crash is not red.
+It writes <class>.red.log as {class, break_mode, went_red, claim, at,
+failure} into --log-dir. Exit 0 when every class holds (or, with
+--prove-red, every class went red), 1 otherwise.
+"""
+
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import harness  # noqa: E402
+from harness import Red, check  # noqa: E402
+
+
+class Wire(harness.Wire):
+    attribution = {"client": "discovery-suite/1", "caller": "conformance.discovery_suite"}
+
+
+PROFILES = {
+    "cardo": {"provider": "nonvisual", "write_op": "nonvisual.apply_batch", "guide": "records"},
+    "cardo-ui": {"provider": "ui", "write_op": "ui.apply_batch", "guide": "layout"},
+}
+# The suite's own provider. It declares node types only, so any kernel can
+# enable it without a worker.
+PROBE = "discoverysuite"
+# Built-ins a kernel lists only with an optional capability (wire v3 §4);
+# the base card holds what every kernel has.
+OPTIONAL_BUILT_INS = {"resource.attach", "subscriptions.status"}
+BASE_BUDGET = 1500
+
+
+def estimate_tokens(text):
+    """The kernel's estimate (cardo_runtime::wire3::card::estimate_tokens): a
+    word (letters and _) one token per six characters, a run of digits one per
+    three, any other visible character one; whitespace is free."""
+    tokens, index = 0, 0
+    while index < len(text):
+        c = text[index]
+        if c.isspace():
+            index += 1
+            continue
+        if c.isalpha() or c == "_":
+            end = index
+            while end < len(text) and (text[end].isalpha() or text[end] == "_"):
+                end += 1
+            tokens += math.ceil((end - index) / 6)
+        elif c in "0123456789":
+            end = index
+            while end < len(text) and text[end] in "0123456789":
+                end += 1
+            tokens += math.ceil((end - index) / 3)
+        else:
+            end = index + 1
+            tokens += 1
+        index = end
+    return tokens
+
+
+def discover(wire, args=None):
+    return wire.result("registry.discover", args or {})
+
+
+def own(entries, provider=None):
+    """The entries a provider other than cardo declares (or `provider`'s)."""
+    return [e for e in entries if e.get("provider") != "cardo" and (provider is None or e.get("provider") == provider)]
+
+
+def undescribed(schema, path):
+    """Every input field under `schema` with no description, by path."""
+    found = []
+    if not isinstance(schema, dict):
+        return found
+    if schema.get("kind") == "object":
+        for name, field in (schema.get("fields") or {}).items():
+            at = f"{path}.fields.{name}"
+            if not str((field or {}).get("description") or "").strip():
+                found.append(at)
+            found += undescribed(field, at)
+    elif schema.get("kind") == "array":
+        found += undescribed(schema.get("items"), f"{path}.items")
+    elif schema.get("kind") == "map":
+        found += undescribed(schema.get("values"), f"{path}.values")
+    return found
+
+
+def declaration(entry, **extra):
+    """A discovered operation entry as a declaration registry.reload takes."""
+    keys = ("name", "input", "output", "description", "effect", "kind", "holds", "idempotency", "reports_catch_up")
+    out = {key: entry[key] for key in keys if key in entry and entry[key] is not None}
+    out["fences"] = entry.get("fences_on", "graph")
+    out.update(extra)
+    return out
+
+
+def violations(error):
+    return (error.get("details") or {}).get("violations") or []
+
+
+# --- classes -----------------------------------------------------------------------
+
+
+def undescribed_argument(run):
+    wire, profile = run.wire, run.profile
+    before = discover(wire)
+    for entry in own(before["operations"], profile["provider"]):
+        missing = undescribed(entry.get("input"), "input")
+        check(not missing, f"{entry['name']} describes every input field", missing)
+    bare = {"provider": PROBE, "version": "1", "operations": [{
+        "name": f"{PROBE}.op", "description": "a probe operation",
+        "input": {"kind": "object", "fields": {
+            "described": {"kind": "string", "description": "a described field"},
+            "bare": {"kind": "string"},
+            "rows": {"kind": "array", "description": "described rows", "items": {
+                "kind": "object", "fields": {"cell": {"kind": "integer"}}}}}},
+        "output": {"kind": "object"}}]}
+    response = wire.call("registry.enable", bare)
+    error = response.get("error") or {}
+    check(response.get("ok") is False and error.get("code") == "activation_refused",
+          "an undescribed input field is refused activation_refused", response)
+    rules = {(v.get("path"), v.get("rule")) for v in violations(error)}
+    want = {("operations[0].input.fields.bare", "undescribed_argument"),
+            ("operations[0].input.fields.rows.items.fields.cell", "undescribed_argument")}
+    check(rules == want, "each undescribed field is one undescribed_argument violation at its path", violations(error))
+    check(all(isinstance(v.get("fix"), str) and v["fix"] for v in violations(error)),
+          "each undescribed_argument violation carries a fix", violations(error))
+    after = discover(wire)
+    check(after["generation"] == before["generation"] and
+          not any(op["name"] == f"{PROBE}.op" for op in after["operations"]),
+          "a refused provider changes nothing", {"before": before["generation"], "after": after["generation"]})
+    described = json.loads(json.dumps(bare))
+    fields = described["operations"][0]["input"]["fields"]
+    fields["bare"]["description"] = "now described"
+    fields["rows"]["items"]["fields"]["cell"]["description"] = "now described"
+    response = wire.call("registry.enable", described)
+    rules = [v.get("rule") for v in violations(response.get("error") or {})]
+    check("undescribed_argument" not in rules, "a described operation passes the description rule", response)
+    if response.get("ok"):
+        wire.ok("registry.disable", {"provider": PROBE})
+
+
+def examples(run):
+    wire, profile = run.wire, run.profile
+    result = discover(wire)
+    operations = {op["name"]: op for op in result["operations"]}
+    for name, op in operations.items():
+        check(isinstance(op.get("examples"), list), f"{name} carries an examples list", op.get("examples"))
+        for example in op["examples"]:
+            check(isinstance(example, dict) and isinstance(example.get("args"), dict)
+                  and set(example) <= {"args", "note"} and isinstance(example.get("note", ""), str),
+                  f"{name}'s examples are {{args, note?}}", example)
+    for op in own(result["operations"], profile["provider"]):
+        check(op["examples"], f"{op['name']} declares an example", op)
+    write = operations[profile["write_op"]]
+    bad = declaration(write, examples=[{"args": {"suite_undeclared_field": 1}, "note": "not an argument"}])
+    reload = {"provider": profile["provider"], "version": "suite-probe", "operations": [bad]}
+    response = wire.call("registry.reload", reload)
+    error = response.get("error") or {}
+    check(response.get("ok") is False and error.get("code") == "activation_refused",
+          "an example that fails its input schema is refused activation_refused", response)
+    found = [v for v in violations(error) if v.get("rule") == "example"]
+    check(found and found[0].get("path", "").startswith("operations[0].examples[0].args"),
+          "the example violation names the example's path", violations(error))
+    check(all(isinstance(v.get("fix"), str) and v["fix"] for v in found), "the example violation carries a fix", found)
+    after = discover(wire)
+    check(after["generation"] == result["generation"]
+          and {op["name"]: op for op in after["operations"]}[profile["write_op"]] == write,
+          "a refused example changes nothing", {"before": result["generation"], "after": after["generation"]})
+
+
+def probe_types(count, sentences=1):
+    """The probe provider with `count` node types; each description's first
+    sentence names its type, and `sentences` more pad it out."""
+    filler = " ".join(["Filler sentence that costs tokens for the budget probe and no more."] * sentences)
+    return {"provider": PROBE, "version": "1", "node_types": [{
+        "name": f"{PROBE}.t{index}", "schema_version": 1, "root": True,
+        "description": f"Probe type {index}. {filler}".strip(),
+        "payload": {"kind": "object", "fields": {"label": {"kind": "string", "description": "a label"}}},
+    } for index in range(count)]}
+
+
+def narrow_reads(run):
+    wire, profile = run.wire, run.profile
+    whole = discover(wire)
+    for name in (profile["write_op"], "graph.query"):
+        entry = next(op for op in whole["operations"] if op["name"] == name)
+        got = discover(wire, {"operation": name})
+        check(got == {"generation": whole["generation"], "operation": entry},
+              f"registry.discover {{operation: {name}}} answers that one entry", got)
+    node_type = own(whole["node_types"])[0]
+    got = discover(wire, {"type": node_type["name"]})
+    check(got == {"generation": whole["generation"], "node_type": node_type},
+          "registry.discover {type} answers that one node type", got)
+    got = discover(wire, {"guide": profile["guide"]})
+    guide = got.get("guide") or {}
+    check(guide.get("name") == profile["guide"] and guide.get("provider") == profile["provider"]
+          and isinstance(guide.get("text"), str) and guide["text"].strip(),
+          "registry.discover {guide} answers the guide's text", got)
+    for args, argument in ([{"operation": "suite.none"}, "operation"], [{"type": "suite.none"}, "type"],
+                           [{"guide": "suite-none"}, "guide"]):
+        error = wire.refused("registry.discover", args, "unknown_declaration", f"an unknown {argument}")
+        check([v.get("path") for v in violations(error)] == [argument] and violations(error)[0].get("fix"),
+              f"an unknown {argument} names its argument and a fix", error)
+    wire.refused("registry.discover", {"operation": profile["write_op"], "type": node_type["name"]},
+                 "invalid_argument", "two narrow reads at once")
+    # since: what a registry change added, then what the next one removed.
+    before = whole["generation"]
+    enabled = wire.result("registry.enable", probe_types(2))["generation"]
+    diff = discover(wire, {"since": before})
+    added = [entry.get("name") for entry in (diff.get("added") or {}).get("node_types", [])]
+    check(diff.get("whole") is False and diff.get("since") == before and diff.get("generation") == enabled
+          and added == [f"{PROBE}.t0", f"{PROBE}.t1"] and not diff.get("removed") and not diff.get("changed", {}).get("node_types"),
+          "registry.discover {since} answers the types a change added", diff)
+    disabled = wire.result("registry.disable", {"provider": PROBE})["generation"]
+    diff = discover(wire, {"since": enabled})
+    check(diff.get("whole") is False and diff.get("generation") == disabled
+          and (diff.get("removed") or {}).get("node_types") == [f"{PROBE}.t0", f"{PROBE}.t1"],
+          "registry.discover {since} answers the names a change removed", diff)
+    unknown = discover(wire, {"since": 10 ** 9})
+    check(unknown.get("whole") is True and isinstance(unknown.get("discovery"), dict)
+          and unknown["discovery"].get("generation") == disabled,
+          "a generation the kernel never answered is answered whole", sorted(unknown))
+
+
+def _card_lines(text, section=None):
+    """The card's entry lines without their labels, or one section's (a
+    label sits in the first ten columns of its section's first line)."""
+    lines, current = [], None
+    for line in text.splitlines()[1:]:
+        label = line[:10].strip()
+        if label and line[10:11] == " ":
+            current = label
+        if section is None or current == section:
+            lines.append(line[11:] if line[10:11] == " " else line)
+    return lines
+
+
+def card(run):
+    wire, profile = run.wire, run.profile
+    whole = discover(wire)
+    got = discover(wire, {"card": True})
+    body = got.get("card") or {}
+    text = body.get("text") or ""
+    operations, types = own(whole["operations"]), own(whole["node_types"])
+    budget = 40 * (len(operations) + len(types)) + 100
+    check(estimate_tokens(text) <= budget, "the card is within its budget",
+          {"estimate": estimate_tokens(text), "budget": budget})
+    check(body.get("budget") == budget and body.get("tokens") == estimate_tokens(text),
+          "the card reports its budget and its measured tokens", {k: v for k, v in body.items() if k != "text"})
+    check(got.get("generation") == whole["generation"], "the card names its generation", got.get("generation"))
+    lines = _card_lines(text)
+    for section, entries in (("operations", operations), ("types", types)):
+        listed = _card_lines(text, section)
+        check(len(listed) == len(entries), f"the card has one {section} line per declared entry",
+              {"lines": listed, "declared": [e["name"] for e in entries]})
+        for entry in entries:
+            check(sum(line.startswith(entry["name"] + "(") for line in listed) == 1,
+                  f"the card has one line for {entry['name']}", text)
+    check(any(line.startswith(profile["guide"] + ": ") for line in _card_lines(text, "guides")),
+          "the card lists the provider's guide", text)
+    check(not any(line.startswith(op["name"] + "(") for op in whole["operations"] if op["provider"] == "cardo"
+                  for line in lines), "the card leaves the built-ins to the base card", text)
+    check("protocol 3.0" in text.splitlines()[0] and body.get("owner") in text.splitlines()[0],
+          "the card's first line names its owner and protocol", text.splitlines()[0])
+    # The base card: the same in every app, within 1,500 tokens.
+    base = (discover(wire, {"card": "base"}).get("card") or {})
+    base_text = base.get("text") or ""
+    check(estimate_tokens(base_text) <= BASE_BUDGET, "the base card is within its budget",
+          {"estimate": estimate_tokens(base_text)})
+    base_lines = _card_lines(base_text, "built-ins")
+    for op in whole["operations"]:
+        if op["provider"] == "cardo" and op["name"] not in OPTIONAL_BUILT_INS:
+            check(any(line.startswith(op["name"] + "(") for line in base_lines),
+                  f"the base card lists the built-in {op['name']}", base_text)
+    for word in ("fence", "exit", "fix", "@<owner>"):
+        check(word in base_text, f"the base card states {word}", base_text)
+    # Over budget: cut to first sentences, and said so on the first line.
+    wire.ok("registry.enable", probe_types(6, sentences=12))
+    try:
+        whole = discover(wire)
+        cut = discover(wire, {"card": True})["card"]
+        budget = 40 * (len(own(whole["operations"])) + len(own(whole["node_types"]))) + 100
+        check(estimate_tokens(cut["text"]) <= budget, "the card is within its budget",
+              {"estimate": estimate_tokens(cut["text"]), "budget": budget})
+        check(cut.get("cut") is True and "cut to first sentences" in cut["text"].splitlines()[0],
+              "an over-budget card says on its first line that it was cut", cut["text"].splitlines()[0])
+        probe_lines = [line for line in _card_lines(cut["text"], "types") if line.startswith(f"{PROBE}.t")]
+        check(len(probe_lines) == 6 and all(line.endswith(f"Probe type {line[len(PROBE) + 2]}.") for line in probe_lines),
+              "a cut card keeps each description's first sentence only", probe_lines)
+    finally:
+        wire.ok("registry.disable", {"provider": PROBE})
+
+
+CLASSES = ["undescribed_argument", "examples", "narrow_reads", "card"]
+BREAKS = {"undescribed_argument": "undescribed", "examples": "example", "narrow_reads": "narrow", "card": "card_budget"}
+CLAIMS = {
+    "undescribed_argument": "an undescribed input field is refused",
+    "examples": "an example that fails its input schema is refused",
+    "narrow_reads": "answers that one entry",
+    "card": "within its budget",
+}
+
+
+class Run:
+    def __init__(self, wire, profile):
+        self.wire, self.profile = wire, profile
+
+
+def grade(args, profile):
+    failures = 0
+    for name in CLASSES:
+        wire = Wire(args.socket)
+        try:
+            globals()[name](Run(wire, profile))
+            print(f"GREEN {args.target} {name}", flush=True)
+        except Red as red:
+            failures += 1
+            print(f"RED   {args.target} {name}: {red}", flush=True)
+        finally:
+            wire.close()
+    return failures
+
+
+def prove_red(args, profile):
+    failures = 0
+    for name in CLASSES:
+        mode, claim = BREAKS[name], CLAIMS[name]
+        listen = os.path.join(os.path.dirname(os.path.realpath(args.socket)), f"dred-{name}.sock")
+        proxy = subprocess.Popen(
+            [sys.executable, os.path.join(HERE, "break_proxy.py"), "--listen", listen, "--upstream", args.socket,
+             "--mode", mode, "--write-op", profile["write_op"], "--protocol", "3"],
+            stdout=subprocess.PIPE, text=True)
+        try:
+            if '"serving"' not in (proxy.stdout.readline() or ""):
+                print(f"HARNESS {args.target} {name}: break_proxy --mode {mode} did not serve", flush=True)
+                return failures + 1
+            wire = Wire(listen)
+            try:
+                globals()[name](Run(wire, profile))
+                failure, went_red = None, False
+            except Red as red:
+                failure, went_red = str(red), claim in str(red)
+            except Exception:  # a crash under the break is not the class going red
+                failure, went_red = traceback.format_exc(limit=3).strip(), False
+            finally:
+                wire.close()
+        finally:
+            proxy.kill()
+            proxy.wait()
+            if os.path.exists(listen):
+                os.unlink(listen)
+        # The break may have left the probe provider enabled.
+        cleanup = Wire(args.socket)
+        try:
+            cleanup.call("registry.disable", {"provider": PROBE})
+        finally:
+            cleanup.close()
+        if went_red:
+            print(f"RED   {args.target} {name} under break --mode {mode} (as required)", flush=True)
+        else:
+            failures += 1
+            print(f"NOT RED {args.target} {name} under --mode {mode}: {failure or 'the class held'}", flush=True)
+        os.makedirs(args.log_dir, exist_ok=True)
+        with open(os.path.join(args.log_dir, f"{name}.red.log"), "w") as handle:
+            handle.write(json.dumps({
+                "class": name, "break_mode": mode, "went_red": went_red, "claim": claim,
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "failure": failure,
+            }, indent=2) + "\n")
+    return failures
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--target", choices=sorted(PROFILES), required=True)
+    parser.add_argument("--socket", required=True, help="a protocol 3 kernel's socket")
+    parser.add_argument("--workdir", required=True)
+    parser.add_argument("--prove-red", action="store_true")
+    parser.add_argument("--log-dir", default=os.path.join(os.path.dirname(HERE), "var", "wire-red", "v3", "discovery"))
+    args = parser.parse_args()
+    os.makedirs(args.workdir, exist_ok=True)
+    profile = PROFILES[args.target]
+    failures = prove_red(args, profile) if args.prove_red else grade(args, profile)
+    leg = "red" if args.prove_red else "green"
+    print(f"discovery {args.target} {leg}: {len(CLASSES) - failures}/{len(CLASSES)} as required", flush=True)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

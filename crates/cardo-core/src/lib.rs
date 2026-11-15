@@ -18,11 +18,11 @@ pub use graph::{
 pub use persist::{FileStore, Format};
 pub use registry::{
     AttachTransport, Attachable, Context, EditKindDeclaration, Entry, ErrorDeclaration,
-    HierarchyDeclaration, HierarchyOnDelete, HintSort, INGEST_CURSOR_TYPE, IdempotencyDeclaration,
-    Layer, NamedSchema, NodeEdits, NodeFamilyDeclaration, NodeTypeDeclaration, NodeTypeHints,
-    OperationDeclaration, OperationEffect, OperationFences, OperationKind, PortDeclaration,
-    ProviderDeclarations, RESERVED_TYPE_PREFIX, Registry, RegistrySnapshot, SortDirection, SortKey,
-    SourceDeclaration,
+    GuideDeclaration, HierarchyDeclaration, HierarchyOnDelete, HintSort, INGEST_CURSOR_TYPE,
+    IdempotencyDeclaration, Layer, NamedSchema, NodeEdits, NodeFamilyDeclaration,
+    NodeTypeDeclaration, NodeTypeHints, OperationDeclaration, OperationEffect, OperationExample,
+    OperationFences, OperationKind, PortDeclaration, ProviderDeclarations, RESERVED_TYPE_PREFIX,
+    Registry, RegistrySnapshot, SortDirection, SortKey, SourceDeclaration, undescribed_arguments,
 };
 pub use schema::{Schema, Violation};
 
@@ -126,6 +126,25 @@ pub enum Refusal {
 impl Refusal {
     pub fn invalid(rule: impl Into<String>, message: impl Into<String>) -> Self {
         Self::invalid_at(rule, message, Vec::new())
+    }
+
+    /// A provider's refusal of one value, with the sentence that says what
+    /// to send instead (design §6.2): one violation at `path`, relative to
+    /// the request's arguments (`""` for the whole request).
+    pub fn invalid_fix(
+        rule: &'static str,
+        path: &str,
+        message: impl Into<String>,
+        fix: impl Into<String>,
+    ) -> Self {
+        let message = message.into();
+        Self::invalid_at(
+            rule,
+            message.clone(),
+            vec![
+                Violation::new(path, rule, message).with_fix(serde_json::Value::String(fix.into())),
+            ],
+        )
     }
 
     /// An invalid candidate whose rule names where it is violated.

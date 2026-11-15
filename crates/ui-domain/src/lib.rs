@@ -18,10 +18,11 @@ use cardo_core::schema::{
     Targets,
 };
 use cardo_core::{
-    Context, CoreEdit, EditKindDeclaration, ErrorDeclaration, HierarchyDeclaration,
-    HierarchyOnDelete, NodeEdits, NodeTypeDeclaration, NodeTypeHints, OperationDeclaration,
-    OperationEffect, OperationFences, OperationKind, ProviderDeclarations, Refusal, Rules, Schema,
-    SortKey, Violation, decode_batch, decode_core_edit,
+    Context, CoreEdit, EditKindDeclaration, ErrorDeclaration, GuideDeclaration,
+    HierarchyDeclaration, HierarchyOnDelete, NodeEdits, NodeTypeDeclaration, NodeTypeHints,
+    OperationDeclaration, OperationEffect, OperationExample, OperationFences, OperationKind,
+    ProviderDeclarations, Refusal, Rules, Schema, SortKey, Violation, decode_batch,
+    decode_core_edit,
 };
 use cardo_runtime::core_adapter::OperationResult;
 use cardo_runtime::operation::GraphHandler;
@@ -91,14 +92,21 @@ pub enum UiEdit {
 pub struct UiRules;
 
 fn unknown_node(id: &str) -> Refusal {
-    Refusal::invalid("ui.unknown_node", format!("no node {id:?}"))
+    Refusal::invalid_fix(
+        "ui.unknown_node",
+        "",
+        format!("no node {id:?}"),
+        format!("name a node the graph holds (read it with graph.query), or ui.create {id} first"),
+    )
 }
 
 fn tree_link(parent: &Option<String>, order: &Option<String>) -> Result<Link, Refusal> {
     if parent.is_none() && order.is_some() {
-        return Err(Refusal::invalid(
+        return Err(Refusal::invalid_fix(
             "edit_rejected",
+            "",
             "order is only for a node with a parent",
+            "send a parent with order, or neither for a root",
         ));
     }
     Ok(Link {
@@ -181,8 +189,9 @@ impl Rules for UiRules {
             }
         }
         // The violation names the offending node and the law (wire v2 §8.1).
-        let law = |rule: &'static str, node: &str, message: String| {
-            let violation = Violation::new(node, rule, message.clone());
+        let law = |rule: &'static str, node: &str, message: String, fix: String| {
+            let violation =
+                Violation::new(node, rule, message.clone()).with_fix(Value::String(fix));
             Refusal::invalid_at(
                 "edit_rejected",
                 format!("{rule}: {message}"),
@@ -206,6 +215,10 @@ impl Rules for UiRules {
                                     "workspace {} has two {placement} slots ({other}, {})",
                                     node.id, slot.id
                                 ),
+                                format!(
+                                    "give slot {} a placement workspace {} has no slot for, or remove one of the two",
+                                    slot.id, node.id
+                                ),
                             ));
                         }
                     }
@@ -214,6 +227,10 @@ impl Rules for UiRules {
                             "pane_law/one_main",
                             &node.id,
                             format!("workspace {} has no main slot", node.id),
+                            format!(
+                                "ui.create a slot with placement main under workspace {}",
+                                node.id
+                            ),
                         ));
                     }
                 }
@@ -222,6 +239,10 @@ impl Rules for UiRules {
                         "pane_law/container_arity",
                         &node.id,
                         format!("container {} has {} children, not 2", node.id, under.len()),
+                        format!(
+                            "give container {} exactly two children, or remove it and keep its one child",
+                            node.id
+                        ),
                     ));
                 }
                 "leaf" => {
@@ -233,6 +254,10 @@ impl Rules for UiRules {
                                 "pane_law/island_binding",
                                 &node.id,
                                 format!("island leaf {} needs binding.pane", node.id),
+                                format!(
+                                    "set binding.pane on leaf {} to the pane it shows",
+                                    node.id
+                                ),
                             ));
                         }
                         Some("resource") if !(has("mount") && has("id")) => {
@@ -241,6 +266,10 @@ impl Rules for UiRules {
                                 &node.id,
                                 format!(
                                     "resource leaf {} needs binding.mount and binding.id",
+                                    node.id
+                                ),
+                                format!(
+                                    "set binding.mount and binding.id on leaf {} to the mount and node it shows",
                                     node.id
                                 ),
                             ));
@@ -302,6 +331,9 @@ fn edit_kind_schemas() -> &'static BTreeMap<String, Schema> {
     })
 }
 
+const KINDS_FIX: &str =
+    "send kind as one of ui.create, ui.patch, ui.move, ui.remove, upsert or remove_by_key";
+
 /// Decode a wire batch `[{"kind": ..., ...}]`. Each edit is checked against
 /// its declared edit-kind schema first; unknown kinds and fields are refused.
 pub fn decode_edits(wire: Value) -> Result<Vec<UiEdit>, Refusal> {
@@ -310,15 +342,19 @@ pub fn decode_edits(wire: Value) -> Result<Vec<UiEdit>, Refusal> {
 
 fn decode_edit(wire: Value, subject: &str) -> Result<UiEdit, Refusal> {
     let Value::Object(mut fields) = wire else {
-        return Err(Refusal::invalid(
+        return Err(Refusal::invalid_fix(
             "edit_rejected",
+            subject,
             "an edit must be an object",
+            "send each edit as an object with a kind, such as {\"kind\": \"ui.create\", ...}",
         ));
     };
     let Some(Value::String(kind)) = fields.remove("kind") else {
-        return Err(Refusal::invalid(
+        return Err(Refusal::invalid_fix(
             "edit_rejected",
+            &format!("{subject}.kind"),
             "an edit needs a string kind",
+            KINDS_FIX,
         ));
     };
     if let Some(core) = decode_core_edit(&kind, Value::Object(fields.clone())) {
@@ -340,14 +376,26 @@ fn decode_edit(wire: Value, subject: &str) -> Result<UiEdit, Refusal> {
             _ => unreachable!("decode_core_edit yields only wire kinds"),
         };
     }
-    let schema = edit_kind_schemas()
-        .get(&kind)
-        .ok_or_else(|| Refusal::invalid("edit_rejected", format!("unknown edit kind {kind:?}")))?;
+    let schema = edit_kind_schemas().get(&kind).ok_or_else(|| {
+        Refusal::invalid_fix(
+            "edit_rejected",
+            &format!("{subject}.kind"),
+            format!("unknown edit kind {kind:?}"),
+            KINDS_FIX,
+        )
+    })?;
     let body = Value::Object(fields);
     schema
         .check(&body, subject)
         .map_err(|violations| Refusal::SchemaRefused { violations })?;
-    let malformed = |e: serde_json::Error| Refusal::invalid("edit_rejected", e.to_string());
+    let malformed = |e: serde_json::Error| {
+        Refusal::invalid_fix(
+            "edit_rejected",
+            subject,
+            e.to_string(),
+            "send the fields the edit kind's schema in registry.discover declares",
+        )
+    };
     Ok(match kind.as_str() {
         "ui.create" => {
             let CreateWire {
@@ -358,9 +406,11 @@ fn decode_edit(wire: Value, subject: &str) -> Result<UiEdit, Refusal> {
                 order,
             } = serde_json::from_value(body).map_err(malformed)?;
             if !payload.is_object() {
-                return Err(Refusal::invalid(
+                return Err(Refusal::invalid_fix(
                     "edit_rejected",
+                    &format!("{subject}.payload"),
                     "a payload must be an object",
+                    "send payload as an object of the type's fields",
                 ));
             }
             UiEdit::Create {
@@ -402,6 +452,7 @@ fn nullable_object(fields: Vec<(&str, Schema)>, required: &[&str], nullable: &[&
             .collect(),
         required: required.iter().map(|name| name.to_string()).collect(),
         nullable: nullable.iter().map(|name| name.to_string()).collect(),
+        description: String::new(),
     })
 }
 fn string() -> Schema {
@@ -419,6 +470,7 @@ fn boolean() -> Schema {
 fn one_of(values: &[&str]) -> Schema {
     Schema::Enum(EnumSchema {
         values: values.iter().map(|value| value.to_string()).collect(),
+        description: String::new(),
     })
 }
 fn json_value() -> Schema {
@@ -428,6 +480,7 @@ fn array(items: Schema) -> Schema {
     Schema::Array(ArraySchema {
         items: Box::new(items),
         max_length: None,
+        description: String::new(),
     })
 }
 
@@ -492,37 +545,67 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
         exclusive_minimum: true,
         exclusive_maximum: true,
         ..NumberSchema::default()
-    });
+    })
+    .described("The first child's share of the split, strictly between 0 and 1.");
     let binding = object(
         vec![
-            ("pane", string()),
-            // Optional identity for one instance of an island pane.
-            ("instance", string()),
-            ("mount", string()),
-            ("document_id", string()),
-            ("id", string()),
+            (
+                "pane",
+                string().described("The plugin pane an island leaf shows."),
+            ),
+            (
+                "instance",
+                string().described("Identity for one instance of an island pane."),
+            ),
+            (
+                "mount",
+                string().described("The mount a resource leaf reads from."),
+            ),
+            (
+                "document_id",
+                string().described("The graph on that mount, when it serves several."),
+            ),
+            (
+                "id",
+                string().described("The bound node's id; a shell leaf's key."),
+            ),
             // The bound row's type and natural key, so a host can re-resolve
             // `id` after an incarnation change (projections v1 §5).
-            ("type", string()),
-            ("key", json_value()),
+            ("type", string().described("The bound node's type.")),
+            (
+                "key",
+                json_value().described("The bound node's natural key, to find it again by."),
+            ),
             // A shell leaf's working directory: where a restore reopens it
             // (its last reported pwd). Its key is `id`.
-            ("cwd", string()),
+            (
+                "cwd",
+                string().described("A shell leaf's working directory, where a restore reopens it."),
+            ),
         ],
         &[],
-    );
+    )
+    .described("What the leaf shows.");
     let generation = Schema::Integer(NumberSchema {
         minimum: Some(0.0),
         ..NumberSchema::default()
-    });
+    })
+    .described("The kernel's registry generation when the host last read it.");
     let mut mount = node_type(
         "mount",
-        "a kernel the host serves documents from",
+        "A kernel the host serves graphs from.",
         object(
             vec![
-                ("name", nonblank()),
-                ("socket", nonblank()),
-                ("documents", array(string())),
+                (
+                    "name",
+                    nonblank().described("The mount's name, its natural key."),
+                ),
+                ("socket", nonblank().described("The kernel's socket path.")),
+                (
+                    "documents",
+                    array(string().described("A graph name."))
+                        .described("The graphs the mount shows."),
+                ),
                 ("generation", generation),
             ],
             &["name", "socket", "documents", "generation"],
@@ -535,20 +618,23 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
     vec![
         node_type(
             "window",
-            "a host window",
-            object(vec![("title", string())], &["title"]),
+            "A host window.",
+            object(
+                vec![("title", string().described("The window's title."))],
+                &["title"],
+            ),
             &[],
             "title",
             &[],
         ),
         node_type(
             "workspace",
-            "a named set of slots in a window",
+            "A named set of slots in a window.",
             object(
                 vec![
-                    ("name", nonblank()),
-                    ("color", string()),
-                    ("archived", boolean()),
+                    ("name", nonblank().described("The workspace's name.")),
+                    ("color", string().described("An accent color, as the host names one.")),
+                    ("archived", boolean().described("Whether the workspace is put away.")),
                 ],
                 &["name", "archived"],
             ),
@@ -558,9 +644,15 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
         ),
         node_type(
             "slot",
-            "a workspace region (left, main, right or bottom)",
+            "A workspace region: left, main, right or bottom. A workspace has one main slot.",
             object(
-                vec![("placement", one_of(PLACEMENTS)), ("shown", boolean())],
+                vec![
+                    (
+                        "placement",
+                        one_of(PLACEMENTS).described("Where the slot sits; one slot per placement."),
+                    ),
+                    ("shown", boolean().described("Whether the slot is open.")),
+                ],
                 &["placement", "shown"],
             ),
             &["workspace"],
@@ -569,15 +661,18 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
         ),
         node_type(
             "tab",
-            "a tab in a slot; layout names a plugin layout, absent means a split tree; a project tab names its project",
+            "A tab in a slot. Layout names a plugin layout, absent means a split tree; a project tab names its project.",
             object(
                 vec![
-                    ("title", string()),
-                    ("layout", string()),
-                    ("color", string()),
-                    ("hidden", boolean()),
-                    ("kind", one_of(&["plain", "project"])),
-                    ("project", string()),
+                    ("title", string().described("The tab's title.")),
+                    ("layout", string().described("A plugin layout; absent for a split tree.")),
+                    ("color", string().described("An accent color, as the host names one.")),
+                    ("hidden", boolean().described("Whether the tab is hidden from the strip.")),
+                    (
+                        "kind",
+                        one_of(&["plain", "project"]).described("A plain tab, or a project's."),
+                    ),
+                    ("project", string().described("The project a project tab belongs to.")),
                 ],
                 &["hidden"],
             ),
@@ -587,10 +682,13 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
         ),
         node_type(
             "container",
-            "a two-way split with its ratio",
+            "A two-way split with its ratio. It has exactly two children.",
             object(
                 vec![
-                    ("direction", one_of(&["horizontal", "vertical"])),
+                    (
+                        "direction",
+                        one_of(&["horizontal", "vertical"]).described("How the two children sit."),
+                    ),
                     ("ratio", ratio),
                 ],
                 &["direction", "ratio"],
@@ -601,12 +699,16 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
         ),
         node_type(
             "leaf",
-            "a pane: empty, a plugin island, a resource from a mount, or a host shell",
+            "A pane: empty, a plugin island, a resource from a mount, or a host shell.",
             object(
                 vec![
-                    ("kind", one_of(&["empty", "island", "resource", "shell"])),
+                    (
+                        "kind",
+                        one_of(&["empty", "island", "resource", "shell"])
+                            .described("What the pane holds; island needs binding.pane, resource binding.mount and binding.id."),
+                    ),
                     ("binding", binding),
-                    ("state", json_value()),
+                    ("state", json_value().described("The owning plugin's own state for the pane.")),
                 ],
                 &["kind", "binding", "state"],
             ),
@@ -628,23 +730,36 @@ const EDIT_KINDS: &[&str] = &[
     "remove_by_key",
 ];
 
+fn node_id(what: &str) -> Schema {
+    nonblank().described(what)
+}
+
 fn edit_kinds() -> Vec<EditKindDeclaration> {
     let kind = |name: &str, description: &str, schema: Schema| EditKindDeclaration {
         name: name.into(),
         schema,
         description: description.into(),
     };
+    let parent = || node_id("The parent in tree; null or absent makes a root.");
+    let order = || {
+        nonblank().described(
+            "The fractional order key among the parent's children; required with a parent.",
+        )
+    };
     vec![
         kind(
             "ui.create",
-            "create a node; parent and order place it in tree, absent parent makes a root",
+            "Create a node; parent and order place it in tree, absent parent makes a root.",
             nullable_object(
                 vec![
-                    ("id", nonblank()),
-                    ("type", one_of(NODE_TYPES)),
-                    ("payload", json_value()),
-                    ("parent", nonblank()),
-                    ("order", nonblank()),
+                    ("id", node_id("The new node's id, chosen by the client.")),
+                    ("type", one_of(NODE_TYPES).described("The node's type.")),
+                    (
+                        "payload",
+                        json_value().described("The node's payload, as its type declares."),
+                    ),
+                    ("parent", parent()),
+                    ("order", order()),
                 ],
                 &["id", "type", "payload"],
                 &["parent"],
@@ -652,24 +767,31 @@ fn edit_kinds() -> Vec<EditKindDeclaration> {
         ),
         kind(
             "ui.patch",
-            "set and unset dotted payload paths of a node",
+            "Set and unset dotted payload paths of a node.",
             object(
                 vec![
-                    ("id", nonblank()),
-                    ("set", json_value()),
-                    ("unset", array(nonblank())),
+                    ("id", node_id("The node to change.")),
+                    (
+                        "set",
+                        json_value().described("Dotted payload paths to their new values."),
+                    ),
+                    (
+                        "unset",
+                        array(nonblank().described("A dotted payload path."))
+                            .described("Paths to remove."),
+                    ),
                 ],
                 &["id", "set"],
             ),
         ),
         kind(
             "ui.move",
-            "re-link a node in tree under a new parent and order",
+            "Re-link a node in tree under a new parent and order.",
             nullable_object(
                 vec![
-                    ("id", nonblank()),
-                    ("parent", nonblank()),
-                    ("order", nonblank()),
+                    ("id", node_id("The node to move.")),
+                    ("parent", parent()),
+                    ("order", order()),
                 ],
                 &["id"],
                 &["parent"],
@@ -677,8 +799,8 @@ fn edit_kinds() -> Vec<EditKindDeclaration> {
         ),
         kind(
             "ui.remove",
-            "delete a node; its tree children cascade",
-            object(vec![("id", nonblank())], &["id"]),
+            "Delete a node; its tree children cascade.",
+            object(vec![("id", node_id("The node to delete."))], &["id"]),
         ),
     ]
 }
@@ -687,20 +809,52 @@ fn operations() -> Vec<OperationDeclaration> {
     // Each kind's own shape is checked when the batch is decoded.
     let wire_edit = nullable_object(
         vec![
-            ("kind", one_of(EDIT_KINDS)),
-            ("id", nonblank()),
-            ("type", nonblank()),
-            ("payload", json_value()),
-            ("parent", nonblank()),
-            ("order", nonblank()),
-            ("set", json_value()),
-            ("unset", array(nonblank())),
-            ("key", json_value()),
-            ("domain", json_value()),
+            (
+                "kind",
+                one_of(EDIT_KINDS).described(
+                    "The edit kind; the other fields are that kind's, as edit_kinds declares.",
+                ),
+            ),
+            ("id", node_id("The node the edit names.")),
+            (
+                "type",
+                nonblank().described("The node type, for ui.create, upsert and remove_by_key."),
+            ),
+            (
+                "payload",
+                json_value().described("The payload, for ui.create and upsert."),
+            ),
+            (
+                "parent",
+                nonblank()
+                    .described("The parent in tree, for ui.create and ui.move; null for a root."),
+            ),
+            (
+                "order",
+                nonblank().described("The order key among the parent's children."),
+            ),
+            (
+                "set",
+                json_value().described("Dotted payload paths to new values, for ui.patch."),
+            ),
+            (
+                "unset",
+                array(nonblank().described("A dotted payload path."))
+                    .described("Paths to remove, for ui.patch."),
+            ),
+            (
+                "key",
+                json_value().described("The natural key, for upsert and remove_by_key of a mount."),
+            ),
+            (
+                "domain",
+                json_value().described("Domain attributes, for upsert."),
+            ),
         ],
         &["kind"],
         &["parent"],
-    );
+    )
+    .described("One edit.");
     vec![OperationDeclaration {
         idempotency: None,
         reports_catch_up: false,
@@ -709,13 +863,47 @@ fn operations() -> Vec<OperationDeclaration> {
         kind: OperationKind::Command,
         writes: Vec::new(),
         source: None,
-        input: object(vec![("edits", array(wire_edit))], &["edits"]),
+        input: object(
+            vec![(
+                "edits",
+                array(wire_edit).described("The edits, applied in order as one commit."),
+            )],
+            &["edits"],
+        ),
         output: object(vec![], &[]),
         effect: OperationEffect::Write,
         fences: OperationFences::Graph,
-        description: "apply a batch of ui edits to the UI document".into(),
+        description: "Apply a batch of ui edits to the UI graph in one commit. The pane law judges the result.".into(),
+        examples: vec![
+            OperationExample {
+                args: json!({"edits": [
+                    {"kind": "ui.create", "id": "w1", "type": "window", "payload": {"title": "Main"}},
+                    {"kind": "ui.create", "id": "ws1", "type": "workspace", "payload": {"name": "home", "archived": false}, "parent": "w1", "order": "a0"},
+                    {"kind": "ui.create", "id": "s1", "type": "slot", "payload": {"placement": "main", "shown": true}, "parent": "ws1", "order": "a0"}
+                ]}),
+                note: "a window with a workspace and its main slot".into(),
+            },
+            OperationExample {
+                args: json!({"edits": [{"kind": "ui.patch", "id": "w1", "set": {"title": "Renamed"}}]}),
+                note: "rename a window".into(),
+            },
+        ],
     }]
 }
+
+/// The provider's guide, listed on its card.
+const GUIDE: &str = "Layout: windows, workspaces, slots, tabs and panes
+The ui graph is one tree: window > workspace > slot > tab > container or leaf.
+
+- Read it with graph.query or graph.inspect; both answer a fence.
+- Write with ui.apply_batch and that fence. ui.create takes a parent and an
+  order key (compute one between the neighbours' links.tree.order);
+  ui.patch sets dotted payload paths; ui.move re-links; ui.remove cascades.
+- The pane law refuses a workspace without exactly one main slot, a
+  container without two children, an island leaf without binding.pane and a
+  resource leaf without binding.mount and binding.id. Each refusal's fix says
+  what to send.
+";
 
 /// The `ui` provider's declarations: node types, the `tree` hierarchy, edit
 /// kinds, errors and the one write operation.
@@ -733,9 +921,13 @@ pub fn contribution() -> ProviderDeclarations {
     // provider's; ui declares only its own.
     declarations.errors = vec![ErrorDeclaration {
         code: "ui.unknown_node".into(),
-        description: "an edit named a node the document lacks".into(),
+        description: "An edit named a node the graph lacks.".into(),
     }];
     declarations.operations = operations();
+    declarations.guides = vec![GuideDeclaration {
+        name: "layout".into(),
+        text: GUIDE.into(),
+    }];
     declarations
 }
 

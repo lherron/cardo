@@ -31,11 +31,17 @@ pub enum Schema {
     PortReference(PortReferenceSchema),
     /// Any non-null value, unchecked: for values a provider keeps opaque.
     Json(JsonSchema),
+    Map(MapSchema),
+    FileIn(FileSchema),
+    FileOut(FileSchema),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NumberSchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +59,9 @@ pub struct NumberSchema {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BooleanSchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<bool>,
 }
@@ -60,6 +69,9 @@ pub struct BooleanSchema {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StringSchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub nonblank: bool,
     /// Unanchored, as in JSON Schema: anchor with `^…$` for a full match.
@@ -73,6 +85,9 @@ pub struct StringSchema {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnumSchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub values: Vec<String>,
 }
 
@@ -80,6 +95,9 @@ pub struct EnumSchema {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectSchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default)]
     pub fields: BTreeMap<String, Schema>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -93,6 +111,9 @@ pub struct ObjectSchema {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArraySchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub items: Box<Schema>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_length: Option<u64>,
@@ -130,6 +151,9 @@ pub enum Cardinality {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReferenceSchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default)]
     pub targets: Targets,
     #[serde(default)]
@@ -143,6 +167,9 @@ pub struct ReferenceSchema {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReferenceOrLiteralSchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub reference: ReferenceSchema,
     pub literal: Box<Schema>,
 }
@@ -152,12 +179,41 @@ pub struct ReferenceOrLiteralSchema {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortReferenceSchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub reference: ReferenceSchema,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct JsonSchema {}
+pub struct JsonSchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+/// An open map (design §6.1): string keys, values of one schema. Its values
+/// may not hold references.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapSchema {
+    pub values: Box<Schema>,
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+/// A file on the kernel's filesystem (design §5.5): the value is
+/// `{"path": <absolute>}`. `file_in` belongs in an operation's input,
+/// `file_out` in its output. There is no bytes form.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileSchema {
+    /// Prose for this node (design §6.1): what the value means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
 
 /// A compiled string pattern that serialises as its source.
 #[derive(Clone, Debug)]
@@ -305,7 +361,60 @@ impl Schema {
                 .collect(),
             required: Vec::new(),
             nullable: Vec::new(),
+            description: String::new(),
         })
+    }
+
+    /// This node's description, `""` when it has none.
+    pub fn description(&self) -> &str {
+        match self {
+            Self::Number(n) | Self::Integer(n) => &n.description,
+            Self::Boolean(b) => &b.description,
+            Self::String(s) => &s.description,
+            Self::Enum(e) => &e.description,
+            Self::Object(o) => &o.description,
+            Self::Array(a) => &a.description,
+            Self::Reference(r) => &r.description,
+            Self::ReferenceOrLiteral(r) => &r.description,
+            Self::PortReference(r) => &r.description,
+            Self::Json(j) => &j.description,
+            Self::Map(m) => &m.description,
+            Self::FileIn(f) | Self::FileOut(f) => &f.description,
+        }
+    }
+
+    /// This schema with `description` set.
+    pub fn described(mut self, description: impl Into<String>) -> Self {
+        let slot = match &mut self {
+            Self::Number(n) | Self::Integer(n) => &mut n.description,
+            Self::Boolean(b) => &mut b.description,
+            Self::String(s) => &mut s.description,
+            Self::Enum(e) => &mut e.description,
+            Self::Object(o) => &mut o.description,
+            Self::Array(a) => &mut a.description,
+            Self::Reference(r) => &mut r.description,
+            Self::ReferenceOrLiteral(r) => &mut r.description,
+            Self::PortReference(r) => &mut r.description,
+            Self::Json(j) => &mut j.description,
+            Self::Map(m) => &mut m.description,
+            Self::FileIn(f) | Self::FileOut(f) => &mut f.description,
+        };
+        *slot = description.into();
+        self
+    }
+
+    /// Whether this schema holds a `file_in` (`input: true`) or a
+    /// `file_out` node at any depth.
+    pub fn holds_file(&self, input: bool) -> bool {
+        match self {
+            Self::FileIn(_) => input,
+            Self::FileOut(_) => !input,
+            Self::Object(o) => o.fields.values().any(|field| field.holds_file(input)),
+            Self::Array(a) => a.items.holds_file(input),
+            Self::Map(m) => m.values.holds_file(input),
+            Self::ReferenceOrLiteral(r) => r.literal.holds_file(input),
+            _ => false,
+        }
     }
 
     pub fn kind_name(&self) -> &'static str {
@@ -321,6 +430,9 @@ impl Schema {
             Self::ReferenceOrLiteral(_) => "reference_or_literal",
             Self::PortReference(_) => "port_reference",
             Self::Json(_) => "json",
+            Self::Map(_) => "map",
+            Self::FileIn(_) => "file_in",
+            Self::FileOut(_) => "file_out",
         }
     }
 
@@ -380,7 +492,17 @@ impl Schema {
                     out.push(Violation::new(path, "unit", "the unit label is blank"));
                 }
             }
-            Self::Boolean(_) | Self::Json(_) => {}
+            Self::Boolean(_) | Self::Json(_) | Self::FileIn(_) | Self::FileOut(_) => {}
+            Self::Map(m) => {
+                if m.values.may_hold_references() {
+                    out.push(Violation::new(
+                        path,
+                        "map_reference",
+                        "a map's values cannot hold references",
+                    ));
+                }
+                m.values.declaration(&format!("{path}{{}}"), out);
+            }
             Self::String(s) => {
                 if s.max_length == Some(0) && s.nonblank {
                     out.push(Violation::new(
@@ -700,6 +822,35 @@ impl Schema {
             Self::Json(_) => {
                 if value.is_null() {
                     wrong_kind(path, out, "a value");
+                }
+            }
+            Self::Map(m) => {
+                let Some(map) = value.as_object() else {
+                    return wrong_kind(path, out, "an object of string keys");
+                };
+                for (key, child) in map {
+                    path.push(PathSegment::Key(key.clone()));
+                    m.values.value(child, path, subject, out);
+                    path.pop();
+                }
+            }
+            Self::FileIn(_) | Self::FileOut(_) => {
+                let absolute = value.as_object().is_some_and(|map| {
+                    map.len() == 1
+                        && map
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .is_some_and(|path| path.starts_with('/'))
+                });
+                if !absolute {
+                    out.push(
+                        Violation::new(
+                            &here(path),
+                            "kind",
+                            "expected {\"path\": <absolute path on the kernel's filesystem>}",
+                        )
+                        .with_fix(self.expected()),
+                    );
                 }
             }
         }

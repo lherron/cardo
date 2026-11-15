@@ -73,6 +73,18 @@ Modes (the class each one breaks):
   cause        a kernel without D2: strips cause from every request envelope,
                reply receipt and receipt result, and from every receipt and
                ingest.settled event's detail (wire v2 §12)
+  undescribed  answers an activation_refused that carries an
+               undescribed_argument violation as {generation: 1}, as a kernel
+               that enables a provider with undescribed input fields would
+  example      answers an activation_refused that carries an example
+               violation as {generation: 1}, as a kernel that never checks
+               an example against the input schema would
+  narrow       forwards every registry.discover as {}, so a narrow read is
+               answered with the whole discovery
+  card_budget  pads every card a registry.discover answers past its budget,
+               leaving its reported tokens alone
+  (undescribed, example, narrow and card_budget break discovery_suite.py's
+  classes, wire v3 §4.1 to §4.3.)
 
 --protocol 3 speaks cardo-wire-v3.md's names (graph.* for document.*, graph
 for document_id); every mode breaks the same class there.
@@ -162,6 +174,8 @@ def broken(mode, write_op, upstream, text):
         text = json.dumps(dict(request, args=args))
     if mode == "drop_cursor_write" and op == NAMES["open"] and isinstance(args.get("source"), str):
         drop_cursors(args["source"])
+    if mode == "narrow" and op == "registry.discover" and args:
+        text = json.dumps(dict(request, args={}))
     if mode == "ingest" and op == "ingest.wake":
         return {"id": request.get("id"), "ok": True,
                 "result": {NAMES["graph"]: args.get(NAMES["graph"]), "binding": args.get("binding"),
@@ -216,6 +230,14 @@ def broken(mode, write_op, upstream, text):
         for receipt in (response.get("receipt"), result):
             if isinstance(receipt, dict) and "receipt_id" in receipt:
                 receipt.pop("cause", None)
+    elif mode in ("undescribed", "example") and ok is False and error.get("code") == "activation_refused":
+        rule = "undescribed_argument" if mode == "undescribed" else "example"
+        if any(v.get("rule") == rule for v in (error.get("details") or {}).get("violations") or []):
+            response = {"id": response.get("id"), "ok": True, "result": {"generation": 1}}
+    elif mode == "card_budget" and ok and op == "registry.discover" and isinstance(result, dict):
+        card = result.get("card")
+        if isinstance(card, dict) and isinstance(card.get("text"), str):
+            card["text"] += "padding " * (4 * int(card.get("budget") or 0)) + "\n"
     elif mode == "refusal_detail" and ok is False and isinstance(response.get("error"), dict):
         response["error"]["details"] = {}
     elif mode == "cells":
@@ -419,7 +441,7 @@ def main():
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
         "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
-        "owners"])
+        "owners", "undescribed", "example", "narrow", "card_budget"])
     parser.add_argument("--write-op", required=True)
     parser.add_argument("--protocol", type=int, choices=[2, 3], default=2)
     args = parser.parse_args()

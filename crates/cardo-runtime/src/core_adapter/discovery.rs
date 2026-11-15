@@ -525,6 +525,7 @@ fn built_ins() -> Vec<BuiltIn> {
                 ("errors", any()),
                 ("ports", any()),
                 ("families", any()),
+                ("guides", any()),
             ],
             &["provider", "version"],
         )
@@ -559,7 +560,7 @@ fn built_ins() -> Vec<BuiltIn> {
             "document.open",
             Graph,
             Write,
-            "open a document; durability is {mode: explicit_save, path?} | {mode: per_commit, \
+            "open a document. durability is {mode: explicit_save, path?} | {mode: per_commit, \
              path} | {mode: none}; history is the undo policy; source loads a saved file",
             object(
                 &[
@@ -608,8 +609,8 @@ fn built_ins() -> Vec<BuiltIn> {
             "document.query",
             Graph,
             Read,
-            "filtered read over one document: rows, the whole-document fence they were read \
-             at, the event cursor, and next when more rows match",
+            "filtered read over one document. It answers rows, the whole-document fence they \
+             were read at, the event cursor, and next when more rows match",
             query(&[
                 ("order", any()),
                 (
@@ -632,8 +633,8 @@ fn built_ins() -> Vec<BuiltIn> {
             "query.subscribe",
             None,
             Read,
-            "turn this connection into a query stream: the matching rows, then a diff per \
-             receipt that changes them",
+            "turn this connection into a query stream. It answers the matching rows, then a \
+             diff per receipt that changes them",
             query(&[]),
             object(
                 &[("fence", any()), ("cursor", count()), ("rows", any())],
@@ -678,8 +679,9 @@ fn built_ins() -> Vec<BuiltIn> {
             "node.set",
             Graph,
             Write,
-            "create a node of an edits: generic type, or replace its payload (and domain, when \
-             given) whole; links is {hierarchy: {parent, order?}}, a root where omitted on create",
+            "create a node of an edits: generic type, or replace its payload whole. domain, when \
+             given, is replaced too; links is {hierarchy: {parent, order?}}, a root where \
+             omitted on create",
             object(
                 &[
                     ("document_id", text()),
@@ -868,7 +870,7 @@ fn built_ins() -> Vec<BuiltIn> {
             "perf.snapshot",
             None,
             Read,
-            "this process's profile: CPU, peak RSS, per-thread CPU and every span, cumulative \
+            "this process's profile. CPU, peak RSS, per-thread CPU and every span, cumulative \
              since the process started; diff two snapshots for a window",
             object(&[], &[]),
             object(
@@ -886,9 +888,8 @@ fn built_ins() -> Vec<BuiltIn> {
             "events.subscribe",
             None,
             Read,
-            "turn this connection into an event stream of the kernel or of one ledger source \
-             (incarnation: the host's integer, or the ledger's string), optionally filtered and \
-             resumed",
+            "turn this connection into an event stream of the kernel or of one ledger source, \
+             optionally filtered and resumed",
             object(
                 &[
                     ("source", text()),
@@ -896,7 +897,11 @@ fn built_ins() -> Vec<BuiltIn> {
                     ("kinds", strings()),
                     ("filter", any()),
                     ("after", count()),
-                    ("incarnation", any()),
+                    (
+                        "incarnation",
+                        json!({"kind": "json", "description":
+                               "the incarnation the cursor belongs to: the host's integer, or the ledger source's string"}),
+                    ),
                 ],
                 &[],
             ),
@@ -985,8 +990,17 @@ pub(crate) fn operation(provider: &str, d: &OperationDeclaration) -> Value {
         "name": d.name, "provider": provider, "kind": tag(d.kind),
         "fences_on": tag(d.fences), "effect": tag(d.effect), "description": d.description,
         "input": d.input, "output": d.output, "idempotency": d.idempotency,
-        "reports_catch_up": d.reports_catch_up, "holds": d.holds,
+        "reports_catch_up": d.reports_catch_up, "holds": d.holds, "examples": d.examples,
     })
+}
+
+/// Every guide in `snapshot`, `{name, provider, text}`, by name.
+pub(super) fn guides(snapshot: &RegistrySnapshot) -> Value {
+    snapshot
+        .guides()
+        .values()
+        .map(|item| json!({"name": item.declaration.name, "provider": item.provider, "text": item.declaration.text}))
+        .collect()
 }
 
 /// The built-in a kernel gains with its first attachable type (wire v2 §18).
@@ -1027,7 +1041,7 @@ pub(super) fn project_with(
                 "fences_on": tag(built_in.fences_on), "effect": tag(built_in.effect),
                 "description": built_in.description,
                 "input": built_in.input, "output": built_in.output, "idempotency": null,
-                "reports_catch_up": false, "holds": false,
+                "reports_catch_up": false, "holds": false, "examples": [],
             })
         })
         .collect();
@@ -1109,4 +1123,21 @@ pub(super) fn project_with(
             .map(|item| entry(&item.provider, &item.declaration, json!({})))
             .collect::<Vec<_>>(),
     })
+}
+
+/// The base provider's discovery alone, as every kernel composes it: the
+/// built-ins that are the same in every app (no optional capability), the
+/// base types, edit kinds and errors. The base card is built from it.
+pub(crate) fn base_catalog() -> Value {
+    let registry = cardo_core::Registry::with_base(vec![base_declarations(
+        super::ingest::cursor_declarations(),
+    )])
+    .expect("the base declarations compose");
+    project(
+        &registry.snapshot(),
+        RingBound {
+            events: 0,
+            bytes: 0,
+        },
+    )
 }

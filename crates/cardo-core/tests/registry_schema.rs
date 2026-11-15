@@ -291,6 +291,7 @@ fn rust_form_and_json_form_are_one_representation() {
                 nonblank: true,
                 pattern: Some(cardo_core::schema::Pattern::new("^x").unwrap()),
                 max_length: Some(8),
+                description: String::new(),
             }),
         ),
         (
@@ -302,6 +303,7 @@ fn rust_form_and_json_form_are_one_representation() {
                 },
                 on_delete: OnDelete::Refuse,
                 cardinality: Cardinality::One,
+                description: String::new(),
             }),
         ),
     ]);

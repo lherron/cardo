@@ -1141,13 +1141,21 @@ where
                 subscriptions::status(registry, arguments)?
             }
             "registry.discover" => {
-                if fence.is_some() || arguments != json!({}) {
+                // `{"protocol": 3}` is protocol 3's wire asking for the card's
+                // inputs as well (wire v3 §4): the guides and the open graphs.
+                let protocol3 = arguments == json!({"protocol": 3});
+                if fence.is_some() || (arguments != json!({}) && !protocol3) {
                     return Err(failure(
                         "invalid_input",
                         "discovery takes no arguments or fence",
                     ));
                 }
-                self.discovery()
+                let mut discovery = self.discovery();
+                if protocol3 {
+                    discovery["guides"] = discovery::guides(&self.registry.snapshot());
+                    discovery["graphs"] = json!(self.graphs.keys().collect::<Vec<_>>());
+                }
+                discovery
             }
             "document.save" => {
                 if fence.is_some() {

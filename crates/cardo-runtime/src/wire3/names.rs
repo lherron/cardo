@@ -175,7 +175,38 @@ pub(super) fn request_in(op: &str, mut args: Value) -> Result<(String, Value), R
             }
         }
     }
+    if matches!(owner_op.as_str(), "registry.enable" | "registry.reload") {
+        undescribed(&args)?;
+    }
     Ok((owner_op, args))
+}
+
+/// Protocol 3 refuses a provider whose operation has an input field with no
+/// description (design §6.1). Declarations that do not parse are left to the
+/// owner, which refuses them in full.
+fn undescribed(args: &Value) -> Result<(), Refusal> {
+    let Ok(declarations) = cardo_core::ProviderDeclarations::from_json(args) else {
+        return Ok(());
+    };
+    let violations = cardo_core::undescribed_arguments(&declarations);
+    if violations.is_empty() {
+        return Ok(());
+    }
+    let listed: Vec<Value> = violations
+        .iter()
+        .map(|v| {
+            let fix = v.fix.as_ref().and_then(Value::as_str).unwrap_or_default();
+            json!({"path": v.path, "rule": v.rule, "message": v.message, "fix": fix})
+        })
+        .collect();
+    Err(refusal(
+        "activation_refused",
+        &format!(
+            "provider {:?} declares an operation input field with no description",
+            declarations.provider
+        ),
+        json!({"violations": listed}),
+    ))
 }
 
 fn fence_in(target: &mut Value) -> Result<(), Refusal> {
@@ -360,6 +391,9 @@ pub(super) fn error_out(error: &mut Value) {
         .to_owned();
     error["code"] = json!(code);
     if let Some(message) = error["message"].as_str() {
+        if structured(message) {
+            contract_violation(&code, "", "", "a provider put structured data in message");
+        }
         let message = words_in_message(message);
         error["message"] = json!(message);
     }
@@ -407,6 +441,18 @@ fn violation_out(code: &str, violation: &mut Value) {
     };
     let path = path_out(map.get("path").and_then(Value::as_str).unwrap_or(""));
     let rule = code_out(map.get("rule").and_then(Value::as_str).unwrap_or("")).to_owned();
+    if map
+        .get("message")
+        .and_then(Value::as_str)
+        .is_some_and(structured)
+    {
+        contract_violation(
+            code,
+            &rule,
+            &path,
+            "a provider put structured data in message",
+        );
+    }
     let fix = fix(code, &rule, &path, map.get("fix"));
     map.insert("path".into(), json!(path));
     map.insert("rule".into(), json!(rule));
@@ -473,6 +519,14 @@ fn fix(code: &str, rule: &str, path: &str, advisory: Option<&Value>) -> String {
                         (_, Some(values)) => {
                             format!("send {field} as one of {}", compact(values))
                         }
+                        (Some(kind), None) if *kind == "file_in" || *kind == "file_out" => {
+                            format!(
+                                "send {field} as {{\"path\": <an absolute path on the kernel's filesystem>}}"
+                            )
+                        }
+                        (Some(kind), None) if *kind == "map" => {
+                            format!("send {field} as an object of string keys")
+                        }
                         (Some(kind), None) => format!("send {field} as a {}", compact(kind)),
                         _ => format!("send {field} as {}", compact(expected)),
                     },
@@ -488,12 +542,7 @@ fn fix(code: &str, rule: &str, path: &str, advisory: Option<&Value>) -> String {
         _ => {}
     }
     if !cardo_rule(code, rule) {
-        perf::emit_log(json!({
-            "ts": crate::clock::format_rfc3339(crate::clock::millis(std::time::SystemTime::now())),
-            "level": "warn", "component": "wire", "event": "provider_contract_violation",
-            "data": {"code": code, "rule": rule, "path": path,
-                     "reason": "a provider violation carries no fix"}
-        }));
+        contract_violation(code, rule, path, "a provider violation carries no fix");
         return String::new();
     }
     let advice = ERRORS
@@ -507,12 +556,32 @@ fn fix(code: &str, rule: &str, path: &str, advisory: Option<&Value>) -> String {
     }
 }
 
-/// `registry.discover`'s result, from the owner's catalog.
+/// A message that is a JSON object or array: structured data a provider may
+/// not carry there (design §6.2).
+fn structured(message: &str) -> bool {
+    let text = message.trim();
+    (text.starts_with('{') || text.starts_with('['))
+        && serde_json::from_str::<Value>(text).is_ok_and(|v| v.is_object() || v.is_array())
+}
+
+/// The kernel log's line for a provider that broke §6.2's refusal contract.
+fn contract_violation(code: &str, rule: &str, path: &str, reason: &str) {
+    perf::emit_log(json!({
+        "ts": crate::clock::format_rfc3339(crate::clock::millis(std::time::SystemTime::now())),
+        "level": "warn", "component": "wire", "event": "provider_contract_violation",
+        "data": {"code": code, "rule": rule, "path": path, "reason": reason}
+    }));
+}
+
+/// `registry.discover`'s result, from the owner's catalog. The card's inputs
+/// the owner adds for protocol 3 (`guides`, `graphs`) are not discovery keys.
 pub(super) fn discovery_out(mut catalog: Value) -> Value {
     let Some(map) = catalog.as_object_mut() else {
         return catalog;
     };
     map.remove("wire");
+    map.remove("guides");
+    map.remove("graphs");
     map.insert(
         "protocol".into(),
         json!({"major": super::PROTOCOL.0, "minor": super::PROTOCOL.1}),
@@ -556,6 +625,10 @@ pub(super) fn discovery_out(mut catalog: Value) -> Value {
                     schema_out(schema);
                 }
             }
+            if name == "registry.discover" {
+                operation["description"] = json!(DISCOVER_DESCRIPTION);
+                operation["input"] = discover_input();
+            }
         }
         operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     }
@@ -570,6 +643,23 @@ pub(super) fn discovery_out(mut catalog: Value) -> Value {
         });
     }
     catalog
+}
+
+const DISCOVER_DESCRIPTION: &str = "every declaration this owner answers. One argument narrows it \
+     to one operation, type or guide, the changes since a generation, or the card";
+
+/// Protocol 3's narrow reads (wire v3 §4.1); at most one is sent.
+fn discover_input() -> Value {
+    let name = |what: &str| json!({"kind": "string", "nonblank": true, "description": what});
+    json!({"kind": "object", "fields": {
+        "operation": name("answer this one operation's entry"),
+        "type": name("answer this one node type's entry"),
+        "guide": name("answer this one guide's text"),
+        "since": {"kind": "integer", "minimum": 0.0,
+                  "description": "answer what was added, changed and removed since this generation"},
+        "card": {"kind": "json",
+                 "description": "true answers this owner's card; \"base\" answers the base card"},
+    }})
 }
 
 /// A built-in's top-level object schema with its graph fields renamed.

@@ -14,6 +14,7 @@
 //! [`WireServer`] exactly as a protocol 2 one. The socket plumbing, held
 //! answers and subscription streams are `crate::wire`'s.
 
+pub mod card;
 mod names;
 
 use crate::ledger;
@@ -42,8 +43,14 @@ pub struct Owners {
     retired: Mutex<BTreeSet<String>>,
     /// Retirements per name: a stream bound to an owner ends when its count moves.
     retirements: Mutex<BTreeMap<String, u64>>,
+    /// The discoveries this wire has answered, per owner and retirement
+    /// epoch, by generation: what `registry.discover {since}` diffs against.
+    seen: Mutex<BTreeMap<(String, u64), BTreeMap<u64, Value>>>,
     next: AtomicU64,
 }
+
+/// How many past generations `{since}` can diff against, per owner.
+const SEEN_GENERATIONS: usize = 16;
 
 enum Kind {
     One(String),
@@ -104,6 +111,7 @@ impl Owners {
             kind,
             retired: Mutex::default(),
             retirements: Mutex::default(),
+            seen: Mutex::default(),
             next: AtomicU64::new(1),
         }
     }
@@ -201,17 +209,26 @@ impl Owners {
     }
 
     /// The owner's discovery with the router's host operations merged in,
-    /// in the owner's protocol 2 names.
+    /// in the owner's protocol 2 names, with the card's inputs (`guides`,
+    /// `graphs`) where the owner gives them.
     fn catalog(&self, endpoint: &Endpoint) -> Result<Value, Refusal> {
-        let (reply, _) = wire::dispatch(
-            &endpoint.client,
-            None,
-            Value::Null,
-            "registry.discover",
-            json!({}),
-            None,
-            false,
-        );
+        let discover = |args: Value| {
+            wire::dispatch(
+                &endpoint.client,
+                None,
+                Value::Null,
+                "registry.discover",
+                args,
+                None,
+                false,
+            )
+            .0
+        };
+        let mut reply = discover(json!({"protocol": 3}));
+        if reply["ok"] != true && reply["error"]["code"] == "invalid_input" {
+            // An owner that is not cardo's own adapter has no card inputs.
+            reply = discover(json!({}));
+        }
         if reply["ok"] != true {
             return Err(
                 serde_json::from_value(reply["error"].clone()).unwrap_or_else(|_| {
@@ -248,6 +265,26 @@ impl Owners {
             providers.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         }
         Ok(catalog)
+    }
+
+    /// Keeps `catalog` as `name`'s discovery at `generation`, and answers a
+    /// lookup of the ones kept before it.
+    fn remember(
+        &self,
+        name: &str,
+        generation: u64,
+        catalog: &Value,
+        since: Option<u64>,
+    ) -> Option<Value> {
+        let key = (name.to_owned(), self.epoch(name));
+        let mut seen = lock(&self.seen);
+        let kept = seen.entry(key).or_default();
+        let before = since.and_then(|since| kept.get(&since).cloned());
+        kept.insert(generation, catalog.clone());
+        while kept.len() > SEEN_GENERATIONS {
+            kept.pop_first();
+        }
+        before
     }
 
     fn release(&self, conn: ConnectionId) {
@@ -461,7 +498,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         };
         if op == "registry.discover" {
             first = false;
-            let answer = discover(owners, &endpoint, &request);
+            let answer = discover(owners, &name, &endpoint, &request);
             if send(&mut log, &answer, Some(&op)).is_err() {
                 break;
             }
@@ -607,23 +644,218 @@ fn host(
     names::reply_out("", answer)
 }
 
-fn discover(owners: &Owners, endpoint: &Endpoint, request: &Request) -> Value {
-    if request.args.as_object().is_none_or(|args| !args.is_empty()) {
-        return names::reply_out(
-            "",
-            wire::error(
-                request.id.clone(),
-                "invalid_argument",
-                "discovery takes no arguments or fence",
-            ),
-        );
-    }
-    match owners.catalog(endpoint) {
-        Ok(catalog) => {
-            json!({"id": request.id, "ok": true, "result": names::discovery_out(catalog)})
+fn discover(owners: &Owners, name: &str, endpoint: &Endpoint, request: &Request) -> Value {
+    let id = request.id.clone();
+    let narrow = match Narrow::parse(&request.args) {
+        Ok(narrow) => narrow,
+        Err(failure) => return refused(id, failure),
+    };
+    let mut catalog = match owners.catalog(endpoint) {
+        Ok(catalog) => catalog,
+        Err(failure) => return names::reply_out("", refused(id, failure)),
+    };
+    let guides: Vec<Value> = catalog["guides"].as_array().cloned().unwrap_or_default();
+    let graphs: Vec<String> = catalog["graphs"]
+        .as_array()
+        .map(|graphs| {
+            graphs
+                .iter()
+                .filter_map(|g| g.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    catalog = names::discovery_out(catalog);
+    let generation = catalog["generation"].as_u64().unwrap_or(0);
+    let since = match narrow {
+        Narrow::Since(since) => Some(since),
+        _ => None,
+    };
+    let previous = owners.remember(name, generation, &catalog, since);
+    let result = match narrow {
+        Narrow::Whole => Ok(catalog),
+        Narrow::Operation(wanted) => entry(&catalog, "operations", "name", &wanted, "operation")
+            .map(|found| json!({"generation": generation, "operation": found})),
+        Narrow::Type(wanted) => entry(&catalog, "node_types", "name", &wanted, "type")
+            .map(|found| json!({"generation": generation, "node_type": found})),
+        Narrow::Guide(wanted) => match guides.iter().find(|guide| guide["name"] == wanted) {
+            Some(guide) => Ok(json!({"generation": generation, "guide": guide})),
+            None => Err(unknown(
+                "guide",
+                &wanted,
+                guides.iter().filter_map(|g| g["name"].as_str()).collect(),
+            )),
+        },
+        Narrow::Since(since) => Ok(match previous {
+            Some(old) => {
+                let mut diff = since_diff(&old, &catalog);
+                diff["generation"] = json!(generation);
+                diff["since"] = json!(since);
+                diff["whole"] = json!(false);
+                diff
+            }
+            None => json!({"generation": generation, "since": since, "whole": true,
+                           "discovery": catalog}),
+        }),
+        Narrow::Card => {
+            let card = card::owner(name, &catalog, &graphs, &guides);
+            let mut body = card.to_json();
+            body["owner"] = json!(name);
+            Ok(json!({"generation": generation, "card": body}))
         }
-        Err(failure) => names::reply_out("", refused(request.id.clone(), failure)),
+        Narrow::BaseCard => Ok(json!({"generation": generation, "card": card::base().to_json()})),
+    };
+    match result {
+        Ok(result) => json!({"id": id, "ok": true, "result": result}),
+        Err(failure) => refused(id, failure),
     }
+}
+
+/// A `registry.discover` argument (wire v3 §4.1): the whole, or one narrow read.
+enum Narrow {
+    Whole,
+    Operation(String),
+    Type(String),
+    Guide(String),
+    Since(u64),
+    Card,
+    BaseCard,
+}
+
+impl Narrow {
+    fn parse(args: &Value) -> Result<Self, Refusal> {
+        const FIX: &str = "send {} for the whole, or exactly one of operation, type, guide (a \
+                           name), since (a generation) or card (true, or \"base\")";
+        let invalid = |path: &str, message: &str| {
+            refusal(
+                "invalid_argument",
+                message,
+                json!({"violations": [{"path": path, "rule": "invalid_argument",
+                                       "message": message, "fix": FIX}]}),
+            )
+        };
+        let Some(map) = args.as_object() else {
+            return Err(invalid("", "discovery takes an object of arguments"));
+        };
+        let mut entries = map.iter();
+        let Some((key, value)) = entries.next() else {
+            return Ok(Self::Whole);
+        };
+        if entries.next().is_some() {
+            return Err(invalid("", "discovery takes at most one narrow read"));
+        }
+        let name = || {
+            value
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| invalid(key, &format!("{key} is a non-empty name")))
+        };
+        match key.as_str() {
+            "operation" => name().map(Self::Operation),
+            "type" => name().map(Self::Type),
+            "guide" => name().map(Self::Guide),
+            "since" => value
+                .as_u64()
+                .map(Self::Since)
+                .ok_or_else(|| invalid(key, "since is a registry generation")),
+            "card" if *value == json!(true) => Ok(Self::Card),
+            "card" if *value == json!("base") => Ok(Self::BaseCard),
+            "card" => Err(invalid(key, "card is true or \"base\"")),
+            "target" => Err(invalid(key, "discovery takes no fence")),
+            _ => Err(invalid(key, &format!("discovery has no argument {key}"))),
+        }
+    }
+}
+
+/// The one entry of `family` whose `key` is `wanted`, or `unknown_declaration`.
+fn entry(
+    catalog: &Value,
+    family: &str,
+    key: &str,
+    wanted: &str,
+    argument: &str,
+) -> Result<Value, Refusal> {
+    let entries = catalog[family].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    match entries.iter().find(|entry| entry[key] == wanted) {
+        Some(found) => Ok(found.clone()),
+        None => Err(unknown(
+            argument,
+            wanted,
+            entries.iter().filter_map(|e| e[key].as_str()).collect(),
+        )),
+    }
+}
+
+fn unknown(argument: &str, wanted: &str, known: Vec<&str>) -> Refusal {
+    let message = format!("no {argument} {wanted} is declared");
+    let fix = match known.first() {
+        Some(first) => format!("name a {argument} listed by registry.discover, such as {first}"),
+        None => format!("this owner declares no {argument}; read registry.discover"),
+    };
+    refusal(
+        "unknown_declaration",
+        &message,
+        json!({"violations": [{"path": argument, "rule": "unknown_declaration",
+                               "message": message, "fix": fix}]}),
+    )
+}
+
+/// The families `{since}` diffs, each with the key that names an entry.
+const DIFFED: &[(&str, &str)] = &[
+    ("providers", "name"),
+    ("operations", "name"),
+    ("node_types", "name"),
+    ("node_families", "name"),
+    ("hierarchies", "name"),
+    ("edit_kinds", "name"),
+    ("errors", "code"),
+];
+
+/// `{added, changed, removed}` from `old` to `new`, each a map from family
+/// to its entries (removed: their names), listing only families that moved.
+fn since_diff(old: &Value, new: &Value) -> Value {
+    let (mut added, mut changed, mut removed) = (Map::new(), Map::new(), Map::new());
+    let keyed = |catalog: &Value, family: &str, key: &str| -> BTreeMap<String, Value> {
+        catalog[family]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| (entry[key].as_str().unwrap_or("").to_owned(), entry.clone()))
+            .collect()
+    };
+    for (family, key) in DIFFED {
+        let (before, after) = (keyed(old, family, key), keyed(new, family, key));
+        let fresh: Vec<Value> = after
+            .iter()
+            .filter(|(name, _)| !before.contains_key(*name))
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        let moved: Vec<Value> = after
+            .iter()
+            .filter(|(name, entry)| before.get(*name).is_some_and(|old| old != *entry))
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        let gone: Vec<Value> = before
+            .keys()
+            .filter(|name| !after.contains_key(*name))
+            .map(|name| json!(name))
+            .collect();
+        for (into, list) in [
+            (&mut added, fresh),
+            (&mut changed, moved),
+            (&mut removed, gone),
+        ] {
+            if !list.is_empty() {
+                into.insert((*family).to_owned(), Value::Array(list));
+            }
+        }
+    }
+    json!({"added": added, "changed": changed, "removed": removed})
+}
+
+/// The base provider's discovery, in protocol 3's names, composed in process.
+pub(crate) fn base_discovery() -> Value {
+    names::discovery_out(crate::core_adapter::discovery::base_catalog())
 }
 
 enum Subscribe {

@@ -369,16 +369,21 @@ class CardoProfile(Profile):
         }],
         "operations": [{
             "name": "nvext.wait", "holds": True, "effect": "read", "fences": "document",  # spelled at use: _nvext
+            # Protocol 3 refuses an undescribed input field (wire v3 §4.1).
             "input": {"kind": "object", "fields": {
-                "marker": {"kind": "string"}, "hold_ms": {"kind": "integer", "minimum": 0.0}}},
+                "marker": {"kind": "string", "description": "a label the worker echoes"},
+                "hold_ms": {"kind": "integer", "minimum": 0.0, "description": "how long to hold the answer"}}},
             "output": {"kind": "object", "fields": {}},
         }, {
             "name": "nvext.stamp",
             "idempotency": {"field": "request_id"},
             "input": {"kind": "object", "required": ["id"], "fields": {
-                "id": {"kind": "string", "nonblank": True}, "pause": {"kind": "boolean"},
-                "request_id": {"kind": "string"}, "marker": {"kind": "string"},
-                "hold_ms": {"kind": "integer", "minimum": 0.0}, "tally": {"kind": "boolean"}}},
+                "id": {"kind": "string", "nonblank": True, "description": "the stamp node"},
+                "pause": {"kind": "boolean", "description": "pause the worker first"},
+                "request_id": {"kind": "string", "description": "the idempotency key"},
+                "marker": {"kind": "string", "description": "a label the worker echoes"},
+                "hold_ms": {"kind": "integer", "minimum": 0.0, "description": "how long to hold the answer"},
+                "tally": {"kind": "boolean", "description": "stamp a new node per landing"}}},
             "output": {"kind": "object", "fields": {"count": {"kind": "integer", "minimum": 0.0}},
                        "required": ["count"]},
         }],
@@ -3225,9 +3230,10 @@ class Ingest:
             "name": "nvingest.tail", "kind": "ingest", "writes": ["nvingest.fact"],
             "source": {"entry": "nvingest_source"},
             "input": {"kind": "object", "required": ["path"], "fields": {
-                "path": {"kind": "string", "nonblank": True},
-                "page_size": {"kind": "integer", "minimum": 1.0},
-                "pause_ms": {"kind": "integer", "minimum": 0.0, "maximum": 400.0}}},
+                "path": {"kind": "string", "nonblank": True, "description": "the JSON Lines file to tail"},
+                "page_size": {"kind": "integer", "minimum": 1.0, "description": "lines per page"},
+                "pause_ms": {"kind": "integer", "minimum": 0.0, "maximum": 400.0,
+                             "description": "a pause before each page"}}},
             "output": {"kind": "object", "fields": {}},
         }],
     }
