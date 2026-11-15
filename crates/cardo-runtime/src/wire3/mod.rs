@@ -989,11 +989,12 @@ fn subscribe<R: Read + AsRawFd>(
 ) -> Subscribe {
     let client = &endpoint.client;
     let requests = |reader: &mut BufReader<R>, writer: &Mutex<Socket>| {
-        subscribed_requests(reader, writer, owners, ended)
+        subscribed_requests(reader, writer, owners, client, ended)
     };
     if op == "events.subscribe" && ledger::named(line).is_some() {
         return match ledger::admit(&endpoint.ledger, line, client.host_incarnation()) {
             Ok((reply, admitted)) => {
+                let reply = with_generation(reply, client);
                 log.reply(&reply);
                 if write_line(&mut lock(writer), &reply).is_err() {
                     return Subscribe::Streamed(Ended::Gone);
@@ -1014,7 +1015,7 @@ fn subscribe<R: Read + AsRawFd>(
         Ok(accepted) => accepted,
         Err(answer) => return Subscribe::Refused(answer),
     };
-    let reply = names::reply_out(op, reply);
+    let reply = with_generation(names::reply_out(op, reply), client);
     log.reply(&reply);
     let mut sent = write_line(&mut lock(writer), &reply);
     for ring in &replay {
@@ -1052,6 +1053,7 @@ fn subscribed_requests(
     reader: &mut BufReader<impl Read + AsRawFd>,
     writer: &Mutex<Socket>,
     owners: &Owners,
+    client: &KernelClient,
     ended: &dyn Fn() -> bool,
 ) -> Ended {
     loop {
@@ -1080,6 +1082,7 @@ fn subscribed_requests(
                 wire::error(id, "connection_subscribed", "connection is subscribed")
             }
         };
+        let reply = with_generation(reply, client);
         log.reply(&reply);
         if write_line(&mut lock(writer), &reply).is_err() {
             return Ended::Gone;
