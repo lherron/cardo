@@ -123,17 +123,44 @@ pub fn restart(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail
         stop_kernel(root, addr, deadline)?;
     }
     let cwd = start["cwd"].as_str().map(PathBuf::from);
-    let start_log = {
-        let log = log_path(root, &entry);
-        log.with_extension("start.log")
-    };
+    let start_log = log_path(root, &entry).with_extension("start.log");
+    launch(
+        root,
+        addr,
+        Launch {
+            argv: &argv,
+            cwd: cwd.as_deref(),
+            deadline,
+            previous,
+            log: &start_log,
+            restart: true,
+        },
+    )
+}
+
+/// Starts a recorded argv and waits on its registry state. Shared by start/restart.
+pub(crate) struct Launch<'a> {
+    pub argv: &'a [String],
+    pub cwd: Option<&'a Path>,
+    pub deadline: Instant,
+    pub previous: Value,
+    pub log: &'a Path,
+    pub restart: bool,
+}
+
+pub(crate) fn launch(root: &Path, addr: &Address, launch: Launch<'_>) -> Result<(), Fail> {
+    let Launch {
+        argv,
+        cwd,
+        deadline,
+        previous,
+        log: start_log,
+        restart,
+    } = launch;
     if let Some(dir) = start_log.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let output = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&start_log);
+    let output = OpenOptions::new().create(true).append(true).open(start_log);
     let (stdout, stderr) = match output.and_then(|f| Ok((f.try_clone()?, f))) {
         Ok((a, b)) => (Stdio::from(a), Stdio::from(b)),
         Err(_) => (Stdio::null(), Stdio::null()),
@@ -164,7 +191,7 @@ pub fn restart(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail
             match record.state.as_str() {
                 "serving" if record.live => {
                     out::print(
-                        &json!({"mount": addr.mount, "restarted": true, "pid": record.pid,
+                        &json!({"mount": addr.mount, "restarted": restart, "started": true, "pid": record.pid,
                         "incarnation": record.raw["incarnation"], "state": "serving",
                         "previous": previous}),
                     );
@@ -189,7 +216,7 @@ pub fn restart(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail
             }
         }
         if let Ok(Some(status)) = child.try_wait() {
-            let tail = tail_lines(&start_log, 5).join(" | ");
+            let tail = tail_lines(start_log, 5).join(" | ");
             return Err(Fail::Refused(refusal(
                 "start_failed",
                 "mount",

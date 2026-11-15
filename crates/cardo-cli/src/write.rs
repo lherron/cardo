@@ -17,14 +17,19 @@ use serde_json::{Map, Value, json};
 
 /// The answer to a write: the wire's result, its receipt, and the fence
 /// after the commit.
-fn print_write(s: &Session, owner: Option<&str>, reply: Reply) {
+pub(crate) fn print_write(s: &Session, owner: Option<&str>, reply: Reply) {
     let mut answer = json!({"result": reply.result});
     if let Some(receipt) = &reply.receipt {
         answer["receipt"] = receipt.clone();
         if let Some(fence) = Fence::after(&s.addr.mount, owner, receipt) {
             answer["fence"] = json!(fence.encode());
         }
-    } else if let Some(token) = fence_in(s, owner, &reply.result) {
+    } else if let Some(token) = reply
+        .fence
+        .as_ref()
+        .and_then(|f| s.token(owner, f))
+        .or_else(|| fence_in(s, owner, &reply.result))
+    {
         answer["fence"] = json!(token);
     }
     out::print(&answer);
@@ -71,48 +76,86 @@ fn graph_write(
 /// fence when the arguments name none; an operation addressed to no
 /// graph is sent as written.
 pub fn op(s: &mut Session, words: &[String]) -> Result<(), Fail> {
-    let words = Words::parse("op", words, &["--fence"], &[])?;
-    let (name, mut args) = match words.positional.as_slice() {
+    let words = Words::parse("op", words, &["--fence", "--out"], &[])?;
+    let (name, args) = match words.positional.as_slice() {
         [name] => (name.clone(), Map::new()),
         [name, json] => (name.clone(), args::object("ARGS", json)?),
         _ => return Err(Fail::Usage("op takes NAME [ARGS-JSON | -]".into())),
     };
-    let fence = words.one("--fence")?.map(Fence::decode).transpose()?;
-    if let Some(fence) = &fence
-        && fence.mount != s.addr.mount
-    {
-        fence.check(&s.addr.mount, None, &fence.graph)?;
-    }
-    let owner = s.owner()?;
-    let named = args
-        .get("graph")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let graph = named
-        .or_else(|| s.addr.graph.clone())
-        .or_else(|| fence.as_ref().map(|f| f.graph.clone()));
-    if let Some(fence) = &fence {
-        let graph = graph.clone().unwrap_or_else(|| fence.graph.clone());
-        fence.check(&s.addr.mount, owner.as_deref(), &graph)?;
-        args.insert("target".into(), fence.target());
-    }
-    if let Some(graph) = graph
-        && !args.contains_key("graph")
-        && addressed_to_graph(s, &name, owner.as_deref())
-    {
-        args.insert("graph".into(), json!(graph));
-    }
-    let reply = s.write(&name, Value::Object(args), owner.as_deref())?;
-    print_write(s, owner.as_deref(), reply);
-    Ok(())
+    invoke(s, &name, args, words.one("--fence")?, words.one("--out")?)
 }
 
-/// Whether discovery declares `name` with `fences_on: graph`, so the
-/// address's graph belongs in its arguments.
-fn addressed_to_graph(s: &mut Session, name: &str, owner: Option<&str>) -> bool {
-    s.read("registry.discover", json!({"operation": name}), owner)
-        .map(|reply| reply.result["operation"]["fences_on"] == "graph")
-        .unwrap_or(false)
+/// Shared raw and generated operation dispatch, using the current declaration.
+pub fn invoke(
+    s: &mut Session,
+    name: &str,
+    mut args: Map<String, Value>,
+    token: Option<&str>,
+    output: Option<&str>,
+) -> Result<(), Fail> {
+    let owner = s.owner()?;
+    let declaration = s
+        .read(
+            "registry.discover",
+            json!({"operation": name}),
+            owner.as_deref(),
+        )?
+        .result;
+    let declaration = &declaration["operation"];
+    if output.is_some() && !crate::generated::has_file(&declaration["output"]) {
+        return Err(Fail::Usage(
+            "--out requires an operation with one file_out result".into(),
+        ));
+    }
+    let fence = token.map(Fence::decode).transpose()?;
+    let graph_op = declaration["fences_on"] == "graph";
+    if graph_op {
+        let graph = args
+            .get("graph")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| s.addr.graph.clone())
+            .or_else(|| fence.as_ref().map(|f| f.graph.clone()))
+            .or_else(|| {
+                args.get("target")
+                    .and_then(|target| target["fence"]["graph"].as_str())
+                    .map(str::to_owned)
+            });
+        let graph = match graph {
+            Some(g) => g,
+            None => s.graph()?,
+        };
+        if let Some(fence) = &fence {
+            fence.check(&s.addr.mount, owner.as_deref(), &graph)?;
+            if declaration["fences"] != "none" {
+                args.insert("target".into(), fence.target());
+            }
+        }
+        args.insert("graph".into(), json!(graph));
+    } else if fence.is_some() {
+        return Err(Fail::Usage(format!("{name} does not take a graph fence")));
+    }
+    let mut reply = if declaration["effect"] == "read" {
+        s.read(name, Value::Object(args), owner.as_deref())?
+    } else {
+        s.write(name, Value::Object(args), owner.as_deref())?
+    };
+    if let Some(path) = output {
+        let original = reply.result.clone();
+        if let Err(mut fail) =
+            crate::generated::save_file(&declaration["output"], &mut reply.result, path)
+        {
+            if let Fail::Refused(error) = &mut fail {
+                error["details"]["result"] = original;
+                if let Some(receipt) = &reply.receipt {
+                    error["details"]["receipt"] = receipt.clone();
+                }
+            }
+            return Err(fail);
+        }
+    }
+    print_write(s, owner.as_deref(), reply);
+    Ok(())
 }
 
 /// `cardo <m> set ID TYPE PAYLOAD-JSON [--domain JSON] [--links JSON] --fence T`.

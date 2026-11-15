@@ -9,9 +9,11 @@
 //! `cardo_app::RESERVED_NAMES`, the one list no app may take as its name.
 
 mod address;
+mod apps;
 mod args;
 mod batch;
 mod dirs;
+mod generated;
 mod help;
 mod life;
 mod out;
@@ -32,13 +34,16 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 cardo [--root DIR] [--text] help [search WORDS]
-cardo [--root DIR] [--text] ls [--all]
+cardo [--root DIR] [--text] ls [--all] | apps
+cardo [--root DIR] <app>[:instance] start [ARGS]
 cardo serve DIR [--root DIR] [--instance NAME] [--socket PATH]
 cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …
 
 reads (each prints a fence token):
   card                               the app card (owners when ambiguous)
   describe NAME                      one operation or type in full
+  help [TOPIC]                       app guides
+  <operation words> [--flag value]    live generated commands; --help at every level
   query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]] [--limit N] [--after NEXT]
   get ID                             one node and a node-scoped fence
 writes (take --fence TOKEN from a read; print the fence after the commit):
@@ -92,6 +97,11 @@ fn globals(argv: Vec<String>) -> Result<(PathBuf, Vec<String>), Fail> {
                 root = Some(PathBuf::from(dir));
             }
             "--text" => text = true,
+            "start" if rest.len() == 1 => {
+                rest.push(word);
+                rest.extend(words);
+                break;
+            }
             _ => match word.strip_prefix("--root=") {
                 Some(dir) => root = Some(PathBuf::from(dir)),
                 None => rest.push(word),
@@ -120,6 +130,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
             return Ok(());
         }
         "ls" => return read::ls(&root, rest),
+        "apps" => return apps::list(&root, rest),
         "help" => return help::help(&root, rest),
         word if RESERVED_NAMES.contains(&word) => {
             return Err(Fail::Usage(format!(
@@ -140,6 +151,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
     };
     // Verbs that read the registry record themselves.
     match verb.as_str() {
+        "start" => return apps::start(&root, &addr, words),
         "status" => return read::status(&root, &addr, words),
         "stop" => return life::stop(&root, &addr, words),
         "restart" => return life::restart(&root, &addr, words),
@@ -150,6 +162,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
     }
     let handler: fn(&mut Session, &[String]) -> Result<(), Fail> = match verb.as_str() {
         "card" => help::card,
+        "help" => help::guides,
         "describe" => read::describe,
         "query" => read::query,
         "get" => read::get,
@@ -169,19 +182,15 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "diff" => stream::diff,
         "load" => dirs::load,
         "unload" => dirs::unload,
-        "--help" | "-h" => {
-            println!("{USAGE}");
-            return Ok(());
-        }
-        word if RESERVED_NAMES.contains(&word) => {
+        "--help" | "-h" => generated::run,
+        word if generated::is_base_verb(word) => {
             return Err(Fail::Usage(format!(
                 "`cardo <mount> {word}` is not built in this cardo yet"
             )));
         }
-        word => {
-            return Err(Fail::Usage(format!(
-                "{word:?} is not a base verb; reach a declared operation with `cardo {first} op NAME [ARGS-JSON]`"
-            )));
+        _ => {
+            let mut session = Session::open(&root, &addr)?;
+            return generated::run(&mut session, rest);
         }
     };
     let mut session = Session::open(&root, &addr)?;

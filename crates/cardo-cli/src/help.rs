@@ -264,3 +264,20 @@ fn refresh(db: &Connection, s: &mut Session, owner: &str, scope: &str) -> Result
     .map_err(index_error)?;
     Ok(())
 }
+
+/// The owner's guide list, or one guide's full text.
+pub fn guides(s: &mut Session, words: &[String]) -> Result<(), Fail> {
+    let owner = s.owner()?;
+    let args = match words {
+        [] => json!({"card": true}),
+        [topic] => json!({"guide": topic}),
+        _ => return Err(Fail::Usage("help takes [TOPIC]".into())),
+    };
+    let result = s.read("registry.discover", args, owner.as_deref())?.result;
+    if words.is_empty() {
+        out::print(&json!({"guides": result["guides"], "generation": result["generation"]}));
+    } else {
+        out::print(&result);
+    }
+    Ok(())
+}

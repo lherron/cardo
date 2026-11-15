@@ -28,6 +28,7 @@ pub enum Lost {
 pub struct Reply {
     pub result: Value,
     pub receipt: Option<Value>,
+    pub fence: Option<Value>,
 }
 
 impl Conn {
@@ -148,6 +149,7 @@ pub fn split(reply: Value) -> Result<Reply, Value> {
         Ok(Reply {
             result: reply.get("result").cloned().unwrap_or(Value::Null),
             receipt,
+            fence: reply.get("fence").cloned(),
         })
     } else {
         Err(reply.get("error").cloned().unwrap_or_else(

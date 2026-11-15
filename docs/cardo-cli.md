@@ -2,7 +2,7 @@
 
 One binary that operates any protocol 3 kernel, built in `crates/cardo-cli` and installed by `just install` (or `just install-cli`) as `~/.cargo/bin/cardo`. The design is `cardo-lattice-v1.md` §5; this guide says what the binary does as built. It links no product code: every app-specific word it prints comes from the kernel it addresses, at that moment.
 
-Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `restart`, the protocol check, and discovery help (`card`, `help`, `help search`). Built by T-13541: `serve`, `load` and `unload` (§8). Not built yet, each with its own task: generated subcommands, files, `apps`, `start` and `<mount> help` (T-13548); `check`, `deps install` (T-13567); `calls`, `cancel`; `graphs move`; `map`, `resolve`, `check-addresses`; `run` (T-13547); `new` (T-13545). A reserved word that is not built yet exits 2 and says so. Which words are commands and base verbs is `cardo_app::RESERVED_NAMES`, the one list no app may be named (`crates/cardo-app/src/lib.rs`), and `crates/cardo-cli/src/main.rs` classifies every first word and verb by it.
+Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `restart`, the protocol check, discovery help (`card`, `help`, `help search`), generated operation commands, path files, installed `apps` and `start`. Built by T-13541: `serve`, `load` and `unload` (§8). Not built yet, each with its own task: `check`, `deps install` (T-13567); `calls`, `cancel`; `graphs move`; `map`, `resolve`, `check-addresses`; `run` (T-13547); `new` (T-13545). A reserved word that is not built yet exits 2 and says so. Which words are commands and base verbs is `cardo_app::RESERVED_NAMES`, the one list no app may be named (`crates/cardo-app/src/lib.rs`), and `crates/cardo-cli/src/main.rs` classifies every first word and verb by it.
 
 ## 1. Addressing
 
@@ -23,7 +23,7 @@ Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `re
 ## 3. Fences
 
 - Every read of a graph prints `fence`, a token, and `at`, what it names (`{owner, graph, session, revision}`). `query`, `watch`'s snapshot and diffs, `wait` and `diff` print a whole-graph fence; `get ID` prints a node-scoped one on that node (wire v3 §5).
-- A write takes `--fence TOKEN`. The token carries the mount, owner, graph, session and either the revision or the node reads (`crates/cardo-cli/src/token.rs`, `Fence`). One read from another mount, owner or graph is refused `fence_mismatch` before the write is sent. A write with no `--fence` is sent with no fence, and the kernel refuses it: there is no flag that means "whatever is current".
+- A write takes `--fence TOKEN`. The token carries the mount, owner, graph, session and either the revision or the node reads (`crates/cardo-cli/src/token.rs`, `Fence`). One read from another mount, owner or graph is refused `fence_mismatch` before the write is sent. A graph write that requires a fence and has no `--fence` is sent with none, and the kernel refuses it: there is no flag that means "whatever is current".
 - A committed write prints `{result, receipt, fence}`, where `fence` is the whole-graph fence after the commit, so a second write needs no read in between when nothing else has committed.
 - The token is `f1.` and the base64url of compact JSON; a `follow` cursor is `c1.` and the same. Only the CLI reads them; pass them back unchanged.
 
@@ -35,7 +35,7 @@ Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `re
 | `describe NAME` | `registry.discover {operation}`, then `{type}` | the entry with descriptions, argument prose and examples, and the generation |
 | `query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]]… [--limit N] [--after NEXT]` | `graph.query` | rows, `cursor`, `next`, `fence`, `at` |
 | `get ID` | `graph.inspect` | the node and a node-scoped fence |
-| `op NAME [ARGS-JSON \| -] [--fence T]` | the operation as written; `graph` added from the address or fence when its discovery entry has `fences_on: graph` | `{result, receipt?, fence?}`; `graph.open`'s answer is a fence |
+| `op NAME [ARGS-JSON \| -] [--fence T] [--out PATH]` | the operation as written; `graph` added from the address or fence when its discovery entry has `fences_on: graph` | `{result, receipt?, fence?}`; `graph.open`'s answer is a fence |
 | `batch FILE\|- --fence T` | one `graph.batch` (wire v3 §7.1) from a file of calls, one `{"op", "args"}` object per line; blank lines and `#` lines are skipped, and a line that is not a call is a usage error naming it, with nothing sent (`crates/cardo-cli/src/batch.rs`) | `{result: {results}, receipt, fence}`; a refusal names the call in `details.call` |
 | `set ID TYPE PAYLOAD-JSON [--domain JSON] [--links JSON] --fence T` | `node.set` | `{result, receipt, fence}` |
 | `patch ID [--set path=value]… [--unset path]… --fence T` | `node.patch` | 〃 |
@@ -79,6 +79,26 @@ The CLI sends `client: cardo/<version>` and, when the environment names one, `ca
 `cardo help search WORDS` searches the base card and every live mount's discovery and full guide bodies using bundled SQLite FTS5 (`crates/cardo-cli/src/help.rs`). All words must match, case insensitive, treated as literal FTS terms; quoted FTS operators are never executed. The result has up to 100 ranked `matches` with `address`, `kind`, `name` and `snippet`. An empty match list is successful. `errors` reports live mounts or owners that could not be indexed, so partial results are explicit.
 
 The disposable index is `<root>/run/cardo/help.sqlite3`. Each search checks every live owner's incarnation and discovery generation; it replaces only changed owners, including after a kernel restart, and removes stopped, retired or unreachable owners' entries. Refreshes are transactional and concurrent searches serialize with a 30-second SQLite busy bound. Guides are enumerated by `{card: true}` and fetched with `{guide: NAME}`; a kernel missing guide enumeration is reported in `errors` rather than silently indexed without guides. No rebuild command or embedding model is involved.
+
+## 7. The app command surface
+
+`crates/cardo-cli/src/generated.rs` projects live discovery into commands: dots separate words and underscores become hyphens. An initial app name is removed unless that would expose a reserved base verb. Thus `notes.archive` becomes `cardo notes archive`, while `notes.status` stays `cardo notes notes status`. Adding declarations never renames an existing command. A collision between declarations refuses as ambiguous; the raw `op NAME JSON` remains available.
+
+Input object's top-level fields become flags with underscores changed to hyphens. Booleans are switches, arrays repeat their flag once per item, numbers parse as numbers, strings remain strings, and objects/maps take JSON. Omitted values stay absent; the kernel checks required fields and constraints. `--help` at the mount, command group or operation prints descriptions, typed flags and declared examples as shell commands. CLI control flag collisions use the raw form. `--fence` uses the same dispatch as raw `op`; operations declaring `fences: none` receive no target fence. Graph operations default to the owner's only graph when the address and fence name none.
+
+A `file_in` flag takes an existing local path, resolved to an absolute path before sending `{path}`. A `file_out` result can be copied to `--out PATH`, which works with generated commands and raw `op`. It requires exactly one returned file (including nested objects, arrays and maps), leaves the source in place and prints the destination path in its result. No bytes form is offered.
+
+`cardo <mount> help` lists the owner's guides; `help TOPIC` reads one guide's complete text.
+
+An install writes `<root>/state/cardo/apps/<app>.json`, for example:
+
+```json
+{"app":"cardo-proof","binary":"/absolute/path/to/cardo-proof","start":{"args":["serve","--protocol","3"]},"description":"Reference kernel"}
+```
+
+`cardo apps` prints installed records beside each app's live mounts, including live apps without an install record. `cardo [--root DIR] <app>[:instance] start [ARGS]` runs the binary with recorded arguments followed by ARGS and the standard `--root`, `--started-by start` and instance arguments. Global CLI flags precede `start`; the words after it are passed to App's argument parser unchanged. A record's optional `start.instance_from: "first_arg_stem"` derives an instance from the first argument's filename stem; an explicit instance in the address or `--instance` overrides it. Other forms refuse before launch. Names use App's standard instance validation.
+
+Start refuses an already live mount and waits up to 60 seconds for a fresh serving record. It shares restart's detached process launcher, failure/fix reporting and start log. The kernel records the full argv, cwd and `start.by: start`, so `restart` needs no private launcher. Acceptance lives outside the verify gate in T-13548's artifact directory; `cardo-proof cli-fixture` is its real App with typed echo and reserved-name operations.
 
 ## 8. Directories
 
