@@ -25,6 +25,7 @@ It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fe
 | `fence` | §5 | `fence` |
 | `revision` | §6 | `revision` |
 | `atomicity` | §7 | `atomicity` |
+| `batch` | §7.1 | `batch_partial`, `batch_blind` |
 | `persistence` | §8 | `persistence` |
 | `generation` | §9 | `generation` |
 | `query` | §10 | `query` |
@@ -269,6 +270,20 @@ Every write presents a fence. `args.target = {"fence": {"kind": "whole_graph", "
 ## 7. Atomic batches (class `atomicity`)
 
 A batch commits whole or not at all. The suite sends a batch whose second edit is invalid; the kernel refuses it and leaves the graph unchanged, including the valid first edit. Break: `--mode atomicity` commits the first edit of a batch the kernel refused.
+
+### 7.1 Queued batches (class `batch`)
+
+`graph.batch {graph, target, calls: [{op, args}]}` runs several writes on one graph as one commit (design `cardo-lattice-v1.md` §5.7). It is a protocol 3 built-in; protocol 2 has none and refuses `document.batch` `unknown_declaration`.
+
+- **What a batch runs.** A call is a generic node verb (§14) or a provider operation declared `kind: command`, `fences_on: graph`, `effect: write`, with no `idempotency` and no `holds`. Anything else refuses the batch `batch_call_unsupported` with the call's index: a read, an unfenced (`fences: none`) operation, including one the app maps to write at current (design §9.2) and the router's host operations, an ingest operation, a keyed or held one, and every built-in other than `node.*`. A call's `args` are the operation's arguments without `graph` or `target` (`invalid_input`); an unknown operation refuses as it would alone. A worker operation in a batch needs a whole-graph fence (`invalid_argument`), as it does alone.
+- **One candidate.** The calls apply in order to one candidate. Each reads the graph as the calls before it left it: a node verb finds the nodes they set, a Rust handler's `GraphView` reads the candidate, and a worker's snapshot holds the candidate's nodes under the graph's whole fence. Schema and structure are checked as each call's edits are applied; the domain's rules validate once, on the final candidate. The write lane is held from the first call to the commit; a worker's call holds it as pending work, as one extension operation does.
+- **Atomic.** One revision, one receipt (`operation: "graph.batch"`) and one undo step, or nothing. The reply is `{"result": {"results": [...]}, "receipt"}`, one result per call in order: a node verb's is `{}`, an operation's is its answer. A refusal from any call refuses the batch with that call's own code, message and violations, and `details.call: {index, op}`. A refusal of the final candidate's rules belongs to no one call and carries no `call`. A call that panics refuses `handler_panicked` (`details.panic`, `effect`) with its `call`; a rules panic on the final candidate refuses `handler_panicked` with none. Ids a call provisions stay issued (gaps) when the batch refuses.
+- **One fence** covers the batch, whole-graph or node-scoped (§5), checked before the first call. With no fence it refuses `target_required`. A batch's stage is never rebased.
+- **Bounds.** At most 1,000 calls (`batch_too_large`, `details: {calls, max}`); none is `invalid_input`. One deadline covers the batch from its first call to its commit, declared in discovery as `batch_seconds_max` (whole seconds, 30 by default, `cardo_app::Limits::batch_seconds`). A batch past it refuses `batch_timeout` with `details.call` of the call that was running and `details.seconds`, commits nothing and releases the lane. A worker's call is bounded by what is left of the deadline; a Rust handler runs on the owner, so the deadline is judged when it returns. The extension `validate` checks of the final candidate (types declaring `validate: true`) run after the last call under the worker-call bound, not the deadline.
+- **Discovery.** `graph.batch` is listed under `cardo` with `fences_on: graph`, `effect: write`; the top-level key `batch_seconds_max` is present on protocol 3; `errors` lists `batch_call_unsupported`, `batch_too_large` and `batch_timeout`.
+- The owner implements it as `document.batch` in `crates/cardo-runtime/src/core_adapter/batch.rs`, over `cardo_core::Graph::begin_batch`, `batch_apply`, `batch_apply_core`, `batch_view` and `finish_batch`. `cardo <mount> batch FILE --fence TOKEN` sends one from a file of calls (`docs/cardo-cli.md`).
+
+**Class assertions.** 1. Discovery as above. 2. A batch of `node.set A`, `node.patch A`, and the write op creating B commits one receipt naming A and B at one revision, `results` has three entries, A carries the patch, and one undo restores the graph. 3. A batch whose third call is the write op with a bad edit refuses that call's code with `details.call {index: 2, op}`, and nothing lands. 4. A read op and `ids.provision` refuse `batch_call_unsupported` naming index 1; 1,001 calls refuse `batch_too_large`; a stale fence `stale_revision`; no fence `target_required`; none of them changes anything. 5. On cardo-ui, a container and its two leaves sent as three calls commit, though the container alone breaks `pane_law/container_arity`. 6. On cardo-proof, the keyed `nvext.stamp` refuses `batch_call_unsupported`; reloaded without its key, a batch of two `node.set` metrics then `nvext.stamp` answers `{count: 2}` from the worker's snapshot and commits all three nodes in one receipt. Breaks: `--mode batch_partial` sends a refused batch's calls before the refused one again as their own batch (red on "no call of a refused batch lands"); `--mode batch_blind` reverses every batch's calls, so no call sees the ones before it (red on "a later call sees what an earlier one left").
 
 ## 8. Persistence and sessions (class `persistence`)
 
@@ -550,7 +565,8 @@ A graph readback has `extent` `full` or `changed`. Full readbacks carry `authore
 - Replay past the ring from a ring source; a durable kernel journal. A ledger source replays past the ring (§13).
 - Resuming a `query.subscribe` by cursor; it re-snapshots.
 - Merged rings or cursors across owners; cross-owner fences or references; routing by `graph` inside args; client-initiated retirement.
-- Generic verbs on observation, `cardo.*` or `domain_only` types; a `force` flag past a provider's rules; batching several `node.*` verbs.
+- Generic verbs on observation, `cardo.*` or `domain_only` types; a `force` flag past a provider's rules. Several `node.*` verbs commit together only through `graph.batch` (§7.1).
+- A batch across graphs or owners; a batch inside a batch; a stage held open between requests (design §5.7).
 - Machine-applicable fixes: `fix` is a sentence, and nothing in the kernel applies it.
 - Out-of-order answers for an operation that does not hold; a wire verb to cancel a call; a hold deadline enforced by the wire; a configurable outstanding bound.
 - `canvas-stream` or any frame transport; a second resource kind.

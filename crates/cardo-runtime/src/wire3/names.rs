@@ -21,6 +21,7 @@ use std::sync::LazyLock;
 
 /// Graph operations: protocol 3's name, then the owner's.
 const OPS: &[(&str, &str)] = &[
+    ("graph.batch", "document.batch"),
     ("graph.close", "document.close"),
     ("graph.inspect", "document.inspect"),
     ("graph.open", "document.open"),
@@ -28,6 +29,25 @@ const OPS: &[(&str, &str)] = &[
     ("graph.redo", "document.redo"),
     ("graph.save", "document.save"),
     ("graph.undo", "document.undo"),
+];
+
+/// Protocol 3's own codes for a queued batch (`graph.batch`, design §5.7).
+const BATCH_CODES: &[(&str, &str)] = &[
+    (
+        "batch_call_unsupported",
+        "a graph.batch call names an operation a batch cannot run: a read, an unfenced, ingest, \
+         idempotent or held operation, or a built-in other than node.*; details.call names it; \
+         send that call on its own, outside the batch",
+    ),
+    (
+        "batch_too_large",
+        "a graph.batch carries more than 1000 calls; split the calls into smaller batches",
+    ),
+    (
+        "batch_timeout",
+        "a graph.batch passed batch_seconds_max and committed nothing; details.call names the \
+         call that was running; split the batch, or make the slow call faster",
+    ),
 ];
 
 /// Base codes: the owner's, then protocol 3's.
@@ -93,6 +113,7 @@ static ERRORS: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
         .chain(
             OWNER_CODES
                 .iter()
+                .chain(BATCH_CODES)
                 .map(|(code, description)| ((*code).to_owned(), (*description).to_owned())),
         )
         .collect();

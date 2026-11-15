@@ -1133,11 +1133,63 @@ pub(crate) fn base_catalog() -> Value {
         super::ingest::cursor_declarations(),
     )])
     .expect("the base declarations compose");
-    project(
+    let mut catalog = project(
         &registry.snapshot(),
         RingBound {
             events: 0,
             bytes: 0,
         },
-    )
+    );
+    with_batch(&mut catalog, super::batch::DEFAULT_SECONDS);
+    catalog
+}
+
+/// Whether `name` is a built-in, in either protocol's spelling (a batch's
+/// calls reach the owner as the client wrote them).
+pub(super) fn is_built_in(name: &str) -> bool {
+    let owner = name
+        .strip_prefix("graph.")
+        .map_or_else(|| name.to_owned(), |verb| format!("document.{verb}"));
+    owner == super::batch::OPERATION
+        || name.starts_with("job.")
+        || built_ins().iter().any(|built_in| built_in.name == owner)
+}
+
+/// Protocol 3's queued batch (design `cardo-lattice-v1.md` §5.7): the
+/// `document.batch` built-in (`graph.batch` on the wire) and the deadline
+/// of one batch, `batch_seconds_max`. Protocol 2 has neither.
+pub(super) fn with_batch(discovery: &mut Value, seconds: u64) {
+    let described = |kind: Value, what: &str| {
+        let mut schema = kind;
+        schema["description"] = json!(what);
+        schema
+    };
+    let call = json!({"kind": "object", "fields": {
+        "op": described(json!({"kind": "string", "nonblank": true}),
+            "a node.* verb, or a provider command with fences_on graph and effect write"),
+        "args": described(json!({"kind": "json"}),
+            "the operation's arguments, without graph or target"),
+    }, "required": ["op"]});
+    let entry = json!({
+        "name": super::batch::OPERATION, "provider": "cardo", "kind": "command",
+        "fences_on": "document", "effect": "write",
+        "description": format!(
+            "run several writes on one graph as one commit: one revision, one receipt and one \
+             undo step, or nothing. Calls apply in order, each seeing the ones before it; the \
+             rules run once on the result. At most {} calls within batch_seconds_max",
+            super::batch::MAX_CALLS),
+        "input": object(&[
+            ("document_id", json!({"kind": "string", "nonblank": true})),
+            ("calls", described(json!({"kind": "array", "items": call}),
+                "the calls, in order, as {op, args}")),
+        ], &["document_id", "calls"]),
+        "output": object(&[("results", json!({"kind": "array", "items": {"kind": "json"}}))],
+            &["results"]),
+        "idempotency": null, "reports_catch_up": false, "holds": false, "examples": [],
+    });
+    discovery["batch_seconds_max"] = json!(seconds);
+    if let Some(operations) = discovery["operations"].as_array_mut() {
+        operations.push(entry);
+        operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    }
 }

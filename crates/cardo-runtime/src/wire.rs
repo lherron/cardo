@@ -1668,6 +1668,15 @@ fn answer(
         Ok(request) => request,
         Err(reply) => return (reply, false, None),
     };
+    // Queued batches are protocol 3's (design `cardo-lattice-v1.md` §5.7).
+    if operation == crate::core_adapter::batch::OPERATION {
+        let reply = error(
+            id,
+            "unknown_declaration",
+            "protocol 2 has no batch operation",
+        );
+        return (reply, false, Some(operation));
+    }
     let (line, detach) = dispatch_inner(
         client,
         current,

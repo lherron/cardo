@@ -1,6 +1,7 @@
 //! Core graphs and operation bindings on the existing service owner.
 //! Extension calls leave the owner through a per-graph write lane.
 
+pub mod batch;
 pub mod discovery;
 mod ingest;
 mod node_verbs;
@@ -132,6 +133,8 @@ where
     ingest_only: BTreeSet<String>,
     /// Each graph's last `bootstrapping` flag (§5, R2), for R3's events.
     flags: BTreeMap<String, bool>,
+    /// The deadline of one `graph.batch`, in seconds (design §5.7).
+    batch_seconds: u64,
 }
 
 /// What waits in a graph's write lane: a command, or an ingest run's
@@ -172,6 +175,21 @@ enum Pending<E> {
         index: usize,
         value: Option<Value>,
     },
+    /// A queued batch waiting on one call's worker (`batch.rs`).
+    Batch {
+        run: Box<batch::BatchRun<E>>,
+        output: cardo_core::Schema,
+    },
+}
+
+impl<E> Pending<E> {
+    /// The graph whose write lane the pending work holds.
+    fn graph_id(&self) -> &str {
+        match self {
+            Pending::Operation { graph_id, .. } | Pending::Check { graph_id, .. } => graph_id,
+            Pending::Batch { run, .. } => run.graph_id(),
+        }
+    }
 }
 
 /// The most ids one `ids.provision` reserves; a larger count is refused
@@ -277,6 +295,7 @@ where
             clock: crate::clock::system(),
             ingest_only: BTreeSet::new(),
             flags: BTreeMap::new(),
+            batch_seconds: batch::DEFAULT_SECONDS,
         }
     }
     /// The wall clock ingest compares `live_until` with (projections v1
@@ -838,6 +857,7 @@ where
             .remove(&completion.work_id)
             .ok_or_else(|| failure("unexpected_work", "work is no longer pending"))?;
         match pending {
+            Pending::Batch { run, output } => self.complete_batch_worker(completion, run, output),
             Pending::Operation {
                 graph_id,
                 target,
@@ -1263,8 +1283,12 @@ where
                 if protocol3 {
                     discovery["guides"] = discovery::guides(&self.registry.snapshot());
                     discovery["graphs"] = json!(self.graphs.keys().collect::<Vec<_>>());
+                    discovery::with_batch(&mut discovery, self.batch_seconds());
                 }
                 discovery
+            }
+            batch::OPERATION => {
+                return self.dispatch_batch(command_id, fence, arguments, cause);
             }
             "document.save" => {
                 if fence.is_some() {
@@ -1565,7 +1589,10 @@ where
             .call
             .clone();
         let active = self.active_call.clone();
-        let timeout = self.timeout;
+        // A batch's call is bounded by what is left of its deadline too.
+        let timeout = work.input["timeout_ms"]
+            .as_u64()
+            .map_or(self.timeout, Duration::from_millis);
         // Its command waits on this thread's completion, so a panic here
         // ends the process rather than leave the command pending forever.
         let call = thread::Builder::new().name("cardo-worker-call".into());
@@ -1646,9 +1673,7 @@ where
             None
         } else {
             match self.pending.get(&completion.work_id) {
-                Some(Pending::Operation { graph_id, .. } | Pending::Check { graph_id, .. }) => {
-                    Some(graph_id.clone())
-                }
+                Some(pending) => Some(pending.graph_id().to_owned()),
                 None => return Err(failure("unexpected_work", "work is no longer pending")),
             }
         };
@@ -1682,22 +1707,18 @@ where
                 self.resume_lane(&parked.graph_id, resume);
             }
         } else if let Some(pending) = self.pending.remove(&work_id) {
-            match pending {
-                Pending::Operation { graph_id, .. } | Pending::Check { graph_id, .. } => {
-                    let id = graph_id;
-                    if let Some(command_id) = self.lanes.holder(&id).as_ref()
-                        && let Some((abort, cancelled)) = self
-                            .active_call
-                            .lock()
-                            .expect("active call lock")
-                            .get(command_id)
-                    {
-                        cancelled.store(true, Ordering::SeqCst);
-                        let _ = abort.kill();
-                    }
-                    self.release_lane(&id);
-                }
+            let id = pending.graph_id().to_owned();
+            if let Some(command_id) = self.lanes.holder(&id).as_ref()
+                && let Some((abort, cancelled)) = self
+                    .active_call
+                    .lock()
+                    .expect("active call lock")
+                    .get(command_id)
+            {
+                cancelled.store(true, Ordering::SeqCst);
+                let _ = abort.kill();
             }
+            self.release_lane(&id);
         }
         Ok(AdapterCancelReport {
             disposition: AdapterCancelDisposition::Suppressed,

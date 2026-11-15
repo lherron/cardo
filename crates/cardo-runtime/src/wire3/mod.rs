@@ -563,6 +563,14 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             }
         }
         first = false;
+        if op == "graph.batch"
+            && let Some(failure) = host_call(owners, &request.args)
+        {
+            if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+                break;
+            }
+            continue;
+        }
         let (op2, args) = match names::request_in(&op, request.args) {
             Ok(translated) => translated,
             Err(failure) => {
@@ -609,6 +617,26 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             break;
         }
     }
+}
+
+/// A `graph.batch` call naming one of the router's host operations, which
+/// are unfenced and served off the owner, so no batch runs them (design
+/// §5.7). The owner judges every other call.
+fn host_call(owners: &Owners, args: &Value) -> Option<Refusal> {
+    let calls = args.get("calls")?.as_array()?;
+    let (index, op) = calls.iter().enumerate().find_map(|(index, call)| {
+        let op = call.get("op")?.as_str()?;
+        owners.host_op(op).then_some((index, op))
+    })?;
+    let message =
+        format!("call {index}, {op}, cannot run in a batch: it is unfenced (fences: none)");
+    Some(refusal(
+        "batch_call_unsupported",
+        &message,
+        json!({"call": {"index": index, "op": op}, "violations": [{
+            "path": format!("calls[{index}].op"), "rule": "batch_call_unsupported",
+            "message": message, "fix": format!("send {op} on its own, outside the batch")}]}),
+    ))
 }
 
 fn owner_list(owners: &Owners, request: &Request) -> Value {
