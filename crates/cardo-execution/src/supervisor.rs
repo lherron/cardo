@@ -1,5 +1,5 @@
 //! Shared child lifecycle for sources and programs.
-use crate::program::{CallError, CallOutcome};
+use crate::program::{CallError, CallOutcome, Contributions, ProgramCaller};
 use crate::worker::WorkerConfiguration;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -26,6 +26,7 @@ pub(crate) struct Spec {
     pub config: ConfigFactory,
     pub initial_restarts: u64,
     pub program: bool,
+    pub contributions: Option<Contributions>,
     pub alive_within: Option<Duration>,
     pub grace: Duration,
     pub wake: Arc<dyn Fn() + Send + Sync>,
@@ -68,7 +69,7 @@ fn reject_calls(control: &Control) {
         unavailable(call);
     }
 }
-struct Control {
+pub(crate) struct Control {
     stopped: AtomicBool,
     finished: AtomicBool,
     shutdown: AtomicBool,
@@ -122,24 +123,19 @@ impl Supervisor {
             program,
         }
     }
+    pub fn caller(&self) -> ProgramCaller {
+        ProgramCaller {
+            control: self.control.clone(),
+            thread: self
+                .thread
+                .as_ref()
+                .expect("supervisor thread")
+                .thread()
+                .clone(),
+        }
+    }
     pub fn call(&self, op: String, args: Value, deadline: Duration, done: Done) {
-        let until = Instant::now() + deadline;
-        let mut calls = self.control.calls.lock().unwrap();
-        let generation = calls.generation;
-        calls.queued.push_back(Call {
-            generation,
-            op,
-            args,
-            until,
-            done,
-        });
-        drop(calls);
-        if let Some(wake) = self.control.wake.lock().unwrap().as_ref() {
-            let _ = wake.try_send(Message::Calls);
-        }
-        if let Some(thread) = &self.thread {
-            thread.thread().unpark();
-        }
+        self.caller().call(op, args, deadline, done);
     }
     pub fn request_stop(&self) {
         // Serialize the stop instant and stdin ownership with spawn publication.
@@ -171,6 +167,37 @@ impl Supervisor {
         self.control.restarts.load(Ordering::SeqCst)
     }
 }
+impl ProgramCaller {
+    pub fn call(
+        &self,
+        op: impl Into<String>,
+        args: Value,
+        deadline: Duration,
+        done: impl FnOnce(CallOutcome) + Send + 'static,
+    ) {
+        let until = Instant::now() + deadline;
+        let mut calls = self.control.calls.lock().unwrap();
+        if self.control.shutdown.load(Ordering::SeqCst) {
+            drop(calls);
+            done(Err(CallError::Unavailable));
+            return;
+        }
+        let generation = calls.generation;
+        calls.queued.push_back(Call {
+            generation,
+            op: op.into(),
+            args,
+            until,
+            done: Box::new(done),
+        });
+        drop(calls);
+        if let Some(wake) = self.control.wake.lock().unwrap().as_ref() {
+            let _ = wake.try_send(Message::Calls);
+        }
+        self.thread.unpark();
+    }
+}
+
 impl Drop for Supervisor {
     fn drop(&mut self) {
         self.stop();
@@ -258,7 +285,8 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 if spec.program {
                     let (tx, rx) = mpsc::channel::<String>();
                     *control.writer.lock().unwrap() = Some(tx);
-                    control.calls.lock().unwrap().generation = Some(attempts);
+                    control.calls.lock().unwrap().generation =
+                        spec.contributions.is_none().then_some(attempts);
                     // The writer alone owns stdin. A blocked write holds no
                     // supervisor lock, so stop and deadline teardown can kill
                     // the child, freeing the writer before it is joined.
@@ -297,7 +325,9 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 }
             }
         });
-        if !control.stopped.load(Ordering::SeqCst) {
+        if (!spec.program || spec.contributions.is_none())
+            && !control.stopped.load(Ordering::SeqCst)
+        {
             emit(Event {
                 state: "running",
                 pid: Some(child.id()),
@@ -316,6 +346,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         };
         let mut pending: BTreeMap<u64, Call> = BTreeMap::new();
         let mut next_id = 0u64;
+        let mut declared = false;
         let (reason, error) = loop {
             let queued = std::mem::take(&mut control.calls.lock().unwrap().queued);
             for call in queued {
@@ -395,6 +426,37 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                     };
                     let value = serde_json::from_str::<Value>(&line).ok();
                     if spec.program
+                        && !declared
+                        && let Some(operations) = value.as_ref().and_then(|v| v.get("operations"))
+                        && operations.is_array()
+                    {
+                        // Once published, a request may arrive on the registry
+                        // event before this callback returns. Queue it for this
+                        // incarnation; the shell already has its handlers.
+                        control.calls.lock().unwrap().generation = Some(attempts);
+                        if let Some(contribute) = &spec.contributions {
+                            let caller = ProgramCaller {
+                                control: control.clone(),
+                                thread: thread::current(),
+                            };
+                            if let Err(error) = contribute(operations.clone(), caller) {
+                                break ("violation", Some(error));
+                            }
+                        }
+                        declared = true;
+                        control.calls.lock().unwrap().generation = Some(attempts);
+                        if spec.contributions.is_some() {
+                            emit(Event {
+                                state: "running",
+                                pid: Some(child.id()),
+                                restarts: attempts,
+                                backoff_ms: 0,
+                                error: None,
+                                reason: None,
+                            });
+                        }
+                        (spec.wake)();
+                    } else if spec.program
                         && value.as_ref() != Some(&expected)
                         && let Some(reply) = value.as_ref()
                         && let Some(id) = reply.get("id").and_then(Value::as_u64)

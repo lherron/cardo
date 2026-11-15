@@ -934,28 +934,6 @@ def g2_call(suite, broken):
         close_wire_host(h)
 
 
-def regenerate(suite):
-    """The committed table for provider cardo is what the reference host,
-    `cardo-proof serve`, answers. Provider cardo's operations follow a
-    host's composition (resource.attach needs an attacher), so the table is
-    graded against the one composition the wire suite grades."""
-    work = Path(tempfile.mkdtemp(prefix='gen-', dir=suite.work))
-    sock = work / 'host.sock'
-    with open(work / 'serve.log', 'w') as log:
-        host = subprocess.Popen([str(suite.binary), 'serve', '--socket', str(sock)], env=suite.env,
-                                stdout=log, stderr=log)
-    try:
-        assert eventually(lambda: sock.exists() or host.poll() is not None), 'generate setup: host socket'
-        out = work / 'operations.py'
-        subprocess.run([sys.executable, '-m', 'cardo.generate', '--socket', str(sock), '--provider', 'cardo',
-                        '--out', str(out)], env=dict(suite.env, PYTHONPATH=suite.env['CARDO_PROOF_PACKAGE_DIR']),
-                       check=True)
-        committed = Path(suite.env['CARDO_PROOF_PACKAGE_DIR']) / 'cardo/operations.py'
-        assert out.read_text() == committed.read_text(), \
-            f'generate: regenerating the provider cardo table against cardo-proof gives the committed file ({out})'
-    finally:
-        host.terminate()
-        host.wait(timeout=12)
 
 
 WORKER_PROGRAM = r'''import sys
@@ -1051,11 +1029,46 @@ def wait_nothing(suite):
 
 
 CALL_PROGRAM = r'''import os, time
-from cardo import wire, operations
+from cardo import wire, operations, operation, Refusal
 from wire_program import record, connect
 
 
-def main(p):
+@operation('probe.echo', effect='read', graph=None, example={'data': {}})
+def echo(data: dict = {}) -> dict:
+    """Echo data from this incarnation.
+
+    :param data: The data to return.
+    """
+    return {'args': data, 'pid': os.getpid()}
+
+
+@operation('probe.boom', effect='read', graph=None)
+def boom() -> dict:
+    """Refuse with the program's own error code."""
+    raise Refusal('handler_own_code', 'handler error', 'change the request')
+
+
+@operation('probe.sleep', effect='read', graph=None, example={'seconds': 0})
+def sleep(seconds: float) -> str:
+    """Wait on the serve thread.
+
+    :param seconds: How long the handler waits.
+    """
+    record(p, sleeping=True)
+    time.sleep(seconds)
+    return 'late'
+
+
+@operation('probe.inspect', effect='read', graph=None)
+def inspect() -> dict:
+    """Read while the main loop has stopped making progress."""
+    with wire.connect(p.config['socket'], program=p) as own:
+        return own.call('document.inspect', {'document_id': p.config['document']})
+
+
+def main(program):
+    global p
+    p = program
     cfg = p.config
     client = connect(p, cfg)
     try:
@@ -1063,25 +1076,6 @@ def main(p):
                                     'durability': {'mode': 'explicit_save', 'path': cfg['path']}})
     except operations.DocumentOpen:
         pass
-    def echo(args):
-        return {'args': args, 'pid': os.getpid()}
-    def boom(args):
-        raise ValueError('handler error')
-    def sleep(args):
-        record(p, sleeping=True)
-        time.sleep(args['seconds'])
-        return 'late'
-    def inspect(args):
-        # This is a separate client owned by the serve thread. Its waits
-        # must not write alive, even with program=p.
-        with wire.connect(cfg['socket'], program=p) as own:
-            return own.call('document.inspect', {'document_id': cfg['document']})
-    if cfg['mode'] == 'late':
-        record(p, before_serve=True)
-        while not os.path.exists(cfg['release']): p.wait(.02)
-    p.serve({'echo': echo, 'boom': boom, 'sleep': sleep, 'inspect': inspect},
-            to_error=lambda exc: {'code': 'handler_own_code', 'message': str(exc),
-                                  'details': {'kept': [1, None]}, 'extra': True})
     record(p, served=True)
     if cfg['mode'] == 'hang':
         while True: time.sleep(.02)
@@ -1099,7 +1093,8 @@ def call_host(suite, mode='watch', deadline=1500):
 def served_call(h, op, args=None, deadline=1000):
     raw = Raw(h.socket)
     try:
-        reply = raw.call('proof.program_call', {'op': op, 'args': args or {}, 'deadline_ms': deadline})
+        reply = raw.call('proof.program_call', {'op': 'probe.' + op,
+            'args': {'data': args or {}} if op == 'echo' else args or {}, 'deadline_ms': deadline})
         assert reply.get('ok'), f'G6 call host operation answers an outcome: {reply}'
         return reply['result']
     finally:
@@ -1116,32 +1111,22 @@ def g6_result(suite, broken=False):
             f'G6 served result: {reply}'
         reply = served_call(h, 'boom')
         assert reply == {'ok': False, 'error': {'code': 'handler_own_code', 'message': 'handler error',
-                         'details': {'kept': [1, None]}, 'extra': True}}, f'G6 handler error unchanged: {reply}'
+                         'details': {'violations': [{'path': '', 'rule': 'handler_own_code',
+                            'message': 'handler error', 'fix': 'change the request'}]}}}, f'G6 handler error unchanged: {reply}'
         reply = served_call(h, 'missing')
         assert not reply['ok'] and reply['error']['code'] == 'unknown_operation', f'G6 unknown operation: {reply}'
     finally: h.close()
 
 
 def g6_early(suite, broken=False):
-    h = call_host(suite, 'late')
-    replies = []
-    def call():
-        try: replies.append(served_call(h, 'echo', {'early': True}, deadline=3000))
-        except BaseException as exc: replies.append(exc)
-    thread = threading.Thread(target=call)
+    h = call_host(suite)
     try:
-        assert h.running(), 'G6 early program running'
-        thread.start()
-        time.sleep(.3)
-        assert not replies, f'G6 request before serve waits: {replies}'
-        (h.dir / 'release').touch()
-        thread.join(5)
-        assert replies and isinstance(replies[0], dict) and replies[0].get('ok') \
-            and replies[0]['result']['args'] == {'early': True}, f'G6 request before serve answered: {replies}'
+        assert h.running(), 'G6 decorators registered before running'
+        reply = served_call(h, 'echo', {'early': True})
+        assert reply.get('ok') and reply['result']['args'] == {'early': True}, \
+            f'G6 declaration is callable at startup: {reply}'
     finally:
-        (h.dir / 'release').touch()
         h.close()
-        if thread.ident: thread.join(5)
 
 
 def g6_timeout(suite, broken=False):
@@ -1213,7 +1198,18 @@ def g6(suite, broken):
 
 
 # What each wire-side gate's red leg breaks.
+def live_case(claim):
+    def check(suite, broken):
+        from program_discovery import run
+        return run(suite, claim, broken)
+    return check
+
+
 WIRE_BREAKS = {
+    'discovery-start': 'proxy hides program contributions from discovery',
+    'discovery-warm': 'proxy drops a restarted program from discovery',
+    'discovery-client': 'proxy freezes reply generations',
+    'discovery-tools': 'tool converter returns properties/required that differ from discovery',
     'G7': 'lag_resume refuses every ledger subscribe carrying after; legs 2 and 3 must fail no reset',
     'G6': 'disable the host liveness deadline while handlers keep answering',
     'G2-watch': 'the program connects without program=, so its waits write no alive line',
@@ -1223,6 +1219,10 @@ WIRE_BREAKS = {
 
 # Each wire-side gate's red leg must fail on this claim, not on its setup.
 WIRE_GATES = {
+    'discovery-start': (live_case('start'), 'discovery start: contribution is declared'),
+    'discovery-warm': (live_case('warm'), 'discovery warm: restarted program operations remain in discovery'),
+    'discovery-client': (live_case('client'), 'discovery client: refreshes after generation move'),
+    'discovery-tools': (live_case('tools'), 'discovery tools: required and properties match declaration'),
     'G7': (g7, 'G7 no reset:'),
     'G6': (g6, 'G6 handler replies cannot hide silent loop'),
     'G2-watch': (g2_watch, 'G2-watch a program idle on a quiet watch is not restarted'),
@@ -1291,7 +1291,7 @@ def main():
     # Every gate serves its own hosts in its own directories, so they all run
     # at once; each gate's red leg still follows its green one. The first
     # failure, in this order, fails the suite once every gate has ended.
-    jobs = [plain('generate', regenerate), plain('worker', worker_loop), plain('wait-nothing', wait_nothing)]
+    jobs = [plain('worker', worker_loop), plain('wait-nothing', wait_nothing)]
     jobs += [wire_gate(gate, run, claim) for gate, (run, claim) in WIRE_GATES.items()]
     jobs += [process_gate(gate) for gate in ['G1', 'G2', 'G3', 'G5']]
     outcomes = harness.run_jobs(jobs, range(len(jobs)), lambda _, job: job[1]())

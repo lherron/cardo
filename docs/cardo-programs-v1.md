@@ -14,7 +14,7 @@ A program is a CPython child that its host spawns, restarts and reaps. It runs i
 
 This is what a program relies on and what a host relies on.
 
-1. **Config.** The first line on stdin is one JSON object, the host's config for this start of the program, passed through unchanged. The host supplies it afresh for every start, automatic restarts included (§2). The socket path and whatever identifies the program as a caller travel in it. The shell and the client read nothing from the environment.
+1. **Config.** The first line on stdin is one JSON object, the host's config for this start of the program, passed through unchanged. The host supplies it afresh for every start, automatic restarts included (§2). The socket path and whatever identifies the program as a caller travel in it. The shell and wire transport read nothing from the environment; live registry lookup has the standard root default (§4.4).
 2. **Stop.** Stdin stays open. EOF means exit now. To stop a program, the host closes stdin, waits a grace period the host sets, then kills and reaps. Host death produces the same EOF. The shell enforces the same bound from inside: at EOF it gives the program's thread the grace period to exit, then ends the process itself (§4.1). So a program is gone within the grace period of EOF whether or not a host is alive to kill it.
 3. **Channel.** Before any program code is imported, the shell duplicates fd 1 as the protocol channel and points fd 1 at stderr. `print()` and C-level writes to stdout therefore land in the log. The protocol channel carries the alive line, `{"alive":{}}`, and a reply to a host call (item 8). Any other line on it is a violation: the host kills and restarts the program.
 4. **Liveness.** If the host sets a deadline and no alive line arrives within it, the host kills and restarts the program. The shell writes the first alive line after it reads the config and before it imports the program. After that the line is written only from the program's own thread, at most once a second: by `cardo.wire` inside every wait it makes (a reply, a subscription line, an idle tick, a reconnect backoff), by `program.wait()`, and by an explicit `program.alive()`. No side thread writes it. Every wait in `cardo.wire` is bounded (§4.2), so waiting on the kernel never counts as silence and no wait hides a hang. A host sets the deadline above the longest stretch its program computes between two waits. While a program is inside a wait its alive lines are about a second apart, so a deadline of several seconds or more is safe and one near a second is not.
@@ -70,7 +70,8 @@ The stdin thread never writes, the alive line or anything else. Until EOF it rea
 - `program.alive()`: write the alive line if a second has passed since the last one.
 - `program.wait(seconds)`: sleep, writing alive, and raise `Stopped` at EOF.
 - `program.stopping`: true after EOF.
-- `program.serve({op: handler}, to_error=None)` registers the handlers for host calls and returns at once; it may be called once. Unlike `worker.serve` it does not block. The shell starts one serve thread before it imports the program. Requests that arrive before `serve` is called wait in the queue and are answered after it. The serve thread runs handlers one at a time in arrival order and writes their replies. An operation with no handler is answered `unknown_operation`. Writes to the channel, alive lines and replies alike, are whole lines under one lock, and a broken channel ends the process with `os._exit`.
+- A program declares handlers at module scope with `@operation`, exactly as a directory handler (§4.5). After import and before `main(program)`, the shell derives their input schemas and descriptions, sends one `{operations: [...]}` startup line, and starts serving the collected functions. The host enables them under provider `<directory>.<program>`; the stable directory name, rather than its path, owns that identity. During a crash or warm restart, declarations remain in discovery and calls refuse `program_unavailable`. A replacement contributes before its state becomes `running`; its new declarations replace the same provider. `program.serve` and its manual table are removed. Graph handlers receive `Graph` and return a value or proposal as in §4.5; unfenced handlers use `graph=None` and keyword arguments. `Refusal` supplies a code, message and fix. Handlers run serially beside the program's main loop, so shared state is the program's to guard.
+- `program.app` lazily mounts this program's own kernel. Construction does not connect: a directory's programs may start before the wire binds. Each handler thread that needs a client opens its own mount.
 - A handler runs on the serve thread while the program's own thread runs its loop. State they share is the program's to guard. `program.alive()` writes only when called on the program's own thread and does nothing on any other, so a handler cannot keep a hung program alive, whatever it calls. A handler that calls the kernel uses its own `wire.connect` client.
 - `Stopped` subclasses `SystemExit`, so a program's own `except Exception` does not swallow it and an uncaught one exits 0.
 - An uncaught exception prints its traceback to stderr and exits 1. A return from the entry exits 0. The host restarts either way.
@@ -134,9 +135,26 @@ A directory's handlers and its one handler process (design `cardo-lattice-v1.md`
 - **Across a reload.** A hot reload (design §3.6) starts a fresh process for the new declarations and retires the old one: the call it is running finishes, then it gets `worker.shutdown` and is not started again. A program's file changing restarts that program under the supervisor (§2), as a stop and a start.
 - **Never its own app.** The process is given no client for its kernel, and `handlers.load` makes a connect to the kernel's own socket from the process refuse `reentrant_call` at once, with the fix line to declare the operation long.
 
-### 4.4 `cardo.generate`
+### 4.4 Live discovery: `cardo.mount`, `cardo.mounts`, `app.tools`
 
-`python -m cardo.generate --socket PATH [--provider NAME ...] --out FILE`. It reads a live kernel's `registry.discover` and emits a module: `OPERATIONS` (name to provider, kind, effect, fences_on, description), one `Refused` subclass per error code with its description, and `ERRORS` (code to class). Reading discovery and emitting are two functions, so a product whose catalogue has more than discovery carries (arris's per-argument prose) supplies its own reader and uses cardo's emitter. The product ships the emitted module; cardo's package carries only the table for provider `cardo`, `cardo/operations.py`, emitted from the reference host. After a built-in changes, regenerate it with `PYTHONPATH=crates/cardo-execution/python python3 -m cardo.generate --socket PATH --provider cardo --out crates/cardo-execution/python/cardo/operations.py` against `cardo-proof serve --socket PATH`. The program suite (§6) fails when the committed file differs.
+```python
+import cardo
+
+with cardo.mount("notes") as app:
+    rows = app.ops.graph_query(graph="notes")
+    app.call("node.patch", {"graph": "notes", "id": rows["rows"][0]["id"],
+                           "set": {"archived": True}, "target": {"fence": rows["fence"]}})
+```
+
+`cardo.mount(name, *, root=None, owner=None, program=None)` reads the local live registry, checks protocol 3, reads discovery and returns `cardo.live.Client`. `name` may be `mount@owner`; a multi-owner kernel without a default requires `owner`. `root` defaults to `~/praesidium/var`; `socket=path` addresses a scratch kernel directly. `cardo.mounts(root=None)` reads the live registry each time and returns full records, checking the process and socket lock. A program may mount a peer, but takes that peer's write fence from a read of that same peer.
+
+An operation is `app.ops.watch_set(recipe="verify")`; dots in names become underscores. `app.ops["watch.set"]` is the unambiguous spelling when names collide after conversion. Attributes carry the declaration's description as their docstring. `app.call(name, args)` returns the result. `app.reply(name, args)` returns the full envelope, including a top-level fence or receipt; `app.last_reply` retains the most recent envelope. Each client belongs to one thread. There is no automatic retry.
+
+Arguments are checked against the discovered schema before sending; a bad value raises `ValueError` with its path. Discovery builds refusal classes: `app.errors.StaleRevision` (also `app.errors.stale_revision`) is a `cardo.wire.Refused` subclass with `code = "stale_revision"` and the error's description as its docstring. Class identity is retained across catalogue refreshes. A reply whose top-level `generation` differs marks discovery stale; before the next call or tools read, the client requests `registry.discover {since: previous_generation}` and applies its delta or whole replacement. An operation that disappeared is still sent once so the kernel can supply its refusal and replacement fix.
+
+`app.tools()` returns every declared operation as `{name, description, input_schema}`. `input_schema` is JSON Schema, including nested objects, nullable fields, arrays, maps, references, literal/reference unions, addresses, and input/output file descriptors. Unknown schema kinds fail explicitly. The product package uses only the standard library. Conformance compares the tools' names, keys, properties and required fields with discovery; the one-time acceptance independently checks all schemas with the JSON Schema metaschema and every declared example.
+
+`cardo.generate` is removed. Protocol 3 clients discover at runtime. The frozen `cardo.operations` table and `cardo.wire`'s protocol 2 helpers remain only while the protocol 2 reference hosts are retained; new programs use `cardo.mount`. Code: `cardo.live`, `cardo.schema`, `cardo.program`; Rust contribution bridge: `cardo_app::dir::programs`, `cardo_execution::program::Contributions`.
 
 ## 5. cardo's own hosts
 
@@ -154,7 +172,7 @@ One suite, `conformance/program_suite.py`, run by `just conformance` against car
 - **G5, pin and install.** After `install` into an empty prefix, the host started from that prefix runs the program on the recorded interpreter (a wrapper interpreter that leaves a marker proves which one ran) with the installed package and no source directory on the path. With `runtime.json` removed, the host refuses to start and names the missing file. The override variable wins over the file, and with it set the host starts without the file. Red: `runtime.json` names the plain interpreter, so the marker is absent.
 - **G6, calls.** The suite calls into a program through `proof.program_call` (§5).
   1. A served call returns its handler's result, and a handler that raises returns its error object with the handler's own code.
-  2. A call written before the program calls `serve` is answered after it does.
+  2. Decorators are registered and callable at startup, before the program loop needs to register anything.
   3. A handler that sleeps past the deadline yields `call_timeout`; the program's watch delivers a commit made during the sleep; the program restarts with reason `call_timeout`.
   4. A call made while the program is restarting is `program_unavailable`, and a call after the next `running` event is answered by the new child.
   5. A program whose loop hangs while its handler keeps answering, through a wire client given `program`, is restarted with reason `silent`.
@@ -177,7 +195,6 @@ One suite, `conformance/program_suite.py`, run by `just conformance` against car
 - Provisioning CPython, virtual environments, or third-party packages. A product's own Python dependencies are the product's.
 - An embedded interpreter, or any language but CPython. arris built both, measured them and adopted the child.
 - A guaranteed graceful exit. Item 7 stands in for it.
-- Reading what a reply carries beside `result`. `call` returns `result` only, so a write's receipt is not available through this client. No consumer writes through it yet.
 - A program hung in native code that holds the interpreter lock while its host is killed. No Python thread can run then, so the shell cannot end the process. A live host still kills it, at the liveness deadline or at stop.
 - Detecting a program whose loop turns but does the wrong thing, or one that calls `program.alive()` from a loop that makes no progress.
 - Retrying a call for the caller, and exactly-once writes.
@@ -186,7 +203,7 @@ One suite, `conformance/program_suite.py`, run by `just conformance` against car
 - Waiting on anything but watches and follows owned by this client (a call's reply, another client's streams, arbitrary descriptors), and ordering between streams' values. Each stream's own values are in cursor order.
 - A watch or a follow on a descriptor client, and a reconnect hook for one.
 - Watching files and replacing a program. Caller identity and admission. Both are the host's; cardo-app does the first for the directories an app loads (design §3.6).
-- Any program-to-host message on the pipe other than the alive line and a reply to a host call. Programs talk over the socket.
+- Any program-to-host message on the pipe other than startup declarations, the alive line and a reply to a host call. Other program traffic uses the socket.
 - For host calls: more than one handler running at a time; streaming or partial replies; a call the host retries; cancelling a call; a deadline that excludes time queued behind another call, so a burst that outruns the one serve thread restarts a healthy program; a program calling the host over the pipe; a call into a `SourceProcess`.
 - Resource limits or sandboxing. The process boundary is a failure boundary.
 - Verifying installed package files at start. An installed file edited by hand is not detected.

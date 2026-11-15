@@ -491,7 +491,8 @@ impl Dirs {
                     program.process.stop();
                     let outcome = match source {
                         Some(source) => {
-                            match self.restart_one(name, dir, &program.name, source.clone()) {
+                            match self.restart_one(client, name, dir, &program.name, source.clone())
+                            {
                                 Some(started) => {
                                     let row = (started.last.clone(), "restarted");
                                     kept.push(started);
@@ -510,7 +511,7 @@ impl Dirs {
             if kept.iter().any(|p| &p.name == stem) || records.iter().any(|r| &r.0 == stem) {
                 continue;
             }
-            match self.restart_one(name, dir, stem, source.clone()) {
+            match self.restart_one(client, name, dir, stem, source.clone()) {
                 Some(started) => {
                     records.push((stem.clone(), Value::Null, (started.last.clone(), "started")));
                     kept.push(started);
@@ -551,9 +552,16 @@ impl Dirs {
     /// Starts one program and waits for the supervisor's first word on it:
     /// `running` with its pid, or `restarting` when it did not start. The
     /// supervisor says one of them as soon as the spawn returns.
-    fn restart_one(&self, name: &str, dir: &Path, stem: &str, source: Vec<u8>) -> Option<Program> {
+    fn restart_one(
+        &self,
+        client: &KernelClient,
+        name: &str,
+        dir: &Path,
+        stem: &str,
+        source: Vec<u8>,
+    ) -> Option<Program> {
         let (said, first) = crossbeam_channel::bounded::<()>(1);
-        let mut program = self.start_program(name, dir, stem, source, move || {
+        let mut program = self.start_program(client, name, dir, stem, source, move || {
             let _ = said.try_send(());
         })?;
         let _ = first.recv();

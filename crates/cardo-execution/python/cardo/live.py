@@ -1,0 +1,205 @@
+"""A protocol 3 client built from live discovery, never a generated table."""
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+from types import SimpleNamespace
+
+from cardo import wire
+from cardo.schema import json_schema, validate
+
+
+def _root(root):
+    return Path(root) if root is not None else Path.home() / 'praesidium/var'
+
+
+def mounts(*, root=None):
+    """Read the live local registry. Records retain every kernel field."""
+    rows = []
+    for path in sorted((_root(root) / 'run/cardo/kernels').glob('*.json')):
+        try:
+            record = json.loads(path.read_text())
+            pid = record['pid']
+            if type(pid) is not int or pid <= 0:
+                continue
+            try:
+                os.kill(pid, 0)
+            except PermissionError:
+                pass
+            with open(record['socket'] + '.lock', 'r+') as lock:
+                try:
+                    # Rust File::try_lock uses flock on Unix.
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as error:
+                    if error.errno not in (errno.EAGAIN, errno.EACCES):
+                        raise
+                else:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    continue
+            rows.append(record)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return rows
+
+
+def _class_name(code):
+    name = ''.join(p[:1].upper() + p[1:] for p in re.split(r'[^A-Za-z0-9]+', code) if p)
+    return name if name and not name[0].isdigit() else 'Refused' + name
+
+
+class _Ops:
+    def __init__(self, client):
+        self._client = client
+
+    def __getitem__(self, name):
+        self._client._refresh()
+        declaration = self._client.operations.get(name) or self._client._retired.get(name)
+        if declaration is None:
+            raise AttributeError(name)
+
+        def invoke(**arguments):
+            return self._client.call(name, arguments)
+        invoke.__name__ = name.replace('.', '_')
+        invoke.__doc__ = declaration.get('description', '')
+        return invoke
+
+    def __getattr__(self, name):
+        self._client._refresh()
+        matches = [op for op in self._client.operations.keys() | self._client._retired.keys() if op.replace('.', '_') == name]
+        if len(matches) != 1:
+            raise AttributeError(f'{name}: use ops["qualified.operation"] for an exact name')
+        return self[matches[0]]
+
+    def __dir__(self):
+        self._client._refresh()
+        return sorted(name.replace('.', '_') for name in self._client.operations)
+
+
+class Client(wire.Client):
+    """Live catalogue and error classes; one thread, no automatic call retry.
+
+    call answers result; reply answers the full envelope (fence, receipt,
+    generation). last_reply retains it as well. target is passed in args,
+    exactly as on the wire. Reuse a read's fence only on that same app.
+    """
+    def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None):
+        super().__init__(wire._Opener(str(socket)), program=program, timeout=timeout, client=client, caller=caller)
+        self.owner = owner
+        self.discovery = {}
+        self.operations = {}
+        self._retired = {}
+        self.errors = SimpleNamespace()
+        self._classes = {}
+        self.generation = None
+        self._observed = None
+        self.last_reply = None
+        self.ops = _Ops(self)
+        self._open()
+        self._refresh()
+
+    def _request(self, transport, op, args, deadline):
+        self._next_id += 1
+        request = {'id': self._next_id, 'op': op, 'args': args or {}, **self._labels}
+        if self.owner is not None:
+            request['owner'] = self.owner
+        self._send(transport, request, deadline)
+        return self._next_id
+
+    def _answer(self, op, reply, request_id):
+        self.last_reply = reply
+        if 'generation' in reply:
+            self._observed = reply['generation']
+        return super()._answer(op, reply, request_id)
+
+    def _refused(self, error, request_id):
+        code = error.get('code') if isinstance(error, dict) else None
+        cls = self._classes.get(code)
+        if cls is None:
+            return super()._refused(error, request_id)
+        return cls(error.get('message', ''), error.get('details', {}), request_id=request_id)
+
+    def _raw(self, op, args, timeout=None):
+        try:
+            return self._exchange(self._open(), op, args, timeout)
+        except (wire.CallTimeout, wire.Disconnected, wire.ProtocolViolation) as error:
+            raise self._fail(error)
+        except wire.Refused:
+            raise
+        except BaseException:
+            self._fail(wire.Disconnected('a call was interrupted'))
+            raise
+
+    def _refresh(self):
+        if self.discovery and self._observed == self.generation:
+            return
+        args = {} if self.generation is None else {'since': self.generation}
+        discovered = self._raw('registry.discover', args)['result']
+        if 'since' not in discovered:
+            self.discovery = discovered
+        elif discovered.get('whole'):
+            self.discovery = discovered['discovery']
+        else:
+            for family in set(discovered.get('added', {})) | set(discovered.get('changed', {})) | set(discovered.get('removed', {})):
+                key = 'code' if family == 'errors' else 'name'
+                rows = {row[key]: row for row in self.discovery.get(family, [])}
+                for name in discovered.get('removed', {}).get(family, []):
+                    rows.pop(name, None)
+                for change in ('added', 'changed'):
+                    rows.update((row[key], row) for row in discovered.get(change, {}).get(family, []))
+                self.discovery[family] = list(rows.values())
+            self.discovery['generation'] = discovered['generation']
+        self.generation = self.discovery['generation']
+        self._observed = self.generation
+        operations = {entry['name']: entry for entry in self.discovery['operations']}
+        self._retired.update((name, entry) for name, entry in self.operations.items() if name not in operations)
+        self.operations = operations
+        for entry in self.discovery['errors']:
+            code = entry['code']
+            if code not in self._classes:
+                self._classes[code] = type(_class_name(code), (wire.Refused,),
+                                           {'code': code, '__doc__': entry.get('description', '')})
+            setattr(self.errors, code, self._classes[code])
+            setattr(self.errors, _class_name(code), self._classes[code])
+
+    def reply(self, op, args=None, timeout=None):
+        """Call once and retain the complete wire response."""
+        self._refresh()
+        arguments = dict(args or {})
+        declaration = self.operations.get(op)
+        if declaration is not None:
+            checked = dict(arguments)
+            if declaration.get('fences_on') == 'graph':
+                checked.pop('target', None)
+            validate(checked, json_schema(declaration['input']))
+        # Unknown operations reach the kernel: its fix can name a replacement.
+        return self._raw(op, arguments, timeout)
+
+    def call(self, op, args=None, timeout=None):
+        return self.reply(op, args, timeout).get('result')
+
+    def tools(self):
+        """Every current operation as a model tool, using JSON Schema."""
+        self._refresh()
+        return [{'name': op['name'], 'description': op.get('description', ''),
+                 'input_schema': json_schema(op['input'])}
+                for op in self.operations.values()]
+
+
+def mount(name=None, *, root=None, socket=None, owner=None, program=None, **options):
+    """Find a live mount and discover it. socket bypasses only registry lookup.
+
+    name may be mount@owner; several owners without a default require owner.
+    root selects a scratch registry, default ~/praesidium/var.
+    """
+    if name is not None and '@' in name:
+        name, owner = name.split('@', 1)
+    if socket is None:
+        record = next((row for row in mounts(root=root) if row['name'] == name), None)
+        if record is None:
+            raise wire.Refused(f'{name} is not live; start it or name a mount from cardo.mounts()', code='mount_not_live')
+        if record.get('protocol', {}).get('major') != 3:
+            raise wire.Refused('move the kernel to protocol 3, or use its matching client', code='protocol_mismatch')
+        socket = record['socket']
+    return Client(socket, owner=owner, program=program, **options)

@@ -26,6 +26,7 @@
 
 mod long;
 pub(crate) mod process;
+mod programs;
 mod reload;
 mod rules;
 mod validation;
@@ -200,6 +201,7 @@ pub(crate) struct Dirs {
     staged: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     staged_rules: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     rule_processes: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
+    staged_programs: programs::Staged,
     loaded: Mutex<BTreeMap<String, Loaded>>,
     /// One load or unload at a time.
     changing: Mutex<()>,
@@ -240,6 +242,7 @@ impl Dirs {
             staged: Arc::default(),
             rule_processes: Arc::default(),
             staged_rules: Arc::default(),
+            staged_programs: Arc::default(),
             loaded: Mutex::default(),
             changing: Mutex::default(),
             host_operations: Mutex::default(),
@@ -254,11 +257,16 @@ impl Dirs {
     pub(crate) fn source(&self) -> WorkerSource {
         let staged = self.staged.clone();
         let rules = self.staged_rules.clone();
+        let programs = self.staged_programs.clone();
         Arc::new(move |provider: &str| {
-            let process = lock(&staged).remove(provider)?;
-            lock(&rules).insert(provider.into(), process.clone());
-            Some(Box::new(process::Call::new(process))
-                as Box<dyn cardo_runtime::core_adapter::WorkerCall>)
+            if let Some(process) = lock(&staged).remove(provider) {
+                lock(&rules).insert(provider.into(), process.clone());
+                return Some(Box::new(process::Call::new(process))
+                    as Box<dyn cardo_runtime::core_adapter::WorkerCall>);
+            }
+            lock(&programs).remove(provider).map(|caller| {
+                Box::new(programs::Call(caller)) as Box<dyn cardo_runtime::core_adapter::WorkerCall>
+            })
         })
     }
 
@@ -620,7 +628,7 @@ impl Dirs {
                 }
             }
         }
-        let programs = self.start_programs(&name, &dir);
+        let programs = self.start_programs(client, &name, &dir);
         let operations = checked
             .operations
             .iter()
@@ -763,10 +771,12 @@ impl Dirs {
         send(client, "document.close", json!({"document_id": graph})).is_ok()
     }
 
-    fn start_programs(&self, name: &str, dir: &Path) -> Vec<Program> {
+    fn start_programs(&self, client: &KernelClient, name: &str, dir: &Path) -> Vec<Program> {
         reload::program_files(dir)
             .into_iter()
-            .filter_map(|(stem, source)| self.start_program(name, dir, &stem, source, || {}))
+            .filter_map(|(stem, source)| {
+                self.start_program(client, name, dir, &stem, source, || {})
+            })
             .collect()
     }
 
@@ -774,6 +784,7 @@ impl Dirs {
     /// called on each of its state changes.
     fn start_program(
         &self,
+        client: &KernelClient,
         name: &str,
         dir: &Path,
         stem: &str,
@@ -785,6 +796,11 @@ impl Dirs {
         let config = json!({"socket": self.socket, "mount": self.mount, "dir": dir,
                             "directory": name, "program": stem});
         let process = ProgramProcess::start(ProgramSpec {
+            contributions: Some(programs::contribute(
+                client.clone(),
+                self.staged_programs.clone(),
+                format!("{name}.{stem}"),
+            )),
             worker: pin.worker("cardo.program", std::slice::from_ref(&programs)),
             entry: stem.into(),
             config: Arc::new(move |_| Ok(config.clone())),
@@ -846,6 +862,17 @@ impl Dirs {
         }
         for program in &mut programs {
             program.process.stop();
+        }
+        // Includes declarations of a program whose source was removed at
+        // the warm level: it stayed declared while down, until unload.
+        if let Ok(discovery) = send(client, "registry.discover", json!({"protocol": 3})) {
+            for provider in discovery["providers"].as_array().into_iter().flatten() {
+                if let Some(provider) = provider["name"].as_str()
+                    && provider.starts_with(&format!("{name}."))
+                {
+                    let _ = send(client, "registry.disable", json!({"provider": provider}));
+                }
+            }
         }
         // 3. The provider is disabled: its operations leave discovery.
         if let Err(failed) = send(client, "registry.disable", json!({"provider": name})) {

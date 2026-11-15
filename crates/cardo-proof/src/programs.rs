@@ -136,6 +136,7 @@ pub fn serve(socket: &Path, args: &[String], ledger: Option<&Path>) {
     let triggers = vec![cardo_app::process::Shutdown::on_signal()];
     let config_path = get("--program-config-file").map(PathBuf::from);
     let process = ProgramProcess::start(ProgramSpec {
+        contributions: None,
         worker,
         entry,
         config: Arc::new(move |_| {

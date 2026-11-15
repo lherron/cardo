@@ -20,18 +20,10 @@ class Program:
         self._channel_lock = threading.Lock()
         self._requests = queue.Queue()
         self._registered = threading.Event()
-        self._registration_lock = threading.Lock()
         self._operations = None
         self._to_error = None
         self._last_alive = float('-inf')
         self._app = None
-
-    @property
-    def app(self):
-        if self._app is None:
-            from cardo import wire
-            self._app = wire.connect(self.config["socket"], program=self)
-        return self._app
 
     @property
     def stopping(self):
@@ -46,13 +38,13 @@ class Program:
             except OSError:
                 os._exit(0)
 
-    def serve(self, operations, to_error=None):
-        with self._registration_lock:
-            if self._operations is not None:
-                raise RuntimeError('program.serve may be called once')
-            self._operations = dict(operations)
-            self._to_error = to_error
-            self._registered.set()
+    @property
+    def app(self):
+        """Mount this kernel on first use: it may not have bound at spawn."""
+        if self._app is None:
+            from cardo import mount
+            self._app = mount(socket=self.config['socket'], program=self)
+        return self._app
 
     def alive(self):
         if threading.get_ident() != self._thread:
@@ -96,6 +88,40 @@ def _serve(program):
             program._write(text)
 
 
+def _contribute(program, module):
+    from cardo.handlers import _DECLARED, _declare, _Process, _error
+    directory = program.config.get('directory')
+    base = program.config.get('dir') or os.path.dirname(module.__file__)
+    process = _Process()
+    declarations, violations = [], []
+    for entry in _DECLARED:
+        # Programs use the same signature and Graph/proposal contract as
+        # directory handlers. Their provider has a stable directory.program
+        # identity, while operation names retain the directory prefix.
+        prefix = directory or entry['name'].split('.')[0]
+        declaration, bad = _declare(entry, prefix, base)
+        violations.extend(bad)
+        if declaration['name'] in process.handlers:
+            raise ValueError('duplicate program operation ' + declaration['name'])
+        process.handlers[declaration['name']] = (entry, declaration)
+        declarations.append(declaration)
+    if violations:
+        raise ValueError(json.dumps({'violations': violations}))
+    # Host calls already carry the sourced envelope {arguments, snapshot?}.
+    # A manually composed legacy host sends just the arguments; adapt at this
+    # shell boundary, never by keeping a second table of operation names.
+    def handler(name):
+        def call(args):
+            sourced = 'arguments' in args or 'snapshot' in args
+            result = process.call(name, args if sourced else {'arguments': args})
+            return result if sourced else result['value']
+        return call
+    program._operations = {name: handler(name) for name in process.handlers}
+    program._to_error = _error
+    program._write(worker._strict({'operations': declarations}))
+    program._registered.set()
+
+
 def main():
     channel = os.dup(1)
     os.set_inheritable(channel, False)
@@ -113,7 +139,9 @@ def main():
         threading.Thread(target=_stdin, args=(program, grace), daemon=True).start()
         threading.Thread(target=_serve, args=(program,), daemon=True).start()
         module, _, function = entry.partition(':')
-        getattr(importlib.import_module(module), function or 'main')(program)
+        loaded = importlib.import_module(module)
+        _contribute(program, loaded)
+        getattr(loaded, function or 'main')(program)
     except Stopped:
         os._exit(0)
     except SystemExit as error:

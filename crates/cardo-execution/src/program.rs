@@ -8,7 +8,17 @@ use std::time::Duration;
 
 pub use crate::supervisor::Event as ProgramEvent;
 pub type ConfigFactory = Arc<dyn Fn(u64) -> Result<Value, String> + Send + Sync>;
+/// The shell's declarations, accepted before this incarnation serves calls.
+pub type Contributions = Arc<dyn Fn(Value, ProgramCaller) -> Result<(), String> + Send + Sync>;
+/// A call door independent of the lifecycle handle; it remains usable while
+/// the child is stopped and answers Unavailable until its next declaration.
+#[derive(Clone)]
+pub struct ProgramCaller {
+    pub(crate) control: Arc<crate::supervisor::Control>,
+    pub(crate) thread: std::thread::Thread,
+}
 pub struct ProgramSpec {
+    pub contributions: Option<Contributions>,
     pub worker: WorkerConfiguration,
     pub entry: String,
     pub config: ConfigFactory,
@@ -50,6 +60,7 @@ impl ProgramProcess {
             config: spec.config,
             initial_restarts: spec.initial_restarts,
             program: true,
+            contributions: spec.contributions,
             alive_within: spec.alive_within,
             grace: spec.stop_grace,
             wake: Arc::new(|| {}),

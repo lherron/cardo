@@ -174,8 +174,10 @@ boundaries:
     After config, stdin carries {id, op, args}, with serial ids per child.
     Replies use worker.serve's {id, ok, result} or {id, ok, error} envelope.
     A host that never calls and a program that never serves behave as before.
-    The shell starts one serve thread before import. program.serve(operations,
-    to_error=None) registers once and returns; earlier requests wait for it.
+    Lattice v1 section 7 supersedes manual program.serve registration: the
+    shell collects @operation declarations after import, sends {operations},
+    then serves them before main. Directory hosts enable directory.program,
+    retaining declarations and program_unavailable across restarts.
     Handlers run serially in arrival order beside the program's own loop;
     shared state is the program's to guard. A handler uses its own wire
     client. Reply and alive writes are whole lines under one lock. Broken
