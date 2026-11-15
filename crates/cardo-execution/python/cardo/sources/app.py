@@ -82,7 +82,16 @@ def read(config, cursor, limit):
                 raise Refusal('graph_required', 'query source needs one graph',
                               'set source.query.graph to a graph of the source owner')
             graph = next(iter(graphs))
-        rows = client.query(graph, type=query.get('type'), where=query.get('where')).rows
+        args = {'graph': graph, 'type': query['type']}
+        if 'where' in query:
+            args['where'] = query['where']
+        rows = []
+        while True:
+            page = client.call('graph.query', args)
+            rows.extend(page['rows'])
+            if not page.get('next'):
+                break
+            args['after'] = page['next']
         old = (cursor or {}).get('rows', {})
         current = {row['id']: row for row in rows}
         changes = [(key, current.get(key)) for key in sorted(old.keys() | current.keys())
