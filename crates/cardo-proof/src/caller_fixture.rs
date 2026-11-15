@@ -8,7 +8,7 @@ use std::time::Duration;
 
 fn declaration(name: &str, fences: &str) -> OperationDeclaration {
     serde_json::from_value(json!({"name":name,"fences":fences,"effect":"read",
-        "description":"Read the admitted opaque caller.",
+        "description":"Read the admitted opaque caller.","examples":[{"args":{}}],
         "input":{"kind":"object","fields":{}},"output":{"kind":"json"}}))
     .unwrap()
 }
@@ -62,7 +62,34 @@ pub fn run() -> Exit {
         openings.handler(long().into());
         openings.graph(GraphSpec::new("identity", Format::new("cardo", 1)));
         openings.caller(admitted);
+        openings.stop_unsupported("stop caller-fixture through its host signal");
         pin(&mut openings);
+        let _lock = cardo_app::parts::Lock::acquire(&socket).unwrap();
+        let record_path = cardo_app::parts::record_path(&root, "caller-fixture");
+        let logger = cardo_app::parts::Logger::open(
+            &root.join("logs/caller-fixture/kernel.log"),
+            "caller-fixture",
+        )
+        .unwrap();
+        let routed = logger.clone();
+        cardo_runtime::perf::configure_slow_runs(
+            Duration::from_millis(250),
+            Duration::from_millis(100),
+            Some(std::sync::Arc::new(move |line| routed.raw(line))),
+        );
+        let record = cardo_app::parts::Record::new(
+            "caller-fixture",
+            None,
+            socket.clone(),
+            vec!["identity".into()],
+            vec![],
+            cardo_app::parts::Start {
+                by: cardo_app::parts::StartedBy::Foreground,
+                argv: std::env::args().collect(),
+                cwd: std::env::current_dir().unwrap(),
+            },
+        );
+        record.write(&record_path).unwrap();
         let signals = Shutdown::on_signal();
         let kernel = Kernel::start(
             openings,
@@ -75,12 +102,19 @@ pub fn run() -> Exit {
             Health::default(),
         )
         .unwrap();
+        kernel.log_dirs(logger.clone());
+        let record = record.serving(kernel.client().unwrap().host_incarnation());
+        record.write(&record_path).unwrap();
+        kernel.set_status(json!({"record":record.to_json()}));
         let wire = kernel.bind(&socket).unwrap();
+        logger.info("kernel.serving", json!({"mount":"caller-fixture"}));
         ready_line(&socket, json!({"parts":true}));
         Shutdown::wait(vec![signals]);
         wire.stop();
         wire.join().unwrap();
         kernel.shutdown().unwrap();
+        std::fs::remove_file(record_path).unwrap();
+        logger.info("kernel.stopped", json!({}));
         return Exit(0);
     }
     let (mut app, stock) =

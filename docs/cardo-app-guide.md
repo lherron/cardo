@@ -219,6 +219,8 @@ std::fs::remove_file(&paths.record)?; drop(lock);
 
 A tokio embedder calls `wire.join()` and `kernel.shutdown()` from `spawn_blocking`. A product that drops down inherits nothing, so the conformance suite grades it on every policy an `App` would have given it: the record and its states, the reload contract, `kernel.status` and `kernel.health`, the surface rules of design §8, the log line shape. A product either inherits a policy or proves it.
 
+Import `Profile, grade` from `conformance/embed_suite.py` in a pinned cardo checkout to grade `record`, `standard_ops`, `surface`, `log` and `reload`. The product profile supplies exact start/stop hooks, registry root, mount, socket, log destination, directory capability, wire-stop capability, the cardo CLI and an optional failed-start hook. No directory reports reload `n/a`; absent failed-start support is an explicit untested subcheck. Run the wire suite separately.
+
 The protocol 2 reference hosts (`crates/cardo-ui/src/bin/cardo-ui-p2.rs`, `cardo-proof serve` without `--protocol 3`) are also composed by hand, from the parts and `cardo_app::process` (signals, `run` over a protocol 2 `WireServer`, the watchdog). That composition goes with protocol 2 (T-13544).
 
 ### 3.12 Calling the owner in process

@@ -255,6 +255,8 @@ def broken(mode, write_op, upstream, text):
             else:
                 nodes[0]["schema_version"] = 2
                 nodes[0]["payload"]["summary"] = nodes[0]["payload"]["title"]
+    elif mode == "embed_status" and ok and op == "kernel.status" and isinstance(result, dict):
+        result.pop("protocol", None)
     elif mode == "hot_replace" and ok and op == "kernel.status" and isinstance(result, dict):
         hot = (result.get("changes") or {}).get("hot") or {}
         if hot.get("outcome") == "refused":
@@ -493,7 +495,7 @@ def main():
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
         "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
         "owners", "undescribed", "example", "narrow", "card_budget", "derived_eager", "derived_session",
-        "derived_reload", "hot_replace", "batch_partial", "batch_blind",
+        "derived_reload", "hot_replace", "embed_status", "batch_partial", "batch_blind",
         "migration_generation", "migration_partial", "migration_history"])
     parser.add_argument("--write-op", required=True)
     parser.add_argument("--protocol", type=int, choices=[2, 3], default=2)

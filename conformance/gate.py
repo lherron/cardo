@@ -137,6 +137,9 @@ def main():
     legs += [("caller-context", [sys.executable, os.path.join(HERE, "caller_context.py"),
         "--binary", proof, "--red-binary", os.path.join(args.bin_dir, "cardo-proof-redproof"),
         "--workdir", os.path.join(args.work, "caller"), "--log-dir", os.path.join(red, "caller")], [])]
+    legs += [("embed", [sys.executable, os.path.join(HERE, "embed_suite.py"),
+        "--binary", proof, "--cli", os.path.join(args.bin_dir, "cardo"),
+        "--workdir", os.path.join(args.work, "emb"), "--prove-red", "--log-dir", os.path.join(red, "embed")], [])]
     code_mode = [sys.executable, os.path.join(HERE, "code_mode_suite.py"),
                  "--bin-dir", args.bin_dir, "--package",
                  os.environ.get("CARDO_PROOF_PACKAGE_DIR", os.path.join(HERE, "../crates/cardo-execution/python"))]

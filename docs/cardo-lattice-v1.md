@@ -697,6 +697,8 @@ What stays the product's: when to schedule, what goes in the input, what the dom
 A product runs conformance by importing the suite with its own profile; the CLI
 does not take an external profile.
 
+Import `Profile, grade` from `conformance/embed_suite.py` in a pinned cardo checkout to grade `record`, `standard_ops`, `surface`, `log` and `reload`. The product profile supplies exact start/stop hooks, registry root, mount, socket, log destination, directory capability, wire-stop capability, the cardo CLI and an optional failed-start hook. No directory reports reload `n/a`; absent failed-start support is an explicit untested subcheck. Run the wire suite separately.
+
 **Amended (Lance agreed 2026-11-15):** the one-collective-rev ruling (`docs/decisions.md` §5.4) is replaced. Kernels are separate processes, so the wire is the contract between them, and library revs float.
 
 - Discovery and the registry record carry `protocol: {major, minor}`. This spec is 3.0.

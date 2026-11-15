@@ -331,6 +331,108 @@ def card(run):
         wire.ok("registry.disable", {"provider": PROBE})
 
 
+def refusal_shape(error):
+    """The one refusal shape, shared by observational embed checks."""
+    check(isinstance(error, dict) and isinstance(error.get('code'), str) and error['code']
+          and isinstance(error.get('message'), str) and error['message'], 'surface: refusal code and message', error)
+    items = (error.get('details') or {}).get('violations')
+    check(isinstance(items, list) and bool(items), 'surface: refusal violations', error)
+    for item in items:
+        check(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ('path', 'rule', 'message', 'fix'))
+              and all(item[k] for k in ('rule', 'message', 'fix')), 'surface: refusal violation shape and fix', item)
+
+
+def example_matches(schema, value):
+    """Schema content model v1, static input validation (no graph lookups)."""
+    import re
+    kind = schema.get('kind')
+    if value is None:
+        return False
+    if kind == 'json':
+        return True
+    if kind in ('integer', 'number'):
+        if isinstance(value, bool) or not isinstance(value, int if kind == 'integer' else (int, float)):
+            return False
+        lo, hi = schema.get('minimum'), schema.get('maximum')
+        return (lo is None or (value > lo if schema.get('exclusive_minimum') else value >= lo)) and \
+               (hi is None or (value < hi if schema.get('exclusive_maximum') else value <= hi))
+    if kind == 'boolean':
+        return isinstance(value, bool)
+    if kind == 'string':
+        return isinstance(value, str) and (not schema.get('nonblank') or bool(value.strip())) and \
+            ('max_length' not in schema or len(value) <= schema['max_length']) and \
+            ('pattern' not in schema or re.search(schema['pattern'], value) is not None)
+    if kind in ('file_in', 'file_out'):
+        return isinstance(value, dict) and set(value) == {'path'} and isinstance(value['path'], str) and os.path.isabs(value['path'])
+    if kind == 'reference':
+        return (isinstance(value, list) and all(isinstance(v, str) for v in value)) if schema.get('cardinality') == 'list' else isinstance(value, str)
+    if kind == 'enum':
+        return value in schema['values']
+    if kind == 'object':
+        fields = schema.get('fields', {})
+        return isinstance(value, dict) and set(value) <= set(fields) and set(schema.get('required', [])) <= set(value) and \
+            all((v is None and k in schema.get('nullable', [])) or example_matches(fields[k], v) for k, v in value.items())
+    if kind == 'array':
+        return isinstance(value, list) and ('max_length' not in schema or len(value) <= schema['max_length']) and \
+            all(example_matches(schema['items'], v) for v in value)
+    if kind == 'map':
+        return isinstance(value, dict) and all(example_matches(schema['values'], v) for v in value.values())
+    if kind == 'address':
+        return isinstance(value, dict) and {'mount', 'graph', 'id'} <= set(value) <= {'mount', 'owner', 'graph', 'id'} and all(isinstance(v, str) and v.strip() for v in value.values())
+    if kind == 'port_reference':
+        one = lambda v: isinstance(v, dict) and set(v) == {'node', 'port'} and all(isinstance(x, str) for x in v.values())
+        return isinstance(value, list) and all(one(v) for v in value) if schema.get('reference', {}).get('cardinality') == 'list' else one(value)
+    if kind == 'reference_or_literal':
+        return (isinstance(value, dict) and set(value) == {'ref'} and isinstance(value['ref'], str)) or \
+            (isinstance(value, dict) and set(value) == {'literal'} and example_matches(schema['literal'], value['literal']))
+    raise Red('surface: unknown schema kind ' + str(kind))
+
+
+def surface(wire):
+    """Observe §8 on any product socket, including ops-only kernels.
+
+    Provider-mutating enable/reload probes remain in the reference discovery
+    suite. No provider, graph, write operation, type or guide is required here.
+    """
+    whole = discover(wire)
+    for entry in whole['operations']:
+        if entry.get('provider') not in ('cardo', 'kernel'):
+            check(not undescribed(entry.get('input'), 'input'), 'surface: every product input field described', entry['name'])
+        examples = entry.get('examples')
+        check(isinstance(examples, list), 'surface: every operation has an examples list', entry['name'])
+        if entry.get('provider') not in ('cardo', 'kernel'):
+            check(bool(examples), 'surface: every product operation has an example', entry['name'])
+        for example in examples:
+            check(isinstance(example, dict) and isinstance(example.get('args'), dict) and
+                  example_matches(entry['input'], example['args']), 'surface: example passes its schema', entry)
+        if entry.get('provider') not in ('cardo', 'kernel'):
+            response = wire.call(entry['name'], {'embed_suite_unknown_argument': True})
+            check(response.get('ok') is False, 'surface: undeclared argument refuses', response)
+            refusal_shape(response.get('error'))
+        got = discover(wire, {'operation': entry['name']})
+        check(got == {'generation': whole['generation'], 'operation': entry}, 'surface: narrow operation read', got)
+    for entry in whole.get('node_types', []):
+        got = discover(wire, {'type': entry['name']})
+        check(got == {'generation': whole['generation'], 'node_type': entry}, 'surface: narrow type read', got)
+    got = discover(wire, {'card': True})
+    body = got.get('card') or {}
+    check(isinstance(body.get('text'), str) and body['text'] and body.get('tokens') == estimate_tokens(body['text'])
+          and body['tokens'] <= body.get('budget', -1), 'surface: card within budget', body)
+    base = discover(wire, {'card': 'base'}).get('card') or {}
+    check(isinstance(base.get('text'), str) and base['text'] and estimate_tokens(base['text']) <= BASE_BUDGET,
+          'surface: base card within budget', base)
+    for guide in got.get('guides', []):
+        read = discover(wire, {'guide': guide['name']}).get('guide') or {}
+        check(read.get('provider') == guide['provider'] and bool(read.get('text')), 'surface: narrow guide read', read)
+    since = discover(wire, {'since': whole['generation']})
+    check(since.get('generation') == whole['generation'] and since.get('since') == whole['generation']
+          and since.get('whole') is False, 'surface: narrow generation read', since)
+    for args in ({'operation': 'embed-suite.missing'}, {'operation': 'kernel.status', 'type': 'embed-suite.missing'}):
+        response = wire.call('registry.discover', args)
+        check(response.get('ok') is False, 'surface: invalid discovery refuses', response)
+        refusal_shape(response.get('error'))
+
+
 CLASSES = ["undescribed_argument", "examples", "narrow_reads", "card"]
 BREAKS = {"undescribed_argument": "undescribed", "examples": "example", "narrow_reads": "narrow", "card": "card_budget"}
 CLAIMS = {

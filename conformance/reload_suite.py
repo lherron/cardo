@@ -41,6 +41,7 @@ RED_CLAIM = "hot: a failed load leaves the running generation serving"
 class Wire:
     def __init__(self, path, timeout=30):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.timeout = timeout
         self.sock.settimeout(timeout)
         self.sock.connect(path)
         self.file = self.sock.makefile("rw")
@@ -59,7 +60,11 @@ class Wire:
 
     def event(self, kind):
         """The next event of `kind` on a subscribed connection."""
+        deadline = time.monotonic() + self.timeout
         while True:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, f"timed out waiting for {kind}"
+            self.sock.settimeout(remaining)
             line = self.file.readline()
             assert line, f"the event stream ended before {kind}"
             event = json.loads(line).get("event") or {}
@@ -67,6 +72,7 @@ class Wire:
                 return event
 
     def close(self):
+        self.file.close()
         self.sock.close()
 
 
@@ -120,6 +126,64 @@ TICKER = '''
 '''
 
 
+def hot_checks(w, directory, subscribe, check):
+    status = w.ok("kernel.status")
+    pid, incarnation, generation = status["pid"], status["incarnation"], status["generation"]
+    handler = next(d for d in status["dirs"] if d["name"] == "rl")["handler_pid"]
+    events = subscribe()
+    save(os.path.join(directory, "operations", "more.py"), MORE)
+    reloaded = events.event("registry.reloaded")
+    after = w.ok("kernel.status")
+    check(reloaded["detail"]["outcome"] == "reloaded" and w.ok("rl.more") == {"more": True}
+          and after["generation"] == generation + 1 == reloaded["detail"]["generation"]
+          and (after["pid"], after["incarnation"]) == (pid, incarnation),
+          "hot: a second handler file is live with no command, one generation higher",
+          {"event": reloaded["detail"], "generation": [generation, after["generation"]]})
+    generation, handler = after["generation"], next(d for d in after["dirs"] if d["name"] == "rl")["handler_pid"]
+    save(os.path.join(directory, "operations", "bad.py"), BAD)
+    refused = events.event("registry.reloaded")
+    after = w.ok("kernel.status")
+    hot = after["changes"]["hot"]
+    check(refused["detail"]["outcome"] == "refused" and hot["outcome"] == "refused"
+          and after["generation"] == generation
+          and next(d for d in after["dirs"] if d["name"] == "rl")["handler_pid"] == handler
+          and w.ok("rl.echo", {"text": "x"})["pid"] == handler,
+          RED_CLAIM, {"hot": hot.get("outcome"), "generation": [generation, after["generation"]]})
+    violation = next((v for v in hot["violations"] if v["path"].startswith("operations/bad.py")), {})
+    check(violation.get("rule") == "unannotated_parameter" and violation.get("fix"),
+          "hot: status names the file and its fix", violation)
+    save(os.path.join(directory, "operations", "bad.py"), BAD.replace("def bad(text)", "def bad(text: str)"))
+    fixed = events.event("registry.reloaded")
+    check(fixed["detail"]["outcome"] == "reloaded" and w.ok("rl.bad", {"text": "y"}) == {"bad": "y"}
+          and fixed["detail"]["generation"] == generation + 1,
+          "hot: fixing the file makes it live", fixed["detail"])
+    events.close()
+
+
+def hot(path, directory, timeout=60, event_path=None):
+    """Hot reload on a product socket and isolated probe directory."""
+    w = Wire(path, timeout)
+    streams = []
+    def subscribe():
+        events = Wire(event_path or path, timeout)
+        events.ok("events.subscribe", {"kinds": ["registry.reloaded"]})
+        streams.append(events)
+        return events
+    def check(ok, claim, evidence):
+        assert ok, claim + ": " + json.dumps(evidence)
+    try:
+        save(os.path.join(directory, "app.json"), json.dumps({"name": "rl"}))
+        save(os.path.join(directory, "operations", "echo.py"), ECHO)
+        loaded = w.ok("kernel.status").get("dirs", [])
+        if not any(os.path.realpath(d.get("path", "")) == os.path.realpath(directory) for d in loaded):
+            w.ok("kernel.load", {"path": directory})
+        hot_checks(w, directory, subscribe, check)
+    finally:
+        for stream in streams:
+            stream.close()
+        w.close()
+
+
 def run(binary, workdir, only, broken=False):
     root = os.path.join(workdir, "r" if broken else "g")
     shutil.rmtree(root, ignore_errors=True)
@@ -165,35 +229,8 @@ def run(binary, workdir, only, broken=False):
         pid, incarnation, generation = status["pid"], status["incarnation"], status["generation"]
         handler = next(d for d in status["dirs"] if d["name"] == "rl")["handler_pid"]
         if only in (None, "hot"):
-            events = subscribe()
-            save(os.path.join(directory, "operations", "more.py"), MORE)
-            reloaded = events.event("registry.reloaded")
-            after = w.ok("kernel.status")
-            check(reloaded["detail"]["outcome"] == "reloaded" and w.ok("rl.more") == {"more": True}
-                  and after["generation"] == generation + 1 == reloaded["detail"]["generation"]
-                  and (after["pid"], after["incarnation"]) == (pid, incarnation),
-                  "hot: a second handler file is live with no command, one generation higher",
-                  {"event": reloaded["detail"], "generation": [generation, after["generation"]]})
-            generation, handler = after["generation"], next(d for d in after["dirs"] if d["name"] == "rl")["handler_pid"]
-            save(os.path.join(directory, "operations", "bad.py"), BAD)
-            refused = events.event("registry.reloaded")
-            after = w.ok("kernel.status")
-            hot = after["changes"]["hot"]
-            check(refused["detail"]["outcome"] == "refused" and hot["outcome"] == "refused"
-                  and after["generation"] == generation
-                  and next(d for d in after["dirs"] if d["name"] == "rl")["handler_pid"] == handler
-                  and w.ok("rl.echo", {"text": "x"})["pid"] == handler,
-                  RED_CLAIM, {"hot": hot.get("outcome"), "generation": [generation, after["generation"]]})
-            violation = next((v for v in hot["violations"] if v["path"].startswith("operations/bad.py")), {})
-            check(violation.get("rule") == "unannotated_parameter" and violation.get("fix"),
-                  "hot: status names the file and its fix", violation)
-            save(os.path.join(directory, "operations", "bad.py"), BAD.replace("def bad(text)", "def bad(text: str)"))
-            fixed = events.event("registry.reloaded")
-            check(fixed["detail"]["outcome"] == "reloaded" and w.ok("rl.bad", {"text": "y"}) == {"bad": "y"}
-                  and fixed["detail"]["generation"] == generation + 1,
-                  "hot: fixing the file makes it live", fixed["detail"])
+            hot_checks(w, directory, subscribe, check)
             handler = next(d for d in w.ok("kernel.status")["dirs"] if d["name"] == "rl")["handler_pid"]
-            events.close()
         if only in (None, "warm"):
             def ticker():
                 return next(p for p in w.ok("kernel.health")["programs"] if p["name"] == "rl.ticker")
