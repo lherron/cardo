@@ -691,6 +691,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// One per-connection completer owns the pending reply channels. Its stop
 /// message drops every waiter and cancels through the command's original owner.
 pub(crate) struct HeldCall {
+    pub read_fence: bool,
     pub(crate) id: Value,
     pub(crate) client: KernelClient,
     pub(crate) command_id: CommandId,
@@ -749,7 +750,7 @@ impl HeldCalls {
                         let _ = done.try_send(());
                         continue;
                     }
-                    let answer = (call.finish)(command_answer(call.id, reply));
+                    let answer = (call.finish)(command_answer(call.id, reply, call.read_fence));
                     call.request_log.reply(&answer);
                     let sent = write_line(&mut socket, &answer);
                     drop(socket);
@@ -1080,6 +1081,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
         let (answer, detach, operation) = answer(client, current, &line, &mut pending);
         if let Some((id, submitted)) = pending {
             held.submit(HeldCall {
+                read_fence: false,
                 id,
                 client: client.clone(),
                 command_id: submitted.command_id,
@@ -1848,19 +1850,27 @@ pub(crate) fn dispatch_inner(
         *pending = Some((id, submitted));
         return (Value::Null, false);
     }
-    (command_answer(id, submitted.reply.recv()), false)
+    (command_answer(id, submitted.reply.recv(), !dialect), false)
 }
 
 /// Both completion paths preserve exactly the same correlated envelope.
 fn command_answer(
     id: Value,
     reply: Result<CorrelatedReply, crossbeam_channel::RecvError>,
+    read_fence: bool,
 ) -> Value {
     let (outcome, receipt) = match reply {
         Ok(reply) => (Ok(reply.outcome), reply.receipt),
         Err(error) => (Err(error), None),
     };
     match outcome {
+        Ok(RequestOutcome::Command(CommandOutcome::Read { value, fence })) => {
+            let mut line = json!({"id": id, "ok": true, "result": value});
+            if read_fence {
+                line["fence"] = json!(fence);
+            }
+            line
+        }
         Ok(RequestOutcome::Command(CommandOutcome::Succeeded { value })) => {
             let mut line = json!({"id": id, "ok": true, "result": value});
             if let Some(receipt) = receipt {

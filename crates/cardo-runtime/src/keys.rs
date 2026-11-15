@@ -130,7 +130,7 @@ impl Keys {
             return;
         }
         match outcome {
-            CommandOutcome::Succeeded { .. } => {
+            CommandOutcome::Succeeded { .. } | CommandOutcome::Read { .. } => {
                 self.rows.insert(
                     id,
                     Row::Done {
@@ -172,7 +172,7 @@ fn durable_settle(
     outcome: &CommandOutcome,
 ) -> cardo_store::error::Result<()> {
     let state = match outcome {
-        CommandOutcome::Succeeded { .. } => "done",
+        CommandOutcome::Succeeded { .. } | CommandOutcome::Read { .. } => "done",
         CommandOutcome::Uncertain { .. } => "uncertain",
         _ => "release",
     };

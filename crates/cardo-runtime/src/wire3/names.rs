@@ -324,6 +324,9 @@ fn receipt_out(receipt: &mut Value) {
 /// A reply line for the owner's operation `op`, in protocol 3's names.
 pub(super) fn reply_out(op: &str, mut reply: Value) -> Value {
     if reply["ok"] == true {
+        if let Some(fence) = reply.get_mut("fence") {
+            fence_out(fence);
+        }
         if let Some(result) = reply.get_mut("result") {
             result_out(op, result);
         }

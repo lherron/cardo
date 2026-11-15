@@ -1569,6 +1569,12 @@ def fence(run):
     p = run.p
     doc = run.doc("fence")
     run.commit(doc, "n-1")
+    if V.v3 and p.name == "cardo":
+        read = run.wire.ok(p.read_op, {"graph": doc["id"]})
+        check(read.get("fence") == p.query_fence(doc),
+              "a provider read without a fence returns the fence it read", read)
+        run.wire.refused(p.read_op, p.fenced(doc, {}, revision=doc["revision"] - 1),
+                         "stale_revision", "a provider read honours an explicit stale fence")
     edits = {"edits": [p.new_edit("n-2")]}
     run.refused_write(doc, p.fenced(doc, edits, revision=doc["revision"] - 1), "stale_revision",
                       "a write at an old revision")

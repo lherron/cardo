@@ -155,10 +155,24 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CommandOutcome {
-    Succeeded { value: Value },
-    Refused { failure: DispatchFailure },
-    Uncertain { failure: DispatchFailure },
-    Unavailable { failure: DispatchFailure },
+    /// A provider read's value and the exact snapshot it read. Wire v3 exposes
+    /// the fence beside result; protocol 2 keeps its existing result shape.
+    Read {
+        value: Value,
+        fence: cardo_core::WholeGraphFence,
+    },
+    Succeeded {
+        value: Value,
+    },
+    Refused {
+        failure: DispatchFailure,
+    },
+    Uncertain {
+        failure: DispatchFailure,
+    },
+    Unavailable {
+        failure: DispatchFailure,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ExecutionCancel {

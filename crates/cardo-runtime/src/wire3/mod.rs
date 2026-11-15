@@ -588,10 +588,41 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             }
             continue;
         }
+        // Discovery authorizes the trusted in-process current route for graph
+        // reads. The shared wire fence parser still rejects a client-sent
+        // "current" and honours any explicit fence before calling this hook.
+        let read_graph = if args.get("target").is_none() && args["document_id"].is_string() {
+            match owners.catalog(&endpoint) {
+                Ok(catalog) => catalog["operations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|entry| {
+                        entry["name"] == op2
+                            && entry["provider"] != "cardo"
+                            && entry["effect"] == "read"
+                            && entry["fences_on"] == "document"
+                    })
+                    .and_then(|_| args["document_id"].as_str().map(str::to_owned)),
+                Err(failure) => {
+                    if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let current = |name: &str| {
+            read_graph
+                .clone()
+                .or_else(|| endpoint.current.as_deref().and_then(|f| f(name)))
+        };
         let mut pending = None;
         let (answer, _) = wire::dispatch_inner(
             &endpoint.client,
-            endpoint.current.as_deref(),
+            Some(&current),
             request.id,
             &op2,
             args,
@@ -601,6 +632,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         );
         if let Some((id, submitted)) = pending {
             held.submit(HeldCall {
+                read_fence: true,
                 id,
                 client: endpoint.client.clone(),
                 command_id: submitted.command_id,

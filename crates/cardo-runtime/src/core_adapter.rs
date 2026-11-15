@@ -173,6 +173,7 @@ enum Pending<E> {
         operation: String,
         generation: u64,
         output: cardo_core::Schema,
+        read_fence: Option<cardo_core::WholeGraphFence>,
         /// The command's cause, for the commit after the worker answers.
         cause: Option<Value>,
     },
@@ -906,6 +907,7 @@ where
                 operation,
                 generation,
                 output,
+                read_fence,
                 cause,
                 ..
             } => {
@@ -932,6 +934,22 @@ where
                     return Err(failure("stale_target", "worker proposal fence differs"));
                 }
                 self.check_target(&graph_id, &proposal_target)?;
+                if let Some(fence) = read_fence {
+                    if !proposed.edits.as_array().is_some_and(Vec::is_empty) {
+                        return Err(failure(
+                            "invalid_input",
+                            "a read operation cannot propose edits",
+                        ));
+                    }
+                    return Ok(AdapterDispatchReport {
+                        disposition: AdapterDisposition::Complete(CommandOutcome::Read {
+                            value: proposed.value,
+                            fence,
+                        }),
+                        changes: vec![],
+                        shutdown_persistence: None,
+                    });
+                }
                 let wire_edits = proposed.edits.clone();
                 let edits = (self.decode_edits)(proposed.edits)
                     .map_err(|error| rooted(refused(error), &wire_edits))?;
@@ -1510,6 +1528,22 @@ where
                             .output
                             .check(&result.value, "output")
                             .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
+                        if !entry.declaration.effect.is_write() {
+                            if result.edits.is_some() {
+                                return Err(failure(
+                                    "invalid_input",
+                                    "a read operation cannot propose edits",
+                                ));
+                            }
+                            return Ok(AdapterDispatchReport {
+                                disposition: AdapterDisposition::Complete(CommandOutcome::Read {
+                                    value: result.value,
+                                    fence: graph.fence(),
+                                }),
+                                changes: vec![],
+                                shutdown_persistence: None,
+                            });
+                        }
                         if let Some(edits) = result.edits {
                             return self
                                 .stage_edits(
@@ -1556,6 +1590,8 @@ where
                                 operation: operation.clone(),
                                 generation: context.generation(),
                                 output: entry.declaration.output.clone(),
+                                read_fence: (!entry.declaration.effect.is_write())
+                                    .then(|| doc.fence()),
                                 cause,
                             },
                         );

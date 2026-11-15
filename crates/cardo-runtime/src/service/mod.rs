@@ -1253,7 +1253,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         attestation: Option<ShutdownPersistence>,
     ) {
         match outcome {
-            CommandOutcome::Succeeded { .. } => match attestation {
+            CommandOutcome::Succeeded { .. } | CommandOutcome::Read { .. } => match attestation {
                 Some(ShutdownPersistence::Saved { .. }) => self.proceed_shutdown(id, true),
                 Some(ShutdownPersistence::NotSaved) => self.proceed_shutdown(id, false),
                 None => self.terminalize(
