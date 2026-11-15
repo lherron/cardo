@@ -586,7 +586,7 @@ Paths come from one root, `~/praesidium/var` by default and `--root` otherwise: 
 | Rules | `impl Rules` | whole-graph validation on the owner thread |
 | Migrations | a function per type, in Rust or in the directory | §3.9 |
 | Directories | `.dir(path)`, and `load` at run time | §3.8 |
-| Handlers | Rust functions, or Python in the directory | one handler per operation; a duplicate refuses. A Rust handler with no graph runs off the owner thread, many at once, and may block (a simulation's handler waits for its loop to answer). |
+| Handlers | Rust functions, or Python in the directory | one handler per operation; a duplicate refuses. A Rust handler with no graph runs on its connection's thread, never on the owner, so handlers on different connections run at once and one may block (a simulation's handler waits for its loop to answer). A connection's own calls are answered in order. |
 | Arguments | a parser for the arguments after the standard ones | a parse error prints usage and exits with the usage code; the parsed value is given to graph open specs, services and handlers. This is where `cardo arris start diagram.arris.json --gui` (§5.5) lands. |
 | Programs, feeds | files in the directory, or Rust sources | supervised by cardo |
 | Store | a list of migrations | §9.3 |
@@ -823,7 +823,7 @@ The bypass study (T-13564, `bypass-reasons.md`) read the adapters HRC, signal-pi
 
 1. An embedder had to write its own dispatch to get Rust handlers. The parts now take the same openings as an `App`, never exit or take signals, return their start errors, and can start and stop more than once in a process (§9.4).
 2. A product's own arguments had nowhere to go. An Arguments opening (§9.1, §9.2).
-3. seraxis's handlers wait for its simulation loop. A Rust handler with no graph runs off the owner, many at once, and may block (§9.2). Not a held reply: the study showed blocking is enough.
+3. seraxis's handlers wait for its simulation loop. A Rust handler with no graph runs on its connection's thread, off the owner, and may block (§9.2). Not a held reply: the study showed blocking is enough.
 4. Three products rewrote the cancelled and timed-out answers to say the work may still complete. `effect: none | unknown` on both (§3.10).
 5. Tuning, a clock and the saved-format name were set on `CoreAdapter` and had no opening. Limits, Clock and Format (§9.2).
 6. Arris keeps its window up when a handler panics. A handler's panic refuses that call and discards its stage (§9.1). Arris's quarantine of the document is not taken up.
