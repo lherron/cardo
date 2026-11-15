@@ -2,7 +2,7 @@
 
 Rulings that the code cannot express. Each entry says who ruled and when.
 
-**What cardo is for: the lattice every Praesidium project is built on.** Ruled by Lance, 2026-11-15. cardo is the scaffold for every other Praesidium project, and Praesidium is the latticework those projects form on it. Three goals follow, and a change to cardo is judged against them:
+**What cardo is for: the lattice every Praesidium project is built on.** Ruled by Lance, 2026-11-15. cardo is the scaffold for every other Praesidium project, and Praesidium is the latticework those projects form on it. The picture is a bone scaffold: a porous structure with openings that living tissue grows into until the two are one load-bearing thing. cardo is the structure, and programs are what grows. A program is not installed onto cardo as a finished product; it starts small in an opening the lattice already has (a type, an operation, a handler file, a feed) and grows from there, and the lattice stays in place and carries it. So cardo's job is to offer the right openings and hold their shape, not to be an application. Three goals follow, and a change to cardo is judged against them:
 
 1. **Agent-native.** An agent learns and operates any cardo app from the app's own runtime discovery, without reading product source.
 2. **Easily mounted.** Standing up a new app does not require a Rust crate.

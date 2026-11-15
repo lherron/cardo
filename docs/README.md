@@ -1,5 +1,7 @@
 # cardo docs catalog
 
+cardo is the lattice every other Praesidium project grows on (`decisions.md`, first entry); these documents describe the lattice and the openings programs grow into.
+
 Every document cardo keeps, with its kind, the code it describes and what grades it. The tables with the header `Document | Kind | Code | Grader` are read by Foundry's fitkit (`doc-set`, `doc-currency`): a tracked document with no row, a spec with no grader, or a spec left behind by its code is a finding.
 
 Each fact has one owner. A doc that needs another doc's fact points at it by section and does not restate it. Section numbers are cited from code and from other repos, so a surviving section is never renumbered. Code is cited by file and symbol, never by line number. Plans, findings and review history live in a task's artifact directory, not here.

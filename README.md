@@ -1,4 +1,4 @@
-cardo is the shared state, transaction and execution kernel for Praesidium applications, and it is **not an agent runtime**. It is the lattice every other Praesidium project is built on (`docs/decisions.md`).
+cardo is the shared state, transaction and execution kernel for Praesidium applications, and it is **not an agent runtime**. It is the lattice every other Praesidium project grows on: programs start small in its openings and grow there, and cardo carries them (`docs/decisions.md`).
 
 A product links cardo as a library and runs a kernel inside its own process. arris, Foundry and the praesidium kernel embed it today; the nonvisual and `ui` reference domains live in this repo. Agent harnesses and product domains live outside cardo.
 
