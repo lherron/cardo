@@ -1,0 +1,5 @@
+#!/bin/sh
+# Post each pushed ref to the cardo project timeline as a git.push fact.
+# Best-effort: never blocks a push.
+command -v wrkp >/dev/null 2>&1 && wrkp git push "$1" "$2" >/dev/null 2>&1
+exit 0

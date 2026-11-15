@@ -131,3 +131,7 @@ redproof-store red_logs="var/cardo-store-red":
 # Kept as a diagnostic entry point; the driver prints its retirement notice.
 bench-hrc-a5 out root="/tmp/hrc-a5-T-11426" *args="":
     python3 bench/hrc_a5.py --root {{root}} --out {{out}} {{args}}
+
+# Point git at the tracked hooks in .githooks (git facts for the Foundry resident)
+install-hooks:
+    git config core.hooksPath .githooks
