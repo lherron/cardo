@@ -10,11 +10,11 @@ task: T-13535
 task_slug: lattice-rewrite-spec
 
 approved_source:
-  draft: r13
+  draft: r15
   contract: docs/cardo-lattice-v1.md
-  normative_sections: "0-21"
-  submission: EN-54093
-  repository_revision_reviewed: 1281508
+  normative_sections: "0-23"
+  submission: EN-54112
+  repository_revision_reviewed: 40fa1fd
 
 previous_approval:
   draft: r2
@@ -25,15 +25,101 @@ previous_approval:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the canonical r13 lattice v1 design at 1281508. It supersedes
+  Approves the canonical r15 lattice v1 design at 40fa1fd. It supersedes
   earlier lattice approval boundaries where the submitted revisions change
   them, including Lance's decisions carried in r6-r10. Those revisions had
-  no separate Daedalus approval; the complete r13 proposal now does. Earlier
+  no separate Daedalus approval; the complete r15 proposal now does. Earlier
   amendments below retain their historical scopes and evidence. This is
   design approval, not an implementation grade. The pinned canonical source
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: r15-directory-runtime-and-whole-graph-moves
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-15
+    task: T-13535
+    submission: EN-54112
+    draft: r15, revised after rejection EN-54110
+    source: docs/cardo-lattice-v1.md
+    repository_revision_reviewed: 40fa1fd
+    normative_sections: "0-23, including r14 changes listed in 22 and r15 corrections in 23"
+    scope: >-
+      Approves r14's directory-owned Python runtime, unload and reload
+      lifecycle, graph-owned rules, migration admission/open behavior,
+      naming/watching/launch consistency and eighteen-step build order,
+      as corrected by r15's checkpoint ownership and install/load exclusion.
+      Other approved r13 boundaries remain.
+    boundaries:
+      - >-
+        Each directory owns one environment at state/<directory name>/venv
+        and one serial handler process. Its programs and long calls use
+        that environment. Kernels loading it share the read-only environment;
+        directories with requirements may not share a name. Install refuses
+        while any live kernel lists that directory in dirs. Installers
+        serialize on the directory lock, and load holds the same lock from
+        environment checking through publication in the registry record.
+        Packages change through unload/install/load without restarting the
+        host; a standalone directory uses stop/install/start.
+      - >-
+        Unload drains short calls, cancels long calls, stops programs and
+        feeds, disables declarations, closes saved graphs and forgets the
+        directory. Ledger rows remain stored but undeclared. Short handlers
+        still cannot call their own app, regardless of the called directory.
+        After reload old write proposals refuse registry_generation_moved;
+        only unfenced and read calls return results across generations.
+      - >-
+        Rules belong to graphs: a directory's Python rules apply to graphs
+        it lists, and Rust app rules apply to graphs the app opens itself.
+        A migrated candidate passes its destination graph's rules before
+        publication. Version migrations also run on graph open, including
+        startup, load and graph.open; undeclared versions without migration
+        retain unavailable-content behavior.
+      - >-
+        Graph moves copy whole saved graphs, including cardo.ingest_cursor
+        nodes. Effects and their ingest checkpoint remain one graph state,
+        preserving cardo.projections-v1 and ingest-v1 ownership. Ledger rows
+        and idempotency outcomes stay in the source instance's store.
+        External consumers retain checkpoints in their own graphs; a feed
+        retargeted to a directory's new, empty ledger starts against that
+        new source. Moves use unload/move/load and can address offline mounts.
+      - >-
+        Program providers use directory.program names. Directory names may
+        not be base verbs or top-level CLI commands. Reload watches app.json
+        and ledgers and adjusts added/removed graphs, feeds and declarations.
+        Declared apps can use installation records for managed start/restart.
+        Serve DIR lands with directory loading at build step 9; rules.py,
+        new and gate 6 finish at step 18. Gate 2 includes dependency growth.
+    review_disposition:
+      F1: >-
+        Resolved by retaining each destination graph's ingest checkpoint
+        in the whole graph copy. Store-owned rows/outcomes and other apps'
+        graph-owned consumer checkpoints are now distinguished correctly.
+      commentary: >-
+        The shared installer/load lock covers environment admission through
+        registry publication, resolving the non-binding overlap question.
+    law_disposition: >-
+      Amends cardo.lattice-v1 to canonical r15. Supersedes r13's app-owned
+      Python environment and single handler process with directory ownership.
+      Preserves cardo.projections-v1's graph-atomic content/checkpoint rule,
+      existing unavailable-content semantics, stale-generation commit checks,
+      and separate graph/store transaction boundaries. Earlier protocol-3
+      successions remain; protocol-2 contracts are unchanged. No accepted
+      risk or additional invariant record is created.
+    verification:
+      method: Canonical revisions, submitted diffs, active contracts and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-54104
+        - EN-54110
+        - EN-54112
+        - "docs/cardo-lattice-v1.md at be85523 and 40fa1fd"
+        - "docs/cardo-ingest-v1.md:121-127"
+        - architecture/contracts/cardo-projections-v1.yaml
+        - "crates/cardo-runtime/src/core_adapter/ingest.rs:969-983"
+        - "crates/cardo-core/src/persist.rs:88-99"
+        - "crates/cardo-core/src/graph.rs:527-535, 708-732, 849-858"
   - id: r13-long-operations-and-ledgers
     decision: APPROVE
     decided_by: daedalus
@@ -416,6 +502,11 @@ boundaries:
     Unloading disables its provider and closes its saved graphs. Graph
     moves require closed graphs and owner-qualified source/destination
     addresses. Colliding declaration or graph names refuse a load.
+    Unload first drains short calls, cancels long calls and stops programs
+    and feeds. Graph moves copy the whole file, including graph-owned ingest
+    checkpoints; ledger rows and idempotency outcomes remain in the source
+    instance database. External consumers keep checkpoints in their own
+    graphs. The move order is unload/move/load; mounts need not be live.
   - >-
     Core fences, stage/commit, registry snapshots, write lanes, history,
     receipts and persistence retain core-semantics-v1 behavior, under the
@@ -430,6 +521,9 @@ boundaries:
     together, one commit per graph; a migration error refuses the reload.
     Undo restores old payload and version verbatim. Undeclared versions
     remain unavailable under existing core admission and edit rules.
+    Rules are owned by the destination graph. Migrated candidates pass
+    those rules before publication; declared version migrations also run
+    whenever a saved graph is opened, including load and graph.open.
   - >-
     Kernels register unique node-local mount names and live socket records.
     The CLI is a short-lived direct client, names its destination explicitly
@@ -465,7 +559,8 @@ boundaries:
     graph commits remain separate transactions.
     Directory ledger and operation-idempotency declarations also supply a
     managed store under sections 3.11-3.12. A graph write handler never
-    appends to a ledger. Short handlers never call their own mount and
+    appends to a ledger. Each directory has its own serial handler process.
+    Short handlers never call their own mount and
     attempts refuse reentrant_call immediately. A long operation or program
     performs append-plus-write composition from its own process.
   - >-
@@ -489,8 +584,12 @@ boundaries:
     definitions remain deferred.
   - >-
     Python dependencies are installed explicitly into one environment per
-    app at its final path, while every instance is stopped. Kernels only
-    read it and refuse mismatched requirements. Install failure leaves no
+    directory at state/<directory name>/venv, shared read-only by kernels
+    loading that directory. Install refuses while any live registry record
+    lists the directory; installers serialize on its lock, and load takes
+    that lock from environment checking through registry publication.
+    Dependencies change through unload/install/load, preserving the host
+    pid. Kernels refuse mismatched requirements. Install failure leaves no
     environment until a successful install; numbered environments, pruning,
     implicit installs and install-time preservation are not promised.
   - >-
@@ -524,6 +623,14 @@ boundaries:
     refuses with the older side and its update command. Products pin a
     release tag; all cardo crates within a product still share one rev.
     Product-owned conformance profiles and fakes move to their product repos.
+  - >-
+    Directory-owned app.json and ledgers are watched along with the existing
+    hot files. Program provider names use the directory prefix. Graph names
+    remain unprefixed and may not collide; scaffolded graphs use the directory
+    name. Directory names exclude CLI base verbs as well as top-level names.
+    Installed declared apps start/restart through their launch record; a
+    foreground serve refuses restart. Serve DIR is built at step 9, while
+    rules.py, new and gate 6 remain at the final step 18.
 
 law_disposition:
   amends: cardo.lattice-v1
@@ -564,6 +671,11 @@ law_disposition:
       Sections 3.11-3.12 extend the managed-store opening to directory
       ledger and idempotency declarations. Cardo-subscriptions-v1's ledger,
       cursor and graph/store transaction boundaries remain unchanged.
+    - >-
+      R14-r15 replace the earlier app-owned Python runtime with one
+      environment and handler process per directory, and extend load/install
+      exclusion through registry publication. Whole-graph movement preserves
+      graph-owned ingest checkpoints under cardo.projections-v1.
   preserved: >-
     Protocol 2 kernels and their existing contracts are unchanged. Other
     routing, isolation and core-semantic boundaries remain in force except
@@ -571,12 +683,13 @@ law_disposition:
     exclusions are retained. No additional accepted-risk record is created.
 
 acceptance:
-  source: "docs/cardo-lattice-v1.md section 12 at 4fa0908"
+  source: "docs/cardo-lattice-v1.md section 12 at 40fa1fd"
   claims:
     - Interoperate across one minor version and refuse a major mismatch.
     - >-
       Grow a directory from one handler through a type, a raised-version
-      migration and a program; move its graph to another app with data and
+      migration, requirements installed through unload/install/load and a
+      program; move its graph to another app with graph contents and
       wire names intact. Same-version incompatible reload, missing migration
       and invalid handler declarations preserve the serving state.
     - >-
@@ -608,10 +721,17 @@ review_disposition:
     their intended destinations. Section 12 gate 4 exercises the cited path.
 
 verification:
-  method: Canonical r13, revision diff, active contracts and source reading.
+  method: Canonical r15, revision diffs, active contracts and source reading.
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
+    - EN-54110
+    - EN-54112
+    - "docs/cardo-lattice-v1.md at 40fa1fd"
+    - "docs/cardo-ingest-v1.md:121-127"
+    - architecture/contracts/cardo-projections-v1.yaml
+    - "crates/cardo-runtime/src/core_adapter/ingest.rs:969-983"
+    - "crates/cardo-core/src/persist.rs:88-99"
     - EN-54092
     - EN-54093
     - "docs/cardo-lattice-v1.md at 1281508"
