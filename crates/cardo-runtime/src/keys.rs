@@ -1,14 +1,8 @@
-//! The kernel's idempotency table (wire v2 §10): C4's rules over a map that
-//! lives as long as the host incarnation.
-//!
-//! The key is the identity. A done key answers its stored outcome and never
-//! performs again; nothing compares request contents. Open rows (in flight,
-//! uncertain) are never pruned, and a done row is dropped `horizon` after it
-//! settled. A refused or unavailable command committed nothing, so it
-//! releases its key and the next claim performs.
-//!
-//! Public for `cardo-app`, which claims an unfenced Rust handler's declared
-//! key in a table of this type on its wire router (design §9.1, r18).
+//! The kernel's idempotency table. `Keys::durable` and `Keys::lazy` delegate
+//! to the managed store's single table for owner and unfenced calls (wire v3
+//! §16). The default retains protocol 2's incarnation-local memory table.
+//! A done key answers the stored outcome; unknown effects retain an uncertain
+//! claim. Only a refusal known to have landed nothing releases a key.
 
 use crate::service::{CommandId, CommandOutcome};
 use std::collections::HashMap;
@@ -51,12 +45,42 @@ const SWEEP: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Keys {
+    store: Option<cardo_store::Store>,
+    lazy: Option<std::sync::Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync>>,
     rows: HashMap<(String, String), Row>,
     next_sweep: Option<Instant>,
 }
 
 impl Keys {
+    /// A shared opener: apps with no store declaration create the database
+    /// only if an operation enabled later actually claims a key.
+    pub fn lazy(
+        open: std::sync::Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync>,
+    ) -> Self {
+        Self {
+            lazy: Some(open),
+            ..Self::default()
+        }
+    }
+    pub fn durable(store: cardo_store::Store) -> Self {
+        Self {
+            store: Some(store),
+            ..Self::default()
+        }
+    }
+
     pub fn claim(&mut self, key: &IdempotencyKey, command: CommandId, now: Instant) -> Claim {
+        if self.store.is_none()
+            && let Some(open) = &self.lazy
+        {
+            self.store = open();
+            if self.store.is_none() {
+                return Claim::Uncertain;
+            }
+        }
+        if let Some(store) = &self.store {
+            return durable_claim(store, key, command).unwrap_or(Claim::Uncertain);
+        }
         if self.next_sweep.is_none_or(|at| at <= now) {
             self.rows.retain(|_, row| !row.expired(now));
             self.next_sweep = Some(now + SWEEP);
@@ -83,6 +107,24 @@ impl Keys {
         outcome: &CommandOutcome,
         now: Instant,
     ) {
+        let uncertain;
+        let outcome = if matches!(outcome, CommandOutcome::Refused { failure } | CommandOutcome::Unavailable { failure } if failure.details["effect"] == "unknown")
+        {
+            let failure = match outcome {
+                CommandOutcome::Refused { failure } | CommandOutcome::Unavailable { failure } => {
+                    failure.clone()
+                }
+                _ => unreachable!(),
+            };
+            uncertain = CommandOutcome::Uncertain { failure };
+            &uncertain
+        } else {
+            outcome
+        };
+        if let Some(store) = &self.store {
+            durable_settle(store, key, command, outcome).expect("persist idempotency outcome");
+            return;
+        }
         let id = (key.scope.clone(), key.key.clone());
         if !matches!(self.rows.get(&id), Some(Row::InFlight(holder)) if *holder == command) {
             return;
@@ -105,4 +147,40 @@ impl Keys {
             }
         }
     }
+}
+
+fn durable_claim(
+    store: &cardo_store::Store,
+    key: &IdempotencyKey,
+    command: CommandId,
+) -> cardo_store::error::Result<Claim> {
+    Ok(
+        match store.claim_call(&key.scope, &key.key, &command.to_string(), key.horizon)? {
+            cardo_store::managed::CallClaim::Perform => Claim::Perform,
+            cardo_store::managed::CallClaim::InFlight => Claim::InFlight,
+            cardo_store::managed::CallClaim::Uncertain => Claim::Uncertain,
+            cardo_store::managed::CallClaim::Done(value) => serde_json::from_value(value)
+                .map(Claim::Done)
+                .unwrap_or(Claim::Uncertain),
+        },
+    )
+}
+fn durable_settle(
+    store: &cardo_store::Store,
+    key: &IdempotencyKey,
+    command: CommandId,
+    outcome: &CommandOutcome,
+) -> cardo_store::error::Result<()> {
+    let state = match outcome {
+        CommandOutcome::Succeeded { .. } => "done",
+        CommandOutcome::Uncertain { .. } => "uncertain",
+        _ => "release",
+    };
+    store.settle_call(
+        &key.scope,
+        &key.key,
+        &command.to_string(),
+        state,
+        &serde_json::to_value(outcome).expect("outcome JSON"),
+    )
 }

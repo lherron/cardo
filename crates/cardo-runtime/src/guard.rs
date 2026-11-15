@@ -74,10 +74,15 @@ impl Effect {
 }
 
 /// The effect of a graph handler or rules panic on the owner. A graph call
-/// writes nothing before its stage commits, so it is `none` today. The
-/// managed store (T-13546) plugs its "this call wrote" signal in here.
+/// may already have committed a separate store transaction. The managed
+/// handle tracks write attempts through this call's clones, including clones
+/// moved to another thread; such a call's effect is unknown.
 pub fn graph_call_effect() -> Effect {
-    Effect::None
+    if cardo_store::managed::call_wrote() {
+        Effect::Unknown
+    } else {
+        Effect::None
+    }
 }
 
 /// Whether this thread is inside the boundary now.

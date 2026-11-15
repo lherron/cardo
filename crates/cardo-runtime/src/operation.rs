@@ -71,9 +71,14 @@ impl<Receiver, Context, Result, Refusal, Declaration>
 /// graph as it was.
 pub struct GraphView<'a, D: cardo_core::Rules> {
     graph: &'a mut cardo_core::Graph<D>,
+    store: Option<&'a cardo_store::Store>,
 }
 
 impl<D: cardo_core::Rules> GraphView<'_, D> {
+    pub fn store(&self) -> Option<&cardo_store::Store> {
+        self.store
+    }
+
     /// The committed graph, for reads. Every `&self` method on `Graph` is
     /// pure: a `Stage` made from it cannot be committed without `&mut`.
     pub fn graph(&self) -> &cardo_core::Graph<D> {
@@ -137,13 +142,33 @@ impl<D: cardo_core::Rules + 'static> GraphHandler<D> {
         crate::core_adapter::OperationResult<D::Edit>,
         cardo_core::Refusal,
     > {
+        self.into_binding_with_store(None)
+    }
+
+    pub fn into_binding_with_store(
+        self,
+        store: Option<cardo_store::Store>,
+    ) -> OperationBinding<
+        cardo_core::Graph<D>,
+        cardo_core::Context,
+        crate::core_adapter::OperationResult<D::Edit>,
+        cardo_core::Refusal,
+    > {
         let handler = self.handler;
         OperationBinding {
             name: self.name,
             provider: self.provider,
             declaration: (),
             handler: Box::new(move |graph, context, arguments| {
-                handler(&mut GraphView { graph }, context, arguments)
+                let call_store = store.as_ref().map(cardo_store::Store::for_call);
+                handler(
+                    &mut GraphView {
+                        graph,
+                        store: call_store.as_ref(),
+                    },
+                    context,
+                    arguments,
+                )
             }),
         }
     }

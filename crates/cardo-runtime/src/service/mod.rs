@@ -364,10 +364,20 @@ pub struct RuntimeOwner {
 }
 impl RuntimeOwner {
     pub fn start<A: DispatchAdapter>(
+        adapter: A,
+        executor: Arc<dyn WorkExecutor>,
+        lifecycle: Box<dyn LifecycleParticipant>,
+        config: RuntimeConfig,
+    ) -> Self {
+        Self::start_with_keys(adapter, executor, lifecycle, config, Keys::default())
+    }
+    /// Starts an owner sharing the app's durable key table.
+    pub fn start_with_keys<A: DispatchAdapter>(
         mut adapter: A,
         executor: Arc<dyn WorkExecutor>,
         lifecycle: Box<dyn LifecycleParticipant>,
         config: RuntimeConfig,
+        keys: Keys,
     ) -> Self {
         adapter.configure(&config);
         let interrupt = adapter.interrupt_handle();
@@ -388,7 +398,7 @@ impl RuntimeOwner {
             .name("cardo-owner".into())
             .spawn(move || {
                 fatal_on_panic("the runtime owner", || {
-                    OwnerLoop::new(
+                    let mut owner = OwnerLoop::new(
                         adapter,
                         executor,
                         lifecycle,
@@ -396,8 +406,9 @@ impl RuntimeOwner {
                         receiver,
                         active_clients,
                         incarnation,
-                    )
-                    .run()
+                    );
+                    owner.keys = keys;
+                    owner.run()
                 })
             })
             .expect("spawn the runtime owner thread");
@@ -970,6 +981,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         if !self.claim(id, &request) {
             return;
         }
+        cardo_store::managed::begin_call();
         let result = match request {
             CommandRequest::Unguarded(command) => self.adapter.dispatch(id, command),
             CommandRequest::Guarded { fence, command } => {
@@ -1009,10 +1021,15 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     }
                 }
             }
-            Err(failure) => self.terminalize(
-                id,
-                RequestOutcome::Command(CommandOutcome::Refused { failure }),
-            ),
+            Err(mut failure) => {
+                if cardo_store::managed::call_wrote() {
+                    failure.details["effect"] = json!("unknown");
+                }
+                self.terminalize(
+                    id,
+                    RequestOutcome::Command(CommandOutcome::Refused { failure }),
+                );
+            }
         }
     }
     /// Claims the command's idempotency key ahead of every other check
