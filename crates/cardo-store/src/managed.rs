@@ -12,19 +12,33 @@ use std::{
     time::Duration,
 };
 
-thread_local! { static WROTE: RefCell<Arc<AtomicBool>> = RefCell::new(Arc::new(AtomicBool::new(false))); }
-/// Begin a handler call's effect accounting on this thread.
-pub fn begin_call() {
-    WROTE.with(|v| *v.borrow_mut() = Arc::new(AtomicBool::new(false)));
+/// Write accounting survives a parked call and clones sent to other threads.
+#[derive(Clone, Default)]
+pub struct CallWrites(Arc<AtomicBool>);
+impl CallWrites {
+    pub fn wrote(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+    fn mark(&self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
-/// Whether a managed write was attempted in this call, including through a
-/// call handle cloned to a worker thread. Conservative on errors.
+thread_local! { static WROTE: RefCell<CallWrites> = RefCell::new(CallWrites::default()); }
+/// Enter or resume one call on the current thread.
+pub fn enter_call(writes: &CallWrites) {
+    WROTE.with(|v| *v.borrow_mut() = writes.clone());
+}
+/// Begin an unfenced call's effect accounting on this thread.
+pub fn begin_call() {
+    enter_call(&CallWrites::default());
+}
+/// Whether a managed write was attempted in this call.
 pub fn call_wrote() -> bool {
-    WROTE.with(|v| v.borrow().load(Ordering::Acquire))
+    WROTE.with(|v| v.borrow().wrote())
 }
 
 #[derive(Clone)]
-pub struct Store(Arc<Inner>, Option<Arc<AtomicBool>>);
+pub struct Store(Arc<Inner>, Option<CallWrites>);
 struct Inner {
     path: PathBuf,
     conn: Mutex<Connection>,
@@ -73,9 +87,9 @@ impl Store {
         Self(self.0.clone(), Some(WROTE.with(|v| v.borrow().clone())))
     }
     fn mark_write(&self) {
-        WROTE.with(|v| v.borrow().store(true, Ordering::Release));
+        WROTE.with(|v| v.borrow().mark());
         if let Some(marker) = &self.1 {
-            marker.store(true, Ordering::Release);
+            marker.mark();
         }
     }
     pub fn path(&self) -> &Path {
@@ -97,10 +111,8 @@ impl Store {
         let mut conn = self.0.conn.lock().unwrap_or_else(|p| p.into_inner());
         self.0.hub.transact(&mut conn, body)
     }
-    /// Low-level database access. A write attempt is accounted even when
-    /// this callback fails; prefer `write` for transactional product effects.
+    /// Internal key bookkeeping does not count as a product effect.
     fn bookkeeping<T>(&self, body: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
-        self.mark_write();
         let mut conn = self.0.conn.lock().unwrap_or_else(|p| p.into_inner());
         body(&mut conn)
     }

@@ -1600,7 +1600,6 @@ where
         id: CommandId,
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        cardo_store::managed::begin_call();
         self.dispatch_inner(id, None, command)
     }
     fn dispatch_guarded(
@@ -1609,7 +1608,6 @@ where
         fence: TargetFence,
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        cardo_store::managed::begin_call();
         self.dispatch_inner(id, Some(fence), command)
     }
     fn complete_work(

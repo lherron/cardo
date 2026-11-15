@@ -16,6 +16,8 @@ connection. `Store::write` runs one immediate transaction through `LedgerHub`,
 announcing ledger rows after commit. Store and graph commits are separate.
 A managed write attempt marks the current call before entering product code.
 Handler-handle clones share that marker even when moved to another thread.
+The owner retains it with the live command across parked work and restores it
+when the command resumes; interleaved calls cannot erase it.
 A graph-handler or rules panic after that mark has `effect: unknown` and keeps
 its key uncertain. This implementation tracks writes; it does not roll back
 previously committed store transactions when a handler later panics. A callback

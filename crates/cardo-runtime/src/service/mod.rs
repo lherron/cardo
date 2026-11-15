@@ -632,6 +632,7 @@ struct LiveCommand {
     /// The idempotency key the command holds (wire v2 §10).
     key: Option<IdempotencyKey>,
     receipt: Option<Value>,
+    store_writes: cardo_store::managed::CallWrites,
 }
 #[derive(Clone, Copy)]
 enum LiveKind {
@@ -922,6 +923,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 graph,
                 key: None,
                 receipt: None,
+                store_writes: Default::default(),
             },
         );
         self.active_clients
@@ -981,7 +983,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         if !self.claim(id, &request) {
             return;
         }
-        cardo_store::managed::begin_call();
+        if let Some(live) = self.live.get(&id) {
+            cardo_store::managed::enter_call(&live.store_writes);
+        }
         let result = match request {
             CommandRequest::Unguarded(command) => self.adapter.dispatch(id, command),
             CommandRequest::Guarded { fence, command } => {
@@ -1397,6 +1401,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         if !self.live.contains_key(&command_id) {
             return;
         }
+        cardo_store::managed::enter_call(&self.live[&command_id].store_writes);
         match self.adapter.complete_work(completion) {
             Ok(report) => {
                 self.capture_all(report.changes, Some(command_id));
@@ -1720,8 +1725,15 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     fn subscribers_changed(&mut self) {
         self.adapter.live_subscribers(self.subscribers.len());
     }
-    fn terminalize(&mut self, id: CommandId, outcome: RequestOutcome) {
+    fn terminalize(&mut self, id: CommandId, mut outcome: RequestOutcome) {
         if let Some(live) = self.live.remove(&id) {
+            if live.store_writes.wrote()
+                && let RequestOutcome::Command(
+                    CommandOutcome::Refused { failure } | CommandOutcome::Unavailable { failure },
+                ) = &mut outcome
+            {
+                failure.details["effect"] = json!("unknown");
+            }
             if let (Some(key), RequestOutcome::Command(command)) = (&live.key, &outcome) {
                 self.keys.settle(key, id, command, Instant::now());
             }
