@@ -61,6 +61,9 @@ pub(crate) fn validate(root: &Path, dir: &Path) -> Vec<Value> {
         Err(v) => bad.push(v),
     }
     if let Some(checked) = checked {
+        if let Err(refused) = super::feeds::check_mappers(dir, &checked) {
+            bad.extend(refused.violations);
+        }
         use cardo_core::registry::{ProviderDeclarations, Registry};
         let parsed = ProviderDeclarations::from_json(&checked.provider())
             .and_then(|d| Registry::new().enable(d));

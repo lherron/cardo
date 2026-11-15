@@ -719,19 +719,38 @@ where
 
     fn settle_run(&mut self, key: &BindingKey, settled: Settled, changes: &mut Vec<AdapterChange>) {
         let timer = crate::perf::Timer::start();
+        let event = settled.event(&key.0, &key.1);
+        let again = self.ingest.settle(key, settled);
         changes.push(Self::change(
             ChangeKind::IngestSettled,
             None,
-            Some(settled.event(&key.0, &key.1)),
+            Some(event),
             None,
         ));
-        let again = self.ingest.settle(key, settled);
         self.refresh_sweep(key);
         self.update_bootstrapping(&key.0, changes);
         crate::perf::record_measurement(&format!("ingest.{}.settle", key.1), timer.elapsed());
         if again {
             self.start_run(key, changes);
         }
+    }
+
+    /// App-source edges are declarations, not inferred from node data.
+    pub(super) fn app_feed_declarations(&self) -> Value {
+        json!(
+            self.ingest
+                .keys()
+                .filter_map(|key| {
+                    let status = self.binding_status(key)?;
+                    let source = &status["config"]["source"];
+                    source["app"].as_str()?;
+                    Some(
+                        json!({"name":key.1,"graph":key.0,"operation":status["config"]["operation"],
+                "source":source,"state":status["state"]}),
+                    )
+                })
+                .collect::<Vec<_>>()
+        )
     }
 
     /// The owner's notified poll: posted wakes, the safety-net schedule, provider

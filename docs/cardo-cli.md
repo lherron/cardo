@@ -117,3 +117,15 @@ Python interpreter as the operator. Defaults are 120 seconds and 64 KiB of
 stdout. Exit 1 is an uncaught refusal, 3 a timeout, 4 another exception.
 Scripts, full output, and wire transcripts are retained for the last 50 runs
 under `<root>/run/cardo/runs/`. See [the code-mode guide](cardo-code-mode.md).
+
+## 11. Joints between apps
+
+`cardo map` reads the registry and every live owner's discovery each time. It
+prints `{mounts: [{mount, owner, feeds, addresses}]}`: source declarations and
+state for feeds, field and optional target type for addresses. Address
+values' destinations appear only in `cardo <m> check-addresses [TYPE]`, whose
+`counts` group by type, field and destination mount; `failures` name the graph,
+node, field, address and `dangling`, `unreachable` or a routing refusal.
+Without `/graph`, it scans every graph of the addressed owner.
+`cardo <m> resolve ID FIELD` returns `{address, node}` from the destination,
+sending the stored owner on the request. Neither command changes a graph.

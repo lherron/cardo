@@ -359,6 +359,7 @@ impl Dirs {
             stop(&process);
             return Err(Refused::new(dir, violations));
         }
+        self.check_feeds(dir, &checked)?;
         // 4. One registry.reload; the source hands the owner the new process.
         if let Some(process) = &process {
             lock(&self.staged).insert(name.into(), process.clone());
@@ -398,6 +399,7 @@ impl Dirs {
                 "check the managed store and retry reload".into(),
             )
         })?;
+        self.stop_feeds(client, name);
         // The new generation serves. The old process finishes its calls.
         let (old, entries, graphs) = {
             let mut loaded = lock(&self.loaded);
@@ -453,7 +455,9 @@ impl Dirs {
                 Err(refused) => graph_violations.extend(refused.violations),
             }
         }
+        let feeds = self.start_feeds(client, dir, &checked);
         if let Some(loaded) = lock(&self.loaded).get_mut(name) {
+            loaded.feeds = feeds;
             loaded.graphs = open;
             loaded.entries = checked.graphs;
         }

@@ -191,6 +191,15 @@ after checking ends the owner; it is not a refused reload that keeps serving.
 
 ### 3.3 Schema content model v1
 
+The `address` kind (`{"kind":"address","type":NAME?}`) is a cross-app
+value `{mount, owner?, graph, id}`: required nonblank strings for mount, graph
+and id, an optional nonblank owner, and no other fields. `type` is declaration
+metadata, not a local or foreign reference constraint. The checker never
+connects to its destination or applies local reference deletion rules to it.
+Discovery exposes address fields and the generated card names their declared
+types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
+
+
 **Field kinds:**
 
 | Kind | Options |

@@ -213,7 +213,7 @@ fn spawn(spec: &Spec, config: &Value) -> Result<Child, String> {
     let label = if spec.program { "program" } else { "source" };
     let line = serde_json::to_string(config).map_err(|e| e.to_string())?;
     let mut command = spec.worker.command_for(if spec.program {
-        "cardo.program"
+        &spec.worker.module
     } else {
         &spec.entry
     });

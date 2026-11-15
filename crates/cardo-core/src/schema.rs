@@ -34,6 +34,18 @@ pub enum Schema {
     Map(MapSchema),
     FileIn(FileSchema),
     FileOut(FileSchema),
+    /// A cross-app address: shape only, never a local reference.
+    Address(AddressSchema),
+}
+
+/// The optional type is discovery metadata, not a foreign constraint.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddressSchema {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -378,6 +390,7 @@ impl Schema {
             Self::ReferenceOrLiteral(r) => &r.description,
             Self::PortReference(r) => &r.description,
             Self::Json(j) => &j.description,
+            Self::Address(a) => &a.description,
             Self::Map(m) => &m.description,
             Self::FileIn(f) | Self::FileOut(f) => &f.description,
         }
@@ -396,6 +409,7 @@ impl Schema {
             Self::ReferenceOrLiteral(r) => &mut r.description,
             Self::PortReference(r) => &mut r.description,
             Self::Json(j) => &mut j.description,
+            Self::Address(a) => &mut a.description,
             Self::Map(m) => &mut m.description,
             Self::FileIn(f) | Self::FileOut(f) => &mut f.description,
         };
@@ -433,6 +447,7 @@ impl Schema {
             Self::Map(_) => "map",
             Self::FileIn(_) => "file_in",
             Self::FileOut(_) => "file_out",
+            Self::Address(_) => "address",
         }
     }
 
@@ -493,6 +508,14 @@ impl Schema {
                 }
             }
             Self::Boolean(_) | Self::Json(_) | Self::FileIn(_) | Self::FileOut(_) => {}
+            Self::Address(a) => {
+                if a.type_name.as_ref().is_some_and(|t| t.trim().is_empty()) {
+                    out.push(
+                        Violation::new(path, "address_type", "address type is blank")
+                            .with_fix(json!({"kind":"address"})),
+                    );
+                }
+            }
             Self::Map(m) => {
                 if m.values.may_hold_references() {
                     out.push(Violation::new(
@@ -818,6 +841,28 @@ impl Schema {
                             ));
                         }
                     })
+            }
+            Self::Address(_) => {
+                let valid = value.as_object().is_some_and(|m| {
+                    ["mount", "graph", "id"].iter().all(|k| {
+                        m.get(*k)
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty())
+                    }) && m.iter().all(|(k, v)| {
+                        ["mount", "owner", "graph", "id"].contains(&k.as_str())
+                            && v.as_str().is_some_and(|s| !s.trim().is_empty())
+                    })
+                });
+                if !valid {
+                    out.push(
+                        Violation::new(
+                            &here(path),
+                            "address",
+                            "expected {mount, owner?, graph, id} with nonblank strings",
+                        )
+                        .with_fix(json!({"mount":"app", "graph":"graph", "id":"node"})),
+                    );
+                }
             }
             Self::Json(_) => {
                 if value.is_null() {

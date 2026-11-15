@@ -174,9 +174,47 @@ fn operation_line(op: &Value, cut: bool) -> String {
     .to_owned()
 }
 
+/// Declared address fields, including addresses nested in containers.
+pub fn address_fields(schema: &Value) -> Vec<Value> {
+    fn walk(schema: &Value, path: String, out: &mut Vec<Value>) {
+        match schema["kind"].as_str() {
+            Some("address") => out.push(json!({"field":path,"type":schema["type"]})),
+            Some("object") => {
+                for (key, child) in schema["fields"].as_object().into_iter().flatten() {
+                    walk(
+                        child,
+                        if path.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{path}.{key}")
+                        },
+                        out,
+                    );
+                }
+            }
+            Some("array") => walk(&schema["items"], format!("{path}[]"), out),
+            Some("map") => walk(&schema["values"], format!("{path}.*"), out),
+            Some("reference_or_literal") => {
+                walk(&schema["literal"], format!("{path}.literal"), out)
+            }
+            _ => (),
+        }
+    }
+    let mut out = Vec::new();
+    walk(schema, String::new(), &mut out);
+    out
+}
+
 fn type_line(node_type: &Value, cut: bool) -> String {
     let name = node_type["name"].as_str().unwrap_or("");
     let mut line = format!("{name}({})", signature(&node_type["payload"]));
+    for address in address_fields(&node_type["payload"]) {
+        line.push_str(&format!(
+            " {name}.{} -> address({})",
+            address["field"].as_str().unwrap_or(""),
+            address["type"].as_str().unwrap_or("*")
+        ));
+    }
     if let Some(key) = node_type["natural_key"]
         .as_array()
         .filter(|key| !key.is_empty())

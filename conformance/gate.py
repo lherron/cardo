@@ -142,6 +142,10 @@ def main():
                  os.environ.get("CARDO_PROOF_PACKAGE_DIR", os.path.join(HERE, "../crates/cardo-execution/python"))]
     legs += [("code-mode", code_mode, []),
              ("code-mode-red", code_mode + ["--prove-red"], [])]
+
+    legs += [("joints", [sys.executable, os.path.join(HERE, "joints_suite.py"),
+        "--bin-dir", args.bin_dir, "--package", os.environ.get("CARDO_PROOF_PACKAGE_DIR", os.path.join(HERE, "../crates/cardo-execution/python")),
+        "--prove-red", "--log-dir", os.path.join(red, "joints")], [])]
     status = 0
     try:
         deadline = time.monotonic() + 20

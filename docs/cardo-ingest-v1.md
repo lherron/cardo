@@ -232,6 +232,39 @@ cardo ships the mechanism and knows no product. An adapter is an ordinary provid
 
 - Every source must offer a cursor with replay.
 
+### 9.1 A declared source in another app
+
+`app.json` feeds accept `source: {app, owner?, ledger}` or
+`source: {app, owner?, query: {type, where?, graph?}}` on the same node.
+`cardo.sources.app` is the shipped adapter: a program under the existing
+supervisor, discovering its source in the live registry. The directory's
+unfenced read mapper takes `rows: list` and returns ingest edits. Ledger rows
+are payloads; query rows carry their ordinary query shape, with `removed: true`
+for removals. The generated ingest operation declares the destination types
+and uses the existing run, validation, lane, source stamping and atomic
+content-and-cursor commit (§3). A checkpoint is never stored in the program's
+memory or an instance database. Its stream identity excludes consumer paths,
+so it moves with its whole graph. Source ledger rows stay in the source store.
+
+A fresh ledger feed starts at the retained floor. Subsequent runs read
+exclusively after the committed `{incarnation, seq}`. Pruning or replacement
+refuses `source_lag`; it never resets without reconciliation. Query feeds
+commit their previous state with each bounded page, then compute the next
+diff from that checkpoint. Upserts use the declared natural key.
+
+A live source needing an owner refuses load with `owner_required` when none
+is named. A source outage leaves the consumer serving, publishes
+`source_unavailable` in `health` and `status`, and exits the source process
+only after answering that refusal. The supervisor retries with its backoff;
+a restart reattaches the same stream and resumes its graph checkpoint.
+Unload detaches and stops; reload replaces the captured mapper and feeds.
+`registry.discover` lists app-feed declarations (`name`, `graph`, `operation`,
+`source`, `state`), and each node type lists its `address_fields`.
+
+The stdlib `conformance/joints_suite.py` proves gate 4 and red-proves three
+faults: an unchecked address schema, a commit conditioned on destination
+availability, and a rewound feed checkpoint that repeats a committed row.
+
 ## 10. Deferred
 
 None of these is built.

@@ -1014,7 +1014,7 @@ class UiProfile(CardoProfile):
         version = next(p["version"] for p in result["providers"] if p["name"] == self.PROVIDER)
         return {
             "provider": self.PROVIDER, "version": version,
-            "node_types": [strip(entry) for entry in mine("node_types")],
+            "node_types": [strip(entry, "address_fields") for entry in mine("node_types")],
             "hierarchies": [strip(entry) for entry in mine("hierarchies")],
             "edit_kinds": [strip(entry) for entry in mine("edit_kinds")],
             "errors": [strip(entry) for entry in mine("errors")],
@@ -1462,8 +1462,8 @@ def _discovery_v2(run):
     # `sources` (§3.7) is optional: a kernel that has not taken it (arris) omits it.
     # So is `subscriptions` (subscriptions §7): only a kernel given a registry has it.
     marker = "protocol" if V.v3 else "wire"
-    # Protocol 3 adds batch_seconds_max, the deadline of one graph.batch (wire v3 §7.1).
-    batch_key = {"batch_seconds_max"} if V.v3 else set()
+    # Protocol 3 adds the batch deadline (§7.1) and declared app-feed edges (lattice §7.1).
+    batch_key = {"batch_seconds_max", "feeds"} if V.v3 else set()
     # The owner's pure read also feeds app status and graph moves. These
     # internal members, like card inputs, must never expand public discovery.
     internal_keys = {"guides", "graphs", "unavailable", "graphs_directory"}

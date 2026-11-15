@@ -608,3 +608,15 @@ A graph readback has `extent` `full` or `changed`. Full readbacks carry `authore
 Derived work (lattice v1 §9.5, r21) is served by apps filling `App::derived`. Their discovery declares `job.start` (graph fence, optional opaque `context`), `job.status` (job id), `job.result` (job id, optional `allow_stale`) and `job.cancel` (job id). Commit responses and receipt details carry `scheduled: {job_id, binding}` or `scheduled: {error}`. The binding carries `fence: {graph, session, revision}`, `registry_generation` and unchanged `context`.
 
 Protocol 3 `resync` adds a `jobs` list from the same owner snapshot: each row identifies its job, graph and revision and has one `state` (`queued`, `running`, `succeeded`, `failed`, `canceled`, `obsolete`), with no `current` member. Every state change emits `job.changed`. Invalidation caused by a commit or graph lifecycle change shares that change's cause; a completion is an independent owner event, without a graph commit. `job.result` refuses `result_not_current` unless the state is `succeeded`, or `allow_stale` is true and product invalidation explicitly retained that payload. Late bytes are released; `job.status` keeps their arrival facts and opaque diagnostics. Protocol 2's resync reply is unchanged. `conformance/derived_suite.py` grades eager commit invalidation and graph-session replacement; its two break proxies must fail those assertions.
+
+### App-source discovery (lattice §7.1)
+
+A whole `registry.discover` includes `feeds: [{name, graph, operation, source,
+state}]` for declared app-source bindings. `source` is `{app, owner?, ledger}`
+or `{app, owner?, query}`. Feed state is current runtime state, including
+`source_unavailable`, and is read each time. Each node type also includes the
+read-only `address_fields: [{field, type}]` projection of its payload schema;
+`type` is null when unspecified. Container paths use `[]` for array elements
+and `.*` for map values. A client reconstructing declarations from discovery
+omits this computed member, as it omits `provider` and `fences_on`.
+Protocol 2 discovery retains its existing keys.

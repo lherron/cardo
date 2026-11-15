@@ -475,7 +475,7 @@ notes/
 
 **Loading** (`.dir(path)` at build, `kernel.load {path}` / `cardo <mount> load DIR` at run time), in order:
 
-1. `app.json` is checked as a closed object: `name`, `version`, `protocol` (3), `graphs` (`[{graph, durability?, history?}]`, `durability` `per_commit` by default or `explicit_save`), `feeds`, `python` (`{minimum}`) and `limits` (`{batch_seconds}`, a positive whole number). Each problem is one violation `{path, rule, message, fix}`, and the load refuses with the first violation's rule as its code. `limits` are the app's when the directory is served alone: `cardo serve DIR` sets `Limits::batch_seconds` from them (discovery's `batch_seconds_max`); loaded into another app, the host's limits apply. Not built yet, each refused with a `not_built_yet` violation that names its task: a non-empty `feeds`, `limits.long_calls` and `long=True`, `idempotency=` or `timeout=` on a handler (T-13557), `ledgers/` (T-13558).
+1. `app.json` is checked as a closed object: `name`, `version`, `protocol` (3), `graphs` (`[{graph, durability?, history?}]`, `durability` `per_commit` by default or `explicit_save`), `feeds` (§15), `python` (`{minimum}`) and `limits` (`{batch_seconds}`, a positive whole number). Each problem is one violation `{path, rule, message, fix}`, and the load refuses with the first violation's rule as its code. `limits` are the app's when the directory is served alone: `cardo serve DIR` sets `Limits::batch_seconds` from them (discovery's `batch_seconds_max`); loaded into another app, the host's limits apply. Not built yet, each refused with a `not_built_yet` violation that names its task: `limits.long_calls` and `long=True`, `idempotency=` or `timeout=` on a handler (T-13557), `ledgers/` (T-13558).
 2. The name: one of `cardo_app::RESERVED_NAMES` refuses `name_reserved`; one that is not lowercase letters, digits, `-` and `_` refuses `name_invalid`; one already loaded refuses `directory_loaded`.
 3. Every type, family, hierarchy and operation is named `<name>.<thing>`; another prefix refuses `foreign_prefix`. A type is `schema_version: 1` unless it says otherwise, and admits the generic `node.*` verbs (`edits: generic`) unless it says `"edits": "handlers_only"`.
 4. A type or operation name the app already has refuses `duplicate_type` or `duplicate_operation`, and a graph the app already has open refuses `duplicate_graph`.
@@ -629,3 +629,69 @@ offline move with a fix to start the kernel or use the default layout.
 The retained `graph-locations.json` records this instance metadata across clean
 shutdown; it does not change the saved graph format.
 
+
+## 15. Joining apps through declarations
+
+A field may declare `{"kind":"address","type":"origin.item"}`. Its value is
+`{"mount":"origin","owner":"a","graph":"items","id":"item-1"}` (`owner`
+is optional). Core checks only these nonblank string fields and rejects extra
+keys. The type is discovery metadata; committing never connects to the target.
+Discovery includes each type's `address_fields`, and the generated card prints
+`type.field -> address(target-type)`. `cardo map` lists those declarations and
+app-source feeds, without guessing destinations from schema. Use
+`cardo dest check-addresses [TYPE]` for counts and `dangling`/`unreachable`
+addresses, and `cardo dest resolve ID FIELD` to read the addressed node.
+Nested objects, arrays and maps are supported; resolve uses concrete paths such
+as `sources[0]` or `by_name.home`.
+
+A directory can declare another local app as a feed source:
+
+```json
+{"name":"dest","graphs":[{"graph":"items"}],"feeds":[
+  {"name":"activity","into":"items","operation":"dest.ingest",
+   "source":{"app":"origin","owner":"a","ledger":"origin.activity"}}
+]}
+```
+
+Instead of `ledger`, a source can name `query: {type, where?, graph?}`. The graph
+may be omitted when that owner has one graph. `owner` follows request routing:
+a live multi-owner source without a default refuses a load with `owner_required`
+unless it names one. An unavailable source does not prevent load or reads from
+the consumer. `health` and `status` show `source_unavailable`; the program
+supervisor retries with backoff.
+
+`operation` names an unfenced read handler receiving `rows: list`, returning a
+list of standard ingest edits (`kind: upsert` or `remove_by_key`). For example:
+
+```python
+from cardo import operation
+
+@operation("dest.ingest", graph=None, effect="read")
+def ingest(rows: list) -> list:
+    """Map source rows to destination nodes.
+
+    :param rows: Ledger payloads to ingest.
+    """
+    return [{"kind":"upsert", "type":"dest.item", "key":{"key":r["key"]},
+             "payload":r, "domain":{}} for r in rows]
+```
+
+A ledger supplies its row payloads. A query supplies query rows; a removed row
+has `removed: true`. The mapper must return removals for deleted natural keys
+when that is the desired projection. It does no writes itself: cardo commits
+its edits with the source checkpoint through the existing ingest engine.
+Destination types have natural keys and a family declaring the string `source`
+domain attribute, which ingest stamps. Optional `writes: [TYPE, ...]` restricts
+the destination types; the default is the directory's keyed types. Optional
+`interval_ms` sets the safety-net interval (minimum and default 1000 ms).
+
+`cardo.sources.app` is shipped in the Python package and runs under the program
+supervisor. Ledger reads resume exclusively from the destination graph's
+checkpoint. Query reads compare current state with the committed snapshot and
+page their changes. A source ledger replaced or pruned past the checkpoint
+refuses `source_lag`, requiring reconciliation and a new binding; it never
+silently starts over. Unload detaches the feed and stops its process. Reload
+replaces its captured mapper code and declaration. The checkpoint's stream
+identity contains the source declaration and mapper operation, not consumer
+paths, so moving the complete graph preserves its position. Source ledger rows
+remain in the source's store and do not move with that graph.

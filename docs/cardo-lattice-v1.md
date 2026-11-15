@@ -531,7 +531,7 @@ Apps are joined in two ways, and both are declared, so that the lattice can show
 - `cardo <m> resolve ID FIELD` reads the address and gets the node from the mount that holds it. `cardo <m> check-addresses [TYPE]` reads every address held in the app's nodes and answers, per address field, the count of addresses to each destination mount, and each address that does not resolve: `dangling` when the mount is live and the node is not there, `unreachable` when the mount is not live. This scan of the nodes is the only place destinations are reported.
 - Not offered: an index of what points at a node. Finding the references to a node is a query on each app that declares an address of that type, and `cardo map` says which apps those are.
 
-**A feed may take another app as its source.** In `app.json`:
+**A feed takes another app as its source.** In `app.json`:
 
 ```json
 {"feeds": [{"name": "builds", "into": "tracker", "operation": "tracker.ingest_build",
@@ -545,6 +545,14 @@ Apps are joined in two ways, and both are declared, so that the lattice can show
 - A feed crosses apps on one node. A source on another node is a known gap (§13).
 
 **`cardo map` is the latticework on one screen.** For every live mount it reads discovery and prints the mount, its feeds from other apps with their state, and its address fields with their declared types. A feed names its source app in its declaration, so the map shows every feed edge. An address field's destinations are node data, so the map shows that the field exists and `check-addresses` on that mount says where its values point. It is computed by the CLI from the registry and discovery each time; nothing holds it.
+
+As built: `Schema::Address` checks only local shape. `wire3::card::address_fields`
+projects the schema into discovery and cards. `cardo-cli::joints` computes the
+map, resolves addresses with their owner and scans held values. Directory
+feeds use `cardo-app::dir::feeds` and the shipped `cardo.sources.app`, under the
+program supervisor, returning edits to the existing ingest engine. The mapper
+contract and declarations are in the app guide §15 and ingest v1 §9.1.
+`conformance/joints_suite.py` exercises joining and its three red faults.
 
 ## 8. What an app may not do
 
@@ -780,8 +788,8 @@ This is the order things depend on each other, not a queue: steps that share no 
 | Embedding guide §4 and §9.3: a managed store is asked for with Rust migrations | A directory that declares a ledger gets one (§3.11) | proposed here, r12 |
 | Wire v3 §16: idempotency keys are held in memory for the life of the kernel | Kept in the managed store, so a stored outcome and an uncertain call are answered as such after a restart (§3.12) | proposed here, r12 |
 | cardo-agent v1: the effect authority for agent tool calls | Not an opening. New apps do effects as idempotent unfenced operations (§3.12); the crates stay for Arris and Foundry until their conversions | proposed here, r12 |
-| Ecosystem contract: an address is ordinary payload | It is a declared schema kind that discovery lists; its value is still not checked against the other app at commit (§7.1) | proposed here, r9 |
-| Ingest v1 §5, §9: sources are a product's programs | cardo ships one source of its own, another app's ledger or query (§7.1) | proposed here, r9 |
+| Ecosystem contract: an address is ordinary payload | It is a declared schema kind that discovery lists; its value is still not checked against the other app at commit (§7.1) | built, T-13560 |
+| Ingest v1 §5, §9: sources are a product's programs | cardo ships one source of its own, another app's ledger or query (§7.1) | built, T-13560 |
 
 ## 16. What r8 changed
 

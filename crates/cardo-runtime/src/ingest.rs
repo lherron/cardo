@@ -736,7 +736,7 @@ impl Bindings {
             "generation": binding.generation,
             "config": binding.config,
             "interval_ms": binding.interval.as_millis() as u64,
-            "state": binding.state.name(),
+            "state": if binding.last_error.as_ref().is_some_and(|e| e["code"] == "source_unavailable") { "source_unavailable" } else { binding.state.name() },
             "cursor": cursor.map(|(value, _)| value.clone()),
             "cursor_revision": cursor.map(|(_, revision)| revision),
             "cursor_bytes": cursor.map(|(value, _)| serde_json::to_vec(value).expect("cursor serializes").len()),

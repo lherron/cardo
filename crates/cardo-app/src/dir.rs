@@ -24,6 +24,7 @@
 //! the old and is enabled by one `registry.reload`, and a changed program
 //! restarts alone.
 
+mod feeds;
 pub(crate) mod ledger;
 mod long;
 pub(crate) mod process;
@@ -173,6 +174,7 @@ struct Loaded {
     types: Vec<String>,
     process: Option<Arc<HandlerProcess>>,
     programs: Vec<Program>,
+    feeds: Vec<Program>,
     loaded_at: String,
     /// The hot set's files as last loaded or tried (`reload.rs`).
     hot: reload::Files,
@@ -205,6 +207,7 @@ pub(crate) struct Dirs {
     staged_rules: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     rule_processes: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     staged_programs: programs::Staged,
+    staged_feeds: programs::Staged,
     loaded: Mutex<BTreeMap<String, Loaded>>,
     /// One load or unload at a time.
     changing: Mutex<()>,
@@ -248,6 +251,7 @@ impl Dirs {
             rule_processes: Arc::default(),
             staged_rules: Arc::default(),
             staged_programs: Arc::default(),
+            staged_feeds: Arc::default(),
             rules_generation: Arc::default(),
             loaded: Mutex::default(),
             changing: Mutex::default(),
@@ -264,10 +268,15 @@ impl Dirs {
         let staged = self.staged.clone();
         let rules = self.staged_rules.clone();
         let programs = self.staged_programs.clone();
+        let feeds = self.staged_feeds.clone();
         Arc::new(move |provider: &str| {
             if let Some(process) = lock(&staged).remove(provider) {
                 lock(&rules).insert(provider.into(), process.clone());
                 return Some(Box::new(process::Call::new(process))
+                    as Box<dyn cardo_runtime::core_adapter::WorkerCall>);
+            }
+            if let Some(caller) = lock(&feeds).remove(provider) {
+                return Some(Box::new(feeds::Call(programs::Call(caller)))
                     as Box<dyn cardo_runtime::core_adapter::WorkerCall>);
             }
             lock(&programs).remove(provider).map(|caller| {
@@ -332,12 +341,16 @@ impl Dirs {
         let mut loaded = lock(&self.loaded);
         let mut out = Vec::new();
         for dir in loaded.values_mut() {
-            for program in &mut dir.programs {
+            for program in dir.programs.iter_mut().chain(&mut dir.feeds) {
                 for event in program.process.updates() {
                     program.last = event_row(&event);
                 }
                 let mut row = program.last.clone();
-                row["name"] = json!(format!("{}.{}", dir.name, program.name));
+                row["name"] = json!(if program.name.starts_with(&format!("{}.", dir.name)) {
+                    program.name.clone()
+                } else {
+                    format!("{}.{}", dir.name, program.name)
+                });
                 row["dir"] = json!(dir.name);
                 out.push(row);
             }
@@ -587,6 +600,7 @@ impl Dirs {
         if !collisions.is_empty() {
             return Err(Refused::new(&dir, collisions));
         }
+        self.check_feeds(&dir, &checked)?;
         let fail = |refused: Refused, process: &Option<Arc<HandlerProcess>>| {
             if let Some(process) = process {
                 process.stop();
@@ -648,6 +662,7 @@ impl Dirs {
                 )
             })?;
         let programs = self.start_programs(client, &name, &dir);
+        let feeds = self.start_feeds(client, &dir, &checked);
         let operations = checked
             .operations
             .iter()
@@ -670,6 +685,7 @@ impl Dirs {
                 types,
                 process,
                 programs,
+                feeds,
                 loaded_at: crate::log::now(),
                 hot,
             },
@@ -871,6 +887,7 @@ impl Dirs {
             process.drain();
         }
         self.calls.close(Some(name));
+        self.stop_feeds(client, name);
         // 2. Its programs stop.
         let mut programs = lock(&self.loaded)
             .get_mut(name)
@@ -932,12 +949,12 @@ impl Dirs {
         drop(lock(&self.live).take());
         let mut loaded = lock(&self.loaded);
         for dir in loaded.values() {
-            for program in &dir.programs {
+            for program in dir.programs.iter().chain(&dir.feeds) {
                 program.process.request_stop();
             }
         }
         for dir in loaded.values_mut() {
-            for program in &mut dir.programs {
+            for program in dir.programs.iter_mut().chain(&mut dir.feeds) {
                 program.process.stop();
             }
         }
@@ -1009,6 +1026,7 @@ struct Checked {
     guides: Vec<Value>,
     operations: Vec<Value>,
     ledgers: Vec<Value>,
+    feeds: Vec<Value>,
 }
 
 impl Checked {
@@ -1197,18 +1215,16 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
             "write graphs as a list of {\"graph\": \"<name>\"}",
         ),
     }
-    if app
-        .get("feeds")
-        .and_then(Value::as_array)
-        .is_some_and(|f| !f.is_empty())
-    {
-        push(
-            "app.json.feeds",
-            "not_built_yet",
-            "a directory's feeds are not built yet".into(),
-            "leave feeds empty until feeds from a directory land",
-        );
-    }
+    let feeds = match feeds::declarations(&Value::Object(app.clone())) {
+        Ok(feeds) => feeds,
+        Err(violations) => {
+            bad.extend(violations);
+            Vec::new()
+        }
+    };
+    let mut push = |path: &str, rule: &str, message: String, fix: &str| {
+        bad.push(violation(path, rule, &message, fix))
+    };
     match app.get("limits") {
         None => {}
         Some(Value::Object(limits)) => {
@@ -1390,6 +1406,7 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
         guides,
         operations: Vec::new(),
         ledgers,
+        feeds,
     })
 }
 
