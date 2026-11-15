@@ -16,8 +16,11 @@
 //! - `fixture.keyed_panic {key}` (idempotency on `key`) counts, then panics.
 //! - `fixture.count` answers how many times `keyed_panic` ran.
 //!
-//! Graph operation on `gate`: `fixture.take_id {panic}` provisions one id
-//! and answers it, or panics naming it. `--undescribed` adds an operation
+//! Graph operations on `gate`: `fixture.take_id {panic}` provisions one id
+//! and answers it, or panics naming it. `fixture.mark {name, n}` writes at
+//! current (`App::current`); `fixture.mark_unmapped` is the same write,
+//! unmapped. `--bad-current` maps `fixture.mark` to a graph the app does
+//! not open, which refuses the start. `--undescribed` adds an operation
 //! whose input field has no description, which the start refuses.
 
 use cardo_app::args::{Args, default_root};
@@ -242,15 +245,42 @@ fn take_id() -> GraphHandler<PanicRules> {
     })
 }
 
+/// `fixture.mark {name, n}` upserts a `fixture.mark` keyed by name. Both
+/// operations are `fences: none`; only `fixture.mark` is mapped to commit
+/// at current on `gate`, so `fixture.mark_unmapped` needs a fence.
+fn mark(name: &str) -> GraphHandler<PanicRules> {
+    GraphHandler::new(name, "fixture", |_, _, arguments| {
+        let edits =
+            cardo_app::decode_core_edits(json!([{"kind": "upsert", "type": "fixture.mark",
+            "key": {"name": arguments["name"]},
+            "payload": {"name": arguments["name"], "n": arguments["n"]}}]))?;
+        Ok(OperationResult::write(
+            json!({"marked": arguments["name"]}),
+            edits,
+        ))
+    })
+}
+
 fn provider() -> Value {
+    let mark_input = json!({"kind": "object", "fields": {
+        "name": {"kind": "string", "description": "The mark's name, its natural key."},
+        "n": {"kind": "integer", "description": "The value the mark records."}},
+        "required": ["name", "n"]});
     json!({"provider": "fixture", "version": "1",
         "node_types": [{"name": "fixture.item", "schema_version": 1, "root": true, "edits": "generic",
             "payload": {"kind": "object", "fields": {"n": {"kind": "integer"},
-                "panic": {"kind": "boolean"}}}}],
+                "panic": {"kind": "boolean"}}}},
+            {"name": "fixture.mark", "schema_version": 1, "root": true, "natural_key": ["name"],
+            "payload": {"kind": "object", "fields": {"name": {"kind": "string"},
+                "n": {"kind": "integer"}}, "required": ["name", "n"]}}],
         "operations": [{"name": "fixture.take_id", "effect": "read",
             "input": {"kind": "object", "fields": {"panic": {"kind": "boolean",
                 "description": "Whether the handler panics after taking its id."}}},
-            "output": {"kind": "json"}}]})
+            "output": {"kind": "json"}},
+            {"name": "fixture.mark", "fences": "none", "input": mark_input,
+             "output": {"kind": "json"}},
+            {"name": "fixture.mark_unmapped", "fences": "none", "input": mark_input,
+             "output": {"kind": "json"}}]})
 }
 
 pub fn run() -> Exit {
@@ -270,11 +300,13 @@ pub fn run() -> Exit {
     let Some(name) = words.next() else {
         return usage("name the app");
     };
-    let (mut graph, mut undescribed, mut services) = (false, false, Vec::new());
+    let (mut graph, mut undescribed, mut bad_current, mut services) =
+        (false, false, false, Vec::new());
     while let Some(word) = words.next() {
         match (word.as_str(), words.clone().next()) {
             ("--graph", _) => graph = true,
             ("--undescribed", _) => undescribed = true,
+            ("--bad-current", _) => bad_current = true,
             ("--optional" | "--essential" | "--fail-start", Some(service)) => {
                 services.push((word.clone(), service.clone()));
                 words.next();
@@ -298,10 +330,16 @@ pub fn run() -> Exit {
         )]);
     }
     if graph {
+        let target = if bad_current { "nope" } else { "gate" };
         app = app
             .provider_json(provider())
-            .handlers([take_id()])
-            .graph(GraphSpec::new("gate", Format::new("fixture", 1)));
+            .handlers([
+                take_id(),
+                mark("fixture.mark"),
+                mark("fixture.mark_unmapped"),
+            ])
+            .graph(GraphSpec::new("gate", Format::new("fixture", 1)))
+            .current(move |op| (op == "fixture.mark").then(|| target.to_string()));
     }
     for (kind, service) in services {
         let fail = Arc::new(AtomicBool::new(false));

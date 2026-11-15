@@ -329,6 +329,15 @@ where
         self
     }
 
+    /// Writes at current (design §9.2): `map(op)` names the graph a graph
+    /// operation declared `fences: none` commits on, with no fence from the
+    /// caller. A mapped operation that is fenced, or that names a graph the
+    /// app does not open, refuses the start.
+    pub fn current(mut self, map: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
+        self.openings.current(map);
+        self
+    }
+
     /// The saved-file format of graphs opened at run time (`graph.open`).
     pub fn format(mut self, format: cardo_core::Format) -> Self {
         self.openings.format(format);

@@ -183,6 +183,7 @@ where
     pub(crate) limits: Limits,
     pub(crate) owner_name: Option<String>,
     pub(crate) format: Option<Format>,
+    pub(crate) current: Option<Current>,
     pub(crate) errors: Vec<Failure>,
 }
 
@@ -246,6 +247,7 @@ where
             limits: Limits::default(),
             owner_name: None,
             format: None,
+            current: None,
             errors: Vec::new(),
         }
     }
@@ -285,6 +287,7 @@ where
             limits: self.limits,
             owner_name: self.owner_name,
             format: self.format,
+            current: self.current,
             errors,
         }
     }
@@ -357,6 +360,17 @@ where
     /// The single owner's name on the wire; the app's name by default.
     pub fn owner_name(&mut self, name: &str) {
         self.owner_name = Some(name.into());
+    }
+
+    /// Writes at current (design §9.2): `map(op)` names the graph a graph
+    /// operation declared `fences: none` commits on when the caller sends
+    /// no fence. Its handler still reads a view and returns edits; cardo
+    /// stages them against the graph as it is, last writer wins. A client
+    /// never asks for this itself: a `"current"` sent over the wire is
+    /// refused. A mapped operation must be declared `fences: none` and
+    /// name a graph the app opens, or the start refuses.
+    pub fn current(&mut self, map: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
+        self.current = Some(Arc::new(map));
     }
 
     /// The saved-file format of graphs the owner opens at run time with
@@ -437,6 +451,7 @@ impl Kernel {
                 || !openings.graphs.is_empty()
                 || !openings.compose.is_empty()
                 || openings.format.is_some()
+                || openings.current.is_some()
                 || openings.executor.is_some();
             if single_only {
                 return Err(Failure::new(
@@ -565,6 +580,11 @@ impl Kernel {
             }
             graphs.push(spec.graph.clone());
         }
+        if let Some(map) = &openings.current
+            && let Err(failure) = check_current(&client, map, &graphs)
+        {
+            return fail(owner, failure);
+        }
         // An unfenced handler may not shadow an operation the owner answers.
         if !unfenced.is_empty() {
             let discovery = match send(&client, "registry.discover", json!({})) {
@@ -608,6 +628,7 @@ impl Kernel {
                 name: owner_name,
                 client: client.clone(),
                 ledger: openings.ledger_sources,
+                current: openings.current,
             },
             unfenced,
             stop: stop_tx,
@@ -792,6 +813,39 @@ fn check_described(providers: &[Value], unfenced: &[Unfenced]) -> Result<(), Fai
     Ok(())
 }
 
+/// Every operation the current map names is declared `fences: none` and
+/// maps to a graph this app opened at start.
+fn check_current(client: &KernelClient, map: &Current, graphs: &[String]) -> Result<(), Failure> {
+    let discovery = send(client, "registry.discover", json!({})).map_err(|failed| {
+        failed.into_failure("discovery did not answer", "report this to cardo")
+    })?;
+    for op in discovery["operations"].as_array().into_iter().flatten() {
+        let Some(name) = op["name"].as_str() else {
+            continue;
+        };
+        let Some(graph) = map(name) else {
+            continue;
+        };
+        if op["fences_on"] != "none" {
+            return Err(Failure::new(
+                "current_fenced",
+                format!("{name} is mapped to commit at current but is declared with a graph fence"),
+                format!("declare {name} with fences none, or leave it out of .current"),
+            ));
+        }
+        if !graphs.contains(&graph) {
+            return Err(Failure::new(
+                "current_graph_unknown",
+                format!(
+                    "{name} is mapped to graph {graph:?}, which the app does not open at start"
+                ),
+                format!("open {graph} with .graph, or map {name} to a graph the app opens"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_unfenced(unfenced: &[Unfenced]) -> Result<(), Failure> {
     let mut names = BTreeSet::new();
     for handler in unfenced {
@@ -819,6 +873,7 @@ enum Owners {
         name: String,
         client: KernelClient,
         ledger: LedgerSources,
+        current: Option<Current>,
     },
     Routed(Box<dyn OwnerRouter>),
 }
@@ -1137,7 +1192,7 @@ impl OwnerRouter for AppRouter {
     fn current(&self, name: &str) -> Option<Current> {
         match &self.owners {
             Owners::Routed(router) => router.current(name),
-            Owners::One { .. } => None,
+            Owners::One { current, .. } => current.clone(),
         }
     }
 
