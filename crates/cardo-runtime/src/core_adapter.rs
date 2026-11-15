@@ -156,7 +156,7 @@ where
     graphs_directory: Option<PathBuf>,
     derived: Option<Box<dyn crate::derived::DerivedWork<D>>>,
     registry: Registry,
-    migrations: BTreeMap<String, migrations::Migration>,
+    migrations: BTreeMap<(String, Option<u64>), migrations::Migration>,
     rules: Arc<dyn Fn() -> D + Send + Sync>,
     decode_edits: Arc<dyn Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync>,
     bindings: OperationBindings<Graph<D>, Context, OperationResult<D::Edit>, Refusal>,
@@ -652,8 +652,6 @@ where
             self.subscriptions.is_some(),
         );
         discovery["sources"] = self.ledger_sources.discovery(&discovery["ring"]);
-        discovery["unavailable"] = self.unavailable();
-        discovery["graphs_directory"] = json!(self.graphs_directory);
         if let Some(registry) = &self.subscriptions {
             discovery["subscriptions"] = subscriptions::discovery(registry, self.live_subscribers);
         }
@@ -1377,6 +1375,13 @@ where
                 });
                 // Start before publishing the new generation. A failed start
                 // leaves the old declarations and worker intact.
+                let mut proposed = self.registry.clone();
+                let snapshot = if operation == "registry.enable" {
+                    proposed.enable(declarations)
+                } else {
+                    proposed.reload(declarations)
+                }
+                .map_err(|error| activation_rooted(refused(error), &arguments))?;
                 let was_sourced = self.sourced.contains(&provider);
                 let replacement = self.start_worker(&provider)?;
                 if unbound && replacement.is_none() {
@@ -1385,13 +1390,6 @@ where
                     }
                     return Err(failure("worker_configuration_missing", &provider));
                 }
-                let mut proposed = self.registry.clone();
-                let snapshot = if operation == "registry.enable" {
-                    proposed.enable(declarations)
-                } else {
-                    proposed.reload(declarations)
-                }
-                .map_err(|error| activation_rooted(refused(error), &arguments))?;
                 let migrated = if operation == "registry.reload" {
                     match self.prepare_migrations(
                         &proposed.context(),
@@ -1524,13 +1522,19 @@ where
                 // `{"protocol": 3}` is protocol 3's wire asking for the card's
                 // inputs as well (wire v3 §4): the guides and the open graphs.
                 let protocol3 = arguments == json!({"protocol": 3});
-                if fence.is_some() || (arguments != json!({}) && !protocol3) {
+                let metadata = arguments == json!({"metadata": true});
+                if fence.is_some() || (arguments != json!({}) && !protocol3 && !metadata) {
                     return Err(failure(
                         "invalid_input",
                         "discovery takes no arguments or fence",
                     ));
                 }
-                self.wire_discovery(protocol3)
+                let mut discovery = self.wire_discovery(protocol3);
+                if metadata {
+                    discovery["unavailable"] = self.unavailable();
+                    discovery["graphs_directory"] = json!(self.graphs_directory);
+                }
+                discovery
             }
             batch::OPERATION => {
                 return self.dispatch_batch(command_id, fence, arguments, cause);

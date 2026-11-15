@@ -194,7 +194,7 @@ where
     pub(crate) long: Vec<crate::Long>,
     pub(crate) graphs: Vec<GraphSpec>,
     pub(crate) dirs: Vec<PathBuf>,
-    pub(crate) migrations: Vec<(String, Migration)>,
+    pub(crate) migrations: Vec<(String, Option<u64>, Migration)>,
     pub(crate) compose: Vec<Compose<R>>,
     pub(crate) executor: Option<Arc<dyn WorkExecutor>>,
     pub(crate) owners: Option<MakeRouter>,
@@ -363,7 +363,13 @@ where
 
     /// Accepted and stored; applying one is T-13559's.
     pub fn migration(&mut self, type_name: &str, migration: Migration) {
-        self.migrations.push((type_name.into(), migration));
+        self.migrations.push((type_name.into(), None, migration));
+    }
+
+    /// Declare one step in a chain, from this version to the next.
+    pub fn migration_from(&mut self, type_name: &str, from_version: u64, migration: Migration) {
+        self.migrations
+            .push((type_name.into(), Some(from_version), migration));
     }
 
     /// The owner's composition beyond the named openings: Rust workers and
@@ -468,7 +474,9 @@ where
     }
 
     pub fn migrations(&self) -> impl Iterator<Item = (&str, &Migration)> {
-        self.migrations.iter().map(|(name, m)| (name.as_str(), m))
+        self.migrations
+            .iter()
+            .map(|(name, _, m)| (name.as_str(), m))
     }
 }
 
@@ -666,6 +674,7 @@ impl Kernel {
                 health,
                 setup: setup.clone(),
                 status: Mutex::new(json!({})),
+                known_graphs: Mutex::new(BTreeMap::new()),
                 keys: Mutex::new(keys()),
                 store: store.clone(),
                 dirs: None,
@@ -761,9 +770,10 @@ impl Kernel {
         adapter.worker_source(dirs.source());
         adapter.graph_validator(dirs.rules(openings.limits.worker_call));
         adapter.registry_changed(dirs.rules_changed());
-        for (type_name, migrate) in openings.migrations {
-            adapter.migration(
+        for (type_name, from_version, migrate) in openings.migrations {
+            adapter.migration_step(
                 &type_name,
+                from_version,
                 Arc::new(move |payload| {
                     migrate(payload).map_err(|e| DispatchFailure {
                         code: e.code,
@@ -867,7 +877,7 @@ impl Kernel {
         }
         // An unfenced handler may not shadow an operation the owner answers.
         if !unfenced.is_empty() {
-            let discovery = match send(&client, "registry.discover", json!({})) {
+            let discovery = match send(&client, "registry.discover", json!({"metadata": true})) {
                 Ok(discovery) => discovery,
                 Err(failed) => {
                     return fail(
@@ -928,6 +938,7 @@ impl Kernel {
             health,
             setup,
             status: Mutex::new(json!({})),
+            known_graphs: Mutex::new(BTreeMap::new()),
             keys: Mutex::new(keys()),
             store: store.clone(),
             dirs: Some(dirs.clone()),
@@ -1004,7 +1015,7 @@ impl Kernel {
         let mut paths = BTreeMap::new();
         for owner in self.router.list().into_iter().filter(|o| o.started) {
             if let Ok(client) = self.router.select(&owner.name, None, ConnectionId::HOST)
-                && let Ok(discovery) = send(&client, "registry.discover", json!({}))
+                && let Ok(discovery) = send(&client, "registry.discover", json!({"metadata": true}))
                 && let Some(path) = discovery["graphs_directory"].as_str()
             {
                 paths.insert(owner.name, PathBuf::from(path));
@@ -1233,6 +1244,7 @@ pub(crate) struct AppRouter {
     health: Health,
     setup: Setup,
     status: Mutex<Value>,
+    known_graphs: Mutex<BTreeMap<String, u64>>,
     /// Unfenced calls' idempotency keys (keys.rs's table).
     keys: Mutex<Keys>,
     store: Option<cardo_store::Store>,
@@ -1336,7 +1348,7 @@ impl AppRouter {
         });
         if let Some(client) = self.default_client() {
             status["incarnation"] = json!(client.host_incarnation());
-            if let Ok(discovery) = send(&client, "registry.discover", json!({})) {
+            if let Ok(discovery) = send(&client, "registry.discover", json!({"metadata": true})) {
                 status["generation"] = discovery["generation"].clone();
                 status["unavailable"] = discovery["unavailable"].clone();
             }
@@ -1518,7 +1530,7 @@ impl OwnerRouter for AppRouter {
         label: Option<&str>,
         conn: ConnectionId,
     ) -> Result<KernelClient, wire::Refusal> {
-        match &self.owners {
+        let client = match &self.owners {
             Owners::One {
                 name: own, client, ..
             } if own == name => Ok(client.clone()),
@@ -1528,7 +1540,27 @@ impl OwnerRouter for AppRouter {
                 details: json!({"owners": [own]}),
             }),
             Owners::Routed(router) => router.select(name, label, conn),
+        }?;
+        let mut known = self.known_graphs.lock().unwrap_or_else(|p| p.into_inner());
+        if known.get(name) != Some(&client.host_incarnation()) {
+            if let Ok(discovery) = send(&client, "registry.discover", json!({"metadata": true}))
+                && let Some(directory) = discovery["graphs_directory"].as_str()
+            {
+                crate::graph_layout::remember(
+                    self.setup.graphs.parent().unwrap_or(&self.setup.graphs),
+                    matches!(&self.owners, Owners::One { .. }),
+                    name,
+                    Path::new(directory),
+                )
+                .map_err(|e| DispatchFailure {
+                    code: "graph_layout_write_failed".into(),
+                    message: e.to_string(),
+                    details: json!({"fix":"make the instance state directory writable"}),
+                })?;
+            }
+            known.insert(name.into(), client.host_incarnation());
         }
+        Ok(client)
     }
 
     fn release(&self, conn: ConnectionId) {

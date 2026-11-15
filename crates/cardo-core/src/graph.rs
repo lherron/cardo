@@ -619,6 +619,11 @@ impl<D: Rules> Graph<D> {
         // Opening judges the entire rewritten graph, including unchanged
         // available nodes, just as normal load admission does.
         stage.candidate.validate(context)?;
+        graph.check_rebuildable(
+            stage.candidate.nodes(),
+            stage.candidate.nodes().keys(),
+            context,
+        )?;
         Ok((graph, stage))
     }
 

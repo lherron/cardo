@@ -39,6 +39,7 @@ fn location(root: &Path, addr: &Address, graph: &str) -> Result<PathBuf, Fail> {
             ..Args::default()
         },
     );
+    let layout = cardo_app::graph_layout::read(&paths.state);
     let entry = registry::read(root, &addr.mount);
     let mut directory = None;
     let mut single = false;
@@ -76,10 +77,11 @@ fn location(root: &Path, addr: &Address, graph: &str) -> Result<PathBuf, Fail> {
                 "unload its directory or close the graph before moving it",
             )));
         }
-        let discovery = session
-            .read("registry.discover", json!({}), owner.as_deref())?
-            .result;
-        directory = discovery["graphs_directory"].as_str().map(PathBuf::from);
+        directory = cardo_app::graph_layout::read(&paths.state).and_then(|layout| {
+            owner
+                .as_deref()
+                .and_then(|owner| layout["owners"][owner].as_str().map(PathBuf::from))
+        });
     } else if let Some(entry) = &entry {
         let locations = entry.raw["graph_locations"].as_object();
         single = locations.is_some_and(|locations| locations.len() == 1);
@@ -111,6 +113,42 @@ fn location(root: &Path, addr: &Address, graph: &str) -> Result<PathBuf, Fail> {
                     )));
                 }
                 directory = Some(recorded);
+            }
+        }
+    }
+    if directory.is_none()
+        && let Some(layout) = layout
+    {
+        single = layout["single"].as_bool().unwrap_or(false);
+        let known = cardo_app::graph_layout::owners(&layout);
+        let selected = addr
+            .owner
+            .as_ref()
+            .or_else(|| single.then(|| known.keys().next()).flatten());
+        if let Some(owner) = selected {
+            if single && !known.contains_key(owner) {
+                return Err(Fail::Refused(refusal(
+                    "owner_unknown",
+                    "owner",
+                    "the offline single-owner app has no such owner",
+                    "name its recorded owner",
+                )));
+            }
+            if let Some(recorded) = known.get(owner) {
+                let standard = if single {
+                    paths.graphs.clone()
+                } else {
+                    paths.state.join("owners").join(owner).join("graphs")
+                };
+                if *recorded != standard {
+                    return Err(Fail::Refused(refusal(
+                        "graph_location_unknown",
+                        "owner",
+                        "this offline owner used a custom graph directory",
+                        "start the kernel, or use the default owner layout",
+                    )));
+                }
+                directory = Some(recorded.clone());
             }
         }
     }
@@ -182,13 +220,7 @@ pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
     // with a hard link, which fails if another destination already exists.
     let temporary = destination.with_extension(format!("{}.tmp", std::process::id()));
     let write = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
+        cardo_core::persist::write_durable(&temporary, &bytes)?;
         std::fs::hard_link(&temporary, &destination)?;
         std::fs::File::open(destination.parent().expect("graph directory"))?.sync_all()
     })();

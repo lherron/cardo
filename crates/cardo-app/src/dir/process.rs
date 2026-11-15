@@ -465,5 +465,19 @@ pub(super) fn sources(dir: &Path) -> Result<Value, DispatchFailure> {
     } else {
         None
     };
-    Ok(json!({"operations":sources,"rules":rules}))
+    let mut migrations = serde_json::Map::new();
+    for file in super::sorted_files(&dir.join("migrations"), "py") {
+        let text = std::fs::read_to_string(&file).map_err(|e| {
+            refusal(
+                "migration_source_unreadable",
+                &e.to_string(),
+                "make migration files readable UTF-8",
+            )
+        })?;
+        migrations.insert(
+            file.file_name().unwrap().to_string_lossy().into_owned(),
+            json!(text),
+        );
+    }
+    Ok(json!({"operations":sources,"rules":rules,"migrations":migrations}))
 }

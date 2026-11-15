@@ -471,7 +471,7 @@ class _Process:
         violations.extend(bad)
         from cardo import migrations
         try:
-            self.migrations = migrations.load(base)
+            self.migrations = migrations.load(base, sources=captured)
         except Exception as exc:
             violations.append(_violation("migrations", "migration_declaration", str(exc),
                                          "declare one payload migration per type and source version"))

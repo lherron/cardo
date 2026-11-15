@@ -18,12 +18,15 @@ def migration(type, *, from_version):
     return declare
 
 
-def load(base):
+def load(base, sources=None):
     """Operations may declare migrations; migrations/ can declare them too."""
-    for path in sorted((Path(base) / "migrations").glob("*.py")):
+    files = (sources.get("migrations", {}) if sources is not None else
+             {path.name: path.read_text() for path in (Path(base) / "migrations").glob("*.py")})
+    for name, source in sorted(files.items()):
+        path = Path(base) / "migrations" / name
         spec = importlib.util.spec_from_file_location(f"cardo_migration_{path.stem}", path)
         module = importlib.util.module_from_spec(spec)
-        exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
+        exec(compile(source, str(path), "exec"), module.__dict__)
     functions = {}
     for type_name, version, function in _DECLARED:
         key = (type_name, version)

@@ -25,6 +25,7 @@ mod long;
 pub use calls::Cancel;
 pub use long::{Long, LongCall};
 pub mod environment;
+pub mod graph_layout;
 mod kernel;
 pub mod log;
 pub mod parts;
@@ -288,14 +289,25 @@ where
         self
     }
 
-    /// A rewrite for a changed type (§3.9). Accepted and stored; applying
-    /// it is T-13559's.
+    /// Rewrite from the preceding version into the declared schema version.
     pub fn migration(
         mut self,
         type_name: &str,
         migration: impl Fn(Value) -> Result<Value, Failure> + Send + Sync + 'static,
     ) -> Self {
         self.openings.migration(type_name, Arc::new(migration));
+        self
+    }
+
+    /// One step of a retained migration chain, from this version to the next.
+    pub fn migration_from(
+        mut self,
+        type_name: &str,
+        from_version: u64,
+        migration: impl Fn(Value) -> Result<Value, Failure> + Send + Sync + 'static,
+    ) -> Self {
+        self.openings
+            .migration_from(type_name, from_version, Arc::new(migration));
         self
     }
 

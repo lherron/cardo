@@ -13,7 +13,12 @@ where
     /// Register the Rust opening. Directories supply versioned functions from
     /// their replacement worker instead, including chains through older versions.
     pub fn migration(&mut self, type_name: &str, migration: Migration) {
-        self.migrations.insert(type_name.into(), migration);
+        self.migration_step(type_name, None, migration);
+    }
+
+    /// An explicit source version permits retained multi-step chains.
+    pub fn migration_step(&mut self, type_name: &str, from: Option<u64>, migration: Migration) {
+        self.migrations.insert((type_name.into(), from), migration);
     }
 
     pub(super) fn unavailable(&self) -> Value {
@@ -47,14 +52,18 @@ where
                 return Some(answer);
             }
         }
-        if from.checked_add(1) == Some(to) {
-            self.migrations.get(type_name).map(|m| {
-                crate::guard::guarded("migration", || m(payload))
-                    .map_err(|p| p.refusal("migration", crate::guard::Effect::None))?
-            })
-        } else {
-            None
-        }
+        let migration = self
+            .migrations
+            .get(&(type_name.into(), Some(from)))
+            .or_else(|| {
+                (from.checked_add(1) == Some(to))
+                    .then(|| self.migrations.get(&(type_name.into(), None)))
+                    .flatten()
+            });
+        migration.map(|m| {
+            crate::guard::guarded("migration", || m(payload))
+                .map_err(|p| p.refusal("migration", crate::guard::Effect::None))?
+        })
     }
 
     fn migration_edits(
@@ -80,23 +89,21 @@ where
             let target = entry.declaration.schema_version;
             if node.schema_version == target {
                 // Reload checks the new schema even when it keeps the version.
-                if reload == Some(entry.provider.as_str())
-                    && old.node_types().get(&node.type_name) != Some(entry)
-                {
-                    if let Err(error) = registry.check_node(
+                if reload.is_some()
+                    && let Err(error) = registry.check_node(
                         &node.id,
                         &node.type_name,
                         target,
                         &node.payload,
                         Some(&node.domain_attributes),
-                    ) {
-                        return Err(self.type_refusal(
-                            "type_change_needs_version",
-                            &node.type_name,
-                            context,
-                            &error.to_string(),
-                        ));
-                    }
+                    )
+                {
+                    return Err(self.type_refusal(
+                        "type_change_needs_version",
+                        &node.type_name,
+                        context,
+                        &error.to_string(),
+                    ));
                 }
                 continue;
             }
@@ -201,7 +208,7 @@ where
             message: message.clone(),
             details: json!({"type": type_name, "count": count, "ids": ids, "fix": fix,
                 "violations": [{"path": format!("node_type:{type_name}"), "rule": code,
-                    "message": message, "fix": fix}]}),
+                    "message": message, "fix": fix, "type": type_name, "count": count, "ids": ids}]}),
         }
     }
 
@@ -283,11 +290,15 @@ where
                 self.workers.get(&node.provider)
             }
             .ok_or_else(|| failure("worker_unknown", &node.provider))?;
-            let reply = worker.call.lock().unwrap_or_else(|p| p.into_inner()).call(
+            let mut call = worker.call.lock().unwrap_or_else(|p| p.into_inner());
+            let answer = call.call(
                 "validate",
-                json!({"document_id": id, "generation": stage.generation(), "node": node.as_ref()}),
+                json!({"document_id": id,
+                "generation": stage.generation(), "node": node.as_ref()}),
                 self.timeout,
-            )?;
+            );
+            call.finished();
+            let reply = answer?;
             if reply != json!({"valid": true}) {
                 return Err(failure("extension_validation_refused", node_id));
             }
