@@ -295,43 +295,7 @@ where
         } = proposal;
         let context = self.context();
         let doc = self.graph(&graph_id)?;
-        let mut edits = Vec::new();
-        let Value::Array(items) = wire.clone() else {
-            return Err(failure("worker_result_invalid", "edits must be an array"));
-        };
-        for (index, item) in items.into_iter().enumerate() {
-            let Value::Object(mut fields) = item else {
-                return Err(failure(
-                    "worker_result_invalid",
-                    &format!("edits[{index}] must be an object"),
-                ));
-            };
-            let kind = fields
-                .remove("kind")
-                .and_then(|kind| kind.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            let body = Value::Object(fields);
-            let decoded = match kind.as_str() {
-                "set" | "patch" | "link" | "unlink" | "remove" => node_verbs::verb_edits(
-                    &format!("node.{kind}"),
-                    body,
-                    doc.graph_data(),
-                    &context,
-                    false,
-                ),
-                other => match decode_core_edit(other, body) {
-                    Some(decoded) => decoded.map(|edit| vec![edit]).map_err(refused),
-                    None => Err(failure(
-                        "edit_rejected",
-                        &format!(
-                            "edits[{index}]: unknown edit kind {other:?}; a handler proposes set, \
-                             patch, link, unlink, remove, upsert or remove_by_key"
-                        ),
-                    )),
-                },
-            };
-            edits.extend(decoded.map_err(|failure| rooted(failure, &wire))?);
-        }
+        let edits = decode_edits(wire.clone(), doc.graph_data(), &context)?;
         let origin = Origin::new(&operation, "runtime").with_cause(cause);
         let stage = crate::guard::guarded(&operation, || {
             doc.stage_core(&target, edits, origin, &context)
@@ -355,4 +319,46 @@ fn answered(value: Value, fence: Option<WholeGraphFence>) -> AdapterDispatchRepo
         changes: vec![],
         shutdown_persistence: None,
     }
+}
+
+/// Decode a directory proposal against its current candidate.
+pub(super) fn decode_edits(
+    wire: Value,
+    data: &cardo_core::graph_data::GraphData,
+    context: &cardo_core::Context,
+) -> Result<Vec<cardo_core::CoreEdit>, DispatchFailure> {
+    let mut edits = Vec::new();
+    let Value::Array(items) = wire.clone() else {
+        return Err(failure("worker_result_invalid", "edits must be an array"));
+    };
+    for (index, item) in items.into_iter().enumerate() {
+        let Value::Object(mut fields) = item else {
+            return Err(failure(
+                "worker_result_invalid",
+                &format!("edits[{index}] must be an object"),
+            ));
+        };
+        let kind = fields
+            .remove("kind")
+            .and_then(|kind| kind.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let body = Value::Object(fields);
+        let decoded = match kind.as_str() {
+            "set" | "patch" | "link" | "unlink" | "remove" => {
+                node_verbs::verb_edits(&format!("node.{kind}"), body, data, context, false)
+            }
+            other => match decode_core_edit(other, body) {
+                Some(decoded) => decoded.map(|edit| vec![edit]).map_err(refused),
+                None => Err(failure(
+                    "edit_rejected",
+                    &format!(
+                        "edits[{index}]: unknown edit kind {other:?}; a handler proposes set, \
+                             patch, link, unlink, remove, upsert or remove_by_key"
+                    ),
+                )),
+            },
+        };
+        edits.extend(decoded.map_err(|failure| rooted(failure, &wire))?);
+    }
+    Ok(edits)
 }
