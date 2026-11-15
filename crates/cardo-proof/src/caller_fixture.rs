@@ -41,13 +41,21 @@ fn admitted(request: &cardo_app::CallerRequest<'_>) -> Option<Value> {
     let _connection = request.connection;
     Some(json!({"principal":"host", "scope":{"task":"caller-proof"}}))
 }
+fn refused_provider() -> ProviderDeclarations {
+    serde_json::from_value(json!({"provider":"embed_failure","version":"1",
+        "operations":[{"name":"embed_failure.bad","description":"Refuse an undescribed field.",
+            "input":{"kind":"object","fields":{"bare":{"kind":"string"}}},
+            "output":{"kind":"json"},"examples":[{"args":{}}]}]}))
+    .unwrap()
+}
 pub fn run() -> Exit {
     let argv: Vec<String> = std::env::args().collect();
+    let fail_start = argv.iter().any(|a| a == "--fail-start");
     if argv.iter().any(|a| a == "--parts") {
         let words: Vec<String> = argv
             .into_iter()
             .skip(2)
-            .filter(|a| a != "--parts")
+            .filter(|a| a != "--parts" && a != "--fail-start")
             .collect();
         let (args, rest) = Args::parse(&words).unwrap();
         assert!(rest.is_empty());
@@ -57,6 +65,9 @@ pub fn run() -> Exit {
         let mut openings = Openings::new();
         openings.format(Format::new("cardo", 1));
         openings.provider(&provider());
+        if fail_start {
+            openings.provider(&refused_provider());
+        }
         openings.handler(graph().into());
         openings.handler(short().into());
         openings.handler(long().into());
@@ -91,7 +102,7 @@ pub fn run() -> Exit {
         );
         record.write(&record_path).unwrap();
         let signals = Shutdown::on_signal();
-        let kernel = Kernel::start(
+        let kernel = match Kernel::start(
             openings,
             Setup {
                 mount: "caller-fixture".into(),
@@ -100,8 +111,20 @@ pub fn run() -> Exit {
                 socket: Some(socket.clone()),
             },
             Health::default(),
-        )
-        .unwrap();
+        ) {
+            Ok(kernel) => kernel,
+            Err(failure) => {
+                logger.error(
+                    "kernel.start_failed",
+                    json!({"code":failure.code,"message":failure.message}),
+                );
+                record
+                    .failed(&failure, logger.path().to_path_buf())
+                    .write(&record_path)
+                    .unwrap();
+                return Exit(1);
+            }
+        };
         kernel.log_dirs(logger.clone());
         let record = record.serving(kernel.client().unwrap().host_incarnation());
         record.write(&record_path).unwrap();
@@ -121,6 +144,9 @@ pub fn run() -> Exit {
         App::with_arguments("caller-fixture", "caller-fixture [--stock]", |rest| {
             Ok(rest.iter().any(|a| a == "--stock"))
         });
+    if fail_start {
+        app = app.provider(&refused_provider());
+    }
     if !stock {
         app = app.caller(admitted);
     }

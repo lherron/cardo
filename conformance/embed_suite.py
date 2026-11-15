@@ -223,7 +223,9 @@ def reference_profile(binary, cli, root, parts=False):
                '--root', str(root), '--socket', str(root / 's')],
         stop=lambda p: p.terminate(), root=root, mount=mount, socket=root / 's',
         log=root / 'logs' / mount / 'kernel.log', directory=root / 'src/rl',
-        stop_supported=not parts, cli=[str(cli)])
+        stop_supported=not parts, cli=[str(cli)],
+        fail_start=[str(binary), 'caller-fixture', *(['--parts'] if parts else []),
+                    '--root', str(root), '--socket', str(root / 's'), '--fail-start'])
 
 
 def prove_red(binary, cli, workdir, logdir=None):
