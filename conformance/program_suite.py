@@ -262,6 +262,14 @@ WIRE_PROGRAM = r'''import json, os
 from cardo import operations, wire
 
 
+def stalls_after(path, change):
+    try:
+        with open(path) as f: node = f.read().strip()
+    except FileNotFoundError:
+        return False
+    return not node or node in [row['id'] for row in change.upsert or []]
+
+
 def record(p, **entry):
     entry['pid'] = os.getpid()
     with open(p.config['record'] + '.ndjson', 'a') as f:
@@ -381,8 +389,11 @@ def main(p):
             record(p, watch=names[id(watch)], change=change._asdict())
     for change in client.watch(cfg['document'], type='metric'):
         record(p, change=change._asdict())
-        while os.path.exists(cfg['stall']):
-            p.wait(.05)
+        # The stall file names the node whose diff the program takes before
+        # stalling, so a stall set just after one diff cannot stop the next.
+        if stalls_after(cfg['stall'], change):
+            while os.path.exists(cfg['stall']):
+                p.wait(.05)
 '''
 
 
@@ -663,7 +674,7 @@ def g4(suite, broken):
                                       if r['change']['receipt_id'] == receipt])
             assert got and [row['id'] for row in got[0]['change']['upsert']] == [f'm-{i}'] \
                 and not got[0]['change']['reset'], f'G4 each commit yields its diff: {records(h)[-2:]}'
-        (h.dir / 'stall').touch()
+        (h.dir / 'stall').write_text('trigger')
         mark = len(records(h))
         raw.put(doc, 'trigger', {'n': -1})
         assert eventually(lambda: seen(h, 'change', mark)), 'G4 setup: the program took the trigger diff'
