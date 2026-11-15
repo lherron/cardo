@@ -8,6 +8,12 @@
 //! process that dies answers `program_unavailable` and is started again at
 //! the next call. While its directory unloads it refuses new calls
 //! `directory_unloading` and finishes the one it is running.
+//!
+//! A hot reload (design §3.6) retires it: the calls it is running finish,
+//! each within its own deadline, and it exits; it never starts again, and a
+//! call that reaches it after that (one queued behind the call that was
+//! running) refuses `registry_generation_moved`, so its caller calls again
+//! and reaches the new generation's process.
 
 use cardo_execution::codes;
 use cardo_execution::worker::{WorkerConfiguration, WorkerRuntime};
@@ -15,8 +21,8 @@ use cardo_runtime::core_adapter::WorkerCall;
 use cardo_runtime::service::DispatchFailure;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// What the process is started with and loads.
@@ -33,8 +39,11 @@ pub(crate) struct Launch {
 pub(crate) struct HandlerProcess {
     launch: Launch,
     runtime: Mutex<Option<WorkerRuntime>>,
-    in_flight: AtomicUsize,
+    /// Calls admitted whose completion has not yet reached the owner.
+    in_flight: Mutex<usize>,
+    idle: Condvar,
     draining: AtomicBool,
+    retired: AtomicBool,
 }
 
 /// The declarations a fresh process loaded.
@@ -50,16 +59,46 @@ impl HandlerProcess {
         let process = HandlerProcess {
             launch,
             runtime: Mutex::new(Some(runtime)),
-            in_flight: AtomicUsize::new(0),
+            in_flight: Mutex::new(0),
+            idle: Condvar::new(),
             draining: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
         };
         Ok((Arc::new(process), loaded))
     }
 
-    /// Refuses new calls; true once none is running.
-    pub(crate) fn drain(&self) -> bool {
+    /// Refuses new calls, then waits until every admitted call's
+    /// completion has reached the owner (`WorkerCall::finished`). Each call
+    /// ends within its own deadline, so this wait is bounded by theirs.
+    pub(crate) fn drain(&self) {
         self.draining.store(true, Ordering::SeqCst);
-        self.in_flight.load(Ordering::SeqCst) == 0
+        let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        while *in_flight > 0 {
+            in_flight = self.idle.wait(in_flight).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+
+    /// The process of a generation a reload replaced: the call it is
+    /// running finishes, then it exits, on a thread of its own; it is never
+    /// started again.
+    pub(crate) fn retire(self: &Arc<Self>) {
+        self.retired.store(true, Ordering::SeqCst);
+        let process = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("cardo-handler-retire".into())
+            .spawn(move || process.stop());
+    }
+
+    fn admitted(&self) {
+        *self.in_flight.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+    }
+
+    fn finished(&self) {
+        let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        *in_flight = in_flight.saturating_sub(1);
+        if *in_flight == 0 {
+            self.idle.notify_all();
+        }
     }
 
     pub(crate) fn pid(&self) -> Option<u32> {
@@ -80,26 +119,27 @@ impl HandlerProcess {
         }
     }
 
+    /// One call. `Ok` or `Err`, the second member says whether it was
+    /// admitted, so [`Call::finished`] releases it.
     fn call(
         &self,
         operation: &str,
         input: Value,
         timeout: Duration,
-    ) -> Result<Value, DispatchFailure> {
+    ) -> (Result<Value, DispatchFailure>, bool) {
         if self.draining.load(Ordering::SeqCst) {
-            return Err(refusal(
+            let refused = refusal(
                 "directory_unloading",
                 &format!("directory {} is unloading", self.launch.name),
                 &format!(
                     "load the directory again with `cardo <mount> load {}`",
                     self.launch.dir.display()
                 ),
-            ));
+            );
+            return (Err(refused), false);
         }
-        self.in_flight.fetch_add(1, Ordering::SeqCst);
-        let answer = self.call_inner(operation, input, timeout);
-        self.in_flight.fetch_sub(1, Ordering::SeqCst);
-        answer
+        self.admitted();
+        (self.call_inner(operation, input, timeout), true)
     }
 
     fn call_inner(
@@ -112,6 +152,16 @@ impl HandlerProcess {
             .runtime
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if slot.is_none() && self.retired.load(Ordering::SeqCst) {
+            return Err(refusal(
+                "registry_generation_moved",
+                &format!(
+                    "directory {} reloaded before this call started",
+                    self.launch.name
+                ),
+                "call again: the new generation answers",
+            ));
+        }
         if slot.is_none() {
             // The last one died or timed out: a fresh process, loaded again.
             let (runtime, loaded) = spawn(&self.launch)?;
@@ -221,7 +271,21 @@ fn refusal(code: &str, message: &str, fix: &str) -> DispatchFailure {
 }
 
 /// The owner's handle on a handler process.
-pub(crate) struct Call(pub(crate) Arc<HandlerProcess>);
+pub(crate) struct Call {
+    process: Arc<HandlerProcess>,
+    /// The last call was admitted and its completion is not yet with the
+    /// owner.
+    admitted: bool,
+}
+
+impl Call {
+    pub(crate) fn new(process: Arc<HandlerProcess>) -> Call {
+        Call {
+            process,
+            admitted: false,
+        }
+    }
+}
 
 impl WorkerCall for Call {
     fn call(
@@ -230,11 +294,19 @@ impl WorkerCall for Call {
         input: Value,
         timeout: Duration,
     ) -> Result<Value, DispatchFailure> {
-        self.0.call(operation, input, timeout)
+        let (answer, admitted) = self.process.call(operation, input, timeout);
+        self.admitted = admitted;
+        answer
+    }
+
+    fn finished(&mut self) {
+        if std::mem::take(&mut self.admitted) {
+            self.process.finished();
+        }
     }
 
     fn shutdown(&mut self) {
-        self.0.stop();
+        self.process.stop();
     }
 }
 

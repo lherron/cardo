@@ -632,6 +632,7 @@ where
             Err(failure) => return failed_start(failure),
         };
         let client = kernel.client();
+        kernel.log_dirs(logger.component(&format!("{mount}.dirs")));
         record.update(|r| {
             r.graphs = kernel.graphs().to_vec();
             r.dirs = kernel.dirs();

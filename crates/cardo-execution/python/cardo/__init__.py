@@ -8,7 +8,18 @@ class Stopped(SystemExit):
         super().__init__(0)
 
 
-# A directory's handlers declare themselves with these (design §3.3).
-from cardo.handlers import Graph, Node, Proposal, Refusal, operation  # noqa: E402
+# A directory's handlers declare themselves with these (design §3.3). They
+# are imported on first use, so that `python -m cardo.handlers` (the handler
+# process) does not find its own module imported by the package before it
+# runs.
+_HANDLERS = ("operation", "Graph", "Node", "Proposal", "Refusal")
 
-__all__ = ["Stopped", "operation", "Graph", "Node", "Proposal", "Refusal"]
+
+def __getattr__(name):
+    if name in _HANDLERS:
+        from cardo import handlers
+        return getattr(handlers, name)
+    raise AttributeError(f"module 'cardo' has no attribute {name!r}")
+
+
+__all__ = ["Stopped", *_HANDLERS]

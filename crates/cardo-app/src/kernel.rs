@@ -672,6 +672,7 @@ impl Kernel {
             compose(&mut adapter);
         }
         adapter.derived_directories(&openings.dirs);
+        let announcer = adapter.announcer();
         let owner = RuntimeOwner::start_with_keys(
             adapter,
             openings.executor.unwrap_or_else(|| Arc::new(NoWork)),
@@ -799,6 +800,8 @@ impl Kernel {
             return fail(owner, failure);
         }
         dirs.load_remembered(&client);
+        // From here every loaded directory follows the reload contract.
+        dirs.watch(client.clone(), Some(announcer));
         let owner_name = openings
             .owner_name
             .clone()
@@ -843,9 +846,23 @@ impl Kernel {
         router.select(&name, None, ConnectionId::HOST).ok()
     }
 
-    /// The graphs opened at start.
-    pub fn graphs(&self) -> &[String] {
-        &self.graphs
+    /// The graphs open now: those the app opened at start, then those its
+    /// directories opened.
+    pub fn graphs(&self) -> Vec<String> {
+        let mut graphs = self.graphs.clone();
+        if let Some(dirs) = &self.dirs {
+            graphs.extend(dirs.graphs());
+        }
+        graphs
+    }
+
+    /// Directory reloads are logged to `log` from now on (`App` passes the
+    /// kernel log); before, and for an embedder that never calls this, to
+    /// stderr.
+    pub fn log_dirs(&self, log: crate::log::Logger) {
+        if let Some(dirs) = &self.dirs {
+            dirs.log_to(log);
+        }
     }
 
     /// The directories loaded now (design §3.8, the record's `dirs`).
@@ -1107,6 +1124,8 @@ fn kernel_operations() -> Vec<OperationDeclaration> {
         "description": "The directory's absolute path on the kernel's filesystem."}}});
     let unload = json!({"kind": "object", "required": ["name"], "fields": {"name": {"kind": "string",
         "description": "The loaded directory's name, its app.json name."}}});
+    let reload = json!({"kind": "object", "fields": {"name": {"kind": "string",
+        "description": "One loaded directory's name; every loaded directory when left out."}}});
     let mut operations: Vec<OperationDeclaration> = [
         (
             "kernel.load",
@@ -1117,6 +1136,11 @@ fn kernel_operations() -> Vec<OperationDeclaration> {
             "kernel.unload",
             unload,
             "stop loading a directory: its calls finish, its programs stop, its operations leave discovery and its graphs close, saved",
+        ),
+        (
+            "kernel.reload",
+            reload,
+            "apply what changed in the loaded directories now, as the watcher does: changed declarations, handlers and guides by one registry reload, changed programs by restarting them; nothing changed is a no-op that says so",
         ),
     ]
     .into_iter()
@@ -1179,6 +1203,7 @@ impl AppRouter {
             "owners": self.list().into_iter().map(|o| o.name).collect::<Vec<_>>(),
             "dirs": self.dirs.as_ref().map_or(json!([]), |d| d.status()["loaded"].clone()),
             "dirs_failed": self.dirs.as_ref().map_or(json!([]), |d| d.status()["failed"].clone()),
+            "changes": self.dirs.as_ref().map_or(json!({"hot": null, "warm": null}), |d| d.status()["changes"].clone()),
             "services": self.health.services(),
         });
         if let Some(client) = self.default_client() {
@@ -1201,6 +1226,9 @@ impl AppRouter {
         {
             record["dirs"] = json!(dirs.records());
         }
+        // The cold level's last change is this incarnation's start (§3.6).
+        status["changes"]["cold"] = json!({"at": status["record"]["started_at"],
+            "outcome": "started", "incarnation": status["incarnation"], "violations": []});
         status
     }
 
@@ -1325,6 +1353,8 @@ impl AppRouter {
                 return Err(kernel);
             };
             dirs.load_at_run_time(client, std::path::Path::new(path))
+        } else if name == "kernel.reload" {
+            dirs.reload(client, args["name"].as_str())
         } else {
             let Some(dir) = args["name"].as_str() else {
                 return Err(kernel);
@@ -1421,7 +1451,9 @@ impl OwnerRouter for AppRouter {
             "kernel.status" => return Ok(self.status()),
             "kernel.health" => return Ok(self.health()),
             "kernel.stop" => return Ok(json!({"stopping": true})),
-            "kernel.load" | "kernel.unload" => return self.directory(name, args),
+            "kernel.load" | "kernel.unload" | "kernel.reload" => {
+                return self.directory(name, args);
+            }
             _ => {}
         }
         if let Some(unfenced) = self.unfenced(name) {

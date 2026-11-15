@@ -17,14 +17,18 @@
 //! write handler's reads are the node-scoped premise of its edits, and its
 //! edits are core edits (`cardo_runtime::core_adapter`, `sourced.rs`).
 //!
-//! [`Dirs::interpreter`] selects a directory's installed environment;
-//! [`Dirs::start_process`] starts a
-//! directory's handler process apart from the one serving, so a reload can
-//! enable new declarations in a fresh process beside the old (T-13566).
+//! [`Dirs::interpreter`] selects a directory's installed environment
+//! (§3.7). A loaded directory follows the reload contract (§3.5, §3.6;
+//! `reload.rs`): the kernel watches it (`watch.rs`), a changed
+//! declaration, handler or guide loads in a fresh handler process beside
+//! the old and is enabled by one `registry.reload`, and a changed program
+//! restarts alone.
 
 pub(crate) mod process;
+mod reload;
 mod validation;
 pub(crate) use validation::validate;
+mod watch;
 
 use crate::parts::send;
 use crate::record;
@@ -38,10 +42,8 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// How long `unload` waits for a call in flight before it refuses.
-const DRAIN: Duration = Duration::from_secs(120);
 /// How long a program is given to exit after its stdin closes.
 const PROGRAM_GRACE: Duration = Duration::from_secs(2);
 
@@ -129,6 +131,12 @@ impl Refused {
     }
 }
 
+/// A program's state as `kernel.health` lists it.
+fn event_row(event: &cardo_execution::program::ProgramEvent) -> Value {
+    json!({"state": event.state, "pid": event.pid, "restarts": event.restarts,
+        "backoff_ms": event.backoff_ms, "error": event.error, "reason": event.reason})
+}
+
 fn violation(path: &str, rule: &str, message: &str, fix: &str) -> Value {
     json!({"path": path, "rule": rule, "message": message, "fix": fix})
 }
@@ -146,18 +154,24 @@ struct Program {
     name: String,
     process: ProgramProcess,
     last: Value,
+    /// The file's bytes when it was started, for the warm level.
+    source: Vec<u8>,
 }
 
 struct Loaded {
     name: String,
     path: PathBuf,
     origin: Origin,
+    /// The graphs open for it, and the `app.json` entry each opened from.
     graphs: Vec<String>,
+    entries: Vec<Value>,
     operations: Vec<String>,
     types: Vec<String>,
     process: Option<Arc<HandlerProcess>>,
     programs: Vec<Program>,
     loaded_at: String,
+    /// The hot set's files as last loaded or tried (`reload.rs`).
+    hot: reload::Files,
 }
 
 /// The interpreter directories start from, resolved at the first load.
@@ -189,6 +203,10 @@ pub(crate) struct Dirs {
     listener: Mutex<Option<Box<dyn Fn(Vec<record::Dir>) -> bool + Send + Sync>>>,
     /// Remembered directories that did not load at this start.
     failed: Mutex<Vec<Value>>,
+    /// What the reload path needs once the kernel serves (`Dirs::watch`).
+    live: Mutex<Option<reload::Live>>,
+    /// The last change at the hot and the warm level, for `status`.
+    changes: Mutex<reload::Changes>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -218,6 +236,8 @@ impl Dirs {
             host_operations: Mutex::default(),
             listener: Mutex::default(),
             failed: Mutex::default(),
+            live: Mutex::default(),
+            changes: Mutex::default(),
         }
     }
 
@@ -226,7 +246,7 @@ impl Dirs {
         let staged = self.staged.clone();
         Arc::new(move |provider: &str| {
             let process = lock(&staged).remove(provider)?;
-            Some(Box::new(process::Call(process))
+            Some(Box::new(process::Call::new(process))
                 as Box<dyn cardo_runtime::core_adapter::WorkerCall>)
         })
     }
@@ -246,6 +266,14 @@ impl Dirs {
         if published {
             lock(&self.pending_installs).clear();
         }
+    }
+
+    /// Every graph a loaded directory has open.
+    pub(crate) fn graphs(&self) -> Vec<String> {
+        lock(&self.loaded)
+            .values()
+            .flat_map(|l| l.graphs.iter().cloned())
+            .collect()
     }
 
     pub(crate) fn records(&self) -> Vec<record::Dir> {
@@ -270,7 +298,8 @@ impl Dirs {
                        "loaded_at": l.loaded_at})
             })
             .collect();
-        json!({"loaded": loaded, "failed": *lock(&self.failed)})
+        json!({"loaded": loaded, "failed": *lock(&self.failed),
+               "changes": lock(&self.changes).to_json()})
     }
 
     /// Every directory program's last state, for `kernel.health`.
@@ -280,8 +309,7 @@ impl Dirs {
         for dir in loaded.values_mut() {
             for program in &mut dir.programs {
                 for event in program.process.updates() {
-                    program.last = json!({"state": event.state, "pid": event.pid, "restarts": event.restarts,
-                        "backoff_ms": event.backoff_ms, "error": event.error, "reason": event.reason});
+                    program.last = event_row(&event);
                 }
                 let mut row = program.last.clone();
                 row["name"] = json!(format!("{}.{}", dir.name, program.name));
@@ -475,6 +503,7 @@ impl Dirs {
                 "name a directory that exists, with an app.json".into(),
             )
         })?;
+        let hot = reload::hot_files(&dir);
         let mut checked = check(&dir)?;
         let name = checked.name.clone();
         let held = crate::environment::lock(&self.root, &name, false)
@@ -491,72 +520,14 @@ impl Dirs {
                 format!("unload it first with `cardo {} unload {name}`", self.mount),
             ));
         }
-        let discovery =
-            send(client, "registry.discover", json!({"protocol": 3})).map_err(|failed| {
-                Refused::one(
-                    &dir,
-                    "",
-                    "discovery_failed",
-                    format!("{:?}", failed.into_failure("discovery", "")),
-                    "report this to cardo".into(),
-                )
-            })?;
-        let mut collisions = Vec::new();
-        let names = |key: &str| -> BTreeSet<String> {
-            discovery[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e["name"].as_str().map(str::to_owned))
-                .collect()
-        };
-        let mut taken_ops = names("operations");
-        taken_ops.extend(lock(&self.host_operations).iter().cloned());
-        let taken_types = names("node_types");
-        let open: BTreeSet<String> = discovery["graphs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|g| g.as_str().map(str::to_owned))
-            .collect();
-        for t in &checked.types {
-            let type_name = t["name"].as_str().unwrap_or("");
-            if taken_types.contains(type_name) {
-                collisions.push(violation(
-                    &format!("types/{type_name}"),
-                    "duplicate_type",
-                    &format!("type {type_name} is already declared in this app"),
-                    "rename the type, or unload the directory that declares it",
-                ));
-            }
-        }
-        for graph in &checked.graphs {
-            let graph_name = graph["graph"].as_str().unwrap_or("");
-            if open.contains(graph_name) {
-                collisions.push(violation(
-                    &format!("app.json.graphs.{graph_name}"),
-                    "duplicate_graph",
-                    &format!("graph {graph_name:?} is already open in this app"),
-                    "name the graph something no other directory or the app uses",
-                ));
-            }
-        }
+        let taken = self.taken(client, &dir, None)?;
+        let mut collisions = taken.declarations(&checked);
         // The handler process, when the directory has Python.
         let mut process = None;
         if process::has_python(&dir) {
             let (started, loaded) = self.start_process(&name, &dir)?;
             let mut violations = loaded.violations;
-            for op in &loaded.operations {
-                let op_name = op["name"].as_str().unwrap_or("");
-                if taken_ops.contains(op_name) {
-                    violations.push(violation(
-                        &format!("operations:{op_name}"),
-                        "duplicate_operation",
-                        &format!("operation {op_name} is already served by this app"),
-                        "rename the operation, or unload the directory that declares it",
-                    ));
-                }
-            }
+            violations.extend(taken.operations(&loaded.operations));
             violations.append(&mut collisions);
             if !violations.is_empty() {
                 started.stop();
@@ -604,44 +575,16 @@ impl Dirs {
         // Open its graphs, restored from the instance's state when saved.
         let mut opened = Vec::new();
         for graph in &checked.graphs {
-            let graph_name = graph["graph"].as_str().unwrap_or("").to_string();
-            let file = self.graphs_dir.join(format!("{graph_name}.doms.json"));
-            let mut open = json!({"document_id": graph_name});
-            open["durability"] = match graph["durability"].as_str().unwrap_or("per_commit") {
-                "explicit_save" => json!({"mode": "explicit_save", "path": file}),
-                _ => json!({"mode": "per_commit", "path": file}),
-            };
-            if let Some(history) = graph.get("history") {
-                open["history"] = history.clone();
-            }
-            if file.exists() {
-                open["source"] = json!(file);
-            }
-            if let Err(failed) = send(client, "document.open", open) {
-                for done in &opened {
-                    let _ = send(client, "document.close", json!({"document_id": done}));
+            match self.open_graph(client, &dir, graph) {
+                Ok(graph_name) => opened.push(graph_name),
+                Err(refused) => {
+                    for done in &opened {
+                        let _ = send(client, "document.close", json!({"document_id": done}));
+                    }
+                    let _ = send(client, "registry.disable", json!({"provider": name}));
+                    return Err(fail(refused, &process));
                 }
-                let _ = send(client, "registry.disable", json!({"provider": name}));
-                let failure = failed.into_failure(&format!("graph {graph_name} did not open"), "");
-                let fix = if failure.code == "format_required" {
-                    "give the app a saved-graph format (`.format(...)`); a directory's graphs are saved in it".to_string()
-                } else if file.exists() {
-                    format!("repair or move aside the saved graph at {}", file.display())
-                } else {
-                    "fix the graph's entry in app.json".into()
-                };
-                return Err(fail(
-                    Refused::one(
-                        &dir,
-                        &format!("app.json.graphs.{graph_name}"),
-                        &failure.code,
-                        failure.message,
-                        fix,
-                    ),
-                    &process,
-                ));
             }
-            opened.push(graph_name);
         }
         let programs = self.start_programs(&name, &dir);
         let operations = checked
@@ -661,13 +604,16 @@ impl Dirs {
                 path: dir,
                 origin,
                 graphs: opened,
+                entries: checked.graphs,
                 operations,
                 types,
                 process,
                 programs,
                 loaded_at: crate::log::now(),
+                hot,
             },
         );
+        self.watch_path(&name);
         if !self.changed() {
             // Cold start: App publishes the record when it attaches its
             // listener. Keep the locks until that first publication.
@@ -676,42 +622,148 @@ impl Dirs {
         Ok(name)
     }
 
+    /// What this app already declares, less what directory `own` declares:
+    /// the operations, types and open graphs a directory may not take.
+    fn taken(
+        &self,
+        client: &KernelClient,
+        dir: &Path,
+        own: Option<&str>,
+    ) -> Result<Taken, Refused> {
+        let discovery =
+            send(client, "registry.discover", json!({"protocol": 3})).map_err(|failed| {
+                Refused::one(
+                    dir,
+                    "",
+                    "discovery_failed",
+                    format!("{:?}", failed.into_failure("discovery", "")),
+                    "report this to cardo".into(),
+                )
+            })?;
+        let names = |key: &str| -> BTreeSet<String> {
+            discovery[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e["name"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let mut taken = Taken {
+            operations: names("operations"),
+            types: names("node_types"),
+            graphs: discovery["graphs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|g| g.as_str().map(str::to_owned))
+                .collect(),
+        };
+        taken
+            .operations
+            .extend(lock(&self.host_operations).iter().cloned());
+        if let Some(loaded) = own.and_then(|own| {
+            lock(&self.loaded)
+                .get(own)
+                .map(|l| (l.operations.clone(), l.types.clone(), l.graphs.clone()))
+        }) {
+            for op in loaded.0 {
+                taken.operations.remove(&op);
+            }
+            for t in loaded.1 {
+                taken.types.remove(&t);
+            }
+            for g in loaded.2 {
+                taken.graphs.remove(&g);
+            }
+        }
+        Ok(taken)
+    }
+
+    /// Opens one `app.json` graph entry, restored from the instance's
+    /// state when it is saved there.
+    fn open_graph(
+        &self,
+        client: &KernelClient,
+        dir: &Path,
+        graph: &Value,
+    ) -> Result<String, Refused> {
+        let graph_name = graph["graph"].as_str().unwrap_or("").to_string();
+        let file = self.graphs_dir.join(format!("{graph_name}.doms.json"));
+        let mut open = json!({"document_id": graph_name});
+        open["durability"] = match graph["durability"].as_str().unwrap_or("per_commit") {
+            "explicit_save" => json!({"mode": "explicit_save", "path": file}),
+            _ => json!({"mode": "per_commit", "path": file}),
+        };
+        if let Some(history) = graph.get("history") {
+            open["history"] = history.clone();
+        }
+        if file.exists() {
+            open["source"] = json!(file);
+        }
+        if let Err(failed) = send(client, "document.open", open) {
+            let failure = failed.into_failure(&format!("graph {graph_name} did not open"), "");
+            let fix = if failure.code == "format_required" {
+                "give the app a saved-graph format (`.format(...)`); a directory's graphs are saved in it".to_string()
+            } else if file.exists() {
+                format!("repair or move aside the saved graph at {}", file.display())
+            } else {
+                "fix the graph's entry in app.json".into()
+            };
+            return Err(Refused::one(
+                dir,
+                &format!("app.json.graphs.{graph_name}"),
+                &failure.code,
+                failure.message,
+                fix,
+            ));
+        }
+        Ok(graph_name)
+    }
+
+    /// Saves (when it is saved on request) and closes one graph; what it
+    /// saved stays in the instance's state.
+    fn close_graph(client: &KernelClient, graph: &str) -> bool {
+        // per_commit graphs refuse save_mode: every commit is saved.
+        let _ = send(client, "document.save", json!({"document_id": graph}));
+        send(client, "document.close", json!({"document_id": graph})).is_ok()
+    }
+
     fn start_programs(&self, name: &str, dir: &Path) -> Vec<Program> {
-        let programs = dir.join("programs");
-        let Ok(entries) = std::fs::read_dir(&programs) else {
-            return Vec::new();
-        };
-        let mut files: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|ext| ext == "py"))
-            .collect();
-        files.sort();
-        let Ok(pin) = self.interpreter(dir) else {
-            return Vec::new();
-        };
-        files
+        reload::program_files(dir)
             .into_iter()
-            .filter_map(|file| {
-                let stem = file.file_stem()?.to_str()?.to_string();
-                let config = json!({"socket": self.socket, "mount": self.mount, "dir": dir,
-                                "directory": name, "program": stem});
-                let process = ProgramProcess::start(ProgramSpec {
-                    worker: pin.worker("cardo.program", std::slice::from_ref(&programs)),
-                    entry: stem.clone(),
-                    config: Arc::new(move |_| Ok(config.clone())),
-                    initial_restarts: 0,
-                    alive_within: None,
-                    stop_grace: PROGRAM_GRACE,
-                    updated: Arc::new(|| {}),
-                });
-                Some(Program {
-                    name: stem,
-                    process,
-                    last: json!({"state": "starting"}),
-                })
-            })
+            .filter_map(|(stem, source)| self.start_program(name, dir, &stem, source, || {}))
             .collect()
+    }
+
+    /// Starts `programs/<stem>.py` under the supervisor; `updated` is
+    /// called on each of its state changes.
+    fn start_program(
+        &self,
+        name: &str,
+        dir: &Path,
+        stem: &str,
+        source: Vec<u8>,
+        updated: impl Fn() + Send + Sync + 'static,
+    ) -> Option<Program> {
+        let pin = self.interpreter(dir).ok()?;
+        let programs = dir.join("programs");
+        let config = json!({"socket": self.socket, "mount": self.mount, "dir": dir,
+                            "directory": name, "program": stem});
+        let process = ProgramProcess::start(ProgramSpec {
+            worker: pin.worker("cardo.program", std::slice::from_ref(&programs)),
+            entry: stem.into(),
+            config: Arc::new(move |_| Ok(config.clone())),
+            initial_restarts: 0,
+            alive_within: None,
+            stop_grace: PROGRAM_GRACE,
+            updated: Arc::new(updated),
+        });
+        Some(Program {
+            name: stem.into(),
+            process,
+            last: json!({"state": "starting"}),
+            source,
+        })
     }
 
     /// `kernel.unload {name}`, in §3.8's order.
@@ -741,27 +793,11 @@ impl Dirs {
                 ),
             ));
         };
-        // 1. Short calls in flight finish; new ones refuse.
+        // 1. Short calls in flight finish, each within its own deadline,
+        // and their completions reach the owner before the disable below;
+        // new ones refuse.
         if let Some(process) = &process {
-            let started = Instant::now();
-            while !process.drain() {
-                if started.elapsed() > DRAIN {
-                    return Err(Refused::unload(
-                        here,
-                        "name",
-                        "unload_timeout",
-                        format!(
-                            "a call to {name} is still running after {} s",
-                            DRAIN.as_secs()
-                        ),
-                        "wait for the call to answer, then unload again".into(),
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            // The finished call's completion reaches the owner before the
-            // disable below: the worker thread sends it right after the call.
-            std::thread::sleep(Duration::from_millis(50));
+            process.drain();
         }
         // 2. Its programs stop.
         let mut programs = lock(&self.loaded)
@@ -791,15 +827,14 @@ impl Dirs {
         // 4. Its graphs close; a per-commit graph is already saved.
         let mut closed = Vec::new();
         for graph in &graphs {
-            if send(client, "document.save", json!({"document_id": graph})).is_err() {
-                // per_commit graphs refuse save_mode: every commit is saved.
-            }
-            if send(client, "document.close", json!({"document_id": graph})).is_ok() {
+            if Self::close_graph(client, graph) {
                 closed.push(graph.clone());
             }
         }
         // 5. It is forgotten.
-        lock(&self.loaded).remove(name);
+        if let Some(loaded) = lock(&self.loaded).remove(name) {
+            self.unwatch_path(&loaded.path);
+        }
         drop(_changing);
         self.changed();
         Ok(json!({"unloaded": name, "closed": closed}))
@@ -807,6 +842,8 @@ impl Dirs {
 
     /// Stops every directory's programs and handler process, at shutdown.
     pub(crate) fn stop_all(&self) {
+        // The watcher first, so no reload starts while the kernel stops.
+        drop(lock(&self.live).take());
         let mut loaded = lock(&self.loaded);
         for dir in loaded.values() {
             for program in &dir.programs {
@@ -818,6 +855,60 @@ impl Dirs {
                 program.process.stop();
             }
         }
+    }
+}
+
+/// What a directory may not declare: names this app already serves.
+struct Taken {
+    operations: BTreeSet<String>,
+    types: BTreeSet<String>,
+    graphs: BTreeSet<String>,
+}
+
+impl Taken {
+    /// One violation per type or graph of `checked` that is taken.
+    fn declarations(&self, checked: &Checked) -> Vec<Value> {
+        let mut collisions = Vec::new();
+        for t in &checked.types {
+            let type_name = t["name"].as_str().unwrap_or("");
+            if self.types.contains(type_name) {
+                collisions.push(violation(
+                    &format!("types/{type_name}"),
+                    "duplicate_type",
+                    &format!("type {type_name} is already declared in this app"),
+                    "rename the type, or unload the directory that declares it",
+                ));
+            }
+        }
+        for graph in &checked.graphs {
+            let graph_name = graph["graph"].as_str().unwrap_or("");
+            if self.graphs.contains(graph_name) {
+                collisions.push(violation(
+                    &format!("app.json.graphs.{graph_name}"),
+                    "duplicate_graph",
+                    &format!("graph {graph_name:?} is already open in this app"),
+                    "name the graph something no other directory or the app uses",
+                ));
+            }
+        }
+        collisions
+    }
+
+    /// One violation per declared operation that is taken.
+    fn operations(&self, operations: &[Value]) -> Vec<Value> {
+        operations
+            .iter()
+            .filter_map(|op| op["name"].as_str())
+            .filter(|op_name| self.operations.contains(*op_name))
+            .map(|op_name| {
+                violation(
+                    &format!("operations:{op_name}"),
+                    "duplicate_operation",
+                    &format!("operation {op_name} is already served by this app"),
+                    "rename the operation, or unload the directory that declares it",
+                )
+            })
+            .collect()
     }
 }
 
@@ -1031,17 +1122,43 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
             "leave feeds empty until feeds from a directory land",
         );
     }
-    if app
-        .get("limits")
-        .and_then(Value::as_object)
-        .is_some_and(|l| !l.is_empty())
-    {
-        push(
+    match app.get("limits") {
+        None => {}
+        Some(Value::Object(limits)) => {
+            for (key, value) in limits {
+                let at = format!("app.json.limits.{key}");
+                match key.as_str() {
+                    "batch_seconds" => {
+                        if !value.as_u64().is_some_and(|n| n > 0) {
+                            push(
+                                &at,
+                                "invalid_field",
+                                format!("batch_seconds {value} is not a positive whole number"),
+                                "write the deadline of one graph.batch in whole seconds, for example 30",
+                            );
+                        }
+                    }
+                    "long_calls" => push(
+                        &at,
+                        "not_built_yet",
+                        "long_calls comes with long operations, not built yet".into(),
+                        "leave long_calls out until long operations land (T-13557)",
+                    ),
+                    _ => push(
+                        &at,
+                        "unknown_field",
+                        format!("limits has no field {key:?}"),
+                        "limits takes batch_seconds",
+                    ),
+                }
+            }
+        }
+        Some(_) => push(
             "app.json.limits",
-            "not_built_yet",
-            "a directory's limits are not built yet".into(),
-            "leave limits out until long operations land (T-13557)",
-        );
+            "invalid_field",
+            "limits is not an object".into(),
+            "write limits as {\"batch_seconds\": 30}",
+        ),
     }
     if let Some(python) = app.get("python")
         && !python

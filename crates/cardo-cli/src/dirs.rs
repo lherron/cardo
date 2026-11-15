@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 /// `cardo serve DIR [--root R] [--instance I] [--socket S]`: the generic
 /// kernel, `App::new(name).dir(DIR).run()` and nothing else, in the
-/// foreground. `name` is the directory's `app.json` name.
+/// foreground. `name` is the directory's `app.json` name, and its `limits`
+/// are the app's (design §9.2): `batch_seconds` today.
 pub fn serve(argv: &[String]) -> u8 {
     let usage = |problem: &str| -> u8 {
         eprintln!("cardo serve: {problem}");
@@ -25,8 +26,8 @@ pub fn serve(argv: &[String]) -> u8 {
         return usage("name one directory");
     };
     let dir = absolute(dir);
-    let name = match app_name(&dir) {
-        Ok(name) => name,
+    let (name, limits) = match app_name(&dir) {
+        Ok(read) => read,
         Err(error) => {
             out::print(&json!({"ok": false, "error": error}));
             out::refusal_lines(&error);
@@ -35,15 +36,17 @@ pub fn serve(argv: &[String]) -> u8 {
     };
     cardo_app::App::new(&name)
         .args(args)
+        .limits(limits)
         .dir(dir)
         .run()
         .0
         .clamp(0, 255) as u8
 }
 
-/// The directory's `app.json` name, read only to name the app; the kernel
-/// checks the directory in full when it loads it.
-fn app_name(dir: &Path) -> Result<String, Value> {
+/// The directory's `app.json` name and limits, read only to compose the
+/// app; the kernel checks the directory in full when it loads it, and a
+/// `limits` it refuses refuses the start there.
+fn app_name(dir: &Path) -> Result<(String, cardo_app::Limits), Value> {
     let file = dir.join("app.json");
     let app: Value = std::fs::read(&file)
         .map_err(|e| e.to_string())
@@ -56,14 +59,19 @@ fn app_name(dir: &Path) -> Result<String, Value> {
                 "give the directory an app.json with at least {\"name\": \"<directory name>\"}",
             )
         })?;
-    app["name"].as_str().map(str::to_owned).ok_or_else(|| {
+    let mut limits = cardo_app::Limits::default();
+    if let Some(seconds) = app["limits"]["batch_seconds"].as_u64().filter(|s| *s > 0) {
+        limits.batch_seconds = seconds;
+    }
+    let name = app["name"].as_str().map(str::to_owned).ok_or_else(|| {
         out::refusal(
             "name_missing",
             "app.json.name",
             "app.json names no directory",
             "add \"name\": \"<directory name>\" to app.json",
         )
-    })
+    })?;
+    Ok((name, limits))
 }
 
 fn absolute(path: &str) -> PathBuf {

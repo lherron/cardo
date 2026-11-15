@@ -46,7 +46,7 @@ Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `re
 | `follow SOURCE [--filter JSON] [--after CURSOR \| start] --for SECONDS` | `events.subscribe {source, after, incarnation}` | each row as a line, then `end` with the cursor; exit 3 |
 | `diff --since RECEIPT \| REVISION` | `graph.query`, then a ring replay of receipts | the receipts after that point in this session and the ids they changed |
 | `status` | `kernel.status`, or the record when not live | see §5 |
-| `reload` | `kernel.reload` | its answer; a kernel that declares none refuses `reload_unsupported` |
+| `reload` | `kernel.reload` | `{changed, directories: [{directory, hot, warm}]}`: what changed in each loaded directory and was applied, `changed: false` when nothing was (design §3.6); a kernel that declares none refuses `reload_unsupported` |
 | `stop [--timeout S]`, `restart [--timeout S]` | `kernel.stop` | see §5 |
 | `log [--lines N] [--for SECONDS]` | nothing: it reads `logs/<app>/<kernel or instance>.log` | the last lines, then new ones until the bound |
 | `perf` | `perf.snapshot` | the snapshot |
@@ -60,7 +60,7 @@ Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `re
 
 ## 5. Status, stop and restart
 
-- `status` on a live mount prints `kernel.status` with `live: true`. On a mount that is not live it reads the record, prints `{live: false, state, failure, record}` and exits 75 (design §3.6). A `failed` record's stderr line is its failure's code, message and fix; a record still `starting` whose pid is gone says the start died without reporting and names its log.
+- `status` on a live mount prints `kernel.status` with `live: true`. Its `changes` holds the last change at each level of the reload contract (`hot`, `warm`, `cold`: when, the outcome, the violations), and for a refused one each violation is also a `code: path: message -- fix: …` line on stderr. On a mount that is not live it reads the record, prints `{live: false, state, failure, record}` and exits 75 (design §3.6). A `failed` record's stderr line is its failure's code, message and fix; a record still `starting` whose pid is gone says the start died without reporting and names its log.
 - `stop` sends `kernel.stop` and waits until the kernel releases its lock (30 s by default, exit 3 past it).
 - `restart` reads the record's `start` (design §4). `by: start` stops the kernel, runs the recorded `argv` again in the recorded `cwd`, in its own process group with its output appended to `logs/<app>/<kernel or instance>.start.log`, and waits until a new record reads `serving` (60 s by default). It prints the new pid and incarnation beside the previous ones. A new record that reads `failed` refuses with that record's code, message and fix; a process that exits first refuses `start_failed` with the last lines of the start log. `by: foreground` refuses `restart_unsupported` before anything is stopped, with the recorded command in the fix line.
 

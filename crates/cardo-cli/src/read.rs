@@ -331,6 +331,18 @@ pub fn status(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail>
     let mut result = s.read("kernel.status", json!({}), None)?.result;
     result["live"] = json!(true);
     out::print(&result);
+    // The last change at a level that was refused: one line per violation
+    // with its fix (design §3.6), as a refusal prints them.
+    for level in ["hot", "warm"] {
+        let change = &result["changes"][level];
+        if change["violations"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+        {
+            out::refusal_lines(&json!({"code": change["code"].as_str().unwrap_or(level),
+                "message": change["message"], "details": {"violations": change["violations"]}}));
+        }
+    }
     Ok(())
 }
 
