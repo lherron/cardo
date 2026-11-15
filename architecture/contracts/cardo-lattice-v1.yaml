@@ -10,11 +10,11 @@ task: T-13535
 task_slug: lattice-rewrite-spec
 
 approved_source:
-  draft: r15
+  draft: r18
   contract: docs/cardo-lattice-v1.md
-  normative_sections: "0-23"
-  submission: EN-54112
-  repository_revision_reviewed: 40fa1fd
+  normative_sections: "0-26"
+  submission: EN-54190
+  repository_revision_reviewed: 18929b8
 
 previous_approval:
   draft: r2
@@ -25,15 +25,106 @@ previous_approval:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the canonical r15 lattice v1 design at 40fa1fd. It supersedes
+  Approves the canonical r18 lattice v1 design at 18929b8. It supersedes
   earlier lattice approval boundaries where the submitted revisions change
   them, including Lance's decisions carried in r6-r10. Those revisions had
-  no separate Daedalus approval; the complete r15 proposal now does. Earlier
+  no separate Daedalus approval; the complete r18 proposal now does. Earlier
   amendments below retain their historical scopes and evidence. This is
   design approval, not an implementation grade. The pinned canonical source
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: r18-product-openings-and-panic-settlement
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-15
+    task: T-13535
+    submission: EN-54190
+    draft: r18, revised after rejections EN-54179 and EN-54189
+    source: docs/cardo-lattice-v1.md
+    repository_revision_reviewed: 18929b8
+    normative_sections: "3.10, 9.1-9.4, 11, 13.1 and revision summaries 24-26"
+    scope: >-
+      Approves the bypass-study openings and composition changes from r16,
+      corrected by r17's restricted graph-handler interface and r18's
+      effect-dependent panic settlement. Other approved r15 boundaries stand.
+    boundaries:
+      - >-
+        App::run is composed from public parts, with one implementation.
+        A parts-composed owner takes the same openings as App. Parts install
+        no signal handlers, never exit the process, return startup errors,
+        expose wire stop/join to the embedder's runtime, honor embedder
+        teardown order and support repeated start/stop in one process.
+      - >-
+        The Arguments opening receives nonstandard arguments and supplies
+        parsed values to open specs, services and handlers. Rust unfenced
+        handlers run on their connection thread, off the owner, may block
+        and run concurrently across connections; each connection's own
+        non-held answers retain order. Format, Clock and Limits are explicit
+        openings as specified in section 9.2.
+      - >-
+        Product Rust graph handlers receive a read view and id allocation,
+        with no stage/commit methods; only returned edits reach cardo's
+        stage/commit path. The old mutable-Graph binding remains internal
+        to cardo-runtime and is not the product opening. Panics in handlers
+        or product Rules checking their candidate refuse handler_panicked,
+        preserving committed graph state, history, graph receipts and
+        graph events. The refusal carries panic message/source location;
+        logging and health count it. Allocated ids remain consumed. Panics
+        in cardo's commit code or outside the handler boundary remain fatal.
+      - >-
+        Handler-panic idempotency settlement follows effect. None is allowed
+        only for a graph operation with no managed-store write or writes
+        known rolled back; only then is its key released. Every other case,
+        including every panicked unfenced operation, is unknown and retains
+        an uncertain key; repeats refuse idempotency_uncertain without
+        performing. The store handle records non-rolled-back writes; a
+        per-call transaction rollback counts as no store write. Graph and
+        store remain separate transactions.
+      - >-
+        Cancel/timeout answers carry effect none or unknown: unstarted work
+        that will not run is none, taken work is unknown unless the Rust
+        handler supplies the classification. Killed Python long calls are
+        unknown; product-specific deadline refusals carry the same field.
+      - >-
+        Executor behavior is explicitly deferred to a later spec/task with
+        Arris before its conversion. Signal-pipeline extends as a Rust
+        binary; seraxis serve extends while its Unity plugin composes parts.
+        Other submitted product dispositions remain.
+    review_disposition:
+      F1: >-
+        Resolved by replacing the product's mutable live Graph receiver with
+        a read view and id allocation, publishing only returned edits after
+        successful execution and candidate checks.
+      F2: >-
+        Resolved by releasing keys only for known-none effects and retaining
+        uncertain claims for unknown effects, including store writes that
+        survive panic and all panicked unfenced operations.
+    law_disposition: >-
+      Amends cardo.lattice-v1 to canonical r18. Extends its protocol-3
+      idempotency successor with explicit effect-dependent panic settlement,
+      preserving cardo.wire-v2-idempotency's no-release-while-uncertain rule.
+      Updates the App/parts and product-handler authority boundaries without
+      changing core graph commit, graph/store transaction separation or
+      protocol-2 contracts. Executor remains a named deferred contract;
+      no implementation grade or additional accepted-risk record is created.
+    verification:
+      method: Submitted revisions/diffs, bypass study, active contracts and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-54169
+        - EN-54179
+        - EN-54181
+        - EN-54189
+        - EN-54190
+        - "docs/cardo-lattice-v1.md at 830dc6d, ecf8dd1 and 18929b8"
+        - "/Users/lherron/praesidium/var/wrkq-artifacts/T-13564/bypass-reasons.md"
+        - "crates/cardo-runtime/src/operation.rs:11-14"
+        - "crates/cardo-runtime/src/core_adapter.rs:95, 1295-1318"
+        - "crates/cardo-core/src/graph.rs:708-732, 866-875"
+        - "crates/cardo-runtime/src/keys.rs:66-75, 92-107"
+        - "crates/cardo-store/src/idempotency.rs:109-142, 192-212"
   - id: r15-directory-runtime-and-whole-graph-moves
     decision: APPROVE
     decided_by: daedalus
@@ -563,6 +654,31 @@ boundaries:
     Short handlers never call their own mount and
     attempts refuse reentrant_call immediately. A long operation or program
     performs append-plus-write composition from its own process.
+    App::run uses the same public parts available to embedders. Parts accept
+    the same openings, return start errors, install no signals, never exit
+    the process, expose stop/join to the embedder's runtime, honor embedder
+    teardown order and support repeated start/stop within one process.
+  - >-
+    Product Rust graph handlers have a read view and id allocation, never
+    a live mutable Graph or stage/commit authority. Cardo stages and commits
+    only their returned edits. Handler and product candidate-Rules panics
+    refuse handler_panicked with message/source location while preserving
+    graph state/history/receipts/events; ids remain consumed and health/logs
+    record the panic. Cardo commit-code and other owner panics remain fatal.
+    Managed-store effects remain a separate transaction boundary.
+  - >-
+    Handler-panicked carries effect. A known-none graph operation with no
+    store write or rolled-back store writes releases its idempotency key.
+    Unknown effects retain uncertain keys and repeats never perform; every
+    panicked unfenced operation is unknown. A store handle records writes
+    not rolled back. Cancel and timeout also carry none/unknown as specified
+    in section 3.10, with killed Python long calls classified unknown.
+  - >-
+    Rust unfenced handlers run on connection threads, off the owner, and
+    may block concurrently across connections. Arguments, Format, Clock
+    and Limits are explicit openings. Executor semantics remain a named
+    gap to resolve with Arris before conversion. Signal-pipeline extends
+    in Rust; seraxis serve extends and its Unity plugin embeds through parts.
   - >-
     Long operations hold no write lane: they are unfenced or read-only.
     Each Python call has a separate process and declared timeout, uses the
@@ -652,6 +768,8 @@ law_disposition:
       cardo.wire-v2-idempotency: sections 3.12 and 15 replace incarnation-
       bounded in-memory keys with managed-store durability and restart
       uncertainty for the submitted protocol-3 operation contract.
+      Section 9.1 retains uncertain keys after handler panic whenever effects
+      may have landed; release is limited to known-none effects.
     - >-
       cardo.wire-v2-held-answers: long operations use held answers and
       add the call.cancel built-in under section 3.10.
@@ -676,6 +794,11 @@ law_disposition:
       environment and handler process per directory, and extend load/install
       exclusion through registry publication. Whole-graph movement preserves
       graph-owned ingest checkpoints under cardo.projections-v1.
+    - >-
+      R16-r18 define the common App/parts openings and a product Rust
+      handler interface without direct commit authority. Recoverable handler
+      and candidate-Rules panics preserve graph publication boundaries and
+      retain idempotency claims whenever effects may have landed.
   preserved: >-
     Protocol 2 kernels and their existing contracts are unchanged. Other
     routing, isolation and core-semantic boundaries remain in force except
@@ -721,10 +844,17 @@ review_disposition:
     their intended destinations. Section 12 gate 4 exercises the cited path.
 
 verification:
-  method: Canonical r15, revision diffs, active contracts and source reading.
+  method: Canonical r18, revision diffs, bypass study, active contracts and source reading.
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
+    - EN-54179
+    - EN-54189
+    - EN-54190
+    - "docs/cardo-lattice-v1.md at 18929b8"
+    - "/Users/lherron/praesidium/var/wrkq-artifacts/T-13564/bypass-reasons.md"
+    - "crates/cardo-runtime/src/keys.rs:66-75, 92-107"
+    - "crates/cardo-store/src/idempotency.rs:109-142, 192-212"
     - EN-54110
     - EN-54112
     - "docs/cardo-lattice-v1.md at 40fa1fd"

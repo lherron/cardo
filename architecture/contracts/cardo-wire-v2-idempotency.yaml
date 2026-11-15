@@ -6,12 +6,14 @@ title: Wire v2 idempotent operations
 protocol_3_successor:
   record: cardo.lattice-v1
   task: T-13535
-  submission: EN-54093
-  revision: 1281508
+  submission: EN-54190
+  revision: 18929b8
   scope: >-
     Lattice sections 3.12 and 15 extend protocol-3 operation idempotency
     with managed-store keys/outcomes and uncertain replay after kernel
-    death. This record retains its protocol-2 in-memory, incarnation-bounded
+    death. Lattice section 9.1 also releases a panicked call's key only for
+    known-none effects; unknown effects retain uncertain ownership. This
+    record retains its protocol-2 in-memory, incarnation-bounded
     meaning. The successor is design approval, not an implementation grade.
 decision: APPROVE
 decided_by: daedalus
