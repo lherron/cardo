@@ -1531,7 +1531,13 @@ where
                 self.wire_discovery(protocol3)
             }
             batch::OPERATION => {
-                return self.dispatch_batch(command_id, fence, arguments, cause);
+                return self.dispatch_batch(
+                    command_id,
+                    fence,
+                    arguments,
+                    cause,
+                    caller.map(serde_json::Value::String),
+                );
             }
             "document.save" => {
                 if fence.is_some() {

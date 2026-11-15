@@ -39,6 +39,7 @@ enum Runs {
     Verb,
     Bound,
     Worker,
+    Sourced,
 }
 
 /// A batch between its calls: what has been applied, what is left.
@@ -50,6 +51,7 @@ pub(super) struct BatchRun<E> {
     results: Vec<Value>,
     deadline: Instant,
     seconds: u64,
+    caller: Option<Value>,
 }
 
 impl<E> BatchRun<E> {
@@ -123,6 +125,7 @@ where
         fence: Option<TargetFence>,
         mut arguments: Value,
         cause: Option<Value>,
+        caller: Option<Value>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let (id, target) = Self::target(fence.as_ref(), &mut arguments)?;
         let calls = match arguments.as_object_mut().map(std::mem::take) {
@@ -187,6 +190,7 @@ where
             results: Vec::new(),
             deadline: Instant::now() + Duration::from_secs(seconds),
             seconds,
+            caller,
         };
         self.advance_batch(command_id, Box::new(run))
     }
@@ -261,14 +265,14 @@ where
             Some("it declares idempotency, which keys one call")
         } else if declaration.holds {
             Some("it holds its answer")
-        } else if self.sourced.contains(&entry.provider) {
-            // Its handler runs off the lane under its own reads (sourced.rs).
-            Some("it is a directory's Python handler, which a batch does not call yet")
         } else {
             None
         };
         if let Some(why) = why {
             return Err(unsupported(index, op, why));
+        }
+        if self.sourced_operation(op) {
+            return Ok(Runs::Sourced);
         }
         match self.bindings.get(op) {
             Some(binding) if binding.provider == entry.provider => Ok(Runs::Bound),
@@ -301,7 +305,7 @@ where
             let op = run.calls[index].0.op.clone();
             let runs = run.calls[index].1;
             let args = std::mem::take(&mut run.calls[index].0.args);
-            if runs == Runs::Worker {
+            if matches!(runs, Runs::Worker | Runs::Sourced) {
                 return self
                     .batch_worker(command_id, run, args)
                     .map_err(|f| at(f, index, &op));
@@ -403,7 +407,8 @@ where
                 .collect(),
         };
         let left = run.deadline.saturating_duration_since(Instant::now());
-        let input = json!({"snapshot": snapshot, "arguments": arguments});
+        let input = json!({"snapshot": snapshot, "arguments": arguments, "caller": run.caller.clone().unwrap_or_else(|| json!("unknown"))});
+        let caller = run.caller.clone();
         let mut report = self.worker_request(
             command_id,
             &provider,
@@ -412,6 +417,7 @@ where
             Pending::Batch { run, output },
         )?;
         if let AdapterDisposition::Pending(work) = &mut report.disposition {
+            work.input["caller"] = caller.unwrap_or_else(|| json!("unknown"));
             work.input["timeout_ms"] = json!(left.min(self.timeout).as_millis() as u64);
         }
         Ok(report)
@@ -433,6 +439,44 @@ where
                     "registry_generation_moved",
                     "provider generation changed during the batch",
                 ));
+            }
+            if run.calls[index].1 == Runs::Sourced {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Proposal {
+                    value: Value,
+                    #[serde(default)]
+                    edits: Option<Value>,
+                    #[serde(default)]
+                    reads: Vec<cardo_core::ReadPredicate>,
+                }
+                let proposed: Proposal = serde_json::from_value(reply)
+                    .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
+                output
+                    .check(&proposed.value, "output")
+                    .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
+                // The lane is held for the entire batch; this snapshot's
+                // reads cannot race another commit. Decode core edits on
+                // the candidate, including nodes earlier calls created.
+                let _reads = proposed.reads;
+                let context = self.context();
+                let graph = self.graph(&run.graph_id)?;
+                let wire = proposed.edits.unwrap_or_else(|| json!([]));
+                // Apply individually so a later edit in this proposal can
+                // refer to a node an earlier edit just created.
+                let items = wire
+                    .as_array()
+                    .ok_or_else(|| failure("worker_result_invalid", "edits must be an array"))?;
+                for item in items {
+                    let view = graph.batch_view(&run.batch, (self.rules)());
+                    let edits = sourced::decode_edits(json!([item]), view.graph_data(), &context)?;
+                    crate::guard::guarded(&op, || {
+                        graph.batch_apply_core(&mut run.batch, edits, &context)
+                    })
+                    .map_err(|panic| panic.refusal(&op, crate::guard::graph_call_effect()))?
+                    .map_err(|error| rooted(refused(error), &wire))?;
+                }
+                return Ok(proposed.value);
             }
             let proposed: ProposedBatch = serde_json::from_value(reply)
                 .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
