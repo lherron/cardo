@@ -261,12 +261,15 @@ impl Dirs {
 
     fn reload_hot(&self, client: &KernelClient, name: &str, dir: &Path, cause: Cause) -> Value {
         let at = crate::log::now();
-        let record = match self.reload_declarations(client, name, dir) {
+        match self.reload_declarations(client, name, dir) {
             Ok(done) => {
                 let record = json!({"at": at, "directory": name, "cause": cause.name(),
                     "outcome": "reloaded", "generation": done.generation,
                     "graphs_opened": done.opened, "graphs_closed": done.closed,
                     "violations": done.violations});
+                // Status first, then the event: a watcher that reads
+                // kernel.status on the event must see this outcome there.
+                lock(&self.changes).hot = Some(record.clone());
                 self.announce(
                     Announcement::RegistryReloaded,
                     json!({"directory": name, "outcome": "reloaded", "generation": done.generation,
@@ -284,6 +287,7 @@ impl Dirs {
                 let record = json!({"at": at, "directory": name, "cause": cause.name(),
                     "outcome": "refused", "generation": generation, "code": refused.code,
                     "message": refused.message, "violations": refused.violations});
+                lock(&self.changes).hot = Some(record.clone());
                 self.announce(
                     Announcement::RegistryReloaded,
                     json!({"directory": name, "outcome": "refused", "generation": generation,
@@ -292,9 +296,7 @@ impl Dirs {
                 self.log("warn", "dir.reload_refused", &record);
                 record
             }
-        };
-        lock(&self.changes).hot = Some(record.clone());
-        record
+        }
     }
 
     /// Steps 1 to 5 of a hot reload; a refusal before the registry takes
@@ -523,7 +525,7 @@ impl Dirs {
         }
         let generation = generation();
         let at = crate::log::now();
-        let records: Vec<Value> = records
+        records
             .into_iter()
             .map(|(program, previous, (last, outcome))| {
                 let record = json!({"at": at, "directory": name, "program": format!("{name}.{program}"),
@@ -535,15 +537,12 @@ impl Dirs {
                             "install the app's Python (its `just install`), or set CARDO_PYTHON")]),
                         _ => json!([]),
                     }});
+                lock(&self.changes).warm = Some(record.clone());
                 self.announce(Announcement::ProgramRestarted, record.clone());
                 self.log("info", "dir.program_restarted", &record);
                 record
             })
-            .collect();
-        if let Some(last) = records.last() {
-            lock(&self.changes).warm = Some(last.clone());
-        }
-        records
+            .collect()
     }
 
     /// Starts one program and waits for the supervisor's first word on it:
