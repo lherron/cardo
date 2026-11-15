@@ -1,17 +1,5 @@
 # cardo-core semantics v1: graphs, transactions and the Registry
 
-Reloading a changed type checks stored nodes in all open graphs against the
-proposed schema. A failing unchanged version refuses `type_change_needs_version`;
-a raised version without a complete declared payload migration refuses
-`type_change_strands_nodes`. Every rewrite is checked against the new schema
-and graph rules before any graph commits. Migration payload and schema version
-move together in one ordinary history commit per graph. Undo restores both
-verbatim; the old version is then unavailable content under §8.2. Storage failure
-after checking ends the owner; it is not a refused reload that keeps serving.
-`CoreEdit::MigratePayload` and `Graph::open_migrating` implement this internal
-transition and have no wire edit decoder. Ordinary stage, commit, undo and cold
-admission without a declared migration retain their rules.
-
 
 Status: ruled by Lance (2026-09-24, task T-08874) and built. §13 records each ruling. §12 lists what is specified here but not built.
 
@@ -189,6 +177,18 @@ The Registry holds declarations and handler identities. It runs nothing.
 - Every rules call (`apply`, `validate`) receives the **Context**: the immutable Registry snapshot at generation *g*.
 - A Stage records *g*. Commit refuses if the current generation differs (`registry_generation_moved`).
 - Undo and redo restore state **verbatim** and never re-validate. Nodes that the current snapshot cannot interpret become unavailable content (§8.2).
+
+Reloading a changed type checks stored nodes in all open graphs against the
+proposed schema. A failing unchanged version refuses `type_change_needs_version`;
+a raised version without a complete declared payload migration refuses
+`type_change_strands_nodes`. Every rewrite is checked against the new schema
+and graph rules before any graph commits. Migration payload and schema version
+move together in one ordinary history commit per graph. Undo restores both
+verbatim; the old version is then unavailable content under §8.2. Storage failure
+after checking ends the owner; it is not a refused reload that keeps serving.
+`CoreEdit::MigratePayload` and `Graph::open_migrating` implement this internal
+transition and have no wire edit decoder. Ordinary stage, commit, undo and cold
+admission without a declared migration retain their rules.
 
 ### 3.3 Schema content model v1
 

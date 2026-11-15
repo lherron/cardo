@@ -8,6 +8,9 @@ carry no breakage switch.
     break_proxy.py --listen PATH --upstream PATH --mode MODE --write-op OP
 
 Modes (the class each one breaks):
+  migration_generation  a refused type change reports a replaced generation
+  migration_partial     one node in a migration remains at its old version
+  migration_history     one undo leaves one node at its new version
   derived_eager, derived_session, derived_reload
                forget eager job invalidation at commit, at graph close/open,
                or at a directory's hot reload (registry_changed)
@@ -197,6 +200,8 @@ def broken(mode, write_op, upstream, text):
                            "state": "running"}}
     response = json.loads(upstream.send(text))
     ok, result, error = response.get("ok"), response.get("result"), response.get("error") or {}
+    if mode == "migration_history" and ok and op == "graph.undo":
+        upstream.migration_undone = True
     if mode == "idempotency" and ok and op == "registry.discover" and isinstance(result, dict):
         for entry in result.get("operations") or []:
             if isinstance(entry, dict) and isinstance(entry.get("idempotency"), dict):
@@ -236,6 +241,20 @@ def broken(mode, write_op, upstream, text):
         saved["revision"] += 5
         with open(path, "w") as handle:
             handle.write(json.dumps(saved, indent=2) + "\n")
+    elif mode == "migration_generation" and ok and op == "kernel.status" and isinstance(result, dict):
+        hot = (result.get("changes") or {}).get("hot") or {}
+        if hot.get("code", "").startswith("type_change_"):
+            result["generation"] += 1
+    elif mode in ("migration_partial", "migration_history") and ok and op == "graph.inspect":
+        nodes = result.get("nodes") or []
+        version = 2 if mode == "migration_partial" else 1
+        if nodes and (mode != "migration_history" or getattr(upstream, "migration_undone", False)) and all(n.get("schema_version") == version for n in nodes):
+            if mode == "migration_partial":
+                nodes[0]["schema_version"] = 1
+                nodes[0]["payload"].pop("summary", None)
+            else:
+                nodes[0]["schema_version"] = 2
+                nodes[0]["payload"]["summary"] = nodes[0]["payload"]["title"]
     elif mode == "hot_replace" and ok and op == "kernel.status" and isinstance(result, dict):
         hot = (result.get("changes") or {}).get("hot") or {}
         if hot.get("outcome") == "refused":
@@ -474,7 +493,8 @@ def main():
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
         "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
         "owners", "undescribed", "example", "narrow", "card_budget", "derived_eager", "derived_session",
-        "derived_reload", "hot_replace", "batch_partial", "batch_blind"])
+        "derived_reload", "hot_replace", "batch_partial", "batch_blind",
+        "migration_generation", "migration_partial", "migration_history"])
     parser.add_argument("--write-op", required=True)
     parser.add_argument("--protocol", type=int, choices=[2, 3], default=2)
     args = parser.parse_args()

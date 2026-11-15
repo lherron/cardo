@@ -85,7 +85,7 @@ Every opening is a builder method on `App`. All of them are optional.
 | Format | `.format(Format)` | The saved-file format for graphs clients open at run time with `graph.open`. |
 | Directories | `.dir(path)` | Types, Python handlers, programs and guides (design §3.8), loaded at every start; one that does not load refuses the start. Any single-owner app also loads directories at run time (`kernel.load`). §11. |
 | Python | `.python(Pin)` | The interpreter a directory's handler process and programs start from. By default `<prefix>/lib/<binary>/runtime.json` beside the running binary, or `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE` for a build tree. Resolved at the first directory with Python. |
-| Migrations | `.migration(type, f)` | A rewrite for a changed type (design §3.9). Stored; applied by T-13559. |
+| Migrations | `.migration(type, f)`, `.migration_from(type, version, f)` | Payload rewrites: the preceding version, or an explicit retained step, into the next version (design §3.9). |
 | Resources | `.attacher(type, f)` | The `resource.attach` answer for an attachable type (wire v2 §18). |
 | Owners | `.owners(\|control\| router)` | Several owners behind the product's `OwnerRouter` (design §5.4). The router builds and owns its owners, so the single-owner openings above refuse with it (`owners_exclusive`). `OwnerControl::retire` ends a retired owner's streams once the wire is bound. |
 | Derived work | `.derived(domain, schedule)` | One evaluation service per owner. The hook takes the committed graph, registry view and opaque context; see below. |
@@ -570,3 +570,61 @@ unload and restart. Unload retains rows but new follows refuse `source_unknown`;
 load again to read the same rows. Ledger rows do not move with `graphs move`.
 
 Code: `cardo-app::dir::ledger`, `cardo.ledgers.Ledger`, `cardo.handlers.Context`.
+
+### 11.5 Type changes and graph moves
+
+A compatible schema change keeps its version and reloads hot, without rewriting
+nodes. If any stored node fails a changed schema at the same version, reload
+refuses `type_change_needs_version`. Raising the version while old nodes exist
+requires a complete migration chain; otherwise it refuses
+`type_change_strands_nodes`. Both refusals name the type, count, up to ten node
+ids, and a fix. The serving generation remains unchanged.
+
+Declare Python steps in `operations/` or `migrations/*.py`:
+
+```python
+from cardo import migration
+
+@migration("notes.note", from_version=1)
+def note(payload: dict) -> dict:
+    payload.setdefault("summary", "")
+    return payload
+```
+
+Each pure function takes only a payload and returns the next version's payload.
+Keep steps while a closed saved graph may still need them. Rust
+`.migration("notes.note", f)` handles the immediately preceding version;
+`.migration_from("notes.note", 1, f)` retains an explicit step in a chain.
+
+`core_adapter::migrations` checks all open graphs against the proposed schema
+and staged graph rules before committing any. A raised exception, invalid
+payload or rules violation refuses with the node id and changes nothing.
+Successful rewrites make one ordinary history commit and receipt per graph.
+One undo restores old payloads and versions verbatim; those nodes become
+unavailable until redo. `kernel.status.unavailable` counts them per type.
+A closed graph runs declared migrations before it is served at its next open,
+including a cold start and directory load. A storage failure during a
+multi-graph migration ends the owner; saved graphs are independent and the
+next start catches up the rest.
+
+Move a directory in this order: unload it, copy each saved graph, then load it
+into the destination app:
+
+```sh
+cardo first unload notes
+cardo graphs move first/notes second
+cardo second load ./notes
+```
+
+Neither mount needs to be live. The command refuses if either owner has the
+graph open, and refuses to overwrite a destination. It copies the saved file
+whole, including feed checkpoint nodes; operation names stay the directory's.
+The source copy is retained. Ledger rows and idempotency outcomes do not move.
+Single-owner graphs use `state/<app>/<instance>/graphs/`; routed owners use
+`state/<app>/<instance>/owners/<owner>/graphs/` by default, obtained through
+`OwnerControl::graphs_directory`. Explicit `@owner` accepts a single owner's
+recorded name. Custom owner directories are advertised live and refuse an
+offline move with a fix to start the kernel or use the default layout.
+The retained `graph-locations.json` records this instance metadata across clean
+shutdown; it does not change the saved graph format.
+
