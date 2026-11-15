@@ -265,7 +265,7 @@ pub fn serve(socket: &Path) {
     if let Some(path) = std::env::var_os("CARDO_PROOF_EFFECT_LOG") {
         use std::io::Write;
         let file = Mutex::new(std::fs::File::create(path).expect("create effect log"));
-        cardo_host::configure_effect_log_sink(Some(Arc::new(move |line| {
+        cardo_agent::configure_effect_log_sink(Some(Arc::new(move |line| {
             let mut file = file.lock().expect("effect log lock");
             writeln!(file, "{line}").expect("write effect log");
             file.flush().expect("flush effect log");

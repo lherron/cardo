@@ -55,7 +55,7 @@ pub fn attach(node: &Node, mode: &str) -> Result<Attachment, DispatchFailure> {
         field(node, "session"),
         field(node, "window"),
     );
-    let windows = cardo_host::component_command(&tmux)
+    let windows = cardo_runtime::component_command(&tmux)
         .args(["-S", socket, "list-windows", "-F", "#{window_name}", "-t"])
         .arg(format!("={session}"))
         .output()

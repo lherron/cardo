@@ -122,9 +122,16 @@ class Vocab:
     def kind(self, kind):
         return self.KINDS.get(kind, kind) if self.v3 else kind
 
-    def host_flags(self):
-        """What a host the suite serves needs to speak this protocol."""
-        return ["--protocol", "3"] if self.v3 else []
+    def host_flags(self, argv):
+        """What a host the suite serves needs to speak this protocol. A
+        protocol 3 host is a cardo-app App: cardo-proof selects it with
+        --protocol 3, and each gets a root of its own beside its socket
+        (T-13538)."""
+        if not self.v3:
+            return []
+        flags = ["--protocol", "3"] if "serve" in argv else []
+        socket_path = argv[argv.index("--socket") + 1]
+        return flags + ["--root", os.path.join(os.path.dirname(socket_path), "root")]
 
 
 V = Vocab()
@@ -912,11 +919,17 @@ class UiProfile(CardoProfile):
         return edits, "pl-ws", "pane_law/one_main"
 
     PROVIDER = "ui"
-    host_binary = "cardo-ui"
     serves_ledger = False
     redproof_host = False
 
+    @property
+    def host_binary(self):
+        """cardo-ui is a protocol 3 App; protocol 2 is cardo-ui-p2 (T-13538)."""
+        return "cardo-ui" if V.v3 else "cardo-ui-p2"
+
     def serve_argv(self, binary, socket_path, state):
+        if V.v3:
+            return [binary, "--socket", socket_path]
         return [binary, "serve", "--socket", socket_path, "--state", state]
 
     # node_verbs: leaf and mount are generic; the pane law owns the rest.
@@ -1992,8 +2005,7 @@ class Host:
     """A kernel process the suite owns, on its own socket and state."""
 
     def __init__(self, argv, log, env=None):
-        if "serve" in argv:
-            argv = list(argv) + V.host_flags()
+        argv = list(argv) + V.host_flags(argv)
         with open(log, "a") as stderr:
             self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)
         ready = self.process.stdout.readline()

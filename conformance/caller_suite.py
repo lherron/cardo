@@ -206,7 +206,7 @@ def effect_acceptance(binary, root, out, transcript):
                     reply = json.loads(wire.readline())
                     assert reply['ok'] == (op == 'events.subscribe'), reply
             # Wait for the scope-bound stream close before terminating this
-            # standalone effect server (it has no cardo-host signal teardown).
+            # standalone effect server (it has no cardo-app signal teardown).
             deadline = time.monotonic() + 5
             while 'rpc.stream.close' not in (out / 'effect.log').read_text():
                 assert time.monotonic() < deadline, 'effect stream did not close'

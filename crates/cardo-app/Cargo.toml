@@ -1,19 +1,20 @@
 [package]
-name = "cardo-host"
+name = "cardo-app"
+description = "Apps extend cardo: the lifecycle, the openings and the registry record (docs/cardo-app-guide.md)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The standard owner composition a product's kernel binary repeats: stubs, send, lock, ready line, ordered teardown"
 
 [dependencies]
-cardo-agent = { path = "../cardo-agent" }
+cardo-core = { path = "../cardo-core" }
 cardo-runtime = { path = "../cardo-runtime" }
 crossbeam-channel.workspace = true
 libc = "0.2"
+serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
-cardo-core = { path = "../cardo-core" }
 ui-domain = { path = "../ui-domain" }

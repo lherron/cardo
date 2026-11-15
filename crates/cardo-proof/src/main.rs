@@ -21,12 +21,15 @@
 //! RFC 3339 time a test rewrites (projections v1 §4).
 
 mod agent_serve;
+mod app;
+mod fixture;
 mod ledger;
 mod programs;
 mod seats;
 mod serve;
 mod terminal;
 
+use cardo_app::parts::{Idle, Limits, NoWork};
 use cardo_core::schema::{
     BooleanSchema, JsonSchema, NumberSchema, ObjectSchema, Schema, StringSchema,
 };
@@ -34,7 +37,6 @@ use cardo_core::{
     Format, IdempotencyDeclaration, NodeFamilyDeclaration, NodeTypeDeclaration,
     OperationDeclaration, OperationKind, ProviderDeclarations,
 };
-use cardo_host::{HostDefault, Idle, NoWork};
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::service::*;
 use nonvisual_domain::{NonvisualRules, bindings, contribution, decode_edits};
@@ -56,9 +58,11 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 const CRASH_ACKS: u64 = 25;
 
 fn main() {
-    cardo_host::declare_component("cardo-proof").expect("declare component");
+    cardo_runtime::declare_component("cardo-proof").expect("declare component");
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    serve::take_protocol(&mut args);
+    if serve::take_protocol(&mut args) {
+        std::process::exit(app::serve().0);
+    }
     match args
         .iter()
         .map(String::as_str)
@@ -109,6 +113,8 @@ fn main() {
         ["ledger", "--ledger", path, verb, value] => ledger::command(Path::new(path), verb, value),
         ["seats", "--ledger", path, args @ ..] => seats::command(Path::new(path), args),
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
+        ["fixture-app", ..] => std::process::exit(fixture::run().0),
+        ["registry", rest @ ..] => fixture::registry(rest),
         _ => {
             eprintln!(
                 "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--routed [--no-default]] [--ledger PATH [--subscriptions | --clock FILE]] [--protocol 2|3] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH (append|poison|delete|prune N | register NAME | cause DOC)"
@@ -161,18 +167,7 @@ fn start_runtime_with(
     // Answers only once `serve` enables the probe type it attaches.
     adapter.attacher(terminal::TYPE, terminal::attach);
     if let Some(dir) = worker_dir {
-        let pin = programs::pin();
-        adapter.worker("nvext", pin.worker("nvext_worker", &[dir.to_path_buf()]));
-        if ingest {
-            adapter.source_worker(
-                "nvingest",
-                pin.worker("nvingest_worker", &[dir.to_path_buf()]),
-            );
-            adapter.worker(
-                "nvingest",
-                pin.worker("nvingest_worker", &[dir.to_path_buf()]),
-            );
-        }
+        workers(&mut adapter, dir, ingest);
     }
 
     adapter.ledger_sources(sources);
@@ -186,7 +181,7 @@ fn start_runtime_with(
         adapter,
         Arc::new(NoWork),
         Box::new(Idle),
-        RuntimeConfig::host_default(),
+        Limits::default().runtime(),
     );
     let client = owner.client(ClientRole::Tui);
     expect_ok(send(
@@ -196,6 +191,23 @@ fn start_runtime_with(
         contribution().to_json(),
     ));
     (owner, client)
+}
+
+/// The `nvext` worker, and with `ingest` the `nvingest` worker and source,
+/// from the modules in `dir`.
+fn workers(adapter: &mut CoreAdapter<NonvisualRules>, dir: &Path, ingest: bool) {
+    let pin = programs::pin();
+    adapter.worker("nvext", pin.worker("nvext_worker", &[dir.to_path_buf()]));
+    if ingest {
+        adapter.source_worker(
+            "nvingest",
+            pin.worker("nvingest_worker", &[dir.to_path_buf()]),
+        );
+        adapter.worker(
+            "nvingest",
+            pin.worker("nvingest_worker", &[dir.to_path_buf()]),
+        );
+    }
 }
 
 fn nvext_declarations() -> ProviderDeclarations {
@@ -254,13 +266,35 @@ fn nvext_declarations() -> ProviderDeclarations {
                     Schema::String(StringSchema {
                         nonblank: true,
                         ..StringSchema::default()
-                    }),
+                    })
+                    .described("The id of the stamp node to increment."),
                 ),
-                ("pause", Schema::Boolean(BooleanSchema::default())),
-                ("request_id", Schema::String(StringSchema::default())),
-                ("marker", Schema::String(StringSchema::default())),
-                ("hold_ms", count()),
-                ("tally", Schema::Boolean(BooleanSchema::default())),
+                (
+                    "pause",
+                    Schema::Boolean(BooleanSchema::default()).described(
+                        "Whether the worker outlives the runtime's call timeout before answering.",
+                    ),
+                ),
+                (
+                    "request_id",
+                    Schema::String(StringSchema::default()).described(
+                        "The idempotency key: a repeat with it answers the first result.",
+                    ),
+                ),
+                (
+                    "marker",
+                    Schema::String(StringSchema::default())
+                        .described("A path the worker writes as the call starts."),
+                ),
+                (
+                    "hold_ms",
+                    count().described("How long the worker holds the call open, in ms."),
+                ),
+                (
+                    "tally",
+                    Schema::Boolean(BooleanSchema::default())
+                        .described("Whether each landing stamps a new node <id>-<n>."),
+                ),
             ],
             &["id"],
         ),
@@ -276,8 +310,15 @@ fn nvext_declarations() -> ProviderDeclarations {
         description: "hold a read answer in the nvext worker".into(),
         input: object(
             vec![
-                ("hold_ms", count()),
-                ("marker", Schema::String(StringSchema::default())),
+                (
+                    "hold_ms",
+                    count().described("How long the worker holds the answer, in ms."),
+                ),
+                (
+                    "marker",
+                    Schema::String(StringSchema::default())
+                        .described("A path the worker writes as the call starts."),
+                ),
             ],
             &[],
         ),
@@ -362,13 +403,17 @@ fn nvingest_declarations() -> ProviderDeclarations {
         }),
         input: object(
             vec![
-                ("path", text()),
+                (
+                    "path",
+                    text().described("The JSON Lines file to tail, one fact per line."),
+                ),
                 (
                     "page_size",
                     Schema::Integer(NumberSchema {
                         minimum: Some(1.0),
                         ..NumberSchema::default()
-                    }),
+                    })
+                    .described("The most facts one batch carries."),
                 ),
                 // Holds each call open, so a grader's wake burst lands while
                 // a run is in flight. Below the call timeout.
@@ -378,7 +423,8 @@ fn nvingest_declarations() -> ProviderDeclarations {
                         minimum: Some(0.0),
                         maximum: Some(400.0),
                         ..NumberSchema::default()
-                    }),
+                    })
+                    .described("How long each call is held open, in ms."),
                 ),
             ],
             &["path"],
@@ -929,7 +975,7 @@ fn run(out: PathBuf) {
 /// mid-loop and return (the last acknowledged revision, acknowledgements).
 fn crash(path: &Path) -> (u64, u64) {
     let _ = std::fs::remove_file(path);
-    let mut child = cardo_host::component_command(std::env::current_exe().expect("current exe"))
+    let mut child = cardo_runtime::component_command(std::env::current_exe().expect("current exe"))
         .arg("--crash-child")
         .arg(path)
         .stdout(Stdio::piped())

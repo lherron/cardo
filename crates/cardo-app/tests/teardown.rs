@@ -3,8 +3,9 @@
 //! A clean owner exits 0 and leaves no socket; an owner whose lifecycle
 //! join never returns trips the watchdog and exits 1 naming the reason.
 
+use cardo_app::parts::{Idle, Limits, NoWork};
+use cardo_app::process::{Shutdown, ready_line};
 use cardo_core::Format;
-use cardo_host::{HostDefault, Idle, NoWork, Shutdown, ready_line};
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::service::*;
 use cardo_runtime::wire;
@@ -17,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ui_domain::{UiRules, decode_edits};
 
-const CHILD: &str = "CARDO_HOST_TEARDOWN_CHILD";
+const CHILD: &str = "CARDO_APP_TEARDOWN_CHILD";
 // The tests' own deadline: every claim is relative to it (a clean teardown
 // beats it, a stuck one trips it, a dropped guard outlives it), so any value
 // a clean teardown reliably beats proves them. 1500 ms cost 6.5 s of waiting.
@@ -53,7 +54,7 @@ fn child() {
         let _listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
         ready_line(socket, json!({}));
         let reason = Shutdown::wait(triggers);
-        let guard = cardo_host::watchdog(reason, WATCHDOG);
+        let guard = cardo_app::process::watchdog(reason, WATCHDOG);
         if mode == "standalone-stuck" {
             std::thread::sleep(WATCHDOG * 3);
         }
@@ -72,11 +73,11 @@ fn child() {
         adapter,
         Arc::new(NoWork),
         lifecycle,
-        RuntimeConfig::host_default(),
+        Limits::default().runtime(),
     );
     let server = wire::bind(owner.client(ClientRole::Tui), socket).unwrap();
     ready_line(socket, json!({}));
-    cardo_host::run(server, owner, triggers, WATCHDOG).unwrap();
+    cardo_app::process::run(server, owner, triggers, WATCHDOG).unwrap();
     std::process::exit(0);
 }
 

@@ -1,0 +1,158 @@
+//! The standard arguments and the paths they give (design
+//! `cardo-lattice-v1.md` §9.1): `--socket`, `--root`, `--instance`, and
+//! `--started-by start`, which only `cardo <app> start` passes.
+
+use crate::record::{StartedBy, lock_path, record_path};
+use std::path::{Path, PathBuf};
+
+/// What a start was told by its standard arguments.
+#[derive(Clone, Debug, Default)]
+pub struct Args {
+    /// Where the wire listens; `<root>/run/<app>/kernel.sock` by default.
+    pub socket: Option<PathBuf>,
+    /// `~/praesidium/var` by default.
+    pub root: Option<PathBuf>,
+    /// The instance name, for an app that runs several (`<app>:<instance>`).
+    pub instance: Option<String>,
+    pub started_by: StartedBy,
+}
+
+/// The usage line for the standard arguments.
+pub const STANDARD_USAGE: &str =
+    "[--socket PATH] [--root DIR] [--instance NAME] [--started-by start|foreground]";
+
+impl Args {
+    /// Takes the standard arguments out of `argv` and answers the rest, in
+    /// order, for the product's own parser.
+    pub fn parse(argv: &[String]) -> Result<(Args, Vec<String>), String> {
+        let mut args = Args::default();
+        let mut rest = Vec::new();
+        let mut words = argv.iter();
+        while let Some(word) = words.next() {
+            let mut value = |flag: &str| {
+                words
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| format!("{flag} takes a value"))
+            };
+            match word.as_str() {
+                "--socket" => args.socket = Some(PathBuf::from(value("--socket")?)),
+                "--root" => args.root = Some(PathBuf::from(value("--root")?)),
+                "--instance" => {
+                    let name = value("--instance")?;
+                    check_instance(&name)?;
+                    args.instance = Some(name);
+                }
+                "--started-by" => {
+                    args.started_by = match value("--started-by")?.as_str() {
+                        "start" => StartedBy::Start,
+                        "foreground" => StartedBy::Foreground,
+                        other => {
+                            return Err(format!(
+                                "--started-by is start or foreground, not {other:?}"
+                            ));
+                        }
+                    }
+                }
+                _ => rest.push(word.clone()),
+            }
+        }
+        Ok((args, rest))
+    }
+}
+
+/// An instance name is lowercase letters, digits, `-`, `_` and `.`, and
+/// starts with a letter or digit. `default` names the unnamed instance's
+/// state directory, so it is refused.
+fn check_instance(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    let rest_ok = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c));
+    if !first_ok || !rest_ok {
+        return Err(format!(
+            "--instance {name:?}: use lowercase letters, digits, '-', '_' and '.', starting with a letter or digit"
+        ));
+    }
+    if name == "default" {
+        return Err("--instance default is the unnamed instance; leave --instance out".into());
+    }
+    Ok(())
+}
+
+/// Every path an instance uses, from one root (design §9.1). An app names
+/// no path of its own for these.
+#[derive(Clone, Debug)]
+pub struct Paths {
+    pub root: PathBuf,
+    /// `run/<app>/kernel.sock`, or `run/<app>/<instance>.sock`, unless `--socket`.
+    pub socket: PathBuf,
+    /// The single-instance lock beside the socket.
+    pub lock: PathBuf,
+    /// `run/cardo/kernels/<mount>.json`.
+    pub record: PathBuf,
+    /// `run/<app>/`.
+    pub run: PathBuf,
+    /// `state/<app>/<instance>/`, with `default` for the unnamed instance.
+    pub state: PathBuf,
+    /// `state/<app>/<instance>/graphs/`: saved graphs.
+    pub graphs: PathBuf,
+    /// `logs/<app>/`.
+    pub logs: PathBuf,
+    /// `logs/<app>/kernel.log`, or `logs/<app>/<instance>.log`.
+    pub log: PathBuf,
+}
+
+impl Paths {
+    pub fn new(app: &str, args: &Args) -> Paths {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        let absolute = |path: &Path| {
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                cwd.join(path)
+            }
+        };
+        let root = args
+            .root
+            .as_deref()
+            .map(absolute)
+            .unwrap_or_else(default_root);
+        let instance = args.instance.as_deref();
+        let run = root.join("run").join(app);
+        let socket = args.socket.as_deref().map(absolute).unwrap_or_else(|| {
+            run.join(instance.map_or("kernel.sock".into(), |name| format!("{name}.sock")))
+        });
+        let state = root
+            .join("state")
+            .join(app)
+            .join(instance.unwrap_or("default"));
+        let logs = root.join("logs").join(app);
+        Paths {
+            record: record_path(&root, &mount(app, instance)),
+            lock: lock_path(&socket),
+            log: logs.join(instance.map_or("kernel.log".into(), |name| format!("{name}.log"))),
+            graphs: state.join("graphs"),
+            root,
+            socket,
+            run,
+            state,
+            logs,
+        }
+    }
+}
+
+/// `~/praesidium/var`.
+pub fn default_root() -> PathBuf {
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    home.join("praesidium/var")
+}
+
+/// The mount name: `<app>` for the unnamed instance, else `<app>:<instance>`.
+pub fn mount(app: &str, instance: Option<&str>) -> String {
+    match instance {
+        Some(instance) => format!("{app}:{instance}"),
+        None => app.to_string(),
+    }
+}

@@ -1,0 +1,434 @@
+# Writing a cardo app
+
+cardo is the lattice Praesidium programs grow on (`docs/decisions.md`, first entry). An app **extends** cardo: cardo runs the app's lifecycle, and the app fills named **openings** with its own declarations and code (design `docs/cardo-lattice-v1.md` §9). The app still compiles into its own binary and runs in its own process, so its window, daemon or engine shares memory with its kernel. Its `main` is one expression:
+
+```rust
+fn main() -> cardo_app::Exit {
+    cardo_app::App::new("notes")
+        .rules(|| NotesRules, decode_edits)   // optional: Rust rules
+        .provider(&contribution())            // types and operations
+        .handlers(handlers())                 // Rust handlers
+        .graph(GraphSpec::new("notes", Format::new("notes", 1)))
+        .service(Watcher::new())              // the product's own threads
+        .run()
+}
+```
+
+This guide is how to write that `main`: each opening, a service, the paths and the record cardo keeps, the operations every app answers, testing, and dropping down to the parts. It is written for a reader who has only this guide. The shortest whole app in this repo is `crates/cardo-ui/src/main.rs`; `crates/cardo-proof/src/app.rs` shows workers, ingest, ledger sources, a service and several owners; `crates/cardo-proof/src/fixture.rs` shows unfenced handlers, services that fail and a panicking handler. Code references name a file and a symbol. The specs they point at own the rules; this guide owns the how-to.
+
+## 1. Pin cardo by git rev
+
+A product depends on cardo through git, at one revision, never through a path:
+
+```toml
+[workspace.dependencies]
+# For local work against a cardo checkout, patch it on the command line:
+#   cargo build --config 'patch."https://github.com/lherron/cardo".cardo-app.path="../cardo/crates/cardo-app"' ...
+cardo-app = { git = "https://github.com/lherron/cardo", rev = "<sha>" }
+cardo-core = { git = "https://github.com/lherron/cardo", rev = "<sha>" }
+cardo-runtime = { git = "https://github.com/lherron/cardo", rev = "<sha>" }
+```
+
+- **Every cardo crate names the same `rev`.** The crates share types (`cardo-runtime` re-uses `cardo-core`'s `Graph`, `Refusal` and declarations). Two revs give two copies of `cardo-core`, and the types don't unify.
+- **The rev is reachable from a branch pushed to `github.com/lherron/cardo`.** `Cargo.lock` records the full sha.
+- **Bump deliberately.** Change every `rev` in one commit, rebuild, and run the product's own acceptance, which includes cardo's wire suite against the kernel.
+- **Local work patches on the command line.** A committed `path =` dependency is never the pin.
+- **Declare the dependencies in the workspace, and inherit them in the crates** (`dep.workspace = true`).
+
+## 2. Which crates to compose
+
+| Crate | What a product takes from it |
+|---|---|
+| `cardo-app` | `App` and its openings, `Service` and `Context`, `GraphSpec`, `Unfenced` and `Call`, `Limits`, `Exit`, the record (`record`), `test::start`, and the parts for dropping down (`parts`, §3.11). |
+| `cardo-core` | The `Rules` trait, `Graph`, `CoreEdit` and `decode_core_edit` (`crates/cardo-core/src/graph.rs`), `Refusal`, `Context` and `Format` (`lib.rs`), and the declarations in `registry.rs`: `ProviderDeclarations`, `OperationDeclaration`, `OperationFences`, `OperationEffect`, node types, families and `Schema`. |
+| `cardo-runtime` | `GraphHandler`, `GraphView` and `OperationResult` (re-exported by `cardo-app`), `CoreAdapter` for the `compose` opening (§3.2), `KernelClient` and the request types (`service`), ledger sources (`ledger`). |
+| `cardo-store` | Primitives over the product's own SQLite connection: `migrate` and `schema()`, `cursors`, `idempotency`, `retention`, `timers`, the `ledger` trait, reference ledger and conformance kit (§9), cursored subscriptions (`subscribe`), and the read-only open for a store the process does not own (`foreign`, §9.8). Rules: `docs/cardo-subscriptions-v1.md`. The managed store opening (design §9.3) replaces most of this setup when it lands (T-13546). |
+| `cardo-execution` | `WorkerConfiguration`, only if the product runs programs (Python providers, ingest sources) composed by hand. |
+| `cardo-runtime-tokio` | `AsyncKernelClient`, `SubscriptionStream`, `ResumeStream`, `spawn_wire` and `WireTask`, for a product on tokio (§7). `cardo-app` itself takes no tokio dependency. |
+| `cardo-agent`, `cardo-agent-contracts` | The durable effect wire for agent tools (`docs/cardo-agent-v1.md`). Kept for Arris and Foundry until they convert; a new app does effects as idempotent unfenced operations instead (design §3.12). |
+
+Copy `nonvisual-domain`'s shape for a new app crate: declarations, rules and handlers in a library crate the binary composes. The split keeps the app testable without a socket.
+
+## 3. The app
+
+### 3.1 What `run` does, so that no app writes it
+
+`App::run` (`crates/cardo-app/src/lib.rs`), in order:
+
+1. Parses the standard arguments (§3.6). Anything else is a usage error, exit 2, unless the app parses its own (§3.7).
+2. Refuses a name that is one of the CLI's commands or base verbs (`cardo_app::RESERVED_NAMES`) with `name_reserved`, and a name that is not lowercase letters, digits, `-` and `_` with `name_invalid`. The refusal is one JSON line on stderr; exit 1; no lock is taken and nothing is written.
+3. Takes the single-instance lock beside the socket. Another instance holding it: one line on stderr, exit 75, nothing written. A live record of the same mount on another socket: the same.
+4. Writes the registry record with `state: "starting"` (§3.8), then opens the log (`logs/<app>/kernel.log`) and routes the runtime's own lines (`rpc.request`, slow runs, panics) into it.
+5. Starts the owner with the rules and handlers, enables every provider, and opens every graph. An operation input field with no description refuses here, `activation_refused` with rule `undescribed_argument`, as the wire refuses it at `registry.enable`.
+6. Starts the services in declaration order (§3.4).
+7. Binds the protocol 3 wire, rewrites the record as `"serving"` and prints the ready line, `{"status": "serving", "socket", "pid", "mount", "protocol", "graphs"}`, on stdout. Loggia's supervisor reads the first stdout line and requires `status == "serving"`. The ready line means accepting: a projection still bootstrapping says so through its graph's `bootstrapping` flag (§10), not by delaying the line.
+8. Runs the main-thread service, if there is one (§3.5), and waits.
+
+Any step from 5 on that refuses rewrites the record as `"failed"` with `failure: {at, code, message, fix, log}`, prints `start refused: <code>: <message>; fix: <fix>` on stderr, and exits 1. The record stays, so `cardo <mount> status` can say why after the process is gone.
+
+It stops on SIGTERM, SIGINT, `kernel.stop` over the wire, a service asking (`Context::request_stop`), the main-thread service returning, or an essential service failing. The order is always the same, under one watchdog (10 s, `App::watchdog`): stop the wire (every connection closes and the socket file is removed), then the main-thread service, then the services in reverse order (each one's stop signal is set, its `stop` runs, the threads it spawned are joined), then the owner and its programs. A clean stop removes the record and exits 0. A stop on a failure rewrites the record as `"failed"` with the reason and exits 1. Past the watchdog the process exits 1 naming the reason. The lock is released last, so a new start never races the record.
+
+A panic on the owner thread outside a handler (in commit code) ends the process with exit 101; `run` writes `owner_panicked` into the record first. A panic inside a Rust handler or inside `impl Rules` while it stages does not (§5.1).
+
+### 3.2 The openings
+
+Every opening is a builder method on `App`. All of them are optional.
+
+| Opening | Method | Notes |
+|---|---|---|
+| Rules | `.rules(factory, decode_edits)` | `impl Rules` (`cardo-core`), with the decoder for edits a worker proposes. Call it first: it changes the type the graph handlers are written against. With none, the app has core edits only (`CoreRules`, `decode_core_edits`). |
+| Types, operations | `.provider(&ProviderDeclarations)`, `.provider_json(Value)` | One per provider, enabled in order. Every operation input field needs a `description`. |
+| Handlers | `.handlers(iter)` | `GraphHandler`s for operations on a graph, `Unfenced` for operations with none (§5). One handler per operation. |
+| Graphs | `.graph(GraphSpec)` | Opened at start from `state/<app>/<instance>/graphs/<graph>.doms.json`, restored when the file exists. The spec carries the file's format; a file without it, or with another, refuses `format_required`. Every graph of one owner has one format, or the start refuses `format_conflict`. |
+| Format | `.format(Format)` | The saved-file format for graphs clients open at run time with `graph.open`. |
+| Directories | `.dir(path)` | Types, Python handlers, programs and guides (design §3.8). Stored; loading them arrives with T-13541, and the record's `dirs` stays empty until then. |
+| Migrations | `.migration(type, f)` | A rewrite for a changed type (design §3.9). Stored; applied by T-13559. |
+| Resources | `.attacher(type, f)` | The `resource.attach` answer for an attachable type (wire v2 §18). |
+| Owners | `.owners(\|control\| router)` | Several owners behind the product's `OwnerRouter` (design §5.4). The router builds and owns its owners, so the single-owner openings above refuse with it (`owners_exclusive`). `OwnerControl::retire` ends a retired owner's streams once the wire is bound. |
+| Executor | `.executor(Arc<dyn WorkExecutor>)` | Passed to the owner. `CoreAdapter` runs its own worker calls and does not use it; its contract is its own task. |
+| Ledger sources | `.ledger_sources(LedgerSources)` | Rust ledger sources (wire v2 §3.7), declared in discovery and served. |
+| Owner composition | `.compose(\|adapter\| …)` | What the named openings do not cover yet: Rust workers and ingest sources (`CoreAdapter::worker`, `source_worker`, `in_process_worker`), cursored subscriptions (`CoreAdapter::subscriptions`). Runs on the adapter before the owner starts. |
+| Clock | `.clock(Clock)` | Everything in the kernel that reads time reads this; the system clock by default. |
+| Limits | `.limits(Limits { … , ..Limits::default() })` | Owner queue, subscriber queues, tombstones, the idle poll, the event ring and the worker-call bound. The defaults are what every host used before. |
+| Owner name | `.owner_name(name)` | The single owner's name on the wire; the app's name by default. |
+| Services | `.service(s)`, `.optional_service(s)` | §3.4. |
+| Main thread | `.main_thread(f)` | §3.5. |
+
+### 3.3 Graphs
+
+`GraphSpec::new(graph, format)` is a per-commit graph: every commit is written before it is acknowledged. `.durability(Durability::ExplicitSave)` saves on `graph.save`; `Durability::None` with `.rebuildable(ingest_only)` is a projection (§10). `.history(json!({"bounded": 200}))` sets the undo history. The saved file keeps the `cardo_doms` key and layout, so it reads in any cardo version.
+
+### 3.4 Services
+
+A service is a product thread, or set of threads, with a lifecycle: a watcher, an HTTP listener, a simulation.
+
+```rust
+struct Watcher { handle: Option<Handle> }
+
+impl cardo_app::Service for Watcher {
+    fn name(&self) -> String { "watcher".into() }
+    fn start(&mut self, ctx: &cardo_app::Context) -> Result<(), cardo_app::Failure> {
+        let client = ctx.client().cloned().expect("one owner");
+        let stop = ctx.stopping().clone();
+        ctx.spawn("loop", move || {
+            while !stop.wait(Duration::from_secs(1)) {
+                // read or write through `client`
+            }
+            Ok(())
+        }).map_err(|e| Failure::new("thread_failed", e.to_string(), "raise the thread limit"))
+    }
+    fn stop(&mut self) {}
+}
+```
+
+- **`start` returns once the service is running.** It runs after the graphs open and before the wire binds. An `Err(Failure)` from an essential service refuses the start with that failure in the record; from an optional one it is logged and `kernel.health` shows it.
+- **The context** (`cardo_app::Context`) gives the in-process `KernelClient` of the app's owner (`client()`), the paths (`paths()`, §3.6), a logger on the kernel log (`log()`), the service's stop signal (`stopping()`), `request_stop(reason)` to ask the app to shut down in order, and `fail(failure)` to report a failure. The managed store's handle joins it with T-13546.
+- **`ctx.spawn(name, body)`** runs `body` on a thread cardo watches: an `Err` or a panic is the service's failure, and the thread is joined when the service stops. Return once the stop signal is set.
+- **Essential or optional.** `.service(s)` is essential: its failure stops the app with the reason in the record. `.optional_service(s)` is optional: its failure is logged, shown by `kernel.health`, and the app keeps serving.
+- **The kernel is always essential.** A product that must keep running while its kernel is down composes the parts instead (§3.11).
+- **A service that wants tokio starts its own runtime**, and uses `cardo-runtime-tokio`'s adapters (§7) over `ctx.client()`.
+
+### 3.5 The main-thread service
+
+`.main_thread(|ctx| { … Ok(()) })` takes the process's main thread, for a window toolkit that must own it. At most one; it runs once the app serves, and cardo's own work runs on other threads. Its return is a request to stop. It must return once `ctx.stopping()` is set, which happens at shutdown after the wire stops. It is essential: an `Err` or a panic stops the app with the reason in the record.
+
+### 3.6 Standard arguments and paths
+
+`--socket PATH`, `--root DIR` and `--instance NAME` are the standard arguments. `--started-by start` is passed only by `cardo <app> start` and lands in the record's `start.by`. Every path comes from one root, `~/praesidium/var` unless `--root` names another (`cardo_app::Paths`):
+
+| Path | What |
+|---|---|
+| `run/<app>/kernel.sock` (`<instance>.sock` for a named instance) | the socket, unless `--socket` |
+| `<socket>.lock` | the single-instance lock |
+| `run/cardo/kernels/<mount>.json` | the registry record |
+| `state/<app>/<instance>/graphs/` | saved graphs (`default` for the unnamed instance) |
+| `logs/<app>/kernel.log` (`<instance>.log`) | the kernel log, JSON lines `{ts, level, component, event, data}` |
+
+The mount is `<app>` for the unnamed instance and `<app>:<instance>` otherwise. An app names no path of its own for these; `App::paths()` answers them before `run`, for a product that puts files of its own beside them.
+
+### 3.7 Product arguments
+
+`App::with_arguments(name, usage, parse)` takes the standard arguments out of the process's arguments and gives the rest, in order and positionals included, to `parse`. A parse error prints the usage and exits 2. The parsed value is the product's, to build its graph specs, services and handlers from:
+
+```rust
+let (app, options) = App::with_arguments("arris", "[FILE] [--gui] [--empty]", parse);
+let app = app.graph(GraphSpec::new(&options.stem, Format::new("arris", 1)));
+```
+
+### 3.8 The registry record
+
+`run` keeps one record per instance (design §4), written only by the lock holder (`cardo_app::record::Record`): `name` (the mount), `app`, `instance`, `socket`, `pid`, `protocol: {major, minor}`, `cardo` (the cardo commit `cardo-app` was built at), `incarnation` (the owner's `host_incarnation`, null while starting), `started_at`, `dirs`, `graphs`, `state` (`starting`, `serving`, `failed`), `failure: {at, code, message, fix, log}` or null, and `start: {by, argv, cwd}` (`by` is `foreground` or `start`).
+
+A record is live when its pid runs and the lock beside its socket is held (`Record::is_live`). `cardo_app::record::list(root)` reads every record under a root and marks each live or not; a SIGKILLed kernel leaves a record that reads as not live, and the next start replaces it.
+
+### 3.9 Operations every app answers
+
+Beside the base operations of the wire (`docs/cardo-wire-v3.md`), every app answers three unfenced operations under provider `kernel`:
+
+- **`kernel.status`**: mount, pid, protocol, owners, incarnation, registry generation, dirs, services and the record.
+- **`kernel.health`**: `ok`, each service's `{name, essential, main_thread, state, since, failure}`, the programs, the feeds (`ingest.status`'s bindings) and `handler_panics`.
+- **`kernel.stop`**: answers `{"stopping": true}`, then starts the ordered shutdown of §3.1 once the answer is written.
+
+### 3.10 Testing an app
+
+`cardo_app::test::start(app)` runs the whole app in the test's process on a scratch root under `/tmp`, and returns once it serves (`Running`: `socket()`, `record()`, `paths`, `stop()`, `wait()`). It installs no signal handlers and prints no ready line. A start that refuses answers `Refused { exit, paths }`, whose `record()` is the failed record. `crates/cardo-app/tests/app.rs` is the example. `cardo <mount> conform` (the CLI task) runs the wire suite against a served app.
+
+### 3.11 Dropping down: the parts
+
+A product that cannot give cardo its lifecycle, because its kernel is a side surface on a daemon whose uptime must not depend on it (HRC, raspd), composes the pieces `run` is made of (`cardo_app::parts`). They are the same code, not a second copy. They install no signal handlers, never exit the process, return every failure, and start and stop more than once in one process.
+
+```rust
+use cardo_app::parts::*;
+let paths = Paths::new("hrc", &args);
+let lock = Lock::acquire(&paths.socket)?;              // LockError::Held: another instance
+let mut record = /* Record { state: State::Starting, … } */;
+record.write(&paths.record)?;
+let health = Health::default();
+let mut openings = Openings::new();                    // the same openings as App
+openings.handler(Unfenced::new(declaration, handler).into());
+let setup = Setup { mount: "hrc".into(), owner: "hrc".into(), graphs: paths.graphs.clone() };
+let kernel = Kernel::start(openings, setup, health.clone())?;
+let wire = kernel.bind(&paths.socket)?;                // Wire: stop() and join() from any thread
+record.state = State::Serving; record.write(&paths.record)?;
+// kernel.stop_requests() yields each kernel.stop; the embedder decides.
+wire.stop(); wire.join()?; kernel.shutdown()?;         // the embedder drives the order
+std::fs::remove_file(&paths.record)?; drop(lock);
+```
+
+A tokio embedder calls `wire.join()` and `kernel.shutdown()` from `spawn_blocking`. A product that drops down inherits nothing, so the conformance suite grades it on every policy an `App` would have given it: the record and its states, the reload contract, `kernel.status` and `kernel.health`, the surface rules of design §8, the log line shape. A product either inherits a policy or proves it.
+
+The protocol 2 reference hosts (`crates/cardo-ui/src/bin/cardo-ui-p2.rs`, `cardo-proof serve` without `--protocol 3`) are also composed by hand, from the parts and `cardo_app::process` (signals, `run` over a protocol 2 `WireServer`, the watchdog). That composition goes with protocol 2 (T-13544).
+
+### 3.12 Calling the owner in process
+
+A service, an unfenced handler or an embedder talks to the owner through its `KernelClient` (`crates/cardo-runtime/src/service/mod.rs`), in the owner's protocol 2 names (`document.open`, `document_id`).
+
+- **Commands.** Each is a `KernelCommand { operation, arguments, persistence, cause }` (`service/contracts.rs`) sent through `KernelClient::request`. `persistence` is ignored; pass `None`. `cause` is the product reason of wire v2 §12. `cardo_app::parts::send` sends one unguarded command and returns `Result<Value, Failed>`; `Failed::into_failure(context, fix)` turns a refusal into a `Failure`.
+- **Reads.** `KernelClient::snapshot()` answers every graph's readback (session, revision, authored nodes) from one owner message; the wire's `graph.inspect` and `graph.query` are built on it.
+- **Targets.** An in-process caller either sends a guarded request (`CommandRequest` with a `TargetFence`: `document_id`, `session_token`, `expected_revision`, `host_incarnation`) or passes `{"document_id": "...", "target": "current", ...operation fields}` in the arguments. A node-scoped `TargetFence` carries `reads` and no `expected_revision`; both together refuse `invalid_target`. The other refusals are `document_id_required`, `session_required`, `revision_required`, `target_required` and `cross_document_batch`.
+- **Receipts.** A committed command's receipt travels in `CorrelatedReply.receipt`, captured by the owner before it publishes the terminal reply, so receipt delivery does not depend on a lossy live subscription (§6).
+- **Cancel.** `KernelClient::cancel` interrupts an active program call after admission by killing the child. The batch is discarded without a receipt.
+- **Subscribe before serving**, from a service's `start`, if a product thread follows the kernel's changes, so no commit after start is missed (§6).
+
+## 4. The product's SQLite beside the kernel
+
+The product's database belongs to the product. cardo never opens it for writing, migrates it or takes a lock on it, until the product asks for the managed store (design §9.3, T-13546). The kernel's graphs sit beside it.
+
+- **The product owns the connection, the schema and the pragmas.** Foundry's `Store::open` (`crates/foundry-domain/src/store.rs`) opens `foundry.db`, sets WAL and creates its tables. The `cardo-store` primitives (§2) are helpers over the product's own connection. They don't change who owns it.
+- **The graph is a projection, and the store is the record.** Foundry opens each graph with `{"durability": {"mode": "none"}, "rebuildable": true}` (`Fleet::open`). It starts empty and is rebuilt by ingest on every start. Facts that must survive a restart live in the product's SQLite.
+- **No transaction spans the store and a graph.** A handler that writes the store commits its own transaction and returns `OperationResult::read` (foundry `watch.set`, `crates/foundry-domain/src/bindings.rs`). The graph commit, if there is one, is separate. For a projection, only ingest writes the graph (`docs/cardo-projections-v1.md` §5).
+- **Idempotency lives in the store's transaction.** Foundry records an `operation_key` receipt in the same transaction as the write, and a replay answers the stored result (`Store::keyed` in `store.rs`; the key is read by `operation_key` in `bindings.rs`). `cardo_store::idempotency` is the general form (`docs/cardo-subscriptions-v1.md` §4).
+- **Sharing.** Graph handlers run on the owner thread, unfenced handlers on connection threads, and services on their own; all of them use the same `Arc<Mutex<Store>>`. A handler that panics while it holds the lock poisons it (§5.1), so recover a poisoned lock, as foundry's `bindings.rs` does, or keep the lock out of code that can panic. A store write made by a handler that then panics is not rolled back; the managed store (T-13546) settles that case.
+- **A graph handler blocks the owner.** Every command, on every graph, waits behind a running graph handler. Keep store transactions short there; a store write with no graph edit belongs in an unfenced handler (§5.2), which runs off the owner.
+- **Readers outside the daemon** open the store with `cardo_store::foreign::open_readonly` or follow its rules (§9.8; `docs/cardo-projections-v1.md` §6–§7).
+
+
+## 5. Rust handlers
+
+### 5.1 Graph handlers
+
+A `GraphHandler<R>` (`crates/cardo-runtime/src/operation.rs`, re-exported by `cardo-app`) answers one operation on a graph:
+
+```rust
+GraphHandler::new("notes.rename", "notes", |view, context, args| {
+    let note = view.graph().graph_data().get(args["id"].as_str().unwrap_or_default());
+    // … decide …
+    Ok(OperationResult::write(json!({"renamed": true}), edits))
+})
+```
+
+- **The handler sees a `GraphView`, never the graph.** `view.graph()` reads the committed graph; `view.provision(count, prefix)` takes new ids. There is no `stage` and no `commit`: a handler changes the graph only through the edits it returns, which the runtime stages on a candidate and commits as one receipt. `OperationResult::read(value)` commits nothing.
+- **Declare every handled op** in a provider the app enables, under the same provider as the handler; a mismatch refuses the call `provider_mismatch`. A declared op with no Rust handler routes to that provider's worker (`.compose`, §3.2).
+- **Arguments** arrive checked against the declared input schema, with the routing fields (`graph`, `target`) removed. A graph op needs a fence (`target`) from a read. The value it answers is checked against the declared output.
+- **Refuse with `Refusal::invalid(code, message)`**, or `Refusal::invalid_fix` to give the refusal its fix sentence (`crates/cardo-core/src/lib.rs`).
+- **A panic does not end the process.** A panic in a handler, or in `impl Rules` while it applies or validates the candidate, is caught at the boundary (`crates/cardo-runtime/src/guard.rs`): the call refuses `handler_panicked` with `details: {panic: {payload, location}, effect: "none"}`, nothing is committed, the panic is logged as `handler.panicked`, and `kernel.health` counts it. An idempotency key the call claimed is released, so a repeat runs. An id taken through `provision` before the panic is a gap and is never handed out again. A panic in commit code after the rules passed still ends the process (§3.1).
+- **A graph handler runs on the owner thread.** Every command, on every graph, waits behind it. Keep it short, and never call the app's own kernel from it: a `KernelClient` request from inside one waits on itself.
+
+### 5.2 Unfenced handlers
+
+Most product operations do not edit a graph: they read a projection, write the product's store, or do something outside. Such an operation is **unfenced** (`fences_on: "none"`) and addressed to the mount, not to a graph:
+
+```rust
+Unfenced::new(declaration, |call: &cardo_app::Call| {
+    let thing = call.args["thing"].as_str().unwrap_or_default();
+    Ok(json!({"seen": thing}))
+})
+```
+
+- **The declaration** is an `OperationDeclaration` named `<provider>.<verb>`; its fences are forced to `none`. Discovery lists it under that provider.
+- **It runs on the calling connection's thread, never on the owner.** It may block. Each connection runs its calls one at a time, and connections run side by side, so many blocked handlers wait at once while the owner keeps committing. `call.client` is the in-process client of the app's owner, for a handler that reads (`KernelClient::snapshot`) or writes through it.
+- **Arguments** are checked against the declared input before the handler runs; a mismatch refuses `invalid_input` with one violation and fix per field.
+- **Refuse with `Err(Failure::new(code, message, fix))`.**
+- **An idempotency key** (`idempotency: {field, horizon_s}` in the declaration) is claimed before the handler runs: a done key answers its stored result without running the handler again, a refusal releases the key, a call in flight refuses `idempotency_in_flight`. A panic refuses `handler_panicked` with `effect: "unknown"`, and the key is kept uncertain, so a repeat answers `idempotency_uncertain` and runs nothing: read back before deciding to call again with a new key.
+
+### 5.3 `with_current`, for a hand-composed protocol 2 host
+
+On protocol 2 a Rust handler needs a receiver graph, so an unfenced product op is mapped to one with `WireServer::with_current(f)` (`crates/cardo-runtime/src/wire.rs`): when a request carries no `args.target` and `f(op)` names a graph, the server submits it at `target: "current"`. A graph write at `"current"` is last-writer-wins. An app on protocol 3 uses §5.2 instead.
+
+## 6. Subscriptions: the live class
+
+`KernelClient::subscribe` (`crates/cardo-runtime/src/service/mod.rs`) is lossy. A subscriber that falls behind gets its queued changes, then exactly one `Observation::Lagged`, and then the subscription ends. Recover by calling `subscribe` again, which returns a snapshot and cursor from one owner message; `Subscription::resync` is a plain snapshot and does not re-arm a lagged subscription. Foundry's watch matcher and recovery supervisor both do this (`crates/foundry-kernel/src/watches.rs`, `recovery.rs`). Use it for steers and panes, where a skip is acceptable. This is the `live` class (`docs/cardo-subscriptions-v1.md` §7).
+
+- **Two bounds per queue.** `RuntimeConfig.subscription_capacity` bounds each subscriber's queue in events and `subscription_bytes` in serialized event bytes (32 MiB in `Limits::default()`, `DEFAULT_SUBSCRIPTION_BYTES`). Admission uses the complete event line, serialized once per captured change. A failed admission, including one oversized change, lags the subscriber exactly as count overflow does. Receiving or dropping queued entries releases their bytes. The byte bound counts queued payloads only: not allocator overhead, snapshots, socket buffers or values a consumer keeps after receive.
+- **One shared payload.** `Observation::Change` carries an `Arc<ServiceChange>`: every subscriber shares one immutable captured payload, including its graph readback. Receiving or cloning an observation copies nothing.
+
+Anything that must see every event uses a cursored subscription over a durable ledger (§9).
+
+## 7. Async products: `cardo-runtime-tokio`
+
+The core is synchronous. `KernelClient::request` returns a receipt whose `reply` is a blocking channel, `WireServer::run` blocks its thread, and a subscription's receive blocks. An async product must never call these from an async task, because they would park a tokio worker on the owner channel. `cardo-runtime-tokio` wraps them (`crates/cardo-runtime-tokio/src/lib.rs`). The core gains no dependency. Add the crate at the same `rev` as the other cardo crates (§1). It needs `tokio` with `rt` and `sync`, and `futures-core`. Every call needs a tokio runtime context.
+
+**`AsyncKernelClient`** wraps a `KernelClient` (`new`) and is `Clone`, as the client is.
+- `request(Request)` resolves on admission or refusal. It returns a `Receipt` with the `command_id`, for a cancel, and a `Reply` future.
+- `call(Request)` awaits both, and fails with `CallFailure::Refused` or `ReplyLost`.
+- `cancel`, `snapshot`, `subscribe` and `resume` run their owner round trips on tokio's blocking pool.
+- A `Reply` starts waiting on the blocking pool at its first poll, so dropping one that was never polled holds no thread.
+- `blocking()` returns the wrapped synchronous client, for code that is already off the executor.
+- A panic in the core reaches the awaiting caller as the same panic. An owner panic outside a handler has already ended the process (§3.1).
+
+**`SubscriptionStream`** is a live subscription (§6) as a `Stream<Item = Observation>`.
+- It yields changes in seq order. On overflow it yields exactly one `Lagged`, or `Closed` when the owner shuts down, and then the stream ends. Recover from a lag by subscribing again; `resync()` is a plain snapshot and does not re-arm an ended stream.
+- `initial()` and `cursor()` give the starting snapshot and the seq of the last change yielded.
+- The buffer between the pump and the stream holds one item. The runtime's own queue (`RuntimeConfig.subscription_capacity` and `subscription_bytes`) still decides when a slow consumer lags, exactly as for a synchronous reader.
+- Dropping the stream unsubscribes and stops its pump thread.
+
+**`ResumeStream`** is what `resume(after, documents)` returns as `Resumed::Replay`; `documents` limits the ring lanes consulted (wire v2 §3.6). It yields every ring line retained after `after` as `Resumption::Retained`, then live observations as `Resumption::Live`, from a subscription taken atomically with the ring read, so no line is missed or repeated. `Resumed::Lagged` means the ring no longer holds every line after `after`, and nothing was subscribed. `into_live()` drops the retained half.
+
+**`spawn_wire(server)`** runs a `WireServer` on its own thread and returns a **`WireTask`**.
+- `WireTask::stop().await` asks the server to stop, which closes every connection and joins its thread, then waits for `run` to return.
+- `stop_handle()` is a `WireStop` usable from sync or async code.
+- Awaiting the task itself waits for `run` to return on its own, with `Err` if the server thread panicked.
+- `wire::bind` is synchronous. Call it during startup, before the server enters async code, or inside `spawn_blocking`, then hand the server to `spawn_wire`, as `crates/cardo-runtime-tokio/tests/e2e.rs` does. A product that drops down to the parts (§3.11) gets the same shape from `Kernel::bind`'s `Wire`.
+
+**`AsyncCursoredHandle`** wraps a cursored subscription's `CursoredHandle` (§9.9). The subscription already runs on its own driver thread; the wrapper makes `status()` and `stop()` awaitable, and `blocking()` returns the synchronous handle.
+
+**`join(owner)`** awaits `RuntimeOwner::join` without parking a worker.
+
+**What it costs:**
+- **One OS thread per stream.** Each `SubscriptionStream`, including the live half of each `ResumeStream`, owns a pump thread with a 256 KiB stack (`PUMP_STACK`) for as long as it lives. Hundreds of streams are hundreds of threads. A shared pump is not built.
+- **Each awaited reply holds a blocking-pool thread while it waits.** tokio's default bound is 512 threads. Past that, waits queue behind each other; nothing is refused.
+
+## 8. One SQLite build
+
+cardo links exactly one SQLite: the copy that `rusqlite` builds from source with the `bundled` feature. Every app built on cardo (Foundry, the praesidium kernel) links that same copy. This section is the rule that keeps it that way.
+
+### What the workspace pins
+
+- `rusqlite = { version = "0.41", features = ["bundled"] }` in the workspace `Cargo.toml`. This resolves to `libsqlite3-sys` 0.39, which compiles **SQLite 3.54.1**.
+- The `bundled` build always compiles in **FTS5**, **JSON1**, FTS3, R*Tree, STAT4 and the dbstat vtab (`libsqlite3-sys` `build.rs`, `bundled` arm). No extra feature or `cfg` is needed for FTS5 or JSON1; JSON1 is also built into every SQLite since 3.38.
+- `crates/cardo-agent/tests/sqlite_features.rs` creates and queries an FTS5 table (`MATCH`, `bm25`, `snippet`) and uses JSON1 (`json_extract`, `->>`, `json_each`, `json_valid`). A bump that loses either one fails `just check`.
+
+### The rule for an app
+
+1. **Declare `rusqlite` at cardo's version with `features = ["bundled"]`**, and nothing that links another SQLite: no `sqlite3-sys` or system-library build, no `libsqlite3-sys` at a different version, no `bundled-sqlcipher`. "cardo's version" is the version at the cardo rev the product pins.
+2. **Change SQLite compile-time options only in cardo.** Cargo unifies features, so a product that turns on a `libsqlite3-sys` feature which changes the C build (`session`, `preupdate_hook`, `unlock_notify`, `sqlcipher`) changes the SQLite cardo runs on. Propose the feature in cardo's workspace and add it to the test above. `rusqlite` features that only add Rust API (`functions`, `vtab`, `serde_json`) are fine for a product to add.
+3. **Bump in one window.** A `rusqlite` bump lands in cardo first; each app moves its cardo rev and its `rusqlite` line in the same change. `libsqlite3-sys` declares `links = "sqlite3"`, so a product whose `rusqlite` line has drifted to another major fails to resolve. Drift shows up at build time, never at runtime.
+4. **A product's other readers need the same features.** Processes outside the daemon that open the product's file (`cardo-projections-v1.md` §7) bring their own SQLite. Before a store uses FTS5 tables, JSON1 in views, indexes or `CHECK` constraints, or a newer file-format feature, check that every reader's SQLite supports it.
+
+### Checking a product
+
+`cargo tree -i libsqlite3-sys` in the product shows one `libsqlite3-sys v0.39.x`, reached through both the product's `rusqlite` and cardo's crates.
+
+## 9. Implementing `LedgerSource` over a product table (S1, S2)
+
+A cursored subscription reads a durable ledger through `cardo_store::ledger::LedgerSource`. The product implements the trait over its own event table, and cardo never owns that table. The trait, its nine invariants, `Wake`, the conformance kit and the retention fence are specified in `docs/cardo-subscriptions-v1.md` §2, §3 and §6; this section is how to meet them. The template to copy is cardo's reference ledger, S2: the `LedgerSource` implementation for `LedgerReader` in `crates/cardo-store/src/ledger/reference.rs`. Paths in this section are relative to `crates/cardo-store/src/`.
+
+### 9.1 The trait
+
+`LedgerSource`, `ReadBatch`, `LedgerRow` and `SourceError` are in `ledger/mod.rs`; the invariants are listed on the trait and in subscriptions §2.1. Two things to get right when implementing it:
+
+- `source()` is the stable name that consumer cursors key on. Never rename it.
+- Map errors by what the subscription should do. `SourceError::Unavailable` is retried with backoff; `Filter` is a filter the source doesn't define; `Store` is a `cardo_store::Error` such as `schema_behind`. `From` converts `rusqlite::Error` and `cardo_store::Error`.
+
+### 9.2 The table, and one snapshot per call
+
+A product table needs the facts of S2's schema (subscriptions §2.4), not its names: a seq, a kind, an identity, a payload, and per ledger an incarnation and a floor. Use `AUTOINCREMENT` for the seq, not a plain rowid: a plain rowid can reuse the seq of a deleted newest row, which breaks invariants 1 and 5.
+
+Every call reads in one deferred read transaction on the source's own read connection. That gives invariant 2: `incarnation`, `floor`, `head`, `rows` and `scanned_through` all describe one snapshot. S2 does this in `LedgerReader::read`; after a SQLite error it drops the connection and reconnects on the next call. Its `read_after` reads the incarnation, floor, head and rows inside that one transaction.
+
+### 9.3 `head` from `sqlite_sequence`
+
+`head` is the table's `sqlite_sequence` value, not `max(seq)` (S2 reads `name = 'cardo_ledger_rows'`). `max(seq)` drops when the newest rows are deleted, which invariant 5 forbids. `sqlite_sequence` keeps the highest seq ever allocated. An empty table has no `sqlite_sequence` row, and its head is 0.
+
+### 9.4 `scanned_through`: the coverage the cursor may move to
+
+`scanned_through` is how a sparse filter makes progress over holes and filtered-out rows without re-reading them (invariant 3). S2's `read_after` asks for `limit + 1` rows:
+- if the batch is truncated, `scanned_through` is the last returned row's seq;
+- if not, it is the snapshot's `head`.
+
+A source that can't promise no backfill sets `scanned_through` to the last returned row's seq.
+
+The kit's two red modes are the two classic wrong answers (both in S2's `read_after`):
+- `dense_scan`: `after + rows.len()`, which assumes dense seqs;
+- `overscan`: `head` on a truncated batch, which skips the rows the limit cut off.
+
+### 9.5 An exclusive floor, moved in the deleting transaction
+
+The rule is subscriptions §3 and §6: the fence is read, and the floor moved, inside the transaction that deletes. The calls:
+
+- **The fence.** `retention::fenced_bound(tx, source, incarnation, wanted)` returns `min(wanted, fence)`, where the fence is the lowest must-see consumer cursor (`cursors::min_consumer_cursor`). Call it in the deleting transaction; a bound computed in one transaction and used in another is a fence violation.
+- **Pruning.** `retention::delete_chunked` runs the product's closure in successive `BEGIN IMMEDIATE` transactions. S2's `Ledger::prune_through` reads the incarnation and `fenced_bound` inside each chunk, deletes at most `chunk` rows at or below the bound, and sets `floor = MAX(floor, highest deleted)` in that same transaction.
+- **An interior delete** above the floor checks the fence in its own transaction too, and refuses `fenced` (`Error::Fenced`) above it (`Ledger::delete`).
+- **A payload compaction** changes `payload` only (`Ledger::compact`).
+- **A replace** mints a new incarnation, deletes every row and resets the floor to 0 (`Ledger::replace`). It is the only way the floor goes down.
+
+### 9.6 `fence_database`, and `None` for read-only readers
+
+- **A source with delete authority returns its own file** (S2 returns its connection's path). That file must hold cardo-store's tables: the product runs `cardo_store::schema()` (`schema.rs`) with its own migrations runner, in its own file, as S2's tests do in `open` (`crates/cardo-store/tests/ledger.rs`). A must-see consumer's cursor row lives there, so the delete transaction can read it.
+- **`None` means the source has no delete authority that honours a fence.** A read-only reader of another process's store returns `None` (§9.8). It admits no must-see consumers (`must_see_cross_database`, subscriptions §3); its consumers are cursored but not must-see, and they accept a `below_floor` reset when the owner prunes past them.
+
+### 9.7 `Wake`, and hooking it to a post-commit hub
+
+`Wake` (`ledger/mod.rs`) is a coalescing hint; a missed wake costs latency and never an event (subscriptions §2.2).
+
+- **A source with no push returns `Wake::never()`.** The subscription's poll interval carries it.
+- **A source with push** creates `Wake::pair()` for each `wake()` call. It keeps the `Waker` and calls `Waker::notify(seq)` after each commit. `notify` returns `false` once the `Wake` is dropped; prune those wakers.
+- **Announce only after `COMMIT` returns, and never a decreasing seq.** S2's `LedgerHub` (`reference.rs`) is the pattern: `LedgerHub::transact` runs a `BEGIN IMMEDIATE` transaction, each `Ledger::append` inside it records its seq, and after the commit the hub confirms which of those seqs exist and notifies each ledger's highest, never one at or below a seq it already announced. `LedgerReader::announced_by(&hub)` wires a reader's wakes to the hub. An append outside `transact` is never announced, and the poll covers it.
+- **A product that has its own post-commit hub** keeps the wakers in its source and calls `notify` from that hub's post-commit callback. It doesn't need `LedgerHub`.
+
+### 9.8 A read-only source over another process's store (B7)
+
+The rules for opening a store the process does not own are `docs/cardo-projections-v1.md` §6–§7. In short: name the file under the declared state root and never search for it, never create it, never take a write lock, and keep reads short. In code:
+
+- **Open with `cardo_store::foreign::open_readonly(state_root, relative, opts)`** (`foreign.rs`). It refuses an absolute or `..` path (`foreign_path_invalid`), a missing file (`store_missing`) and a zero-length one (`store_empty`) before the open.
+- **Answer every trait call inside one `ReadOnlyStore::read(|tx| ...)`.** It is one deferred read transaction, which gives invariant 2. It takes `&mut self`, so the source holds the store in a `Mutex`.
+- **Copy rows out inside the closure**, and decode JSON after it returns. SQLite execution is bounded by `opts.max_read` (250 ms by default): a statement past the deadline is interrupted, and a read that returns past it answers `read_overrun`. Rust code between statements can't be preempted, so set `limit` to fit the bound.
+- **Map errors with retries in mind.** `read_overrun` and SQLite busy errors are transient, so map them to `SourceError::Unavailable`. Any other `ForeignError` converts to `cardo_store::Error` (`Error::Foreign`, keeping its code), and from there to `SourceError::Store`.
+- **`head`** is read from `sqlite_sequence` (§9.3). A read-only connection can read it. **`floor`** is the owner's own floor.
+- **`fence_database()` returns `None`** (§9.6).
+- **`wake()`** is `Wake::never()`, or a `Wake::pair()` that the product feeds from the owner's change feed. A feed line is only a hint, so a dropped connection costs latency and never an event.
+- **Tests use `OpenOptions::test()`** (`Isolation::Test`), which refuses (`live_root_refused`) a state root outside the temp directory and `opts.fixture_dirs`.
+
+### 9.9 Prove it with the conformance kit
+
+A product runs `cardo_store::ledger::conformance::run(make)` (`ledger/conformance.rs`) against its own source, in its own tests. `make` returns a fresh, empty source and a `Mutator` that writes to it. Each `Mutator` call commits before it returns:
+- `append`, `delete`, `compact`, `prune_through` (which moves the floor) and `replace`;
+- `hole()`: allocate at least one seq that never becomes a row of this source;
+- `filter(kinds)`: build the source's filter for those kinds, or for every row.
+
+S2's mutator and kit run are in `crates/cardo-store/tests/ledger.rs`. Its `hole()` appends to a sibling ledger that shares the sequence.
+
+The kit asserts invariants 1–7 after every step, and panics with `S1 invariant <n> (<name>)` on a violation. A failed mutation or read panics with `S1 kit setup`, which is never an invariant's verdict. The kit doesn't check 8 (filter) or 9 (fence database). The product tests those itself:
+- an unknown filter key answers `SourceError::Filter`, as S2's `kinds` filter does;
+- `fence_database` is the file whose delete paths call `fenced_bound`.
+
+For a read-only source (§9.8), the `Mutator` writes through its own writable connection to a fixture file under the temp directory. The source opens that file with `open_readonly` and `OpenOptions::test()`.
+
+**Subscribing.** With a conforming source, start a cursored subscription with `cardo_store::subscribe::subscribe_db` or `subscribe_external` (`subscribe/mod.rs`); each returns a `CursoredHandle`. The modes, batches and resets are subscriptions §5.
+
+## 10. Projections: `ingest_only`, live sets, resync and `bootstrapping`
+
+A projection of another store is a rebuildable graph that only ingest writes. The rules are `docs/cardo-projections-v1.md` §2.1, §4 and §5, and the wire shapes are wire v2 §13. The praesidium kernel's `praesidium` graph is one (`~/praesidium/praesidium-kernel`). A product turns it on with:
+
+- **`document.open` with `"rebuildable": true, "ingest_only": true`** and `"durability": {"mode": "none"}`. Every write but an ingest run is then refused `projection_read_only`. A mirrored fact changes through the owner's own API, and comes back through ingest.
+- **`reports_catch_up: true` on the ingest operation's declaration.** The graph then carries `bootstrapping` until every feed has caught up. `LedgerIngest` answers `caught_up` for the product.
+- **`live_until` on observation types whose membership ends with time**, naming a nullable string domain attribute; the projector sets it on every upsert to an RFC 3339 time, or `null` while live. Bootstrap only the live set. Inject a fixed clock with `CoreAdapter::with_clock` to test it.
+- **`resync_every_ms` on `ingest.attach` when the source deletes above the floor** (the praesidium kernel's feeds use 600 000). Every page of a resync pass must be a fresh read at call time; never hold a snapshot across pages.
+- **The ready line after the bind** (§3.1), not after the bootstrap. `App::run` prints it there.
+
+**Node ids are scoped to one host incarnation** (projections §5). A consumer that persists a reference across incarnations keys it on the type's declared `natural_key` and re-resolves after an incarnation change.
+
+
+### Structured log destinations
+
+`App::run` routes the runtime's slow-run and wire-request JSON objects into the kernel log (§3.6). A product that composes the parts routes them itself with `cardo_runtime::perf::configure_slow_runs(wall, cpu, Some(sink))`. `cardo_agent::configure_effect_log_sink(Some(sink))` independently routes cardo-agent's effect-wire request and stream JSON objects. Both sink types are `Arc<dyn Fn(serde_json::Value) + Send + Sync>`. Configure them before serving; the callback runs outside the configuration lock. The effect sink's default writes the same JSON line to stderr; passing `None` restores that default.

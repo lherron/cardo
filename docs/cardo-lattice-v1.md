@@ -541,7 +541,7 @@ The one existing exception, an owner's own `graph.inspect` (wire v2 §1, "owner 
 
 **RULED (Lance, 2026-11-15):** an app extends cardo; it does not embed it. cardo owns the app's lifecycle, and a product fills named openings. The product still compiles into its own binary and runs in its own process (the 2026-10-29 ruling stands), so its window, daemon or engine shares memory with its kernel. What changes is who is in charge: a policy that cardo runs is free to every app, and a policy a product must wire in is one it can skip.
 
-`cardo-host` is replaced by the crate `cardo-app`.
+`cardo-app` replaced `cardo-host` (T-13538). As built: `App` and its openings are `crates/cardo-app/src/lib.rs`; the parts (`Kernel`, `Wire`, `Lock`, `Record`, `Openings`) are `cardo_app::parts`, and `App::run` is written over them. The standard operations are `kernel.status`, `kernel.health` and `kernel.stop`, unfenced, under provider `kernel`. The reserved names are `cardo_app::RESERVED_NAMES`. Unfenced Rust handlers are wire host operations, served on the calling connection's thread. The panic boundary is `cardo_runtime::guard`, applied by `CoreAdapter` around every binding call and every rules staging, so hand-composed hosts get it too. A graph handler is a `GraphHandler` over a `GraphView` (`cardo_runtime::operation`). Stored but not yet applied: `.dir` (T-13541), `.migration` (T-13559). Not yet built: `.store` (T-13546), derived work (§9.5). cardo's two reference apps are `App`s on protocol 3: `cardo-proof serve --protocol 3` and `cardo-ui`, with `cardo-ui-p2` serving protocol 2 to Loggia until it converts. How to write an app is `docs/cardo-app-guide.md`.
 
 ```rust
 fn main() -> cardo_app::Exit {
@@ -608,7 +608,7 @@ The kernel is always essential. An app that keeps running while its kernel is do
 
 `.store(migrations)` gives the app one SQLite database at `state/<app>/<instance>.db`. cardo opens it with the workspace's pinned SQLite, applies `cardo-store`'s schema and then the product's migrations in order, and hands handlers and services a handle. Cursors, idempotency keys, durable timers, the reference ledger and cursored subscriptions are then available bound to that database with no further setup.
 
-- A handler's store write and a graph commit are still two transactions (embedding guide §4). That rule does not change.
+- A handler's store write and a graph commit are still two transactions (`cardo-app-guide.md` §4). That rule does not change.
 - A handler that writes to the store and then panics (§9.1): if the handle a handler is given is one transaction per call, the write is rolled back and counts as no write. If it is not, the handle records that the call wrote, the refusal carries `effect: unknown`, and the idempotency claim is kept as uncertain, not released. The managed-store task says which it built; either way the claim's fate follows the effect.
 - A product may leave the opening empty and open its own database as today. It then gets none of the above for free.
 - Readers outside the process follow projections v1 §6–§7, unchanged.

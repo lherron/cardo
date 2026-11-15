@@ -1,0 +1,339 @@
+//! `cardo-proof fixture-app NAME [--graph] [--optional NAME]... [--essential
+//! NAME]... [--fail-start NAME]` with the standard arguments: a small `App`
+//! the cardo-app acceptance scripts drive (T-13538). It fills only what a
+//! script needs to see a policy: unfenced operations, services that can be
+//! made to fail, and with `--graph` one graph, `gate`, under rules that
+//! panic on request.
+//!
+//! `cardo-proof registry [--root DIR]` prints the registry's records, one
+//! JSON line each, with whether each is live (`cardo_app::record::list`).
+//!
+//! Unfenced operations, provider `fixture`:
+//! - `fixture.echo {value}` answers its value.
+//! - `fixture.fail_service {service}` makes that service's thread fail.
+//! - `fixture.wait {timeout_ms}` blocks until graph `gate` holds a node
+//!   `release`, reading the owner through the in-process client.
+//! - `fixture.keyed_panic {key}` (idempotency on `key`) counts, then panics.
+//! - `fixture.count` answers how many times `keyed_panic` ran.
+//!
+//! Graph operation on `gate`: `fixture.take_id {panic}` provisions one id
+//! and answers it, or panics naming it. `--undescribed` adds an operation
+//! whose input field has no description, which the start refuses.
+
+use cardo_app::args::{Args, default_root};
+use cardo_app::{
+    App, Call, Context, Exit, Failure, GraphHandler, GraphSpec, OperationResult, Service, Unfenced,
+};
+use cardo_core::graph::Rules;
+use cardo_core::graph_data::{Candidate, Node};
+use cardo_core::{
+    Context as RulesContext, CoreEdit, CoreRules, Format, OperationDeclaration, Refusal,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const USAGE: &str =
+    "fixture-app NAME [--graph] [--optional NAME]... [--essential NAME]... [--fail-start NAME]";
+
+/// Core edits, and a panic in validation when a node's payload says so.
+#[derive(Clone, Copy)]
+struct PanicRules;
+
+impl Rules for PanicRules {
+    type Edit = CoreEdit;
+
+    fn apply(
+        &self,
+        candidate: &mut Candidate,
+        edits: &[CoreEdit],
+        context: &RulesContext,
+    ) -> Result<(), Refusal> {
+        CoreRules.apply(candidate, edits, context)
+    }
+
+    fn validate(
+        &self,
+        nodes: &im::OrdMap<String, Arc<Node>>,
+        _context: &RulesContext,
+    ) -> Result<(), Refusal> {
+        if let Some(node) = nodes.values().find(|node| node.payload["panic"] == true) {
+            panic!("fixture rules asked to panic by node {}", node.id);
+        }
+        Ok(())
+    }
+}
+
+type Flags = Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>;
+
+/// A service whose thread runs until it is stopped or made to fail.
+struct Fixture {
+    name: String,
+    fail_start: bool,
+    fail: Arc<AtomicBool>,
+}
+
+impl Service for Fixture {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn start(&mut self, ctx: &Context) -> Result<(), Failure> {
+        if self.fail_start {
+            return Err(Failure::new(
+                "fixture_start_refused",
+                format!("{} was told to refuse its start", self.name),
+                "start the fixture without --fail-start",
+            ));
+        }
+        let (fail, stop, log, name) = (
+            self.fail.clone(),
+            ctx.stopping().clone(),
+            ctx.log().clone(),
+            self.name.clone(),
+        );
+        log.info("fixture.service.started", json!({"service": name}));
+        ctx.spawn("loop", move || {
+            while !stop.wait(Duration::from_millis(20)) {
+                if fail.load(Ordering::SeqCst) {
+                    return Err(Failure::new(
+                        "fixture_failed",
+                        format!("{name} was made to fail by fixture.fail_service"),
+                        "start the app again",
+                    ));
+                }
+            }
+            Ok(())
+        })
+        .map_err(|error| Failure::new("thread_failed", error.to_string(), "retry"))
+    }
+
+    fn stop(&mut self) {
+        eprintln!("fixture: service {} stopping", self.name);
+    }
+}
+
+fn declaration(value: Value) -> OperationDeclaration {
+    serde_json::from_value(value).expect("a fixture declaration")
+}
+
+fn unfenced(flags: Flags, calls: Arc<AtomicU64>) -> Vec<Unfenced> {
+    let object = |fields: Value, required: Value| json!({"kind": "object", "fields": fields, "required": required});
+    let op = |name: &str, effect: &str, input: Value| {
+        let mut declared = json!({"name": name, "input": input, "output": {"kind": "json"},
+            "fences": "none", "effect": effect});
+        if name == "fixture.keyed_panic" {
+            declared["idempotency"] = json!({"field": "key", "horizon_s": 600});
+        }
+        declaration(declared)
+    };
+    let counted = calls.clone();
+    vec![
+        Unfenced::new(
+            op(
+                "fixture.echo",
+                "read",
+                object(
+                    json!({"value": {"kind": "json", "description": "Any JSON value, answered as given."}}),
+                    json!(["value"]),
+                ),
+            ),
+            |call: &Call| Ok(json!({"value": call.args["value"]})),
+        ),
+        Unfenced::new(
+            op(
+                "fixture.fail_service",
+                "write",
+                object(
+                    json!({"service": {"kind": "string", "description": "The fixture service to make fail."}}),
+                    json!(["service"]),
+                ),
+            ),
+            move |call: &Call| {
+                let name = call.args["service"].as_str().unwrap_or_default();
+                let flag = flags.lock().unwrap().get(name).cloned().ok_or_else(|| {
+                    Failure::new(
+                        "service_unknown",
+                        format!("no fixture service {name}"),
+                        "name a service the fixture was started with",
+                    )
+                })?;
+                flag.store(true, Ordering::SeqCst);
+                Ok(json!({"failing": name}))
+            },
+        ),
+        Unfenced::new(
+            op(
+                "fixture.wait",
+                "read",
+                object(
+                    json!({"timeout_ms": {"kind": "integer", "minimum": 0, "description": "How long to wait for the release node, in ms."}}),
+                    json!(["timeout_ms"]),
+                ),
+            ),
+            |call: &Call| {
+                let client = call.client.ok_or_else(|| {
+                    Failure::new("no_owner", "no owner to read", "start with --graph")
+                })?;
+                let started = Instant::now();
+                let bound = Duration::from_millis(call.args["timeout_ms"].as_u64().unwrap_or(0));
+                loop {
+                    // Reads are the owner's readback, as the wire's inspect.
+                    let snapshot = client.snapshot().map_err(|failure| {
+                        Failure::new(&failure.code, failure.message, "open the gate graph")
+                    })?;
+                    let released = snapshot
+                        .graphs
+                        .get("gate")
+                        .and_then(|gate| gate.authored.as_ref().ok())
+                        .is_some_and(|authored| match &authored["nodes"] {
+                            Value::Object(nodes) => nodes.contains_key("release"),
+                            Value::Array(nodes) => nodes.iter().any(|n| n["id"] == "release"),
+                            _ => false,
+                        });
+                    if released {
+                        return Ok(json!({"released": true,
+                            "waited_ms": started.elapsed().as_millis() as u64}));
+                    }
+                    if started.elapsed() >= bound {
+                        return Err(Failure::new(
+                            "wait_timeout",
+                            "gate held no node release in time",
+                            "create node release in gate",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            },
+        ),
+        Unfenced::new(
+            op(
+                "fixture.keyed_panic",
+                "write",
+                object(
+                    json!({"key": {"kind": "string", "description": "The idempotency key of this call."}}),
+                    json!(["key"]),
+                ),
+            ),
+            move |call: &Call| {
+                let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                panic!("fixture.keyed_panic run {n} for key {}", call.args["key"]);
+            },
+        ),
+        Unfenced::new(
+            op("fixture.count", "read", object(json!({}), json!([]))),
+            move |_: &Call| Ok(json!({"keyed_panic_runs": calls.load(Ordering::SeqCst)})),
+        ),
+    ]
+}
+
+fn take_id() -> GraphHandler<PanicRules> {
+    GraphHandler::new("fixture.take_id", "fixture", |view, _, arguments| {
+        let id = view.provision(1, Some("fx")).remove(0);
+        if arguments["panic"] == true {
+            panic!("fixture.take_id panicked after taking id {id}");
+        }
+        Ok(OperationResult::read(
+            json!({"id": id, "revision": view.graph().revision()}),
+        ))
+    })
+}
+
+fn provider() -> Value {
+    json!({"provider": "fixture", "version": "1",
+        "node_types": [{"name": "fixture.item", "schema_version": 1, "root": true, "edits": "generic",
+            "payload": {"kind": "object", "fields": {"n": {"kind": "integer"},
+                "panic": {"kind": "boolean"}}}}],
+        "operations": [{"name": "fixture.take_id", "effect": "read",
+            "input": {"kind": "object", "fields": {"panic": {"kind": "boolean",
+                "description": "Whether the handler panics after taking its id."}}},
+            "output": {"kind": "json"}}]})
+}
+
+pub fn run() -> Exit {
+    let argv: Vec<String> = std::env::args().collect();
+    let usage = |problem: &str| {
+        eprintln!(
+            "cardo-proof: {problem}\nusage: cardo-proof {USAGE} {}",
+            cardo_app::args::STANDARD_USAGE
+        );
+        Exit::USAGE
+    };
+    let (args, rest) = match Args::parse(&argv[2..]) {
+        Ok(parsed) => parsed,
+        Err(problem) => return usage(&problem),
+    };
+    let mut words = rest.iter();
+    let Some(name) = words.next() else {
+        return usage("name the app");
+    };
+    let (mut graph, mut undescribed, mut services) = (false, false, Vec::new());
+    while let Some(word) = words.next() {
+        match (word.as_str(), words.clone().next()) {
+            ("--graph", _) => graph = true,
+            ("--undescribed", _) => undescribed = true,
+            ("--optional" | "--essential" | "--fail-start", Some(service)) => {
+                services.push((word.clone(), service.clone()));
+                words.next();
+            }
+            _ => return usage(&format!("unknown argument {word:?}")),
+        }
+    }
+    let flags: Flags = Arc::default();
+    let calls = Arc::new(AtomicU64::new(0));
+    let mut app = App::new(name)
+        .args(args)
+        .rules(|| PanicRules, cardo_app::decode_core_edits)
+        .handlers(unfenced(flags.clone(), calls));
+    if undescribed {
+        // An input field with no description: the start refuses it.
+        app = app.handlers([Unfenced::new(
+            declaration(json!({"name": "fixture.bare", "input": {"kind": "object",
+                "fields": {"what": {"kind": "string"}}}, "output": {"kind": "json"},
+                "fences": "none", "effect": "read"})),
+            |_: &Call| Ok(json!({})),
+        )]);
+    }
+    if graph {
+        app = app
+            .provider_json(provider())
+            .handlers([take_id()])
+            .graph(GraphSpec::new("gate", Format::new("fixture", 1)));
+    }
+    for (kind, service) in services {
+        let fail = Arc::new(AtomicBool::new(false));
+        flags.lock().unwrap().insert(service.clone(), fail.clone());
+        let fixture = Fixture {
+            name: service,
+            fail_start: kind == "--fail-start",
+            fail,
+        };
+        app = if kind == "--optional" {
+            app.optional_service(fixture)
+        } else {
+            app.service(fixture)
+        };
+    }
+    app.run()
+}
+
+/// `cardo-proof registry [--root DIR]`.
+pub fn registry(args: &[&str]) {
+    let root = match args {
+        [] => default_root(),
+        ["--root", root] => PathBuf::from(root),
+        _ => {
+            eprintln!("usage: cardo-proof registry [--root DIR]");
+            std::process::exit(2);
+        }
+    };
+    for listed in cardo_app::record::list(&root) {
+        println!(
+            "{}",
+            json!({"path": listed.path, "live": listed.live, "record": listed.record.to_json()})
+        );
+    }
+}

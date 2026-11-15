@@ -37,9 +37,9 @@ per client, caller and operation; the next line carries the intervening
 the same shape on stderr with listener `effect` (runtime uses `operation`).
 
 Hosts declare their own caller before starting workers with
-`cardo_host::declare_component("component-name")`. Cardo's worker and source
+`cardo_runtime::declare_component("component-name")`. Cardo's worker and source
 commands then replace inherited `PRAESIDIUM_CALLER` with that name. Other host
-child launches use `cardo_host::component_command(program)`. Undeclared hosts
+child launches use `cardo_runtime::component_command(program)`. Undeclared hosts
 preserve the inherited environment. Client caller resolution follows component,
 `PRAESIDIUM_CALLER`, `ASP_HANDLE`, then `tty`/`unknown`.
 

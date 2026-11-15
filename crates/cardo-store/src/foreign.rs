@@ -1,7 +1,7 @@
 //! B7: the safe read-only open of a SQLite file another process owns
 //! (docs/cardo-projections-v1.md §6). cardo never takes a write lock on, and
 //! never creates, a store it doesn't own. Readers outside the daemon (E4,
-//! docs/cardo-embedding-guide.md §4) use this open or follow its rules.
+//! docs/cardo-app-guide.md §4) use this open or follow its rules.
 //!
 //! - The file is named relative to the product's declared state root. cardo
 //!   never searches for it or guesses its name.

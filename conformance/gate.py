@@ -36,7 +36,7 @@ def connectable(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--bin-dir", required=True, help="holds cardo-proof, cardo-ui and cardo-proof-redproof")
+    parser.add_argument("--bin-dir", required=True, help="holds cardo-proof, cardo-ui, cardo-ui-p2 and cardo-proof-redproof")
     parser.add_argument("--work", required=True, help="an empty scratch directory, short (AF_UNIX path limit)")
     parser.add_argument("--wire-red-logs", required=True)
     parser.add_argument("--red-logs", required=True)
@@ -44,18 +44,22 @@ def main():
     args = parser.parse_args()
     proof = os.path.join(args.bin_dir, "cardo-proof")
     ui = os.path.join(args.bin_dir, "cardo-ui")
+    ui_p2 = os.path.join(args.bin_dir, "cardo-ui-p2")
     hosts = []
 
-    def serve(short, count, argv):
-        """count hosts for one leg, each in its own directory; answers their sockets."""
+    def serve(short, count, argv, protocol):
+        """count hosts for one leg, each in its own directory; answers their sockets.
+        A protocol 3 host is a cardo-app App with its own --root (T-13538)."""
         sockets = []
         for index in range(count):
             directory = os.path.join(args.work, f"{short}{index}")
             os.makedirs(directory)
             path = os.path.join(directory, "host.sock")
-            flags = ["--state", os.path.join(directory, "state")] if argv[0] == ui else []
+            head = 2 if argv[1:2] == ["serve"] else 1
+            flags = ["--state", os.path.join(directory, "state")] if argv[0] == ui_p2 else []
+            flags += ["--root", os.path.join(directory, "root")] if protocol == 3 else []
             with open(os.path.join(directory, "serve.log"), "w") as log:
-                hosts.append(subprocess.Popen([*argv[:2], "--socket", path, *flags, *argv[2:]],
+                hosts.append(subprocess.Popen([*argv[:head], "--socket", path, *flags, *argv[head:]],
                                               stdout=log, stderr=subprocess.STDOUT))
             sockets.append(path)
         return sockets
@@ -64,8 +68,11 @@ def main():
         # Directories stay short: the classes that serve their own hosts put
         # sockets several levels below the workdir (AF_UNIX path limit).
         short = f"{protocol}{target[-2:]}" + ("r" if red_logs else "")  # 2do, 3uir, ...
-        argv = [proof, "serve", "--routed"] if target == "cardo" else [ui, "serve"]
-        sockets = serve(short, count, argv + (["--protocol", "3"] if protocol == 3 else []))
+        if target == "cardo":
+            argv = [proof, "serve", "--routed"] + (["--protocol", "3"] if protocol == 3 else [])
+        else:
+            argv = [ui] if protocol == 3 else [ui_p2, "serve"]
+        sockets = serve(short, count, argv, protocol)
         command = [sys.executable, os.path.join(HERE, "wire_suite.py"), "--target", target]
         command += ["--protocol", "3"] if protocol == 3 else []
         for path in sockets:
@@ -78,8 +85,8 @@ def main():
     def discovery(leg, target, red_logs=None):
         """discovery_suite.py (wire v3 §4.1 to §4.3) on a protocol 3 host of its own."""
         short = f"d{target[-2:]}" + ("r" if red_logs else "")  # ddo, duir
-        argv = [proof, "serve"] if target == "cardo" else [ui, "serve"]
-        sockets = serve(short, 1, argv + ["--protocol", "3"])
+        argv = [proof, "serve", "--protocol", "3"] if target == "cardo" else [ui]
+        sockets = serve(short, 1, argv, 3)
         command = [sys.executable, os.path.join(HERE, "discovery_suite.py"), "--target", target,
                    "--socket", sockets[0], "--workdir", os.path.join(args.work, short)]
         if red_logs:

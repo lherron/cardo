@@ -72,6 +72,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cardo-app"
+version = "0.1.0"
+dependencies = [
+ "cardo-core",
+ "cardo-runtime",
+ "crossbeam-channel",
+ "libc",
+ "serde",
+ "serde_json",
+ "ui-domain",
+ "uuid",
+]
+
+[[package]]
 name = "cardo-core"
 version = "0.1.0"
 dependencies = [
@@ -91,30 +105,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "cardo-host"
-version = "0.1.0"
-dependencies = [
- "cardo-agent",
- "cardo-core",
- "cardo-runtime",
- "crossbeam-channel",
- "libc",
- "serde_json",
- "ui-domain",
-]
-
-[[package]]
 name = "cardo-proof"
 version = "0.1.0"
 dependencies = [
  "cardo-agent",
  "cardo-agent-contracts",
+ "cardo-app",
  "cardo-core",
  "cardo-execution",
- "cardo-host",
  "cardo-runtime",
  "cardo-store",
  "crossbeam-channel",
+ "im",
  "nonvisual-domain",
  "rusqlite",
  "serde_json",
@@ -164,8 +166,8 @@ dependencies = [
 name = "cardo-ui"
 version = "0.1.0"
 dependencies = [
+ "cardo-app",
  "cardo-core",
- "cardo-host",
  "cardo-runtime",
  "serde_json",
  "ui-domain",

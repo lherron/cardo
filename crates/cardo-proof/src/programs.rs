@@ -132,8 +132,8 @@ pub fn serve(socket: &Path, args: &[String], ledger: Option<&Path>) {
         .into_iter()
         .collect();
     let worker = pin().worker("cardo.program", &extra);
-    let _lock = cardo_host::SingleInstance::acquire(socket).expect("single instance");
-    let triggers = vec![cardo_host::Shutdown::on_signal()];
+    let _lock = cardo_app::parts::Lock::acquire(socket).expect("single instance");
+    let triggers = vec![cardo_app::process::Shutdown::on_signal()];
     let config_path = get("--program-config-file").map(PathBuf::from);
     let process = ProgramProcess::start(ProgramSpec {
         worker,
@@ -173,8 +173,8 @@ pub fn serve(socket: &Path, args: &[String], ledger: Option<&Path>) {
         socket,
     )
     .expect("program wire bind");
-    cardo_host::ready_line(socket, json!({}));
-    let result = cardo_host::run(server, owner, triggers, Duration::from_secs(10));
+    cardo_app::process::ready_line(socket, json!({}));
+    let result = cardo_app::process::run(server, owner, triggers, Duration::from_secs(10));
     status.lock().unwrap().process.stop();
     result.expect("program host teardown");
 }

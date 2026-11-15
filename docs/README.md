@@ -22,7 +22,7 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 | [cardo-programs-v1.md](cardo-programs-v1.md) | spec | `crates/cardo-execution/src/program.rs`, `crates/cardo-execution/src/supervisor.rs`, `crates/cardo-execution/src/interpreter.rs`, `crates/cardo-execution/python/cardo/**` | `conformance/program_suite.py` |
 | [cardo-agent-v1.md](cardo-agent-v1.md) | spec | `crates/cardo-agent/**`, `crates/cardo-agent-contracts/**` | `conformance/agent_effect_suite.py` |
 | [cardo-ecosystem-contract-v1.md](cardo-ecosystem-contract-v1.md) | spec | `crates/cardo-runtime/src/wire.rs`, `crates/ui-domain/**` | `conformance/wire_suite.py`, `conformance/praesidium_live.py` |
-| [cardo-lattice-v1.md](cardo-lattice-v1.md) | spec | `crates/cardo-runtime/src/wire3/**` | `conformance/wire_suite.py` |
+| [cardo-lattice-v1.md](cardo-lattice-v1.md) | spec | `crates/cardo-runtime/src/wire3/**`, `crates/cardo-app/**` | `conformance/wire_suite.py` |
 
 - `cardo-core-semantics-v1.md`: Graphs, the Registry, fences, stage and commit, the write lane, history, receipts, durability.
 - `cardo-wire-v1.md`: The base socket contract and the per-product projections.
@@ -40,10 +40,10 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 
 | Document | Kind | Code | Grader |
 |---|---|---|---|
-| [cardo-embedding-guide.md](cardo-embedding-guide.md) | guide | `crates/cardo-host/**`, `crates/cardo-runtime-tokio/**` | |
+| [cardo-app-guide.md](cardo-app-guide.md) | guide | `crates/cardo-app/**`, `crates/cardo-runtime-tokio/**` | T-13538 `accept.py` |
 | [decisions.md](decisions.md) | decisions | | |
 
-- `cardo-embedding-guide.md`: how a product links cardo and runs a kernel in its own process, including the one-SQLite rule (§8). How-to with code; the specs own the rules.
+- `cardo-app-guide.md`: how to write a cardo app: its `main`, each opening, a service, the record and standard operations, testing, and dropping down to the parts; the product's SQLite, handlers, subscriptions, async, the one-SQLite rule (§8), ledger sources (§9) and projections (§10). How-to with code; the specs own the rules. It replaces the embedding guide.
 - `decisions.md`: Lance's rulings that the code cannot express.
 
 ## Diagrams

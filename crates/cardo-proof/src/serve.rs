@@ -12,19 +12,19 @@
 //! also enables `proofseat`, which projects the seat model in that file
 //! (`seats.rs`, projections v1 §9). `--clock FILE` fixes the runtime's
 //! clock at the time in FILE, which a test moves (projections v1 §4).
-//! The process shape is `cardo-host`'s: one serve per socket (a second exits
-//! 75), and SIGTERM stops the wire, then the owner, and removes the socket.
+//! The process shape is composed by hand from `cardo_app::process` and
+//! `cardo_app::parts`: one serve per socket (a second exits 75), and
+//! SIGTERM stops the wire, then the owner, and removes the socket.
 //!
-//! `--protocol 3`, anywhere after `serve`, serves the same composition on
-//! protocol 3 (`cardo_runtime::wire3`, `docs/cardo-wire-v3.md`): the single
-//! owner is named `proof`, the routed fixture's owners `a` and `b`. Without
-//! it, or with `--protocol 2`, the socket speaks protocol 2 unchanged.
+//! This is protocol 2, and goes with it (T-13544). With `--protocol 3`
+//! the same composition is an `App` (`app.rs`); [`ProofRouter`], the routed
+//! fixture, serves both.
 
 use crate::{
     INGEST_SOURCE, INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations,
     send, start_runtime_with,
 };
-use cardo_runtime::{wire, wire3};
+use cardo_runtime::wire;
 use cardo_store::subscribe::SubscriptionRegistry;
 use serde_json::json;
 use std::path::Path;
@@ -33,39 +33,32 @@ use std::time::Duration;
 /// The bound on teardown after SIGTERM, as arris uses.
 const SHUTDOWN_WATCHDOG: Duration = Duration::from_secs(10);
 
-/// The protocol `serve` speaks: 2 unless `--protocol 3` was given.
-static PROTOCOL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
-
-fn v3() -> bool {
-    PROTOCOL.load(std::sync::atomic::Ordering::Relaxed) == 3
-}
-
-/// Takes `--protocol N` out of a `serve` command line and remembers it.
-pub fn take_protocol(args: &mut Vec<String>) {
+/// Takes `--protocol N` out of a `serve` command line: true for 3.
+pub fn take_protocol(args: &mut Vec<String>) -> bool {
     if args.first().map(String::as_str) != Some("serve") {
-        return;
+        return false;
     }
     let Some(at) = args.iter().position(|arg| arg == "--protocol") else {
-        return;
+        return false;
     };
     let protocol = match args.get(at + 1).map(String::as_str) {
-        Some("2") => 2,
-        Some("3") => 3,
+        Some("2") => false,
+        Some("3") => true,
         other => {
             eprintln!("cardo-proof: --protocol is 2 or 3, not {other:?}");
             std::process::exit(2);
         }
     };
     args.drain(at..at + 2);
-    PROTOCOL.store(protocol, std::sync::atomic::Ordering::Relaxed);
+    protocol
 }
 
 pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: Option<&Path>) {
-    let _lock = cardo_host::SingleInstance::acquire(socket).unwrap_or_else(|error| {
+    let _lock = cardo_app::parts::Lock::acquire(socket).unwrap_or_else(|error| {
         eprintln!("cardo-proof: {error}");
         std::process::exit(error.exit_code());
     });
-    let triggers = vec![cardo_host::Shutdown::on_signal()];
+    let triggers = vec![cardo_app::process::Shutdown::on_signal()];
     let worker_dir = workers(socket);
     let sources = ledger.map(crate::ledger::sources).unwrap_or_default();
     let registry = subscriptions.then(SubscriptionRegistry::new);
@@ -87,28 +80,24 @@ pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: O
     let _cause = ledger
         .zip(registry.as_ref())
         .map(|(path, registry)| crate::ledger::subscribe_cause(path, registry, client.clone()));
-    enable(&client);
+    enable(&client, false);
     if ledger.is_some() {
         let seats = crate::seats::declarations();
         expect_ok(send(&client, None, "registry.enable", seats));
     }
 
     // Serve.
-    let server = if v3() {
-        wire3::bind(client, "proof", socket)
-    } else {
-        wire::bind(client, socket)
-    }
-    .expect("bind socket")
-    .with_ledger_sources(sources);
-    cardo_host::ready_line(socket, json!({}));
-    if let Err(error) = cardo_host::run(server, owner, triggers, SHUTDOWN_WATCHDOG) {
+    let server = wire::bind(client, socket)
+        .expect("bind socket")
+        .with_ledger_sources(sources);
+    cardo_app::process::ready_line(socket, json!({}));
+    if let Err(error) = cardo_app::process::run(server, owner, triggers, SHUTDOWN_WATCHDOG) {
         eprintln!("cardo-proof: {error}");
         std::process::exit(1);
     }
 }
 
-fn workers(socket: &Path) -> std::path::PathBuf {
+pub fn workers(socket: &Path) -> std::path::PathBuf {
     // Setup: the worker module sits beside the socket, so removing the
     // socket's directory removes everything the serve wrote.
     let worker_dir = socket.with_extension("worker");
@@ -121,27 +110,35 @@ fn workers(socket: &Path) -> std::path::PathBuf {
     worker_dir
 }
 
-fn enable(client: &cardo_runtime::service::KernelClient) {
+/// The reference host's declarations: its own provider, `nvext`,
+/// `nvingest` and the terminal probe type. Protocol 3 has `owner_unknown`
+/// as a base code, so only protocol 2 declares it.
+pub fn declarations(protocol3: bool) -> Vec<serde_json::Value> {
     let mut host = cardo_core::ProviderDeclarations::new("cardo-proof", "1");
-    // Protocol 3 has owner_unknown as a base code.
-    if !v3() {
+    if !protocol3 {
         host.errors.push(cardo_core::ErrorDeclaration {
             code: "owner_unknown".into(),
             description:
                 "the reference host has no owner with this name; choose one from owner.list".into(),
         });
     }
-    for declarations in [
+    vec![
         host.to_json(),
         nvext_declarations().to_json(),
         nvingest_declarations().to_json(),
         crate::terminal::declarations(),
-    ] {
+    ]
+}
+
+fn enable(client: &cardo_runtime::service::KernelClient, protocol3: bool) {
+    for declarations in declarations(protocol3) {
         expect_ok(send(client, None, "registry.enable", declarations));
     }
 }
 
-struct ProofRouter {
+/// The routed fixture: owners `a` and `b`, retired and revived through its
+/// host operations (wire v2 §15).
+pub struct ProofRouter {
     owners: std::sync::Mutex<
         std::collections::BTreeMap<
             String,
@@ -154,7 +151,8 @@ struct ProofRouter {
     worker_dir: std::path::PathBuf,
     default: bool,
     attached: std::sync::Mutex<std::collections::BTreeMap<wire::ConnectionId, (String, String)>>,
-    handle: std::sync::Arc<std::sync::Mutex<Option<wire::RoutedHandle>>>,
+    retire: Box<dyn Fn(&str) + Send + Sync>,
+    protocol3: bool,
 }
 
 impl wire::OwnerRouter for ProofRouter {
@@ -265,7 +263,7 @@ impl wire::OwnerRouter for ProofRouter {
                 None,
                 cardo_runtime::clock::system(),
             );
-            enable(&client);
+            enable(&client, self.protocol3);
             self.owners
                 .lock()
                 .unwrap()
@@ -273,7 +271,7 @@ impl wire::OwnerRouter for ProofRouter {
             return Ok(json!({"revived": name}));
         }
         let removed = self.owners.lock().unwrap().remove(name);
-        self.handle.lock().unwrap().as_ref().unwrap().retire(name);
+        (self.retire)(name);
         if let Some((owner, _)) = removed {
             owner.join().expect("retired fixture owner stops");
         }
@@ -285,59 +283,68 @@ impl wire::OwnerRouter for ProofRouter {
     }
 }
 
+impl ProofRouter {
+    /// Starts owners `a` and `b`. `retire` ends a retired owner's streams
+    /// once the wire is bound.
+    pub fn new(
+        worker_dir: std::path::PathBuf,
+        default: bool,
+        protocol3: bool,
+        retire: impl Fn(&str) + Send + Sync + 'static,
+    ) -> ProofRouter {
+        let start = || {
+            start_runtime_with(
+                Some(&worker_dir),
+                true,
+                Default::default(),
+                None,
+                None,
+                cardo_runtime::clock::system(),
+            )
+        };
+        let (a, ca) = start();
+        let (b, cb) = start();
+        enable(&ca, protocol3);
+        enable(&cb, protocol3);
+        // On protocol 2, owner b deliberately speaks its own inspect dialect;
+        // owner a keeps the wire fallback. Protocol 3 has no such exception.
+        if !protocol3 {
+            let mut declarations = nvext_declarations().to_json();
+            declarations["operations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "name": "document.inspect", "kind": "command", "effect": "read",
+                    "input": {"kind": "object", "fields": {"probe": {"kind": "json"}}},
+                    "output": {"kind": "object", "fields": {
+                        "owner": {"kind": "string"}, "arguments": {"kind": "json"}}}
+                }));
+            expect_ok(send(&cb, None, "registry.reload", declarations));
+        }
+        ProofRouter {
+            owners: std::sync::Mutex::new(std::collections::BTreeMap::from([
+                ("a".into(), (a, ca)),
+                ("b".into(), (b, cb)),
+            ])),
+            worker_dir,
+            default,
+            attached: Default::default(),
+            retire: Box::new(retire),
+            protocol3,
+        }
+    }
+}
+
 pub fn serve_routed(socket: &Path, default: bool) {
-    let worker_dir = workers(socket);
-    let (a, ca) = start_runtime_with(
-        Some(&worker_dir),
-        true,
-        Default::default(),
-        None,
-        None,
-        cardo_runtime::clock::system(),
-    );
-    let (b, cb) = start_runtime_with(
-        Some(&worker_dir),
-        true,
-        Default::default(),
-        None,
-        None,
-        cardo_runtime::clock::system(),
-    );
-    enable(&ca);
-    enable(&cb);
-    // On protocol 2, owner b deliberately speaks its own inspect dialect;
-    // owner a keeps the wire fallback. Protocol 3 has no such exception.
-    if !v3() {
-        let mut declarations = nvext_declarations().to_json();
-        declarations["operations"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({
-                "name": "document.inspect", "kind": "command", "effect": "read",
-                "input": {"kind": "object", "fields": {"probe": {"kind": "json"}}},
-                "output": {"kind": "object", "fields": {
-                    "owner": {"kind": "string"}, "arguments": {"kind": "json"}}}
-            }));
-        expect_ok(send(&cb, None, "registry.reload", declarations));
-    }
-    let handle = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let router = ProofRouter {
-        owners: std::sync::Mutex::new(std::collections::BTreeMap::from([
-            ("a".into(), (a, ca)),
-            ("b".into(), (b, cb)),
-        ])),
-        worker_dir,
-        default,
-        attached: Default::default(),
-        handle: handle.clone(),
-    };
-    let server = if v3() {
-        wire3::bind_routed(router, socket)
-    } else {
-        wire::bind_routed(router, socket)
-    }
-    .expect("bind routed socket");
-    *handle.lock().unwrap() = server.routed_handle();
+    let handle: std::sync::Arc<std::sync::OnceLock<wire::RoutedHandle>> = Default::default();
+    let slot = handle.clone();
+    let router = ProofRouter::new(workers(socket), default, false, move |name| {
+        if let Some(handle) = slot.get() {
+            handle.retire(name);
+        }
+    });
+    let server = wire::bind_routed(router, socket).expect("bind routed socket");
+    let _ = handle.set(server.routed_handle().expect("a routed server"));
     println!(
         "{}",
         json!({"status": "serving", "socket": socket, "pid": std::process::id()})

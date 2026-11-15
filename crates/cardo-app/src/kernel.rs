@@ -1,0 +1,1213 @@
+//! The kernel that `run` composes and an embedder composes by hand
+//! (design `cardo-lattice-v1.md` §9.2, §9.4): the openings, the owner they
+//! fill, the protocol 3 wire and the standard operations.
+//!
+//! Nothing here installs a signal handler, exits the process or reads the
+//! process's arguments, and every step returns its failure. A process may
+//! start and stop a [`Kernel`] more than once. A panic in a Rust handler or
+//! in `impl Rules` while staging refuses `handler_panicked` and leaves the
+//! process up (`cardo_runtime::guard`).
+
+use crate::parts::{Idle, Limits, NoWork, send};
+use crate::service::{Failure, Health};
+use cardo_core::graph::Rules;
+use cardo_core::{
+    CoreEdit, CoreRules, Format, OperationDeclaration, OperationFences, ProviderDeclarations,
+    Refusal, decode_batch, decode_core_edit,
+};
+use cardo_runtime::clock::{self, Clock};
+use cardo_runtime::core_adapter::CoreAdapter;
+use cardo_runtime::guard::{self, Effect};
+use cardo_runtime::keys::{Claim, IdempotencyKey, Keys};
+use cardo_runtime::ledger::LedgerSources;
+use cardo_runtime::operation::GraphHandler;
+use cardo_runtime::service::{
+    ClientRole, CommandOutcome, DispatchFailure, KernelClient, RuntimeOwner, WorkExecutor,
+};
+use cardo_runtime::wire::{self, ConnectionId, Current, OwnerInfo, OwnerRouter, RoutedHandle};
+use cardo_runtime::wire3;
+use crossbeam_channel::{Receiver, Sender};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// An unfenced Rust handler: no graph, no fence, answered on the calling
+/// connection's thread, never on the owner. It may block; each connection
+/// runs its own calls one at a time and connections run side by side.
+#[derive(Clone)]
+pub struct Unfenced {
+    pub(crate) declaration: OperationDeclaration,
+    pub(crate) provider: String,
+    pub(crate) handler: Arc<dyn Fn(&Call) -> Result<Value, Failure> + Send + Sync>,
+}
+
+/// One unfenced call: its checked arguments and the in-process client of
+/// the app's (default) owner, for a handler that reads or waits on it.
+pub struct Call<'a> {
+    pub args: &'a Value,
+    pub client: Option<&'a KernelClient>,
+}
+
+impl Unfenced {
+    /// `declaration`'s name is `<provider>.<verb>`; its fences are forced
+    /// to `none`.
+    pub fn new(
+        mut declaration: OperationDeclaration,
+        handler: impl Fn(&Call) -> Result<Value, Failure> + Send + Sync + 'static,
+    ) -> Unfenced {
+        declaration.fences = OperationFences::None;
+        let provider = declaration
+            .name
+            .split_once('.')
+            .map_or(declaration.name.as_str(), |(provider, _)| provider)
+            .to_string();
+        Unfenced {
+            declaration,
+            provider,
+            handler: Arc::new(handler),
+        }
+    }
+}
+
+/// One handler for the `.handlers` opening.
+pub enum Handler<R: Rules> {
+    Graph(GraphHandler<R>),
+    Unfenced(Unfenced),
+}
+
+impl<R: Rules> From<GraphHandler<R>> for Handler<R> {
+    fn from(handler: GraphHandler<R>) -> Self {
+        Handler::Graph(handler)
+    }
+}
+
+impl<R: Rules> From<Unfenced> for Handler<R> {
+    fn from(unfenced: Unfenced) -> Self {
+        Handler::Unfenced(unfenced)
+    }
+}
+
+/// How a graph is kept on disk (wire v2 §2).
+#[derive(Clone, Debug)]
+pub enum Durability {
+    /// Every commit is written before it is acknowledged.
+    PerCommit,
+    /// Written on `graph.save`.
+    ExplicitSave,
+    /// Never written; the graph opens empty (rebuildable only).
+    None,
+}
+
+/// A graph the app opens at start. Its file is
+/// `<root>/state/<app>/<instance>/graphs/<graph>.doms.json`, restored when
+/// it exists. The format names the saved file's identity: a file without
+/// it, or with another, refuses `format_required`.
+#[derive(Clone, Debug)]
+pub struct GraphSpec {
+    pub graph: String,
+    pub format: Option<Format>,
+    pub durability: Durability,
+    pub history: Option<Value>,
+    pub rebuildable: bool,
+    pub ingest_only: bool,
+}
+
+impl GraphSpec {
+    /// A per-commit graph in `format`.
+    pub fn new(graph: &str, format: Format) -> GraphSpec {
+        GraphSpec {
+            graph: graph.into(),
+            format: Some(format),
+            durability: Durability::PerCommit,
+            history: None,
+            rebuildable: false,
+            ingest_only: false,
+        }
+    }
+
+    pub fn durability(mut self, durability: Durability) -> GraphSpec {
+        self.durability = durability;
+        self
+    }
+
+    /// The graph's history policy, as `graph.open` takes it.
+    pub fn history(mut self, history: Value) -> GraphSpec {
+        self.history = Some(history);
+        self
+    }
+
+    pub fn rebuildable(mut self, ingest_only: bool) -> GraphSpec {
+        self.rebuildable = true;
+        self.ingest_only = ingest_only;
+        self
+    }
+
+    /// Where this graph is saved under `graphs`.
+    pub fn path(&self, graphs: &Path) -> PathBuf {
+        graphs.join(format!("{}.doms.json", self.graph))
+    }
+}
+
+/// A rewrite for a changed type (§3.9). Stored by `.migration`; applied by
+/// the changing-a-type task (T-13559).
+pub type Migration = Arc<dyn Fn(Value) -> Result<Value, Failure> + Send + Sync>;
+
+type RulesFactory<R> = Arc<dyn Fn() -> R + Send + Sync>;
+type Decoder<R> = Arc<dyn Fn(Value) -> Result<Vec<<R as Rules>::Edit>, Refusal> + Send + Sync>;
+type Compose<R> = Box<dyn FnOnce(&mut CoreAdapter<R>) + Send>;
+type MakeRouter = Box<dyn FnOnce(OwnerControl) -> Box<dyn OwnerRouter> + Send>;
+
+/// Everything a product puts in a kernel. `App` fills these from its
+/// builder; an embedder fills them directly and hands them to
+/// [`Kernel::start`].
+pub struct Openings<R: Rules + Send + 'static = CoreRules>
+where
+    R::Edit: Send,
+{
+    pub(crate) rules: RulesFactory<R>,
+    pub(crate) decode: Decoder<R>,
+    pub(crate) providers: Vec<Value>,
+    pub(crate) bindings: Vec<GraphHandler<R>>,
+    pub(crate) unfenced: Vec<Unfenced>,
+    pub(crate) graphs: Vec<GraphSpec>,
+    pub(crate) dirs: Vec<PathBuf>,
+    pub(crate) migrations: Vec<(String, Migration)>,
+    pub(crate) compose: Vec<Compose<R>>,
+    pub(crate) executor: Option<Arc<dyn WorkExecutor>>,
+    pub(crate) owners: Option<MakeRouter>,
+    pub(crate) ledger_sources: LedgerSources,
+    pub(crate) clock: Clock,
+    pub(crate) limits: Limits,
+    pub(crate) owner_name: Option<String>,
+    pub(crate) format: Option<Format>,
+    pub(crate) errors: Vec<Failure>,
+}
+
+impl Default for Openings<CoreRules> {
+    fn default() -> Self {
+        Openings::with_rules(|| CoreRules, decode_core_edits)
+    }
+}
+
+impl Openings<CoreRules> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// Decodes a wire batch of core edits (`upsert`, `remove_by_key`, …), for
+/// an app with no rules of its own.
+pub fn decode_core_edits(wire: Value) -> Result<Vec<CoreEdit>, Refusal> {
+    decode_batch(wire, |item, _subject| {
+        let Value::Object(mut fields) = item else {
+            return Err(Refusal::invalid(
+                "edit_rejected",
+                "an edit must be an object",
+            ));
+        };
+        let kind = match fields.remove("kind") {
+            Some(Value::String(kind)) => kind,
+            _ => return Err(Refusal::invalid("edit_rejected", "an edit names its kind")),
+        };
+        decode_core_edit(&kind, Value::Object(fields)).unwrap_or_else(|| {
+            Err(Refusal::invalid(
+                "edit_rejected",
+                format!("unknown edit kind {kind:?}"),
+            ))
+        })
+    })
+}
+
+impl<R: Rules + Send + 'static> Openings<R>
+where
+    R::Edit: Send,
+{
+    pub fn with_rules(
+        rules: impl Fn() -> R + Send + Sync + 'static,
+        decode: impl Fn(Value) -> Result<Vec<R::Edit>, Refusal> + Send + Sync + 'static,
+    ) -> Self {
+        Openings {
+            rules: Arc::new(rules),
+            decode: Arc::new(decode),
+            providers: Vec::new(),
+            bindings: Vec::new(),
+            unfenced: Vec::new(),
+            graphs: Vec::new(),
+            dirs: Vec::new(),
+            migrations: Vec::new(),
+            compose: Vec::new(),
+            executor: None,
+            owners: None,
+            ledger_sources: LedgerSources::default(),
+            clock: clock::system(),
+            limits: Limits::default(),
+            owner_name: None,
+            format: None,
+            errors: Vec::new(),
+        }
+    }
+
+    /// The rules, keeping every other opening but the graph handlers, which
+    /// are typed by the rules: call it before `.handlers`.
+    pub(crate) fn rules<R2: Rules + Send + 'static>(
+        self,
+        rules: impl Fn() -> R2 + Send + Sync + 'static,
+        decode: impl Fn(Value) -> Result<Vec<R2::Edit>, Refusal> + Send + Sync + 'static,
+    ) -> Openings<R2>
+    where
+        R2::Edit: Send,
+    {
+        let mut errors = self.errors;
+        if !self.bindings.is_empty() || !self.compose.is_empty() {
+            errors.push(Failure::new(
+                "composition_order",
+                "rules were given after handlers or owner composition",
+                "call .rules before .handlers, .attacher and .compose",
+            ));
+        }
+        Openings {
+            rules: Arc::new(rules),
+            decode: Arc::new(decode),
+            providers: self.providers,
+            bindings: Vec::new(),
+            unfenced: self.unfenced,
+            graphs: self.graphs,
+            dirs: self.dirs,
+            migrations: self.migrations,
+            compose: Vec::new(),
+            executor: self.executor,
+            owners: self.owners,
+            ledger_sources: self.ledger_sources,
+            clock: self.clock,
+            limits: self.limits,
+            owner_name: self.owner_name,
+            format: self.format,
+            errors,
+        }
+    }
+
+    /// A provider's declarations: its types, hierarchies and operations.
+    pub fn provider(&mut self, declarations: &ProviderDeclarations) {
+        self.providers.push(declarations.to_json());
+    }
+
+    /// Declarations as JSON, as `registry.enable` takes them.
+    pub fn provider_json(&mut self, declarations: Value) {
+        self.providers.push(declarations);
+    }
+
+    pub fn handler(&mut self, handler: Handler<R>) {
+        match handler {
+            Handler::Graph(binding) => self.bindings.push(binding),
+            Handler::Unfenced(unfenced) => self.unfenced.push(unfenced),
+        }
+    }
+
+    pub fn graph(&mut self, spec: GraphSpec) {
+        self.graphs.push(spec);
+    }
+
+    /// Accepted and stored; loading a directory is T-13541's.
+    pub fn dir(&mut self, path: PathBuf) {
+        self.dirs.push(path);
+    }
+
+    /// Accepted and stored; applying one is T-13559's.
+    pub fn migration(&mut self, type_name: &str, migration: Migration) {
+        self.migrations.push((type_name.into(), migration));
+    }
+
+    /// The owner's composition beyond the named openings: Rust workers and
+    /// ingest sources (programs and feeds), cursored subscriptions. Runs on
+    /// the adapter before the owner starts.
+    pub fn compose(&mut self, compose: impl FnOnce(&mut CoreAdapter<R>) + Send + 'static) {
+        self.compose.push(Box::new(compose));
+    }
+
+    pub fn executor(&mut self, executor: Arc<dyn WorkExecutor>) {
+        self.executor = Some(executor);
+    }
+
+    /// Several owners behind the product's router (§5.4). The router owns
+    /// its owners; rules, graph handlers, providers, graphs, compose and
+    /// the executor are then the router's to apply and refuse here.
+    pub fn owners<O: OwnerRouter + 'static>(
+        &mut self,
+        router: impl FnOnce(OwnerControl) -> O + Send + 'static,
+    ) {
+        self.owners = Some(Box::new(move |control| Box::new(router(control))));
+    }
+
+    /// Rust ledger sources (wire v2 §3.7), declared in discovery and served.
+    pub fn ledger_sources(&mut self, sources: LedgerSources) {
+        self.ledger_sources = sources;
+    }
+
+    pub fn clock(&mut self, clock: Clock) {
+        self.clock = clock;
+    }
+
+    pub fn limits(&mut self, limits: Limits) {
+        self.limits = limits;
+    }
+
+    /// The single owner's name on the wire; the app's name by default.
+    pub fn owner_name(&mut self, name: &str) {
+        self.owner_name = Some(name.into());
+    }
+
+    /// The saved-file format of graphs the owner opens at run time with
+    /// `graph.open`. A graph spec's format must match it.
+    pub fn format(&mut self, format: Format) {
+        self.format = Some(format);
+    }
+
+    /// The stored directories and migrations, for the tasks that apply them.
+    pub fn dirs(&self) -> &[PathBuf] {
+        &self.dirs
+    }
+
+    pub fn migrations(&self) -> impl Iterator<Item = (&str, &Migration)> {
+        self.migrations.iter().map(|(name, m)| (name.as_str(), m))
+    }
+}
+
+/// Where a kernel serves and keeps its graphs.
+#[derive(Clone, Debug)]
+pub struct Setup {
+    /// The mount, for messages and `kernel.status`.
+    pub mount: String,
+    /// The single owner's default name.
+    pub owner: String,
+    /// The directory saved graphs live in.
+    pub graphs: PathBuf,
+}
+
+/// Retires a routed owner after the wire is bound (wire v2 §15).
+#[derive(Clone, Default)]
+pub struct OwnerControl(Arc<OnceLock<RoutedHandle>>);
+
+impl OwnerControl {
+    /// Ends the owner's subscriptions; requests naming it refuse
+    /// `owner_unknown` until the router lists it again. Before the wire is
+    /// bound there is nothing to end.
+    pub fn retire(&self, name: &str) {
+        if let Some(handle) = self.0.get() {
+            handle.retire(name);
+        }
+    }
+}
+
+/// The owner side of a running kernel. Bind its wire with [`Kernel::bind`];
+/// stop the wire before [`Kernel::shutdown`].
+pub struct Kernel {
+    router: Arc<AppRouter>,
+    owner: Option<RuntimeOwner>,
+    client: Option<KernelClient>,
+    control: OwnerControl,
+    stop_requests: Receiver<String>,
+    graphs: Vec<String>,
+}
+
+impl Kernel {
+    /// Starts the owner, enables the providers and opens the graphs. A
+    /// refused step stops what was started and returns its failure.
+    pub fn start<R: Rules + Send + 'static>(
+        openings: Openings<R>,
+        setup: Setup,
+        health: Health,
+    ) -> Result<Kernel, Failure>
+    where
+        R::Edit: Send,
+    {
+        if let Some(failure) = openings.errors.into_iter().next() {
+            return Err(failure);
+        }
+        let (stop_tx, stop_requests) = crossbeam_channel::unbounded();
+        check_described(&openings.providers, &openings.unfenced)?;
+        let control = OwnerControl::default();
+        check_unfenced(&openings.unfenced)?;
+        let unfenced = openings.unfenced;
+        if let Some(make) = openings.owners {
+            let single_only = !openings.bindings.is_empty()
+                || !openings.providers.is_empty()
+                || !openings.graphs.is_empty()
+                || !openings.compose.is_empty()
+                || openings.format.is_some()
+                || openings.executor.is_some();
+            if single_only {
+                return Err(Failure::new(
+                    "owners_exclusive",
+                    "an app with an owner router also named single-owner openings",
+                    "compose rules, handlers, providers, graphs and the executor inside the router's owners",
+                ));
+            }
+            let router = AppRouter {
+                owners: Owners::Routed(make(control.clone())),
+                unfenced,
+                stop: stop_tx,
+                health,
+                setup: setup.clone(),
+                status: Mutex::new(json!({})),
+                keys: Mutex::default(),
+            };
+            return Ok(Kernel {
+                router: Arc::new(router),
+                owner: None,
+                client: None,
+                control,
+                stop_requests,
+                graphs: Vec::new(),
+            });
+        }
+
+        let formats: BTreeSet<(String, u64)> = openings
+            .graphs
+            .iter()
+            .filter_map(|spec| spec.format.as_ref())
+            .chain(openings.format.as_ref())
+            .map(|format| (format.identity.clone(), format.version))
+            .collect();
+        if formats.len() > 1 {
+            return Err(Failure::new(
+                "format_conflict",
+                format!("the graphs of one owner name {} formats", formats.len()),
+                "give every graph of one owner the same format, or serve them on separate owners",
+            ));
+        }
+        let mut adapter = CoreAdapter::<R>::new(
+            {
+                let rules = openings.rules.clone();
+                move || rules()
+            },
+            {
+                let decode = openings.decode.clone();
+                move |wire| decode(wire)
+            },
+            openings.limits.worker_call,
+        )
+        .with_clock(openings.clock.clone());
+        if let Some((identity, version)) = formats.into_iter().next() {
+            adapter = adapter.with_format(Format::new(&identity, version));
+        }
+        for binding in openings.bindings {
+            adapter.bind(binding.into_binding()).map_err(|failure| {
+                Failure::new(
+                    &failure.code,
+                    format!("two handlers for {}", failure.message),
+                    "bind one handler per operation",
+                )
+            })?;
+        }
+        adapter.ledger_sources(openings.ledger_sources.clone());
+        for compose in openings.compose {
+            compose(&mut adapter);
+        }
+        let owner = RuntimeOwner::start(
+            adapter,
+            openings.executor.unwrap_or_else(|| Arc::new(NoWork)),
+            Box::new(Idle),
+            openings.limits.runtime(),
+        );
+        let client = owner.client(ClientRole::Tui);
+        let fail = |owner: RuntimeOwner, failure: Failure| {
+            let _ = owner.join();
+            Err(failure)
+        };
+        for declarations in openings.providers {
+            let provider = declarations["provider"].as_str().unwrap_or("?").to_string();
+            if let Err(failed) = send(&client, "registry.enable", declarations) {
+                return fail(
+                    owner,
+                    failed.into_failure(
+                        &format!("provider {provider} did not enable"),
+                        "fix the declarations the refusal names",
+                    ),
+                );
+            }
+        }
+        let mut graphs = Vec::new();
+        for spec in &openings.graphs {
+            let path = spec.path(&setup.graphs);
+            let mut open = json!({"document_id": spec.graph});
+            open["durability"] = match spec.durability {
+                Durability::PerCommit => json!({"mode": "per_commit", "path": path}),
+                Durability::ExplicitSave => json!({"mode": "explicit_save", "path": path}),
+                Durability::None => json!({"mode": "none"}),
+            };
+            if let Some(history) = &spec.history {
+                open["history"] = history.clone();
+            }
+            if spec.rebuildable {
+                open["rebuildable"] = json!(true);
+                open["ingest_only"] = json!(spec.ingest_only);
+            }
+            let restore = !matches!(spec.durability, Durability::None) && path.exists();
+            if restore {
+                open["source"] = json!(path);
+            }
+            if let Err(failed) = send(&client, "document.open", open) {
+                let fix = if restore {
+                    format!(
+                        "repair or move aside the saved graph at {}, then start again",
+                        path.display()
+                    )
+                } else {
+                    "fix the graph's open spec the refusal names".into()
+                };
+                return fail(
+                    owner,
+                    failed.into_failure(&format!("graph {} did not open", spec.graph), &fix),
+                );
+            }
+            graphs.push(spec.graph.clone());
+        }
+        // An unfenced handler may not shadow an operation the owner answers.
+        if !unfenced.is_empty() {
+            let discovery = match send(&client, "registry.discover", json!({})) {
+                Ok(discovery) => discovery,
+                Err(failed) => {
+                    return fail(
+                        owner,
+                        failed.into_failure("discovery did not answer", "report this to cardo"),
+                    );
+                }
+            };
+            let taken: BTreeSet<&str> = discovery["operations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|op| op["name"].as_str())
+                .collect();
+            if let Some(clash) = unfenced
+                .iter()
+                .find(|u| taken.contains(u.declaration.name.as_str()))
+            {
+                return fail(
+                    owner,
+                    Failure::new(
+                        "duplicate_operation",
+                        format!(
+                            "{} is both an unfenced handler and an operation the owner answers",
+                            clash.declaration.name
+                        ),
+                        "give the operation one handler",
+                    ),
+                );
+            }
+        }
+        let owner_name = openings
+            .owner_name
+            .clone()
+            .unwrap_or_else(|| setup.owner.clone());
+        let router = AppRouter {
+            owners: Owners::One {
+                name: owner_name,
+                client: client.clone(),
+                ledger: openings.ledger_sources,
+            },
+            unfenced,
+            stop: stop_tx,
+            health,
+            setup,
+            status: Mutex::new(json!({})),
+            keys: Mutex::default(),
+        };
+        Ok(Kernel {
+            router: Arc::new(router),
+            owner: Some(owner),
+            client: Some(client),
+            control,
+            stop_requests,
+            graphs,
+        })
+    }
+
+    /// The single owner's in-process client, or a routed app's default
+    /// owner's.
+    pub fn client(&self) -> Option<KernelClient> {
+        if let Some(client) = &self.client {
+            return Some(client.clone());
+        }
+        let Owners::Routed(router) = &self.router.owners else {
+            return None;
+        };
+        let name = router.default()?;
+        router.select(&name, None, ConnectionId::HOST).ok()
+    }
+
+    /// The graphs opened at start.
+    pub fn graphs(&self) -> &[String] {
+        &self.graphs
+    }
+
+    /// `kernel.stop` requests, each with its reason. The embedder decides
+    /// what a request does; `App` shuts down in order.
+    pub fn stop_requests(&self) -> Receiver<String> {
+        self.stop_requests.clone()
+    }
+
+    /// Members merged into `kernel.status`'s answer (the record, for an
+    /// `App`).
+    pub fn set_status(&self, status: Value) {
+        *self
+            .router
+            .status
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = status;
+    }
+
+    /// Binds the protocol 3 wire on `socket` and serves it on a thread of
+    /// its own. Replaces a stale socket file; take the lock first.
+    pub fn bind(&self, socket: &Path) -> Result<Wire, Failure> {
+        let server = wire3::bind_routed(Shared(self.router.clone()), socket).map_err(|error| {
+            Failure::new(
+                "bind_failed",
+                format!("bind {}: {error}", socket.display()),
+                "check the socket's directory exists and its path is under 104 bytes",
+            )
+        })?;
+        if let Some(handle) = server.routed_handle() {
+            let _ = self.control.0.set(handle);
+        }
+        let stop = server.stop_handle();
+        let (ended_tx, ended) = crossbeam_channel::bounded(1);
+        let thread = std::thread::Builder::new()
+            .name("cardo-app-wire".into())
+            .spawn(move || {
+                let result = server.run();
+                let _ = ended_tx.send(());
+                result
+            })
+            .map_err(|error| {
+                Failure::new(
+                    "thread_failed",
+                    format!("spawn the wire thread: {error}"),
+                    "raise the process's thread limit",
+                )
+            })?;
+        Ok(Wire {
+            stop,
+            thread: Some(thread),
+            ended,
+        })
+    }
+
+    /// Stops the owner and joins it. Stop the wire first.
+    pub fn shutdown(self) -> Result<(), Failure> {
+        let Kernel { owner, router, .. } = self;
+        let owned = match owner {
+            Some(owner) => owner.join().map(drop).map_err(|failure| {
+                Failure::new(
+                    "owner_shutdown_failed",
+                    format!("owner shutdown: {}", failure.message),
+                    "read the kernel log for the owner's last lines",
+                )
+            }),
+            None => Ok(()),
+        };
+        // A routed app's owners are the router's; they stop when it drops.
+        drop(router);
+        owned
+    }
+}
+
+/// The served wire: stop it, then join it, from any thread or runtime.
+pub struct Wire {
+    stop: wire::WireStop,
+    thread: Option<JoinHandle<std::io::Result<()>>>,
+    ended: Receiver<()>,
+}
+
+impl Wire {
+    /// Asks the wire to stop accepting and to close every connection.
+    pub fn stop(&self) {
+        self.stop.stop();
+    }
+
+    /// Fires once the wire's thread has ended, for whatever reason.
+    pub fn ended(&self) -> Receiver<()> {
+        self.ended.clone()
+    }
+
+    /// Waits for the wire's thread. `Ok` once it stopped on request; a
+    /// listener failure is returned. The socket file is removed.
+    pub fn join(mut self) -> Result<(), Failure> {
+        let thread = self.thread.take().expect("joined once");
+        match thread.join() {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(Failure::new(
+                "wire_failed",
+                format!("the wire's listener failed: {error}"),
+                "read the kernel log, then start the app again",
+            )),
+            Err(_) => Err(Failure::new(
+                "wire_panicked",
+                "the wire thread panicked",
+                "read the kernel log, then report it to cardo",
+            )),
+        }
+    }
+}
+
+/// Protocol 3 refuses an operation input field with no description
+/// (design §6.1, `activation_refused`, rule `undescribed_argument`). The
+/// wire checks `registry.enable`; a product's declarations enter here.
+fn check_described(providers: &[Value], unfenced: &[Unfenced]) -> Result<(), Failure> {
+    let mut declared: Vec<ProviderDeclarations> = providers
+        .iter()
+        .filter_map(|json| ProviderDeclarations::from_json(json).ok())
+        .collect();
+    for handler in unfenced {
+        let mut provider = ProviderDeclarations::new(&handler.provider, "1");
+        provider.operations.push(handler.declaration.clone());
+        declared.push(provider);
+    }
+    for provider in &declared {
+        let violations = cardo_core::undescribed_arguments(provider);
+        let Some(first) = violations.first() else {
+            continue;
+        };
+        let at: Vec<&str> = violations.iter().map(|v| v.path.as_str()).collect();
+        let fix = first
+            .fix
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or("describe every input field")
+            .to_string();
+        return Err(Failure::new(
+            "activation_refused",
+            format!(
+                "provider {:?} declares an operation input field with no description \
+                 (undescribed_argument): {}",
+                provider.provider,
+                at.join(", ")
+            ),
+            fix,
+        ));
+    }
+    Ok(())
+}
+
+fn check_unfenced(unfenced: &[Unfenced]) -> Result<(), Failure> {
+    let mut names = BTreeSet::new();
+    for handler in unfenced {
+        let name = &handler.declaration.name;
+        if handler.declaration.holds {
+            return Err(Failure::new(
+                "holds_unfenced",
+                format!("{name} declares holds"),
+                "an unfenced Rust handler answers on its connection's thread; drop holds",
+            ));
+        }
+        if name.starts_with("kernel.") || !names.insert(name.clone()) {
+            return Err(Failure::new(
+                "duplicate_operation",
+                format!("{name} is declared twice or is a kernel operation"),
+                "give each operation one handler and leave kernel.* to cardo",
+            ));
+        }
+    }
+    Ok(())
+}
+
+enum Owners {
+    One {
+        name: String,
+        client: KernelClient,
+        ledger: LedgerSources,
+    },
+    Routed(Box<dyn OwnerRouter>),
+}
+
+/// The router every app serves: its owners, its unfenced handlers and the
+/// standard `kernel.*` operations.
+pub(crate) struct AppRouter {
+    owners: Owners,
+    unfenced: Vec<Unfenced>,
+    stop: Sender<String>,
+    health: Health,
+    setup: Setup,
+    status: Mutex<Value>,
+    /// Unfenced calls' idempotency keys (keys.rs's table).
+    keys: Mutex<Keys>,
+}
+
+const KERNEL_PROVIDER: &str = "kernel";
+
+fn kernel_operations() -> Vec<OperationDeclaration> {
+    let empty = json!({"kind": "object", "fields": {}});
+    [
+        (
+            "kernel.status",
+            "read",
+            "this kernel's record, generation, directories, graphs and services",
+        ),
+        (
+            "kernel.health",
+            "read",
+            "each service's state, the programs and feeds, and handler panics",
+        ),
+        (
+            "kernel.stop",
+            "write",
+            "shut down in order; answers before the wire closes",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, effect, description)| {
+        serde_json::from_value(
+            json!({"name": name, "input": empty, "output": {"kind": "json"},
+            "fences": "none", "effect": effect, "description": description}),
+        )
+        .expect("a kernel operation declaration")
+    })
+    .collect()
+}
+
+impl AppRouter {
+    fn unfenced(&self, name: &str) -> Option<&Unfenced> {
+        self.unfenced.iter().find(|u| u.declaration.name == name)
+    }
+
+    fn default_client(&self) -> Option<KernelClient> {
+        match &self.owners {
+            Owners::One { client, .. } => Some(client.clone()),
+            Owners::Routed(router) => {
+                let name = router.default()?;
+                router.select(&name, None, ConnectionId::HOST).ok()
+            }
+        }
+    }
+
+    fn status(&self) -> Value {
+        let mut status = json!({
+            "mount": self.setup.mount,
+            "pid": std::process::id(),
+            "protocol": {"major": wire3::PROTOCOL.0, "minor": wire3::PROTOCOL.1},
+            "owners": self.list().into_iter().map(|o| o.name).collect::<Vec<_>>(),
+            "dirs": [],
+            "services": self.health.services(),
+        });
+        if let Some(client) = self.default_client() {
+            status["incarnation"] = json!(client.host_incarnation());
+            if let Ok(discovery) = send(&client, "registry.discover", json!({})) {
+                status["generation"] = discovery["generation"].clone();
+            }
+        }
+        if let Value::Object(extra) = &*self
+            .status
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+        {
+            for (key, value) in extra {
+                status[key] = value.clone();
+            }
+        }
+        status
+    }
+
+    fn health(&self) -> Value {
+        let services = self.health.services();
+        let feeds = self
+            .default_client()
+            .and_then(|client| send(&client, "ingest.status", json!({})).ok())
+            .map_or(json!([]), |status| status["bindings"].clone());
+        let ok = services
+            .iter()
+            .all(|s| s.state != crate::service::ServiceState::Failed);
+        json!({
+            "ok": ok,
+            "services": services,
+            // Programs from a directory are supervised from T-13541 on.
+            "programs": [],
+            "feeds": feeds,
+            "handler_panics": cardo_runtime::guard::panics(),
+        })
+    }
+}
+
+impl AppRouter {
+    /// One unfenced call, under its declared idempotency key when it has
+    /// one: a done key answers its stored result, a refusal releases the
+    /// key, and a panic keeps it uncertain, since an unfenced handler's
+    /// effect is unknown (design §9.1, r18).
+    fn call_unfenced(&self, unfenced: &Unfenced, args: &Value) -> Result<Value, wire::Refusal> {
+        let name = unfenced.declaration.name.as_str();
+        let key = unfenced
+            .declaration
+            .idempotency
+            .as_ref()
+            .and_then(|declared| {
+                Some(IdempotencyKey {
+                    scope: name.to_string(),
+                    key: args.get(&declared.field)?.as_str()?.to_owned(),
+                    horizon: Duration::from_secs(declared.horizon_s),
+                })
+            });
+        let command = uuid::Uuid::new_v4();
+        if let Some(key) = &key {
+            let keyed = |code: &str, message: &str, fix: &str| wire::Refusal {
+                code: code.into(),
+                message: message.into(),
+                details: json!({"operation": key.scope, "key": key.key, "violations": [{
+                    "path": "", "rule": code, "message": message, "fix": fix}]}),
+            };
+            match self.keys().claim(key, command, Instant::now()) {
+                Claim::Perform => {}
+                Claim::Done(CommandOutcome::Succeeded { value }) => return Ok(value),
+                Claim::Done(_) => {}
+                Claim::InFlight => {
+                    return Err(keyed(
+                        "idempotency_in_flight",
+                        "a live call holds this idempotency key",
+                        "wait for that call to answer, then repeat",
+                    ));
+                }
+                Claim::Uncertain => {
+                    return Err(keyed(
+                        "idempotency_uncertain",
+                        "this idempotency key's call has an unknown outcome",
+                        "read back what the call would have changed before deciding to call again with a new key",
+                    ));
+                }
+            }
+        }
+        let client = self.default_client();
+        let call = Call {
+            args,
+            client: client.as_ref(),
+        };
+        let (answer, outcome) = match guard::guarded(name, || (unfenced.handler)(&call)) {
+            Ok(Ok(value)) => (Ok(value.clone()), CommandOutcome::Succeeded { value }),
+            Ok(Err(failure)) => {
+                let refusal = failure_refusal(&failure, "");
+                (
+                    Err(refusal.clone()),
+                    CommandOutcome::Refused { failure: refusal },
+                )
+            }
+            Err(panic) => {
+                let refusal = panic.refusal(name, Effect::Unknown);
+                (
+                    Err(refusal.clone()),
+                    CommandOutcome::Uncertain { failure: refusal },
+                )
+            }
+        };
+        if let Some(key) = &key {
+            self.keys().settle(key, command, &outcome, Instant::now());
+        }
+        answer
+    }
+
+    fn keys(&self) -> std::sync::MutexGuard<'_, Keys> {
+        self.keys
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
+impl OwnerRouter for AppRouter {
+    fn list(&self) -> Vec<OwnerInfo> {
+        match &self.owners {
+            Owners::One { name, .. } => vec![OwnerInfo {
+                name: name.clone(),
+                started: true,
+                attached: None,
+            }],
+            Owners::Routed(router) => router.list(),
+        }
+    }
+
+    fn select(
+        &self,
+        name: &str,
+        label: Option<&str>,
+        conn: ConnectionId,
+    ) -> Result<KernelClient, wire::Refusal> {
+        match &self.owners {
+            Owners::One {
+                name: own, client, ..
+            } if own == name => Ok(client.clone()),
+            Owners::One { name: own, .. } => Err(wire::Refusal {
+                code: "owner_unknown".into(),
+                message: format!("unknown owner {name}"),
+                details: json!({"owners": [own]}),
+            }),
+            Owners::Routed(router) => router.select(name, label, conn),
+        }
+    }
+
+    fn release(&self, conn: ConnectionId) {
+        if let Owners::Routed(router) = &self.owners {
+            router.release(conn);
+        }
+    }
+
+    fn default(&self) -> Option<String> {
+        match &self.owners {
+            Owners::One { name, .. } => Some(name.clone()),
+            Owners::Routed(router) => router.default(),
+        }
+    }
+
+    fn provider_name(&self) -> &str {
+        KERNEL_PROVIDER
+    }
+
+    fn host_operations(&self) -> Vec<OperationDeclaration> {
+        let mut operations = kernel_operations();
+        operations.extend(self.unfenced.iter().map(|u| u.declaration.clone()));
+        if let Owners::Routed(router) = &self.owners {
+            operations.extend(router.host_operations());
+        }
+        operations
+    }
+
+    fn host_provider(&self, name: &str) -> String {
+        if name.starts_with("kernel.") {
+            return KERNEL_PROVIDER.into();
+        }
+        if let Some(unfenced) = self.unfenced(name) {
+            return unfenced.provider.clone();
+        }
+        match &self.owners {
+            Owners::Routed(router) => router.host_provider(name),
+            Owners::One { .. } => KERNEL_PROVIDER.into(),
+        }
+    }
+
+    fn host_op(
+        &self,
+        conn: ConnectionId,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, wire::Refusal> {
+        match name {
+            "kernel.status" => return Ok(self.status()),
+            "kernel.health" => return Ok(self.health()),
+            "kernel.stop" => return Ok(json!({"stopping": true})),
+            _ => {}
+        }
+        if let Some(unfenced) = self.unfenced(name) {
+            if let Err(violations) = unfenced.declaration.input.check(args, "input") {
+                let violations: Vec<Value> = violations
+                    .iter()
+                    .map(|v| json!({"path": v.path, "rule": v.rule, "message": v.message,
+                        "fix": v.fix.clone().unwrap_or_else(|| json!(
+                            "send input that matches the operation's input schema in registry.discover"))}))
+                    .collect();
+                return Err(wire::Refusal {
+                    code: "invalid_input".into(),
+                    message: format!("{name}'s input does not match its schema"),
+                    details: json!({"violations": violations}),
+                });
+            }
+            return self.call_unfenced(unfenced, args);
+        }
+        match &self.owners {
+            Owners::Routed(router) => router.host_op(conn, name, args),
+            Owners::One { .. } => Err(wire::Refusal {
+                code: "unknown_operation".into(),
+                message: name.into(),
+                details: json!({}),
+            }),
+        }
+    }
+
+    fn host_answered(&self, conn: ConnectionId, name: &str) {
+        if name == "kernel.stop" {
+            let _ = self.stop.send("kernel.stop".into());
+        } else if let Owners::Routed(router) = &self.owners {
+            router.host_answered(conn, name);
+        }
+    }
+
+    fn selection_required(&self) -> Option<Value> {
+        match &self.owners {
+            Owners::Routed(router) => router.selection_required(),
+            Owners::One { .. } => None,
+        }
+    }
+
+    fn current(&self, name: &str) -> Option<Current> {
+        match &self.owners {
+            Owners::Routed(router) => router.current(name),
+            Owners::One { .. } => None,
+        }
+    }
+
+    fn ledger_sources(&self, name: &str) -> LedgerSources {
+        match &self.owners {
+            Owners::Routed(router) => router.ledger_sources(name),
+            Owners::One { ledger, .. } => ledger.clone(),
+        }
+    }
+}
+
+/// A refusal on the wire from a [`Failure`], with its fix as the one
+/// violation's fix (§6.2).
+fn failure_refusal(failure: &Failure, path: &str) -> wire::Refusal {
+    DispatchFailure {
+        code: failure.code.clone(),
+        message: failure.message.clone(),
+        details: json!({"violations": [{"path": path, "rule": failure.code,
+            "message": failure.message, "fix": failure.fix}]}),
+    }
+}
+
+/// The router as `wire3::bind_routed` takes it, shared with the kernel.
+struct Shared(Arc<AppRouter>);
+
+impl OwnerRouter for Shared {
+    fn list(&self) -> Vec<OwnerInfo> {
+        self.0.list()
+    }
+    fn select(
+        &self,
+        name: &str,
+        label: Option<&str>,
+        conn: ConnectionId,
+    ) -> Result<KernelClient, wire::Refusal> {
+        self.0.select(name, label, conn)
+    }
+    fn release(&self, conn: ConnectionId) {
+        self.0.release(conn)
+    }
+    fn default(&self) -> Option<String> {
+        OwnerRouter::default(&*self.0)
+    }
+    fn provider_name(&self) -> &str {
+        KERNEL_PROVIDER
+    }
+    fn host_operations(&self) -> Vec<OperationDeclaration> {
+        self.0.host_operations()
+    }
+    fn host_provider(&self, name: &str) -> String {
+        self.0.host_provider(name)
+    }
+    fn host_op(
+        &self,
+        conn: ConnectionId,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, wire::Refusal> {
+        self.0.host_op(conn, name, args)
+    }
+    fn host_answered(&self, conn: ConnectionId, name: &str) {
+        self.0.host_answered(conn, name)
+    }
+    fn selection_required(&self) -> Option<Value> {
+        self.0.selection_required()
+    }
+    fn current(&self, name: &str) -> Option<Current> {
+        self.0.current(name)
+    }
+    fn ledger_sources(&self, name: &str) -> LedgerSources {
+        OwnerRouter::ledger_sources(&*self.0, name)
+    }
+}

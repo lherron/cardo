@@ -29,12 +29,15 @@ install-proof prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
     install -m 0755 {{mac_release}}/cardo-proof {{prefix}}/bin/cardo-proof
     {{prefix}}/bin/cardo-proof install-python {{prefix}}/lib/cardo-proof {{python}}
 
-# Install the ui-domain reference host beside cardo-proof (wire v2 §4, T-10990);
-# run it as `cardo-ui serve --socket PATH [--state DIR]`.
+# Install the ui-domain reference app beside cardo-proof (wire v2 §4, T-10990):
+# `cardo-ui [--socket PATH] [--root DIR]` serves protocol 3 as a cardo-app App;
+# `cardo-ui-p2 serve --socket PATH [--state DIR]` serves protocol 2 for Loggia
+# until it converts (T-13538).
 install-ui prefix=(env_var('HOME') / ".cargo"):
-    {{rbuild}} --mac --pull {{mac_release}}/cardo-ui cargo build --release --locked -p cardo-ui
+    {{rbuild}} --mac --pull {{mac_release}}/cardo-ui --pull {{mac_release}}/cardo-ui-p2 cargo build --release --locked -p cardo-ui
     install -d {{prefix}}/bin
     install -m 0755 {{mac_release}}/cardo-ui {{prefix}}/bin/cardo-ui
+    install -m 0755 {{mac_release}}/cardo-ui-p2 {{prefix}}/bin/cardo-ui-p2
 
 # Grade the reference hosts: the cardo wire on both protocols (protocol 2:
 # docs/cardo-wire-v1.md and v2, T-08877; protocol 3: docs/cardo-wire-v3.md,
@@ -55,8 +58,8 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     {{rbuild}} --mac --pull {{mac_debug}}/cardo-proof cargo build --locked -p cardo-proof --features redproof
     mkdir -p target/debug
     cp -cf {{mac_debug}}/cardo-proof target/debug/cardo-proof-redproof
-    {{rbuild}} --mac --pull {{mac_debug}}/cardo-proof --pull {{mac_debug}}/cardo-ui cargo build --locked -p cardo-proof -p cardo-ui
-    cp -cf {{mac_debug}}/cardo-proof {{mac_debug}}/cardo-ui target/debug/
+    {{rbuild}} --mac --pull {{mac_debug}}/cardo-proof --pull {{mac_debug}}/cardo-ui --pull {{mac_debug}}/cardo-ui-p2 cargo build --locked -p cardo-proof -p cardo-ui
+    cp -cf {{mac_debug}}/cardo-proof {{mac_debug}}/cardo-ui {{mac_debug}}/cardo-ui-p2 target/debug/
     export CARDO_PROOF_PYTHON="${CARDO_PROOF_PYTHON:-$(command -v python3)}"
     export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
     work=$(mktemp -d /tmp/cardo-wire.XXXXXX)

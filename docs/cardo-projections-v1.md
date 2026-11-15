@@ -14,7 +14,7 @@ A projection is a rebuildable graph that mirrors state a product keeps in its ow
 - projection rules and the `bootstrapping` signal (B6, §5);
 - the safe read-only open of a SQLite file another process owns (B7, §6), and readers outside the daemon (E4, §7).
 
-It builds on ingest (`cardo-ingest-v1.md`), whose feed machinery is unchanged: coalescing, the scheduler, `ingest.status`, `ingest.settled`, the cursor-fenced commit, reset and `ingest_reset_loop`. The cursor rule, `LedgerSource`, the fence and must-see are `cardo-subscriptions-v1.md`. The wire shapes are `cardo-wire-v2.md` §13. The how-to is `cardo-embedding-guide.md` §9.8 and §10.
+It builds on ingest (`cardo-ingest-v1.md`), whose feed machinery is unchanged: coalescing, the scheduler, `ingest.status`, `ingest.settled`, the cursor-fenced commit, reset and `ingest_reset_loop`. The cursor rule, `LedgerSource`, the fence and must-see are `cardo-subscriptions-v1.md`. The wire shapes are `cardo-wire-v2.md` §13. The how-to is `cardo-app-guide.md` §9.8 and §10.
 
 The praesidium kernel (`~/praesidium/praesidium-kernel`) is a product that serves a projection: its `praesidium` graph is `ingest_only`, fed by in-process workers.
 
@@ -85,7 +85,7 @@ The remedy is the projection's own state read, repeated:
 
 After any pass that started after the last delete, the live graph equals a rebuild. Between passes, a key whose only event was deleted unread is missing for at most the resync interval plus one pass. A pass costs one bootstrap. `ingest.status` reports the last pass and its `added` and `removed` counts under `resync` (`cardo-wire-v2.md` §13): `added` counts upserts of keys the graph didn't hold, and `removed` counts the last page's removes.
 
-**A read-only source.** A projector over another process's store reads it through B7's open (§6), and its `LedgerSource` answers `fence_database() -> None`. The how-to is `cardo-embedding-guide.md` §9.8.
+**A read-only source.** A projector over another process's store reads it through B7's open (§6), and its `LedgerSource` answers `fence_database() -> None`. The how-to is `cardo-app-guide.md` §9.8.
 
 ## 3. B3: reset
 
@@ -132,7 +132,7 @@ A projection's live set can be defined by time: a node is a member until a momen
 
   A graph with a feed that doesn't declare `reports_catch_up` carries no flag, and its readiness stays product-defined. Where the flag is carried on the wire is `cardo-wire-v2.md` §13.
 - **Every change of the flag is an event**, in either direction: `document.bootstrapping {document_id, bootstrapping}` on the stream. The open of an `ingest_only` graph emits `{true}`. An attach that turns a ready graph back to bootstrapping emits it at the attach, so a mount never holds a stale `false`. A change to "no flag" emits nothing.
-- **A host's ready line means accepting.** It is printed after the bind and never waits for bootstrap, so a host supervisor's start timeout can't kill a kernel that is still rebuilding. The how-to is `cardo-embedding-guide.md` §3.
+- **A host's ready line means accepting.** It is printed after the bind and never waits for bootstrap, so a host supervisor's start timeout can't kill a kernel that is still rebuilding. The how-to is `cardo-app-guide.md` §3.1.
 
 ## 6. B7: safe read-only open of a foreign SQLite
 
@@ -145,7 +145,7 @@ A projection's live set can be defined by time: a node is a member until a momen
 
 ## 7. E4: readers outside the daemon
 
-A product's store may be opened read-only by other processes. Each of them uses B7's open, or follows the same rules: cardo never takes a write lock on a store it doesn't own, and a reader copies rows out inside the read and processes them after the transaction ends. A product that runs `PRAGMA wal_checkpoint(TRUNCATE)` must expect readers; bounded reads keep the checkpoint from waiting long, and cardo makes no other promise. The how-to is `cardo-embedding-guide.md` §4.
+A product's store may be opened read-only by other processes. Each of them uses B7's open, or follows the same rules: cardo never takes a write lock on a store it doesn't own, and a reader copies rows out inside the read and processes them after the transaction ends. A product that runs `PRAGMA wal_checkpoint(TRUNCATE)` must expect readers; bounded reads keep the checkpoint from waiting long, and cardo makes no other promise. The how-to is `cardo-app-guide.md` §4.
 
 ## 8. Guards
 

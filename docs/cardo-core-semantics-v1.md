@@ -40,7 +40,7 @@ cardo-execution      jobs & currentness · providers, workers, programs         
 cardo-runtime        owner & admission · operations · events · ingest · the wire depends on core, execution, store
 cardo-runtime-tokio  async adapter                                               depends on runtime, store
 cardo-agent          effect authority for agent tool calls                       depends on cardo-agent-contracts only
-cardo-host           standard owner composition for a product binary             depends on runtime, agent
+cardo-app            an app's lifecycle, openings, registry record; the parts    depends on core, runtime
 ```
 
 **RULED (C-24854).** `cardo-core` must never depend on a product, on Python, on a GUI, or on an agent runtime. `just check` enforces the allowed dependencies of core, execution and runtime (`scripts/check_layering.py`) and keeps the agent crates apart from them (`scripts/check_agent_boundary.py`). The wire is a module of `cardo-runtime`, not a crate.
