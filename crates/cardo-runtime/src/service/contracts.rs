@@ -277,6 +277,13 @@ pub enum ChangeKind {
     AuthoredCommitted,
     PersistenceChanged,
     RegistryChanged,
+    /// A directory's hot reload finished (design `cardo-lattice-v1.md`
+    /// §3.6): `detail` carries `{directory, generation, cause, graphs_opened,
+    /// graphs_closed}`. Announced by the app, never by a command.
+    RegistryReloaded,
+    /// A directory program restarted for a changed file (§3.6, the warm
+    /// level): `detail` carries `{directory, program, pid?, generation}`.
+    ProgramRestarted,
     JobChanged,
     CurrentnessChanged,
     AvailabilityChanged,

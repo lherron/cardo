@@ -1243,7 +1243,12 @@ pub(crate) fn subscribe_request(client: &KernelClient, line: &str) -> Result<Sub
         kinds.iter().any(|kind| {
             !matches!(
                 kind.as_str(),
-                "receipt" | "result.settled" | "ingest.settled" | "ingest.source"
+                "receipt"
+                    | "result.settled"
+                    | "ingest.settled"
+                    | "ingest.source"
+                    | "registry.reloaded"
+                    | "program.restarted"
             )
         })
     }) {

@@ -44,6 +44,42 @@ pub trait WorkerCall: Send {
     fn abort_handle(&self) -> Option<WorkerAbort> {
         None
     }
+    /// Called on the call's thread once its completion has been handed to
+    /// the owner. A request the owner receives after this sees the call's
+    /// outcome applied first, which is how a directory's unload drains
+    /// (cardo-app `dir.rs`).
+    fn finished(&mut self) {}
+}
+
+/// A change the app announces on the owner's event stream from outside a
+/// command: a directory's hot reload and a program's warm restart (design
+/// `cardo-lattice-v1.md` §3.6). The owner emits each on its next poll, which
+/// the announcement wakes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Announcement {
+    /// `registry.reloaded`.
+    RegistryReloaded,
+    /// `program.restarted`.
+    ProgramRestarted,
+}
+
+/// Sends [`Announcement`]s to one owner; clones share the owner.
+#[derive(Clone)]
+pub struct Announcer {
+    sender: Sender<(Announcement, Value)>,
+    waker: Arc<Mutex<Option<OwnerWaker>>>,
+}
+
+impl Announcer {
+    /// Emits `kind` with `detail` on the owner's kernel lane. `detail`'s
+    /// `generation`, when it is a number, is the event's registry generation.
+    pub fn announce(&self, kind: Announcement, detail: Value) {
+        if self.sender.send((kind, detail)).is_ok()
+            && let Some(waker) = &*self.waker.lock().unwrap_or_else(|p| p.into_inner())
+        {
+            waker.wake();
+        }
+    }
 }
 
 impl<T: WorkerBackend> WorkerCall for T {
@@ -141,6 +177,12 @@ where
     flags: BTreeMap<String, bool>,
     /// The deadline of one `graph.batch`, in seconds (design §5.7).
     batch_seconds: u64,
+    /// What [`Announcer`]s send, emitted at the next poll.
+    announced: (
+        Sender<(Announcement, Value)>,
+        Receiver<(Announcement, Value)>,
+    ),
+    waker: Arc<Mutex<Option<OwnerWaker>>>,
 }
 
 /// What waits in a graph's write lane: a command, or an ingest run's
@@ -311,6 +353,15 @@ where
             ingest_only: BTreeSet::new(),
             flags: BTreeMap::new(),
             batch_seconds: batch::DEFAULT_SECONDS,
+            announced: crossbeam_channel::unbounded(),
+            waker: Arc::default(),
+        }
+    }
+    /// A sender of [`Announcement`]s to this owner, for the app to keep.
+    pub fn announcer(&self) -> Announcer {
+        Announcer {
+            sender: self.announced.0.clone(),
+            waker: self.waker.clone(),
         }
     }
     /// The wall clock ingest compares `live_until` with (projections v1
@@ -1618,6 +1669,7 @@ where
         };
     }
     fn set_owner_waker(&mut self, waker: OwnerWaker) {
+        *self.waker.lock().unwrap_or_else(|p| p.into_inner()) = Some(waker.clone());
         self.ingest.set_owner_waker(waker.clone());
         if let Some(service) = &mut self.derived {
             service.set_owner_waker(waker);
@@ -1711,6 +1763,7 @@ where
                     command_id: work.command_id,
                     result,
                 });
+                worker.finished();
             })
         })
         .expect("spawn a worker call thread");
@@ -1830,6 +1883,14 @@ where
     }
     fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
         let mut changes = self.poll_ingest();
+        while let Ok((kind, detail)) = self.announced.1.try_recv() {
+            let kind = match kind {
+                Announcement::RegistryReloaded => ChangeKind::RegistryReloaded,
+                Announcement::ProgramRestarted => ChangeKind::ProgramRestarted,
+            };
+            let generation = detail["generation"].as_u64();
+            changes.push(Self::change(kind, None, Some(detail), generation));
+        }
         self.derived_changes(&mut changes);
         if let Some(service) = &mut self.derived {
             changes.extend(service.poll());

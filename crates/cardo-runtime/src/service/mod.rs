@@ -845,6 +845,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 permit,
                 response,
             } => {
+                // A worker call whose completion was sent before this
+                // request was is applied first (`WorkerCall::finished`).
+                self.drain_work();
                 match self.admit(client, &request, permit) {
                     Ok(receipt) => {
                         let command_id = receipt.command_id;

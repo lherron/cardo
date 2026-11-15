@@ -189,12 +189,6 @@ where
         reply: Result<Value, DispatchFailure>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let reply = reply?;
-        if sourced.generation != self.registry.generation() {
-            return Err(failure(
-                "registry_generation_moved",
-                "provider generation changed during operation",
-            ));
-        }
         let reply: Reply = serde_json::from_value(reply)
             .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
         sourced
@@ -213,6 +207,15 @@ where
             .is_none_or(|e| e.as_array().is_some_and(Vec::is_empty))
         {
             return Ok(answered(reply.value, Some(on.fence)));
+        }
+        // A call that finished across a reload commits nothing it proposed:
+        // only an unfenced or read call returns its result across one
+        // (design `cardo-lattice-v1.md` §3.6, calls in flight finish).
+        if sourced.generation != self.registry.generation() {
+            return Err(failure(
+                "registry_generation_moved",
+                "provider generation changed during operation",
+            ));
         }
         let mut reads = on.reads;
         for read in reply.reads {
