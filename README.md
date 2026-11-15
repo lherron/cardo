@@ -1,12 +1,12 @@
 cardo is the shared state, transaction and execution kernel for Praesidium applications, and it is **not an agent runtime**. It is the lattice every other Praesidium project grows on: programs start small in its openings and grow there, and cardo carries them (`docs/decisions.md`).
 
-A product links cardo as a library and runs a kernel inside its own process. arris, Foundry and the praesidium kernel embed it today; the nonvisual and `ui` reference domains live in this repo. Agent harnesses and product domains live outside cardo.
+A product links cardo as a library and runs a kernel inside its own process. arris, Foundry and the praesidium kernel embed it today; the nonvisual and `ui` reference apps live in this repo (crates `nonvisual-domain` and `ui-domain`). Agent harnesses and product apps live outside cardo.
 
 [`docs/README.md`](docs/README.md) is the catalog of the specs, guides and diagrams. Build with `cargo build --workspace --locked`; check with `just check`.
 
 ## End-to-end proof
 
-`cardo-proof` drives the nonvisual reference domain (`crates/nonvisual-domain`) through the runtime's public surface only, using a real Python worker process for its extension provider. cardo installs two binaries, the reference hosts `cardo-proof` and `cardo-ui`:
+`cardo-proof` drives the nonvisual reference app (`crates/nonvisual-domain`) through the runtime's public surface only, using a real Python program as its second provider. cardo installs two binaries, the reference hosts `cardo-proof` and `cardo-ui`:
 
 ```sh
 just install-proof            # cross-built on build1, installed to ~/.cargo/bin
@@ -18,14 +18,14 @@ cd /tmp && cardo-proof        # or: cardo-proof --out DIR
 
 The proof run covers:
 - create and edit;
-- stale refusal on the whole-document fence;
+- stale refusal on the whole-graph fence;
 - undo and redo;
-- an extension operation, including a timeout refusal with no change;
+- a program operation, including a timeout refusal with no change;
 - unavailable content across save and load (byte-identical re-save);
-- two documents open at once;
+- two graphs open at once;
 - a per-commit save that survives SIGKILL mid-commit.
 
-It writes `transcript.jsonl` and the saved documents under `DIR` (default `~/praesidium/var/wrkq-artifacts/T-08887`). A failed claim exits non-zero. Sessions and the output path are replaced by placeholders, so rerunning the proof produces a byte-identical transcript.
+It writes `transcript.jsonl` and the saved graphs under `DIR` (default `~/praesidium/var/wrkq-artifacts/T-08887`). A failed claim exits non-zero. Sessions and the output path are replaced by placeholders, so rerunning the proof produces a byte-identical transcript.
 
 ## Hosting a Python program
 

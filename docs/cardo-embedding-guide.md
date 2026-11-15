@@ -1,6 +1,6 @@
 # Embedding cardo in a product
 
-How a product links cardo as a library and runs a kernel inside its own process. There is one embedding style, and this is it. The products to read are Foundry's kernel (`~/praesidium/foundry`, `crates/foundry-kernel` and `crates/foundry-domain`) and the praesidium kernel (`~/praesidium/praesidium-kernel`); inside this repo, `crates/cardo-ui/src/main.rs` is the shortest whole kernel.
+cardo is the lattice Praesidium programs grow on (`docs/decisions.md`, first entry). Embedding is the opening for an app that has grown into Rust: this guide is how a product links cardo as a library and runs a kernel inside its own process. There is one embedding style, and this is it. The products to read are Foundry's kernel (`~/praesidium/foundry`, `crates/foundry-kernel` and `crates/foundry-domain`) and the praesidium kernel (`~/praesidium/praesidium-kernel`); inside this repo, `crates/cardo-ui/src/main.rs` is the shortest whole kernel.
 
 Code references name a file and a symbol. Foundry paths are relative to `~/praesidium/foundry`, cardo paths to this repo. This guide owns the how-to; the specs it points at own the rules.
 
@@ -21,7 +21,7 @@ cardo-runtime = { git = "https://github.com/lherron/cardo", rev = "<sha>" }
 ```
 
 Rules:
-- **Every cardo crate names the same `rev`.** The crates share types (`cardo-runtime` re-uses `cardo-core`'s `Document`, `Refusal` and declarations). Two revs give two copies of `cardo-core`, and the types don't unify.
+- **Every cardo crate names the same `rev`.** The crates share types (`cardo-runtime` re-uses `cardo-core`'s `Graph`, `Refusal` and declarations). Two revs give two copies of `cardo-core`, and the types don't unify.
 - **The rev is reachable from a branch pushed to `github.com/lherron/cardo`.** `Cargo.lock` records the full sha, so a build is reproducible from the lock.
 - **Bump deliberately.** Change every `rev` in one commit, rebuild, and run the product's own acceptance. For foundry that includes `just wire-conformance`, which runs cardo's wire suite against the kernel.
 - **Local work patches on the command line**, as the comment above shows. A committed `path =` dependency is never the pin.
@@ -31,29 +31,29 @@ Rules:
 
 | Crate | What a product takes from it | Linked by |
 |---|---|---|
-| `cardo-core` | The `Domain` trait, `Document`, `CoreEdit` and `decode_core_edit` (`crates/cardo-core/src/document.rs`), `Refusal` (`lib.rs`), `Context`, `Format`. The declarations in `registry.rs`: `ProviderDeclarations`, `OperationDeclaration`, `OperationFences`, `OperationEffect`, node type and family declarations, `Schema`. | Foundry, praesidium-kernel |
+| `cardo-core` | The `Rules` trait, `Graph`, `CoreEdit` and `decode_core_edit` (`crates/cardo-core/src/graph.rs`), `Refusal` (`lib.rs`), `Context`, `Format`. The declarations in `registry.rs`: `ProviderDeclarations`, `OperationDeclaration`, `OperationFences`, `OperationEffect`, node type and family declarations, `Schema`. | Foundry, praesidium-kernel |
 | `cardo-runtime` | `CoreAdapter`, `OperationBinding` and `OperationResult` (`core_adapter`, `operation`); `RuntimeOwner`, `KernelClient`, `RuntimeConfig` and the request types (`service`); the wire server (`wire`). | Foundry, praesidium-kernel |
-| `cardo-host` | The standard owner composition: `NoWork`, `Idle`, `RuntimeConfig::host_default()`, `send`/`expect_ok`, `SingleInstance`, `ready_line`, and `Shutdown` with `run` for ordered teardown (§3). No supervisor, no process workers, no tokio. | Foundry, praesidium-kernel |
+| `cardo-host` | The standard owner composition: `NoWork`, `Idle`, `RuntimeConfig::host_default()`, `send`/`expect_ok`, `SingleInstance`, `ready_line`, and `Shutdown` with `run` for ordered teardown (§3). No supervisor, no programs, no tokio. | Foundry, praesidium-kernel |
 | `cardo-store` | Primitives over the product's own SQLite connection: `migrate` and `schema()`, `cursors`, `idempotency`, `retention`, `timers`, the `ledger` trait, reference ledger and conformance kit (§9), cursored subscriptions (`subscribe`), and the read-only open for a store the process does not own (`foreign`, §9.8). Rules: `docs/cardo-subscriptions-v1.md`. | praesidium-kernel |
-| `cardo-execution` | `WorkerConfiguration`, but only if the product runs process workers (Python providers, ingest sources). | Foundry, praesidium-kernel |
+| `cardo-execution` | `WorkerConfiguration`, but only if the product runs programs (Python providers, ingest sources). | Foundry, praesidium-kernel |
 | `cardo-runtime-tokio` | `AsyncKernelClient`, `SubscriptionStream`, `ResumeStream`, `spawn_wire` and `WireTask`, and `AsyncCursoredHandle`, for a product built on tokio (§7). | neither |
 | `cardo-agent`, `cardo-agent-contracts` | The durable effect wire for agent tools: `HostExecutor` and `start_host_service` (`crates/cardo-agent/src/lib.rs`), `cardo_agent::wire::bind` (`wire.rs`). Only if the product serves agent tools with durable outcomes (`docs/cardo-agent-v1.md`). | Foundry (`crates/foundry-kernel/src/agent.rs`), praesidium-kernel |
 
-The rest of the workspace is not for linking. `cardo-proof` is the reference host and the conformance target, `cardo-ui` is Loggia's UI kernel, and `nonvisual-domain` and `ui-domain` are reference domains. Copy `nonvisual-domain`'s shape for a new domain crate, and compose the kernel from `cardo-host` the way `cardo-ui` does (`crates/cardo-ui/src/main.rs`); `cardo-proof`'s `start_runtime_with` (`crates/cardo-proof/src/main.rs`) and `serve` (`serve.rs`) show the same with workers, ingest and ledger sources.
+The rest of the workspace is not for linking. `cardo-proof` is the reference host and the conformance target, `cardo-ui` is Loggia's UI kernel, and `nonvisual-domain` and `ui-domain` are reference apps. Copy `nonvisual-domain`'s shape for a new app crate, and compose the kernel from `cardo-host` the way `cardo-ui` does (`crates/cardo-ui/src/main.rs`); `cardo-proof`'s `start_runtime_with` (`crates/cardo-proof/src/main.rs`) and `serve` (`serve.rs`) show the same with workers, ingest and ledger sources.
 
-Foundry splits its code into a domain crate (domain, declarations, bindings and store) and a binary crate (composition, process shape and threads). The split keeps the domain testable without a socket. The praesidium kernel uses the same split.
+Foundry splits its code into an app crate (rules, declarations, handlers and store) and a binary crate (composition, process shape and threads). The split keeps the app testable without a socket. The praesidium kernel uses the same split.
 
 ## 3. Composing the kernel
 
 The order matters. Steps 1–8 are the kernel; the process shape around them is `cardo-host` (`crates/cardo-host/src/lib.rs`), below. `crates/cardo-ui/src/main.rs` is the shortest whole example.
 
-1. **Open the product store first**, and share it as `Arc<Mutex<Store>>`. The bindings and the product's own threads both hold it (§4).
+1. **Open the product store first**, and share it as `Arc<Mutex<Store>>`. The handlers and the product's own threads both hold it (§4).
 2. **Build the adapter**: `CoreAdapter::<D>::new(domain_factory, decode_edits, call_timeout)`, then `.with_format(Format::new(name, version))` (`crates/cardo-runtime/src/core_adapter.rs`).
 3. **Bind the Rust operations** with `CoreAdapter::bind`. A duplicate name is refused `duplicate_operation`. Treat that as a build defect and exit.
-4. **Optional hooks**: `CoreAdapter::attacher` for `resource.attach`; `worker` and `source_worker` for process providers.
-   - **Which providers need a worker.** A provider needs one iff it declares at least one operation with no Rust binding under that provider. The worker is either a process configuration (`CoreAdapter::worker`) or an in-process factory (`CoreAdapter::in_process_worker`); registering one for a provider replaces the other. With neither, `registry.enable` and `registry.reload` refuse `worker_configuration_missing`.
-   - **Lifecycle.** `registry.enable` starts the provider's worker. `registry.reload` starts a new one and retires the old; `registry.disable` retires it. Retiring a process worker kills the child at once, even mid-call, and reaps it on a separate thread, so the owner never waits. An in-process worker can't be killed: its thread waits the call out (`CoreAdapter::retire_worker`).
-   - **One worker per provider** serializes that provider's extension and ingest calls across documents. A commit on another document that needs no extension work still proceeds.
+4. **Optional hooks**: `CoreAdapter::attacher` for `resource.attach`; `worker` and `source_worker` for program providers.
+   - **Which providers need a worker.** A provider needs one iff it declares at least one operation with no Rust handler under that provider. The worker is either a process configuration (`CoreAdapter::worker`) or an in-process factory (`CoreAdapter::in_process_worker`); registering one for a provider replaces the other. With neither, `registry.enable` and `registry.reload` refuse `worker_configuration_missing`.
+   - **Lifecycle.** `registry.enable` starts the provider's worker. `registry.reload` starts a new one and retires the old; `registry.disable` retires it. Retiring a program kills the child at once, even mid-call, and reaps it on a separate thread, so the owner never waits. An in-process worker can't be killed: its thread waits the call out (`CoreAdapter::retire_worker`).
+   - **One worker per provider** serializes that provider's program and ingest calls across graphs. A commit on another graph that needs no program work still proceeds.
 5. **Start the owner**: `RuntimeOwner::start(adapter, executor, lifecycle, config)` (`crates/cardo-runtime/src/service/mod.rs`).
    - **The executor and lifecycle.** `CoreAdapter` starts its own worker calls through `DispatchAdapter::start_work` and never uses the executor, so a product passes `cardo_host::NoWork`, a `WorkExecutor` that refuses, and `cardo_host::Idle`, a trivial `LifecycleParticipant`. The external `WorkExecutor` path is for other adapters; arris uses it (`ArrisSessionAdapter`, `ArrisWorkExecutor` in `~/praesidium/arris/codex-prototype/crates/arris-agent-arris`).
    - **The config.** `RuntimeConfig` (`service/contracts.rs`) sets the queue capacities and the wire ring; `RuntimeConfig::host_default()` (`cardo_host::HostDefault`) is the set cardo-ui and cardo-proof use, so a product writes only the fields it changes. `control_poll_millis` (1000 ms in `host_default()`) is the longest the owner goes without polling the adapter, even under continuous traffic; the owner otherwise sleeps until the adapter's `DispatchAdapter::next_deadline` or an `OwnerWaker` signal.
@@ -62,7 +62,7 @@ The order matters. Steps 1–8 are the kernel; the process shape around them is 
    - **Commands.** Each is a `KernelCommand { operation, arguments, persistence, cause }` (`service/contracts.rs`) sent through `KernelClient::request`. `CoreAdapter` ignores `persistence`; pass `None`. `cause` is the product reason of wire v2 §12. `cardo_host::send` sends one unguarded command and returns `Result<Value, Failed>`; `cardo_host::expect_ok` is the setup form, which names the op on stderr and exits 1.
    - **Targets.** An in-process caller either sends a guarded request (`CommandRequest` with a `TargetFence`: `document_id`, `session_token`, `expected_revision`, `host_incarnation`) or passes `{"document_id": "...", "target": "current", ...operation fields}` in the arguments. A node-scoped `TargetFence` carries `reads` and no `expected_revision`; both together refuse `invalid_target`. The other refusals are `document_id_required`, `session_required`, `revision_required`, `target_required` and `cross_document_batch`, when the argument's `document_id` differs from the fence's (`CoreAdapter::target`).
    - **Receipts.** A committed command's receipt travels in `CorrelatedReply.receipt`, captured by the owner before it publishes the terminal reply. Wire replies use that value, so receipt delivery does not depend on a lossy live subscription (§6).
-   - **Cancel.** `KernelClient::cancel` interrupts an active process worker call after admission by killing the child. The batch is discarded without a receipt.
+   - **Cancel.** `KernelClient::cancel` interrupts an active program call after admission by killing the child. The batch is discarded without a receipt.
 7. **Subscribe before serving**, if a product thread follows the kernel's changes, so no commit after start is missed (§6).
 8. **Bind and serve the wire**: `wire::bind(client, socket)` (`crates/cardo-runtime/src/wire.rs`), then `.with_current(...)` (§5.2), then `cardo_host::run(server, owner, triggers, watchdog)`. `run` serves on its own thread until a trigger fires, then stops the wire (`WireStop`), which removes the socket, then shuts down and joins the owner. Past `watchdog` (10 s in cardo-ui and cardo-proof) it exits 1 with the reason on stderr. A product that drives the wire itself still has `WireServer::run` and `WireServer::stop_handle`.
 
@@ -70,53 +70,53 @@ The process shape around those steps:
 
 - **One instance per socket.** `SingleInstance::acquire(socket)` takes an exclusive lock beside the socket before the bind and holds it for the life of the process. When another instance holds it, `LockError::exit_code()` is `EXIT_LOCKED` (75). `wire::bind` replaces whatever file sits at the socket path; the lock is what makes that file stale rather than a live instance's.
 - **Install the triggers before the ready line.** `Shutdown::on_signal()` installs the SIGTERM and SIGINT handlers when it is called, so a supervisor that signals as soon as it reads the ready line is still caught. `Shutdown::on_stdin_eof()` is opt-in, for a kernel that must never outlive the host holding its stdin. A host whose stdin is `/dev/null`, as Loggia's supervisor starts cardo-ui, must not use it.
-- **The ready line.** `ready_line(socket, extra)` prints `{"pid", "socket", "status": "serving", …extra}` as one flushed JSON line. Loggia's `KernelSupervisor` reads the first stdout line and requires `status == "serving"`. It means accepting (`docs/cardo-projections-v1.md` §5, R1): print it after the bind, and never wait for a projection's bootstrap first, because a host supervisor's start timeout (Loggia's is 30 s) must not kill a kernel that is still rebuilding. A mount learns readiness from the document's `bootstrapping` flag (§10), not from the process.
+- **The ready line.** `ready_line(socket, extra)` prints `{"pid", "socket", "status": "serving", …extra}` as one flushed JSON line. Loggia's `KernelSupervisor` reads the first stdout line and requires `status == "serving"`. It means accepting (`docs/cardo-projections-v1.md` §5, R1): print it after the bind, and never wait for a projection's bootstrap first, because a host supervisor's start timeout (Loggia's is 30 s) must not kill a kernel that is still rebuilding. A mount learns readiness from the graph's `bootstrapping` flag (§10), not from the process.
 
-**Foundry serves a fleet from one owner** (`crates/foundry-kernel/src/main.rs`). `main` builds one adapter, starts one owner with `NoWork`, `Idle` and `host_default()`, enables the `foundry` provider and subscribes its watch and recovery threads. Each project is then opened by `Fleet::open`, on a command line read from stdin: it takes that project's `SingleInstance` lock, opens that project's `foundry.db`, opens the document `observations:<project>`, and binds a wire server on that project's `kernel.sock` with its own `with_current` map, served on its own thread. Stdin EOF ends the process. Foundry prints its own `{"ready": …}` line rather than `ready_line`.
+**Foundry serves a fleet from one owner** (`crates/foundry-kernel/src/main.rs`). `main` builds one adapter, starts one owner with `NoWork`, `Idle` and `host_default()`, enables the `foundry` provider and subscribes its watch and recovery threads. Each project is then opened by `Fleet::open`, on a command line read from stdin: it takes that project's `SingleInstance` lock, opens that project's `foundry.db`, opens the graph `observations:<project>`, and binds a wire server on that project's `kernel.sock` with its own `with_current` map, served on its own thread. Stdin EOF ends the process. Foundry prints its own `{"ready": …}` line rather than `ready_line`.
 
 ## 4. The product's SQLite beside the kernel
 
-The product's database belongs to the product. cardo never opens it for writing, migrates it or takes a lock on it. The kernel's documents sit beside it.
+The product's database belongs to the product. cardo never opens it for writing, migrates it or takes a lock on it. The kernel's graphs sit beside it.
 
 - **The product owns the connection, the schema and the pragmas.** Foundry's `Store::open` (`crates/foundry-domain/src/store.rs`) opens `foundry.db`, sets WAL and creates its tables. The `cardo-store` primitives (§2) are helpers over the product's own connection. They don't change who owns it.
-- **The document is a projection, and the store is the record.** Foundry opens each document with `{"durability": {"mode": "none"}, "rebuildable": true}` (`Fleet::open`). It starts empty and is rebuilt by ingest on every start. Facts that must survive a restart live in the product's SQLite.
-- **No transaction spans the store and a document.** A binding that writes the store commits its own transaction and returns `OperationResult::read` (foundry `watch.set`, `crates/foundry-domain/src/bindings.rs`). The document commit, if there is one, is separate. For a projection, only ingest writes the document (`docs/cardo-projections-v1.md` §5).
+- **The graph is a projection, and the store is the record.** Foundry opens each graph with `{"durability": {"mode": "none"}, "rebuildable": true}` (`Fleet::open`). It starts empty and is rebuilt by ingest on every start. Facts that must survive a restart live in the product's SQLite.
+- **No transaction spans the store and a graph.** A handler that writes the store commits its own transaction and returns `OperationResult::read` (foundry `watch.set`, `crates/foundry-domain/src/bindings.rs`). The graph commit, if there is one, is separate. For a projection, only ingest writes the graph (`docs/cardo-projections-v1.md` §5).
 - **Idempotency lives in the store's transaction.** Foundry records an `operation_key` receipt in the same transaction as the write, and a replay answers the stored result (`Store::keyed` in `store.rs`; the key is read by `operation_key` in `bindings.rs`). `cardo_store::idempotency` is the general form (`docs/cardo-subscriptions-v1.md` §4).
-- **Sharing.** The bindings run on the owner thread; the product's other threads (foundry's watch matcher and agent host) use the same `Arc<Mutex<Store>>`. A panic in a binding ends the process: the owner runs under `fatal_on_panic` and exits `OWNER_PANIC_EXIT` (101) with the reason on stderr (`crates/cardo-runtime/src/service/`). Recovering a poisoned lock, as foundry's `bindings.rs` does, is therefore only for a panic on one of the product's own threads.
-- **A binding blocks the owner.** Every command, on every document, waits behind a running binding. Keep store transactions short in bindings, and move long work to a worker or a product thread.
+- **Sharing.** The handlers run on the owner thread; the product's other threads (foundry's watch matcher and agent host) use the same `Arc<Mutex<Store>>`. A panic in a handler ends the process: the owner runs under `fatal_on_panic` and exits `OWNER_PANIC_EXIT` (101) with the reason on stderr (`crates/cardo-runtime/src/service/`). Recovering a poisoned lock, as foundry's `bindings.rs` does, is therefore only for a panic on one of the product's own threads.
+- **A handler blocks the owner.** Every command, on every graph, waits behind a running handler. Keep store transactions short in handlers, and move long work to a worker or a product thread.
 - **Readers outside the daemon** open the store with `cardo_store::foreign::open_readonly` or follow its rules (§9.8; `docs/cardo-projections-v1.md` §6–§7).
 
-## 5. Rust operation bindings, unfenced ops and `with_current`
+## 5. Rust handlers, unfenced ops and `with_current`
 
-### 5.1 Bindings
+### 5.1 Handlers
 
 An `OperationBinding` (`crates/cardo-runtime/src/operation.rs`) carries a `name`, a `provider`, a `declaration` (`()` for `CoreAdapter`) and a boxed `handler`. With `CoreAdapter<D>`, the handler is:
 
 ```rust
-Fn(&mut Document<D>, &Context, serde_json::Value) -> Result<OperationResult<D::Edit>, Refusal> + Send
+Fn(&mut Graph<D>, &Context, serde_json::Value) -> Result<OperationResult<D::Edit>, Refusal> + Send
 ```
 
 Foundry's helper and type aliases are at the top of `crates/foundry-domain/src/bindings.rs`.
 
-- **Declare every bound op.** It must appear in a `ProviderDeclarations` the product enables, under the same provider as the binding; a binding whose provider differs from the declaration's owning provider refuses the call `provider_mismatch`. A declared op with no Rust binding routes to that provider's worker (§3 step 4). Foundry's declarations are `contribution()` in `crates/foundry-domain/src/declarations.rs`.
-- **The result.** `OperationResult::read(value)` commits nothing. `OperationResult::write(value, edits)` stages `edits` on the receiver document and commits them as one receipt (`crates/cardo-runtime/src/core_adapter.rs`). Foundry's `read_or_write` chooses between them by whether there are edits. The value is checked against the operation's declared output schema.
+- **Declare every handled op.** It must appear in a `ProviderDeclarations` the product enables, under the same provider as the handler; a handler whose provider differs from the declaration's owning provider refuses the call `provider_mismatch`. A declared op with no Rust handler routes to that provider's worker (§3 step 4). Foundry's declarations are `contribution()` in `crates/foundry-domain/src/declarations.rs`.
+- **The result.** `OperationResult::read(value)` commits nothing. `OperationResult::write(value, edits)` stages `edits` on the receiver graph and commits them as one receipt (`crates/cardo-runtime/src/core_adapter.rs`). Foundry's `read_or_write` chooses between them by whether there are edits. The value is checked against the operation's declared output schema.
 - **Arguments** arrive checked against the declared input schema, with the routing fields (`document_id`, `target`; §3 step 6) removed first.
 - **Refuse with `Refusal::invalid(code, message)`** (`crates/cardo-core/src/lib.rs`).
-- **A binding can't call its own kernel.** It runs on the owner, so a `KernelClient` request from inside one would wait on itself. Foundry's `providers.reload` binding sends on a channel instead, and a product thread issues `registry.reload`.
+- **A handler can't call its own kernel.** It runs on the owner, so a `KernelClient` request from inside one would wait on itself. Foundry's `providers.reload` handler sends on a channel instead, and a product thread issues `registry.reload`.
 
 ### 5.2 Unfenced product ops (`fences_on: none`)
 
-Most product ops don't edit a document: they read a projection, or write the product's store. Such an op is declared unfenced and addressed to the mount, not to a document (the `fences_on` shape is wire v2 §1.1). Two settings make that work, and they must agree:
+Most product ops don't edit a graph: they read a projection, or write the product's store. Such an op is declared unfenced and addressed to the mount, not to a graph (the `fences_on` shape is wire v2 §1.1). Two settings make that work, and they must agree:
 
 1. **The declaration**: `operation.fences = OperationFences::None` (`crates/cardo-core/src/registry.rs`). Discovery then reports `fences_on: "none"`, and tool generation and routers know to send no fence and no `document_id`.
-2. **The wire map**: `WireServer::with_current(f)`, set between `bind` and `run` (`crates/cardo-runtime/src/wire.rs`). A Rust binding still needs a receiver document. When a request carries no `args.target` and `f(op)` returns `Some(document_id)`, the server fills in `document_id` and `target: "current"` and submits the request in-process. A client-sent `"current"` is still refused `fence_required`, and a client-sent fence passes through untouched. Without the hook, the wire is exactly as `docs/cardo-wire-v1.md` states. The hook is a library option, not wire contract, so the conformance suite does not grade it; `crates/cardo-runtime/tests/wire.rs` does.
+2. **The wire map**: `WireServer::with_current(f)`, set between `bind` and `run` (`crates/cardo-runtime/src/wire.rs`). A Rust handler still needs a receiver graph. When a request carries no `args.target` and `f(op)` returns `Some(document_id)`, the server fills in `document_id` and `target: "current"` and submits the request in-process. A client-sent `"current"` is still refused `fence_required`, and a client-sent fence passes through untouched. Without the hook, the wire is exactly as `docs/cardo-wire-v1.md` states. The hook is a library option, not wire contract, so the conformance suite does not grade it; `crates/cardo-runtime/tests/wire.rs` does.
 
 **Derive both from one list.** cardo checks neither setting against the other: the declaration is discovery metadata, and the map decides what the wire does. Foundry keeps one constant, `UNFENCED_OPERATIONS` (`crates/foundry-domain/src/lib.rs`), and reads it in both places (`declarations.rs`, and `Fleet::open` in `crates/foundry-kernel/src/main.rs`).
 
 Choosing what to map:
-- **Map an op only if it is safe without a client fence**: a read, or a write outside the document. Mapping is the product's declaration of that; cardo doesn't police it.
-- **A document write at `"current"` is last-writer-wins.** Foundry does this only for rows that have one writer. One is the host's `seat.publish` upsert of a seat's own `work.seat` row (`seat_publish` in `bindings.rs`). A projection is written only by ingest, so a product op on a projection kernel reads the projection or writes the store, and never edits the projection.
-- **Map to a document that is open for as long as the wire serves.** The runtime refuses an unknown document. Foundry maps each project's wire to that project's `observations:<project>`, opened before the bind.
+- **Map an op only if it is safe without a client fence**: a read, or a write outside the graph. Mapping is the product's declaration of that; cardo doesn't police it.
+- **A graph write at `"current"` is last-writer-wins.** Foundry does this only for rows that have one writer. One is the host's `seat.publish` upsert of a seat's own `work.seat` row (`seat_publish` in `bindings.rs`). A projection is written only by ingest, so a product op on a projection kernel reads the projection or writes the store, and never edits the projection.
+- **Map to a graph that is open for as long as the wire serves.** The runtime refuses an unknown graph. Foundry maps each project's wire to that project's `observations:<project>`, opened before the bind.
 - **`effect: read | write` is a separate declaration** (`OperationEffect`). A store write is `fences_on: none, effect: write`.
 
 ## 6. Subscriptions: the live class
@@ -124,7 +124,7 @@ Choosing what to map:
 `KernelClient::subscribe` (`crates/cardo-runtime/src/service/mod.rs`) is lossy. A subscriber that falls behind gets its queued changes, then exactly one `Observation::Lagged`, and then the subscription ends. Recover by calling `subscribe` again, which returns a snapshot and cursor from one owner message; `Subscription::resync` is a plain snapshot and does not re-arm a lagged subscription. Foundry's watch matcher and recovery supervisor both do this (`crates/foundry-kernel/src/watches.rs`, `recovery.rs`). Use it for steers and panes, where a skip is acceptable. This is the `live` class (`docs/cardo-subscriptions-v1.md` §7).
 
 - **Two bounds per queue.** `RuntimeConfig.subscription_capacity` bounds each subscriber's queue in events and `subscription_bytes` in serialized event bytes (32 MiB in `host_default()`, `DEFAULT_SUBSCRIPTION_BYTES`). Admission uses the complete event line, serialized once per captured change. A failed admission, including one oversized change, lags the subscriber exactly as count overflow does. Receiving or dropping queued entries releases their bytes. The byte bound counts queued payloads only: not allocator overhead, snapshots, socket buffers or values a consumer keeps after receive.
-- **One shared payload.** `Observation::Change` carries an `Arc<ServiceChange>`: every subscriber shares one immutable captured payload, including its document readback. Receiving or cloning an observation copies nothing.
+- **One shared payload.** `Observation::Change` carries an `Arc<ServiceChange>`: every subscriber shares one immutable captured payload, including its graph readback. Receiving or cloning an observation copies nothing.
 
 Anything that must see every event uses a cursored subscription over a durable ledger (§9).
 
@@ -272,12 +272,12 @@ For a read-only source (§9.8), the `Mutator` writes through its own writable co
 
 ## 10. Projections: `ingest_only`, live sets, resync and `bootstrapping`
 
-A projection of another store is a rebuildable document that only ingest writes. The rules are `docs/cardo-projections-v1.md` §2.1, §4 and §5, and the wire shapes are wire v2 §13. The praesidium kernel's `praesidium` document is one (`~/praesidium/praesidium-kernel`). A product turns it on with:
+A projection of another store is a rebuildable graph that only ingest writes. The rules are `docs/cardo-projections-v1.md` §2.1, §4 and §5, and the wire shapes are wire v2 §13. The praesidium kernel's `praesidium` graph is one (`~/praesidium/praesidium-kernel`). A product turns it on with:
 
 - **`document.open` with `"rebuildable": true, "ingest_only": true`** and `"durability": {"mode": "none"}`. Every write but an ingest run is then refused `projection_read_only`. A mirrored fact changes through the owner's own API, and comes back through ingest.
-- **`reports_catch_up: true` on the ingest operation's declaration.** The document then carries `bootstrapping` until every binding has caught up. `LedgerIngest` answers `caught_up` for the product.
+- **`reports_catch_up: true` on the ingest operation's declaration.** The graph then carries `bootstrapping` until every feed has caught up. `LedgerIngest` answers `caught_up` for the product.
 - **`live_until` on observation types whose membership ends with time**, naming a nullable string domain attribute; the projector sets it on every upsert to an RFC 3339 time, or `null` while live. Bootstrap only the live set. Inject a fixed clock with `CoreAdapter::with_clock` to test it.
-- **`resync_every_ms` on `ingest.attach` when the source deletes above the floor** (the praesidium kernel's bindings use 600 000). Every page of a resync pass must be a fresh read at call time; never hold a snapshot across pages.
+- **`resync_every_ms` on `ingest.attach` when the source deletes above the floor** (the praesidium kernel's feeds use 600 000). Every page of a resync pass must be a fresh read at call time; never hold a snapshot across pages.
 - **The ready line after the bind** (§3), not after the bootstrap.
 
 **Node ids are scoped to one host incarnation** (projections §5). A consumer that persists a reference across incarnations keys it on the type's declared `natural_key` and re-resolves after an incarnation change.

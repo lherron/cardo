@@ -4,6 +4,8 @@ Status: accepted by Lance's ruling of 2026-09-30 and built. There is no record u
 
 ## 1. Scope and non-goals
 
+cardo is the lattice programs grow on (`decisions.md`, first entry). This spec describes one part of that structure: the authority every agent tool call's effect passes through.
+
 **In scope:**
 - Two companion crates in the cardo workspace: `cardo-agent-contracts` (the neutral types and traits) and `cardo-agent` (the host executor, the journal, delegated execution, the event bus and the effect wire). Both were extracted from arris with their history (arris `b5763bd`), and the runtime-visible strings from that origin are unchanged: `service_boundary: "arris-agent-host"` and the `arris-host-*` thread names.
 - A JSON-Lines effect wire for direct callers, with a conformance suite (§3).
@@ -45,7 +47,7 @@ cardo runs no agent. These crates govern the *effects* of agent tool calls.
   - The primary key uses `turn` = `""` when it is absent. Serde `default` + `skip_serializing_if = "Option::is_none"`, so a record without a correlation serializes exactly as it did before the field existed.
 - **A table `action_correlations`** with `conversation, turn, call` as the primary key and an `action_id` column. The row is written in the **same transaction** as the action's `Proposed` event (`SqliteActionStore::append`).
 - **One live action per correlation.** A second new action under a held correlation fails that insert and is refused `correlation_conflict` (§3.3 says how the wire answers it).
-- **The correlation is recorded by the host at admission** from values the product adapter supplies (`HostExecutor::invoke_correlated`, `HostClient::try_invoke_correlated`, `DelegatedExecutionHost::admit_correlated`). **It is never read back from the agent provider for reconciliation**: a provider's own record of an interrupted turn need not hold the host-facing call id. Domain receipt lookup (`CapabilityProvider::reconcile`) is the reconciliation authority.
+- **The correlation is recorded by the host at admission** from values the product adapter supplies (`HostExecutor::invoke_correlated`, `HostClient::try_invoke_correlated`, `DelegatedExecutionHost::admit_correlated`). **It is never read back from the agent provider for reconciliation**: a provider's own record of an interrupted turn need not hold the host-facing call id. The app's receipt lookup (`CapabilityProvider::reconcile`) is the reconciliation authority.
 
 **Retention:**
 - The correlation row lives exactly as long as its action record. When `SqliteActionStore::retire` removes a terminal record, the same transaction deletes its correlation row.

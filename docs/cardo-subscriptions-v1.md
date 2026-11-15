@@ -4,7 +4,9 @@ Status: approved by Daedalus, 2026-10-19. Record: `architecture/contracts/cardo-
 
 ## 0. What this covers
 
-A consumer that must see every event in a product's ledger, across lags, reloads and restarts, uses a **cursored** subscription: it reads the ledger from a committed cursor and never skips. The kernel's own change stream is the **live** class, which is lossy by design (§7). This document owns:
+cardo is the lattice programs grow on (`decisions.md`, first entry). A ledger source is one of its openings, and this spec describes how a consumer reads one without missing an event.
+
+A consumer that must see every event in a product's ledger, across lags, reloads and restarts, uses a **cursored** subscription: it reads the ledger from a committed cursor and never skips. The kernel's own change stream is the **live** class, which is lossy by design (§7). This spec owns:
 - the `LedgerSource` interface and its conformance kit (S1);
 - the reference ledger with a post-commit hub (S2);
 - cursored subscriptions in two effect modes (S3);
@@ -266,7 +268,7 @@ pub enum Step {
 }
 ```
 
-It touches no store. It covers the §5.2 start and reset checks and invariant 3's advance. S3's driver calls it with the C3 cursor (`Position::from(&StoredCursor)`). Ledger-backed ingest (`cardo-projections-v1.md` §2) calls it with the cursor kept in the document's ingest cursor node, under the ingest scheduler. So the never-skip and reset semantics have one implementation.
+It touches no store. It covers the §5.2 start and reset checks and invariant 3's advance. S3's driver calls it with the C3 cursor (`Position::from(&StoredCursor)`). Ledger-backed ingest (`cardo-projections-v1.md` §2) calls it with the cursor kept in the graph's ingest cursor node, under the ingest scheduler. So the never-skip and reset semantics have one implementation.
 
 ### 5.2 Start and reset
 

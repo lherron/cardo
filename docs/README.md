@@ -22,12 +22,12 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 | [cardo-agent-v1.md](cardo-agent-v1.md) | spec | `crates/cardo-agent/**`, `crates/cardo-agent-contracts/**` | `conformance/agent_effect_suite.py` |
 | [cardo-ecosystem-contract-v1.md](cardo-ecosystem-contract-v1.md) | spec | `crates/cardo-runtime/src/wire.rs`, `crates/ui-domain/**` | `conformance/wire_suite.py`, `conformance/praesidium_live.py` |
 
-- `cardo-core-semantics-v1.md`: Documents and `doms`, the Registry, fences, stage and commit, the write lane, history, receipts, durability.
+- `cardo-core-semantics-v1.md`: Graphs, the Registry, fences, stage and commit, the write lane, history, receipts, durability.
 - `cardo-wire-v1.md`: The base socket contract and the per-product projections.
 - `cardo-wire-v2.md`: Everything the wire gained since v1; §0 indexes every class.
 - `cardo-ingest-v1.md`: Ingest operations, bindings, runs, wakes, sources, the scheduler, quarantine.
 - `cardo-subscriptions-v1.md`: `cardo-store`: ledger sources, cursors, idempotency, cursored subscriptions, retention.
-- `cardo-projections-v1.md`: Rebuildable documents fed from a product store.
+- `cardo-projections-v1.md`: Rebuildable graphs fed from a product store.
 - `cardo-programs-v1.md`: Hosting Python programs and the `cardo` Python package.
 - `cardo-agent-v1.md`: The effect authority for agent tool calls.
 - `cardo-ecosystem-contract-v1.md`: Vocabulary shared by kernels and hosts, the three kinds of verb, who the kernels and the host are.

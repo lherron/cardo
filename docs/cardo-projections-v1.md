@@ -1,20 +1,22 @@
-# cardo projections v1: rebuildable documents fed from a product store
+# cardo projections v1: rebuildable graphs fed from a product store
 
 Status: approved by Daedalus, 2026-10-19. Record: `architecture/contracts/cardo-projections-v1.yaml`.
 Amended 2026-11-09 by `architecture/contracts/cardo-ingest-unit-isolation-v1.yaml`.
 
 ## 0. What this covers
 
-A projection is a rebuildable document that mirrors state a product keeps in its own store. Only ingest writes it, and a rebuild from the store equals the live document. This document owns the rules for:
+cardo is the lattice programs grow on (`decisions.md`, first entry). A projection is the opening a product's own store grows into: a graph its feeds keep equal to that store.
+
+A projection is a rebuildable graph that mirrors state a product keeps in its own store. Only ingest writes it, and a rebuild from the store equals the live graph. This spec owns the rules for:
 - in-process Rust ingest workers (B1, §1);
 - ledger-backed ingest (S5, §2), its resync passes (§2.1) and its reset (B3, §3);
 - live-set sweeps (B4, §4);
 - projection rules and the `bootstrapping` signal (B6, §5);
 - the safe read-only open of a SQLite file another process owns (B7, §6), and readers outside the daemon (E4, §7).
 
-It builds on ingest (`cardo-ingest-v1.md`), whose binding machinery is unchanged: coalescing, the scheduler, `ingest.status`, `ingest.settled`, the cursor-fenced commit, reset and `ingest_reset_loop`. The cursor rule, `LedgerSource`, the fence and must-see are `cardo-subscriptions-v1.md`. The wire shapes are `cardo-wire-v2.md` §13. The how-to is `cardo-embedding-guide.md` §9.8 and §10.
+It builds on ingest (`cardo-ingest-v1.md`), whose feed machinery is unchanged: coalescing, the scheduler, `ingest.status`, `ingest.settled`, the cursor-fenced commit, reset and `ingest_reset_loop`. The cursor rule, `LedgerSource`, the fence and must-see are `cardo-subscriptions-v1.md`. The wire shapes are `cardo-wire-v2.md` §13. The how-to is `cardo-embedding-guide.md` §9.8 and §10.
 
-The praesidium kernel (`~/praesidium/praesidium-kernel`) is a product that serves a projection: its `praesidium` document is `ingest_only`, fed by in-process workers.
+The praesidium kernel (`~/praesidium/praesidium-kernel`) is a product that serves a projection: its `praesidium` graph is `ingest_only`, fed by in-process workers.
 
 ## 1. B1: in-process ingest workers
 
@@ -23,11 +25,11 @@ The praesidium kernel (`~/praesidium/praesidium-kernel`) is a product that serve
 - `factory: Fn() -> Box<dyn WorkerCall> + Send + Sync`. The worker is created when the provider is enabled and replaced when it reloads, the same lifecycle as `CoreAdapter::worker(provider, config)`.
 - The provider's operations are declared as usual (`ProviderDeclarations`, with `kind: ingest`), and the declaration is checked as for any provider.
 - Ingest runs call the worker on a spawned thread, outside the owner (`start_run` in `core_adapter/ingest.rs`), so an in-process worker never runs on the owner thread. A panic in it ends the process with a reason (`fatal_on_panic`).
-- **Timeout.** cardo can't kill a thread. An in-process worker must honour the `timeout` it is passed and return `worker_timeout` itself. A call that overruns is still awaited. `ingest.status`'s `current_run` is `{started_at_ms, running_ms, overrun}`, and `overrun` is true once the call has outlived the runtime's call timeout, so an overrun can be seen and never wedges the binding silently.
+- **Timeout.** cardo can't kill a thread. An in-process worker must honour the `timeout` it is passed and return `worker_timeout` itself. A call that overruns is still awaited. `ingest.status`'s `current_run` is `{started_at_ms, running_ms, overrun}`, and `overrun` is true once the call has outlived the runtime's call timeout, so an overrun can be seen and never wedges the feed silently.
 
 ## 2. S5: ledger-backed ingest
 
-`cardo_runtime::ingest::LedgerIngest<S: LedgerSource, P: Projector>` is a `WorkerCall` for one ingest operation. A product registers it with `in_process_worker`. It is the cursor rule of `cardo-subscriptions-v1.md` §5.1 run by the ingest scheduler: the cursor lives in the document's `cardo.ingest_cursor` node (ingest v1's cursor boundary) instead of in C3, and every step past the bootstrap goes through `next_step`. So ledger-backed ingest has the same never-skip, coverage and reset semantics as a cursored subscription, implemented once.
+`cardo_runtime::ingest::LedgerIngest<S: LedgerSource, P: Projector>` is a `WorkerCall` for one ingest operation. A product registers it with `in_process_worker`. It is the cursor rule of `cardo-subscriptions-v1.md` §5.1 run by the ingest scheduler: the cursor lives in the graph's `cardo.ingest_cursor` node (ingest v1's cursor boundary) instead of in C3, and every step past the bootstrap goes through `next_step`. So ledger-backed ingest has the same never-skip, coverage and reset semantics as a cursored subscription, implemented once.
 
 ```rust
 pub trait Projector: Send {
@@ -44,7 +46,7 @@ pub struct Applied { pub edits: Vec<Value>, pub handled: usize }
 
 `LedgerIngest::new(operation, source, projector)` reads with filter `{}` and 200 rows a read; `.filter(..)`, `.batch(..)` and `.idle_every(..)` change that. `apply` handles at least one row and at most all of them; anything else is the error `projector_result_invalid`. For a projector over an S2 ledger, `Ledger::position(conn)` reads `{incarnation, head}` inside the caller's transaction, for a bootstrap's `at`.
 
-The cursor value stored in the document is one of:
+The cursor value stored in the graph is one of:
 - `{"bootstrap": {"at": Cursor, "page": Value}}` while bootstrapping;
 - `{"incarnation", "seq"}` afterwards.
 
@@ -63,73 +65,73 @@ A `call` maps onto ingest v1's result `{edits, cursor, more}`, or a reset (§3):
 
 This is why a projector is never must-see and why its source can be in another file (`cardo-subscriptions-v1.md` §3).
 
-**Filter.** A `LedgerIngest` reads under the one filter it is built with. A product that changes it changes the binding's config too, so attach resets the binding (`config_changed`); `filter_changed` can't arise from a stored ingest cursor.
+**Filter.** A `LedgerIngest` reads under the one filter it is built with. A product that changes it changes the feed's config too, so attach resets the feed (`config_changed`); `filter_changed` can't arise from a stored ingest cursor.
 
-**Wake.** `ingest::forward_wake(source, waker, (document_id, binding))` forwards the source's `Wake` to `ingest.wake` for that binding, on its own thread, through the runtime's `IngestWaker`. The scheduler interval is the safety net, as for every binding.
+**Wake.** `ingest::forward_wake(source, waker, (document_id, binding))` forwards the source's `Wake` to `ingest.wake` for that feed, on its own thread, through the runtime's `IngestWaker`. The scheduler interval is the safety net, as for every feed.
 
 ### 2.1 Resync passes: keys whose only event was deleted unread
 
-Re-reading named keys covers replay, overlap and compaction. It does not cover a row the projector never read. An owner may delete rows above the floor, and a projector's source can't fence those deletes (its `fence_database` is `None`; `cardo-subscriptions-v1.md` §2.1 invariant 9). So a key whose only event was deleted before ingest read it is never named, and the live document never learns of it.
+Re-reading named keys covers replay, overlap and compaction. It does not cover a row the projector never read. An owner may delete rows above the floor, and a projector's source can't fence those deletes (its `fence_database` is `None`; `cardo-subscriptions-v1.md` §2.1 invariant 9). So a key whose only event was deleted before ingest read it is never named, and the live graph never learns of it.
 
 The remedy is the projection's own state read, repeated:
-- The runtime runs a **resync pass** every `resync_every_ms`, an option of `ingest.attach` (`cardo-wire-v2.md` §13). The default is off, for sources that never delete above the floor. The praesidium kernel attaches its bindings with 10 min.
-- A pass runs the same paged `bootstrap` as a fresh start, but against the live document: no reset, no cursor change. A page call carries `resync: {page}`, and `LedgerIngest` answers it with `Projector::bootstrap`'s `{edits, next}`, ignoring `at`. Its upserts are idempotent.
-- A binding that reports catch-up (§5) starts a pass only once it has caught up. While a pass runs, its pages alternate with the steady-state calls a wake or a full batch asks for, so neither starves. A reset or re-attach abandons the pass. Its state is in memory, so a restart starts the schedule over.
-- The runtime records the `(type, key)` of every upsert the binding commits while the pass runs, by a page or by a step.
-- The pass's last page commits, in its own batch, a `remove_by_key` for every node stamped with this binding's `source` that the pass didn't record, that the batch didn't touch, and that a sweep (§4) didn't already remove.
+- The runtime runs a **resync pass** every `resync_every_ms`, an option of `ingest.attach` (`cardo-wire-v2.md` §13). The default is off, for sources that never delete above the floor. The praesidium kernel attaches its feeds with 10 min.
+- A pass runs the same paged `bootstrap` as a fresh start, but against the live graph: no reset, no cursor change. A page call carries `resync: {page}`, and `LedgerIngest` answers it with `Projector::bootstrap`'s `{edits, next}`, ignoring `at`. Its upserts are idempotent.
+- A feed that reports catch-up (§5) starts a pass only once it has caught up. While a pass runs, its pages alternate with the steady-state calls a wake or a full batch asks for, so neither starves. A reset or re-attach abandons the pass. Its state is in memory, so a restart starts the schedule over.
+- The runtime records the `(type, key)` of every upsert the feed commits while the pass runs, by a page or by a step.
+- The pass's last page commits, in its own batch, a `remove_by_key` for every node stamped with this feed's `source` that the pass didn't record, that the batch didn't touch, and that a sweep (§4) didn't already remove.
 - Quarantined keys count as recorded. How quarantine is stored, cleared and committed with the cursor node is `cardo-ingest-v1.md` §3.3.
 
-**Ordering: no page writes state older than what the binding has committed.** A binding's calls are serialized: ingest v1 §4 coalescing runs at most one run of a binding at a time, and a run's commit settles before the next run starts. Every page, whether bootstrap or resync, is read at its own call time, in its own read transaction, after every earlier commit of that binding. Every `apply` also re-reads state at its call time. So whichever of a page or an `apply` writes a key last also read it last, and the document's value for every key is the newest value any of its runs has read. A resync pass never holds a snapshot across pages, and its pages carry no snapshot of their own.
+**Ordering: no page writes state older than what the feed has committed.** A feed's calls are serialized: ingest v1 §4 coalescing runs at most one run of a feed at a time, and a run's commit settles before the next run starts. Every page, whether bootstrap or resync, is read at its own call time, in its own read transaction, after every earlier commit of that feed. Every `apply` also re-reads state at its call time. So whichever of a page or an `apply` writes a key last also read it last, and the graph's value for every key is the newest value any of its runs has read. A resync pass never holds a snapshot across pages, and its pages carry no snapshot of their own.
 
-After any pass that started after the last delete, the live document equals a rebuild. Between passes, a key whose only event was deleted unread is missing for at most the resync interval plus one pass. A pass costs one bootstrap. `ingest.status` reports the last pass and its `added` and `removed` counts under `resync` (`cardo-wire-v2.md` §13): `added` counts upserts of keys the document didn't hold, and `removed` counts the last page's removes.
+After any pass that started after the last delete, the live graph equals a rebuild. Between passes, a key whose only event was deleted unread is missing for at most the resync interval plus one pass. A pass costs one bootstrap. `ingest.status` reports the last pass and its `added` and `removed` counts under `resync` (`cardo-wire-v2.md` §13): `added` counts upserts of keys the graph didn't hold, and `removed` counts the last page's removes.
 
 **A read-only source.** A projector over another process's store reads it through B7's open (§6), and its `LedgerSource` answers `fence_database() -> None`. The how-to is `cardo-embedding-guide.md` §9.8.
 
 ## 3. B3: reset
 
-A reset is ingest v1's reset, unchanged. A reset answer from the worker makes the runtime remove the cursor node and every node stamped with the binding's `source`, in one commit (`reset_commit` in `core_adapter/ingest.rs`). The binding then bootstraps from a null cursor. `ingest_reset_loop` still refuses a second reset right after one.
+A reset is ingest v1's reset, unchanged. A reset answer from the worker makes the runtime remove the cursor node and every node stamped with the feed's `source`, in one commit (`reset_commit` in `core_adapter/ingest.rs`). The feed then bootstraps from a null cursor. `ingest_reset_loop` still refuses a second reset right after one.
 
 `LedgerIngest` answers `{"reset": true, "reason": "<reason>"}` when `next_step` returns `Reset` or `Fail`. The reason is `next_step`'s:
 - `incarnation_changed`;
 - `below_floor`;
 - `ahead_of_head`.
 
-The runtime accepts that and the bare `{"reset": true}` of ingest v1's process workers. A projector has no `on_reset` choice: its reset is always a rebuild from state. `ingest.status` reports `last_reset_reason`: the provider's reason, `provider` when it gave none, or `config_changed` when an attach reset the binding.
+The runtime accepts that and the bare `{"reset": true}` of ingest v1's programs. A projector has no `on_reset` choice: its reset is always a rebuild from state. `ingest.status` reports `last_reset_reason`: the provider's reason, `provider` when it gave none, or `config_changed` when an attach reset the feed.
 
 ## 4. B4: live-set sweeps
 
 A projection's live set can be defined by time: a node is a member until a moment passes, not only until an event removes it. The projector can't express that with removes alone.
 
 - **Declaration.** An observation node type may declare `live_until: "<domain attribute>"`. The attribute holds an RFC 3339 time, or `null` for "live until removed". The projector computes it.
-- **In every ingest commit of a binding**, the runtime does two things in the same batch as the upserts:
-  - it adds `remove_by_key` for every node of a `live_until` type, stamped with this binding's `source`, whose `live_until` is at or before now;
+- **In every ingest commit of a feed**, the runtime does two things in the same batch as the upserts:
+  - it adds `remove_by_key` for every node of a `live_until` type, stamped with this feed's `source`, whose `live_until` is at or before now;
   - it **turns** any upsert in the batch whose `live_until` has already passed into a `remove_by_key` for that key. Dropping it would leave an older live version of the node in place (for example `live_until: null`), so the conversion is what makes the batch's last word for that key "gone".
 
   An expired node therefore leaves in the same receipt as everything else, whether its expiry came from time or from the change being applied, and an old row replayed during catch-up never re-adds a dead node.
 - **The batch's word wins.** A sweep never removes a key the batch itself upserts or removes, after an expired upsert's conversion.
-- **A binding removes only what it holds.** A `remove_by_key`, explicit or from expiry, for a key whose node another binding stamped is dropped from the batch.
-- **Sweeps without events.** For each binding with `live_until` types, the runtime keeps the earliest pending `live_until`, recomputed after every settled run, attach and reset. When the poll tick passes it by the runtime's clock, the tick wakes the binding, subject to its backoff. A run whose provider returns no edits still commits when the sweep has removes.
+- **A feed removes only what it holds.** A `remove_by_key`, explicit or from expiry, for a key whose node another feed stamped is dropped from the batch.
+- **Sweeps without events.** For each feed with `live_until` types, the runtime keeps the earliest pending `live_until`, recomputed after every settled run, attach and reset. When the poll tick passes it by the runtime's clock, the tick wakes the feed, subject to its backoff. A run whose provider returns no edits still commits when the sweep has removes.
 - **The clock** is injectable (`CoreAdapter::with_clock`; `cardo_runtime::clock` holds the `Clock` type and the RFC 3339 parse and format), so a test can compare at a fixed time.
 - **Latest version per key** needs nothing new: an upsert on a natural key replaces the older node.
 
 ## 5. B6: projection rules and `bootstrapping`
 
-**Only ingest writes a projection.** `document.open` takes `ingest_only: true`, which requires `rebuildable: true`. Every command to an `ingest_only` document but `ids.provision` and an `effect: read` operation is refused `projection_read_only` before it stages, so the refusal names the rule rather than the write's own shape. A rebuildable document that product operations also write is not opened `ingest_only`.
+**Only ingest writes a projection.** `document.open` takes `ingest_only: true`, which requires `rebuildable: true`. Every command to an `ingest_only` graph but `ids.provision` and an `effect: read` operation is refused `projection_read_only` before it stages, so the refusal names the rule rather than the write's own shape. A rebuildable graph that product operations also write is not opened `ingest_only`.
 
-**Node ids are scoped to one host incarnation.** A `durability: none` (rebuildable) document mints its node ids again when it rebuilds, so after a restart the same id can name a different node. A consumer that persists a reference across incarnations keys it on the type's declared `natural_key` and re-resolves after an incarnation change: a changed `host_incarnation` (wire v2 §3.5), or any reconnect where it did not record the incarnation the id was read in.
+**Node ids are scoped to one host incarnation.** A `durability: none` (rebuildable) graph mints its node ids again when it rebuilds, so after a restart the same id can name a different node. A consumer that persists a reference across incarnations keys it on the type's declared `natural_key` and re-resolves after an incarnation change: a changed `host_incarnation` (wire v2 §3.5), or any reconnect where it did not record the incarnation the id was read in.
 
-**A mirrored fact changes through the owner's op.** A product operation on a projection is a call to the owner of the store, `fences_on: none`, which writes the store. The change comes back through ingest. No transaction spans a store and a document (ingest v1 §1.1).
+**A mirrored fact changes through the owner's op.** A product operation on a projection is a call to the owner of the store, `fences_on: none`, which writes the store. The change comes back through ingest. No transaction spans a store and a graph (ingest v1 §1.1).
 
 **`bootstrapping`**:
 - **Catch-up is an explicit report, not batch size.** An ingest operation may declare `reports_catch_up: true`. Its result then carries `caught_up: bool`, and the runtime trusts nothing else; `more` keeps its scheduling meaning only. `LedgerIngest` declares it and answers as follows:
   - **After a fresh start or reset**, it answers `caught_up: true` on the call that commits the last bootstrap page. That page's state snapshot is current as of its cursor `at`, so nothing before `at` is unread.
-  - **After resuming from a stored ledger cursor**, the runtime passes `catch_up: {target}` on every call until the binding answers `caught_up: true` after a committed (or unchanged) run. `LedgerIngest` samples `{incarnation, head}` on the first replay call after the attach, when `target` is `null`, and reports it as `catch_up_target`; the runtime keeps the first one until the next attach or reset. `LedgerIngest` answers `caught_up: true` on the first call whose committed cursor is at or past that target, so a continuously busy source still finishes. A prefix-only `apply` leaves the cursor before the target and keeps `caught_up: false`. While catching up, an idle read that reaches the target advances the cursor despite `idle_every`, so the throttle can't hold the flag.
-- **The flag.** A rebuildable document has a `bootstrapping` flag once it has a binding and every binding declares `reports_catch_up`. An `ingest_only` document has it also from its open, and whenever it has no binding; it is then true.
+  - **After resuming from a stored ledger cursor**, the runtime passes `catch_up: {target}` on every call until the feed answers `caught_up: true` after a committed (or unchanged) run. `LedgerIngest` samples `{incarnation, head}` on the first replay call after the attach, when `target` is `null`, and reports it as `catch_up_target`; the runtime keeps the first one until the next attach or reset. `LedgerIngest` answers `caught_up: true` on the first call whose committed cursor is at or past that target, so a continuously busy source still finishes. A prefix-only `apply` leaves the cursor before the target and keeps `caught_up: false`. While catching up, an idle read that reaches the target advances the cursor despite `idle_every`, so the throttle can't hold the flag.
+- **The flag.** A rebuildable graph has a `bootstrapping` flag once it has a feed and every feed declares `reports_catch_up`. An `ingest_only` graph has it also from its open, and whenever it has no feed; it is then true.
   - It is true after an attach or a reset.
-  - It becomes false when every binding has answered `caught_up: true` since its last attach or reset.
+  - It becomes false when every feed has answered `caught_up: true` since its last attach or reset.
 
-  A document with a binding that doesn't declare `reports_catch_up` carries no flag, and its readiness stays product-defined. Where the flag is carried on the wire is `cardo-wire-v2.md` §13.
-- **Every change of the flag is an event**, in either direction: `document.bootstrapping {document_id, bootstrapping}` on the stream. The open of an `ingest_only` document emits `{true}`. An attach that turns a ready document back to bootstrapping emits it at the attach, so a mount never holds a stale `false`. A change to "no flag" emits nothing.
+  A graph with a feed that doesn't declare `reports_catch_up` carries no flag, and its readiness stays product-defined. Where the flag is carried on the wire is `cardo-wire-v2.md` §13.
+- **Every change of the flag is an event**, in either direction: `document.bootstrapping {document_id, bootstrapping}` on the stream. The open of an `ingest_only` graph emits `{true}`. An attach that turns a ready graph back to bootstrapping emits it at the attach, so a mount never holds a stale `false`. A change to "no flag" emits nothing.
 - **A host's ready line means accepting.** It is printed after the bind and never waits for bootstrap, so a host supervisor's start timeout can't kill a kernel that is still rebuilding. The how-to is `cardo-embedding-guide.md` §3.
 
 ## 6. B7: safe read-only open of a foreign SQLite
@@ -150,15 +152,15 @@ A product's store may be opened read-only by other processes. Each of them uses 
 | Guard | Claim | Where graded |
 |---|---|---|
 | **F2** | A rebuilt projection equals the live one, including after a resync pass for a key whose only event was deleted unread, and with a key updated between a pass's pages. | wire class `rebuild_live`, `cardo-wire-v2.md` §13 |
-| **Ingest class, extended** | A Rust binding that resumes after a restart loses no fact, and resumes rather than resets. | wire class `ingest_ledger` in `conformance/wire_suite.py`, which owns its host as `durable` does; its break is the `break_proxy.py` mode `drop_cursor_write`. The runtime-level test is `crates/cardo-proof/tests/ledger_ingest.rs` |
-| **B6** | `bootstrapping` is true until every binding reports catch-up, then false, and each transition is an event. | wire class `bootstrapping`, `cardo-wire-v2.md` §13 |
+| **Ingest class, extended** | A Rust feed that resumes after a restart loses no fact, and resumes rather than resets. | wire class `ingest_ledger` in `conformance/wire_suite.py`, which owns its host as `durable` does; its break is the `break_proxy.py` mode `drop_cursor_write`. The runtime-level test is `crates/cardo-proof/tests/ledger_ingest.rs` |
+| **B6** | `bootstrapping` is true until every feed reports catch-up, then false, and each transition is an event. | wire class `bootstrapping`, `cardo-wire-v2.md` §13 |
 | **B7** | Missing and zero-length files are refused and never created, a long read is bounded, and a live root is refused under test isolation. | `crates/cardo-store/tests/foreign.rs`; break `creating_open` in cardo-store's `redproof` feature |
 
 The wire classes' break modes, and the `redproof` features of cardo-runtime and cardo-proof that hold the host breaks, are in `cardo-wire-v2.md` §13.
 
 ## 9. The cardo-proof seat model
 
-The wire classes of §8 serve `cardo-proof serve --ledger PATH [--clock FILE]`, which projects a seat model in that file (`crates/cardo-proof/src/seats.rs`) through a `LedgerIngest` binding over an S2 ledger:
+The wire classes of §8 serve `cardo-proof serve --ledger PATH [--clock FILE]`, which projects a seat model in that file (`crates/cardo-proof/src/seats.rs`) through a `LedgerIngest` feed over an S2 ledger:
 - tables `proof_seats` and `proof_runtimes`, ledger `seats`, provider `proofseat`. `proofseat.project` declares `reports_catch_up`, and both seat types declare `live_until`.
 - A runtime sits under its seat in `proofseat.lineage` and holds a `seat_ref` reference with `on_delete: cascade`, both upserted as key-addressed targets (ingest v1 §2.1.1), so `remove` appends one row naming the seat only. A seat's runtimes share its `live_until`, so a seat's change also names its runtimes. The bootstrap reads only the live set at the clock's now.
 - It is written by `cardo-proof seats --ledger PATH put SEAT STATUS [LIVE_UNTIL] | runtime | runtime-first | remove | bulk | delete SEQ | compact SEQ | prune SEQ`.

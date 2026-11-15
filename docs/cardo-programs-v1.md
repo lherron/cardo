@@ -4,6 +4,8 @@ Status: contract. Approved by Daedalus 2026-11-10, with amendments A1 to A4 appr
 
 ## Why
 
+cardo is the lattice programs grow on (`decisions.md`, first entry). This contract describes the opening a Python program grows in: how it is started, supervised and connected to its kernel.
+
 A product that starts Python children from a cardo host needs one answer to four questions: which interpreter, how a child is supervised, what the child's side of the pipe looks like, and how Python talks to a cardo socket. This contract is that answer. cardo-proof uses all of it. The praesidium kernel hosts its long-running programs with `ProgramProcess`. arris uses the interpreter pin, `cardo.wire` and `cardo.worker`.
 
 A program is a CPython child that its host spawns, restarts and reaps. It runs its own loop and calls the kernel back over the kernel's socket.
@@ -88,14 +90,14 @@ The stdin thread never writes, the alive line or anything else. Until EOF it rea
   - `stream.close()` ends one stream. A closed stream in the list is skipped.
 - `client.watch(document_id, type=None, where=None, fields=None)` and `client.follow(source, filter=None, after=None)` are `open_watch` and `open_follow` plus `wait` on that one stream with no timeout. Each yields the stream's values.
 - **A watch's values.** A `Change` has `reset`, `rows`, `upsert`, `remove`, `fence`, `cursor`, `receipt_id` and `cause`. The subscribe reply yields a reset carrying the full row set. A diff line yields `upsert` and `remove`. A server reset line yields a reset.
-- **A follow's arguments.** `after` is `None` or a mapping with exactly the keys `incarnation` (string) and `seq` (integer), the ledger cursor of `cardo-wire-v2.md` §3.7 R3. Anything else raises `ValueError` at `open_follow`. So does the source `kernel`: its cursor dies with the incarnation, and a program that wants document state uses `open_watch`. `filter` is the source-defined JSON, and is omitted from the request when `None`.
+- **A follow's arguments.** `after` is `None` or a mapping with exactly the keys `incarnation` (string) and `seq` (integer), the ledger cursor of `cardo-wire-v2.md` §3.7 R3. Anything else raises `ValueError` at `open_follow`. So does the source `kernel`: its cursor dies with the incarnation, and a program that wants graph state uses `open_watch`. `filter` is the source-defined JSON, and is omitted from the request when `None`.
 - **A follow's subscribe.** The follow sends `events.subscribe {source, filter?, after: seq, incarnation}` from its cursor, or `{source, filter?}` when it has none. The reply sets `follow.cursor` to `{incarnation: reply.incarnation, seq: reply.cursor}` and yields nothing.
 - **A follow's values.** An `Event` has `kind`, `source`, `cursor`, `row` and `details`.
   - `"row"` comes from a `ledger.row` line. `row` is the line's `{kind, identity, payload}` and `cursor` is `{incarnation, seq}` at that row.
   - `"caught_up"` comes from a `caught_up` line, with that line's cursor and `row: None`.
   - `"reset"` is described under `lag` below.
   - `follow.cursor` is always the newest cursor the follow has seen, whether from a reply, a row or a `caught_up`. It never moves backwards except at a reset.
-- **A lost connection.** EOF, a close, a reconnect that fails, and a subscribe whose reply does not arrive within the client's timeout are a lost connection. The stream subscribes again on a new connection after its backoff, 0.1 s doubling to 5 s. What the caller sees differs by stream, because a ledger has a durable cursor and a document's state has none.
+- **A lost connection.** EOF, a close, a reconnect that fails, and a subscribe whose reply does not arrive within the client's timeout are a lost connection. The stream subscribes again on a new connection after its backoff, 0.1 s doubling to 5 s. What the caller sees differs by stream, because a ledger has a durable cursor and a graph's state has none.
   - A watch yields the new subscribe's reply as a reset. It does the same after a `lag` event. That reset is the re-list: the caller replaces its set and has missed no final state.
   - A follow re-subscribes from `follow.cursor` and yields nothing for the loss. A kernel restart and a `source_unavailable` refusal are handled the same way. The wire guarantees no row in between is skipped (`cardo-wire-v2.md` §3.7 R5), and the cursor guarantees none is repeated.
 - **`lag` is a follow's only reset.** A `lag` can come as the subscribe's refusal or as a `lag` line mid-stream (`cardo-wire-v2.md` §3.7 says when). The follow then re-subscribes without `after`. On that reply it yields one `Event(kind="reset", cursor=<the reply's cursor>, details=<the lag>, row=None)` and sets `follow.cursor` to it. `details` is the refusal's `details` when the `lag` was a refusal, and the whole `lag` event object when it was a line. The caller re-reads state from the product. Every row after the reset's cursor follows.
@@ -146,7 +148,7 @@ One suite, `conformance/program_suite.py`, run by `just conformance` against car
 
 - **G7, follow.** It runs on `cardo-proof serve --program … --ledger L`, which registers L's reference ledger `proof` as a ledger source, through the suite's proxy. The suite appends with `cardo-proof ledger --ledger L append|prune`. The program records every `(stream, value)` its wait returns.
 
-  1. **Replay then live, beside a watch.** The suite appends N rows. A program that opens `open_follow("proof", after=c0)` and an `open_watch` on the document waits on both. It records the N rows once each, in seq order, then one `caught_up`. A row appended next arrives from the same wait, and a commit to the document yields the watch's diff from it too.
+  1. **Replay then live, beside a watch.** The suite appends N rows. A program that opens `open_follow("proof", after=c0)` and an `open_watch` on the graph waits on both. It records the N rows once each, in seq order, then one `caught_up`. A row appended next arrives from the same wait, and a commit to the graph yields the watch's diff from it too.
   2. **A lost connection resumes.** The proxy cuts every connection, and the suite appends M rows. The follow records exactly those M rows, with no reset and no repeat, while the watch records its reset as G4 says.
   3. **A kernel restart resumes from a stored cursor.** The suite stops the host and starts a new one on the same ledger file. It appends K rows, then starts a program with `after` set to the last cursor the first program recorded. That program records exactly the K rows, with no reset. This is the module's real path: the kernel stores the cursor, and the restarted program passes it.
   4. **`lag` is a reset.** With the follow stalled behind its cursor, the suite prunes past it, then appends a row. The program records one `reset` whose `details` carry `floor`, and then that row. `open_follow("nope")` raises the named `source_unknown` subclass from its first wait.
