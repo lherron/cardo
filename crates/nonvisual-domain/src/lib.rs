@@ -28,7 +28,8 @@ use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
 use cardo_execution::service::ExecutionDomain;
 use cardo_execution::worker::{ColdActivation, ReplacementReport, TransferBytes, WorkerBackend};
-use cardo_runtime::core_adapter::{OperationBinding, OperationResult};
+use cardo_runtime::core_adapter::OperationResult;
+use cardo_runtime::operation::{GraphHandler, GraphView};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -582,62 +583,50 @@ fn count_by_family<'a>(families: impl Iterator<Item = &'a str>) -> BTreeMap<Stri
     by_family
 }
 
-/// The runtime bindings for the declared nonvisual operations. Handlers read
-/// the graph and propose edits; the runtime stages and commits them.
-pub fn bindings()
--> Vec<OperationBinding<Graph<NonvisualRules>, Context, OperationResult<NonvisualEdit>, Refusal>> {
+/// The runtime handlers for the declared nonvisual operations. Handlers read
+/// the graph through a view and propose edits; the runtime stages and
+/// commits them.
+pub fn bindings() -> Vec<GraphHandler<NonvisualRules>> {
     let binding = |name: &str,
-                   handler: Box<
-        dyn Fn(
-                &mut Graph<NonvisualRules>,
-                &Context,
-                Value,
-            ) -> Result<OperationResult<NonvisualEdit>, Refusal>
-            + Send,
-    >| OperationBinding {
-        name: name.into(),
-        provider: PROVIDER.into(),
-        declaration: (),
-        handler,
+                   handler: fn(
+        &mut GraphView<'_, NonvisualRules>,
+        &Context,
+        Value,
+    ) -> Result<OperationResult<NonvisualEdit>, Refusal>| {
+        GraphHandler::new(name, PROVIDER, handler)
     };
     vec![
-        binding(
-            "nonvisual.inspect",
-            Box::new(|graph, _, _| Ok(OperationResult::read(json!({"records": records(graph)})))),
-        ),
-        binding(
-            "nonvisual.apply_batch",
-            Box::new(|_, _, mut arguments| {
-                let edits = decode_edits(arguments["edits"].take())?;
-                let (mut touched, mut deleted) = (Vec::new(), Vec::new());
-                for edit in &edits {
-                    match edit {
-                        NonvisualEdit::Remove { id } => deleted.push(id.clone()),
-                        NonvisualEdit::Put { id, .. } | NonvisualEdit::Create { id, .. } => {
-                            touched.push(id.clone())
-                        }
-                        // Their ids are known only once staged; the receipt
-                        // reports them.
-                        NonvisualEdit::Upsert { .. } | NonvisualEdit::RemoveByKey { .. } => {}
+        binding("nonvisual.inspect", |view, _, _| {
+            Ok(OperationResult::read(
+                json!({"records": records(view.graph())}),
+            ))
+        }),
+        binding("nonvisual.apply_batch", |_, _, mut arguments| {
+            let edits = decode_edits(arguments["edits"].take())?;
+            let (mut touched, mut deleted) = (Vec::new(), Vec::new());
+            for edit in &edits {
+                match edit {
+                    NonvisualEdit::Remove { id } => deleted.push(id.clone()),
+                    NonvisualEdit::Put { id, .. } | NonvisualEdit::Create { id, .. } => {
+                        touched.push(id.clone())
                     }
+                    // Their ids are known only once staged; the receipt
+                    // reports them.
+                    NonvisualEdit::Upsert { .. } | NonvisualEdit::RemoveByKey { .. } => {}
                 }
-                Ok(OperationResult::write(
-                    json!({"touched": touched, "deleted": deleted}),
-                    edits,
-                ))
-            }),
-        ),
-        binding(
-            "nonvisual.summarize",
-            Box::new(|graph, _, _| {
-                let records = records(graph);
-                let by_family =
-                    count_by_family(records.iter().filter_map(|r| r["family"].as_str()));
-                Ok(OperationResult::read(
-                    json!({"total": records.len(), "by_family": by_family}),
-                ))
-            }),
-        ),
+            }
+            Ok(OperationResult::write(
+                json!({"touched": touched, "deleted": deleted}),
+                edits,
+            ))
+        }),
+        binding("nonvisual.summarize", |view, _, _| {
+            let records = records(view.graph());
+            let by_family = count_by_family(records.iter().filter_map(|r| r["family"].as_str()));
+            Ok(OperationResult::read(
+                json!({"total": records.len(), "by_family": by_family}),
+            ))
+        }),
     ]
 }
 

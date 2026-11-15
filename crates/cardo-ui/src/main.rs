@@ -84,7 +84,7 @@ fn serve(socket: &Path, state: PathBuf, protocol: u8) {
     let mut adapter = CoreAdapter::<UiRules>::new(|| UiRules, decode_edits, CALL_TIMEOUT)
         .with_format(Format::new("ui", 1));
     for binding in bindings() {
-        adapter.bind(binding).expect("ui binding");
+        adapter.bind(binding.into_binding()).expect("ui binding");
     }
     let owner = RuntimeOwner::start(
         adapter,

@@ -154,7 +154,9 @@ fn start_runtime_with(
             .with_format(Format::new("nonvisual", 1))
             .with_clock(clock.clone());
     for binding in bindings() {
-        adapter.bind(binding).expect("nonvisual binding");
+        adapter
+            .bind(binding.into_binding())
+            .expect("nonvisual binding");
     }
     // Answers only once `serve` enables the probe type it attaches.
     adapter.attacher(terminal::TYPE, terminal::attach);

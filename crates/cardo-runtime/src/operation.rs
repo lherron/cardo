@@ -63,3 +63,88 @@ impl<Receiver, Context, Result, Refusal, Declaration>
         self.order.iter().map(|name| &self.entries[name])
     }
 }
+
+/// What a product's Rust handler is given in place of the graph (design
+/// `cardo-lattice-v1.md` §9.2, r17): read access and new ids, and no way to
+/// stage or commit. A handler changes the graph only through the edits it
+/// returns, so a refusal or a panic before it returns leaves the committed
+/// graph as it was.
+pub struct GraphView<'a, D: cardo_core::Rules> {
+    graph: &'a mut cardo_core::Graph<D>,
+}
+
+impl<D: cardo_core::Rules> GraphView<'_, D> {
+    /// The committed graph, for reads. Every `&self` method on `Graph` is
+    /// pure: a `Stage` made from it cannot be committed without `&mut`.
+    pub fn graph(&self) -> &cardo_core::Graph<D> {
+        self.graph
+    }
+
+    /// Ids unique in the graph and never issued in this session. An id
+    /// taken by a call that then refuses or panics is never issued again;
+    /// it is a gap.
+    pub fn provision(&mut self, count: usize, prefix: Option<&str>) -> Vec<String> {
+        self.graph.provision(count, prefix)
+    }
+}
+
+type ViewHandler<D> = Box<
+    dyn Fn(
+            &mut GraphView<'_, D>,
+            &cardo_core::Context,
+            serde_json::Value,
+        ) -> Result<
+            crate::core_adapter::OperationResult<<D as cardo_core::Rules>::Edit>,
+            cardo_core::Refusal,
+        > + Send,
+>;
+
+/// A product's graph-bound Rust handler: it reads through a [`GraphView`]
+/// and returns edits for the runtime to stage and commit.
+pub struct GraphHandler<D: cardo_core::Rules> {
+    pub name: String,
+    pub provider: String,
+    pub handler: ViewHandler<D>,
+}
+
+impl<D: cardo_core::Rules + 'static> GraphHandler<D> {
+    pub fn new(
+        name: &str,
+        provider: &str,
+        handler: impl Fn(
+            &mut GraphView<'_, D>,
+            &cardo_core::Context,
+            serde_json::Value,
+        )
+            -> Result<crate::core_adapter::OperationResult<D::Edit>, cardo_core::Refusal>
+        + Send
+        + 'static,
+    ) -> Self {
+        GraphHandler {
+            name: name.into(),
+            provider: provider.into(),
+            handler: Box::new(handler),
+        }
+    }
+
+    /// The one adapter to the binding `CoreAdapter` takes. CoreAdapter runs
+    /// every binding inside the panic boundary (`crate::guard`).
+    pub fn into_binding(
+        self,
+    ) -> OperationBinding<
+        cardo_core::Graph<D>,
+        cardo_core::Context,
+        crate::core_adapter::OperationResult<D::Edit>,
+        cardo_core::Refusal,
+    > {
+        let handler = self.handler;
+        OperationBinding {
+            name: self.name,
+            provider: self.provider,
+            declaration: (),
+            handler: Box::new(move |graph, context, arguments| {
+                handler(&mut GraphView { graph }, context, arguments)
+            }),
+        }
+    }
+}

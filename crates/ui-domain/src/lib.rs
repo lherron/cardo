@@ -18,12 +18,13 @@ use cardo_core::schema::{
     Targets,
 };
 use cardo_core::{
-    Context, CoreEdit, EditKindDeclaration, ErrorDeclaration, Graph, HierarchyDeclaration,
+    Context, CoreEdit, EditKindDeclaration, ErrorDeclaration, HierarchyDeclaration,
     HierarchyOnDelete, NodeEdits, NodeTypeDeclaration, NodeTypeHints, OperationDeclaration,
     OperationEffect, OperationFences, OperationKind, ProviderDeclarations, Refusal, Rules, Schema,
     SortKey, Violation, decode_batch, decode_core_edit,
 };
-use cardo_runtime::core_adapter::{OperationBinding, OperationResult};
+use cardo_runtime::core_adapter::OperationResult;
+use cardo_runtime::operation::GraphHandler;
 use im::OrdMap;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -738,19 +739,17 @@ pub fn contribution() -> ProviderDeclarations {
     declarations
 }
 
-/// The runtime binding for `ui.apply_batch`. Reads are the kernel's
+/// The runtime handler for `ui.apply_batch`. Reads are the kernel's
 /// `document.inspect` (and, in wire v2, `document.query`).
-pub fn bindings() -> Vec<OperationBinding<Graph<UiRules>, Context, OperationResult<UiEdit>, Refusal>>
-{
-    vec![OperationBinding {
-        name: "ui.apply_batch".into(),
-        provider: PROVIDER.into(),
-        declaration: (),
-        handler: Box::new(|_, _, mut arguments| {
+pub fn bindings() -> Vec<GraphHandler<UiRules>> {
+    vec![GraphHandler::new(
+        "ui.apply_batch",
+        PROVIDER,
+        |_, _, mut arguments| {
             let edits = decode_edits(arguments["edits"].take())?;
             Ok(OperationResult::write(json!({}), edits))
-        }),
-    }]
+        },
+    )]
 }
 
 #[cfg(test)]
