@@ -310,6 +310,9 @@ pub struct OperationDeclaration {
     pub reports_catch_up: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<OperationExample>,
+    /// Retired names this operation succeeds (lattice v1 §7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
 }
 
 /// `field` names a top-level string input field; a settled key is kept for
@@ -966,6 +969,28 @@ impl RegistrySnapshot {
                 let map = s.families.entry(family.clone()).or_default();
                 for item in entries {
                     insert(map, family, &item.name, provider, item, &mut out);
+                }
+            }
+        }
+        let mut replacements = BTreeMap::new();
+        for (name, entry) in &snapshot.operations {
+            for old in &entry.declaration.replaces {
+                let path = format!("operation:{name}.replaces");
+                if old.trim().is_empty() || snapshot.operations.contains_key(old) {
+                    out.push(violation(
+                        &path,
+                        "replacement_live",
+                        format!(
+                            "{old:?} must be a retired operation name, not a live or blank name"
+                        ),
+                    ));
+                }
+                if let Some(other) = replacements.insert(old, name) {
+                    out.push(violation(
+                        &path,
+                        "replacement_duplicate",
+                        format!("{old:?} is replaced by both {other:?} and {name:?}"),
+                    ));
                 }
             }
         }

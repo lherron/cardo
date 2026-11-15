@@ -107,6 +107,7 @@ fn demo_provider() -> ProviderDeclarations {
     );
     for name in DEMO_OPS {
         provider.operations.push(OperationDeclaration {
+            replaces: Vec::new(),
             long: false,
             timeout: None,
             idempotency: None,

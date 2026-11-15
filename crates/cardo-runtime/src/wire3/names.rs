@@ -129,6 +129,42 @@ fn invalid(code: &str, path: &str, rule: &str, message: &str, fix: &str) -> Refu
     )
 }
 
+/// Missing operation admission is distinct from missing type/guide lookup.
+pub(super) fn admit_operation(name: &str, catalog: &Value) -> Result<(), Refusal> {
+    let operations: Vec<&Value> = catalog["operations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    if operations
+        .iter()
+        .any(|op| op["name"].as_str().map(op_out).as_deref() == Some(name))
+    {
+        return Ok(());
+    }
+    let successor = operations.iter().find(|op| {
+        op["replaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|old| old.as_str() == Some(name))
+    });
+    let fix = match successor {
+        Some(op) => format!(
+            "call {} instead; it replaces {name}",
+            op["name"].as_str().unwrap_or("")
+        ),
+        None => "call an operation listed in registry.discover".into(),
+    };
+    Err(invalid(
+        "unknown_operation",
+        "operation",
+        "unknown_operation",
+        &format!("no operation {name:?} is declared"),
+        &fix,
+    ))
+}
+
 /// A protocol 3 request in the owner's names: the operation, then its
 /// arguments. A protocol 2 spelling is refused, never accepted as an alias.
 pub(super) fn request_in(op: &str, mut args: Value) -> Result<(String, Value), Refusal> {

@@ -856,6 +856,7 @@ fn operations() -> Vec<OperationDeclaration> {
     )
     .described("One edit.");
     vec![OperationDeclaration {
+        replaces: Vec::new(),
         long: false,
         timeout: None,
         idempotency: None,

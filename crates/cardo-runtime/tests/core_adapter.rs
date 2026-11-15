@@ -211,6 +211,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     });
     provider.operations = vec![
         OperationDeclaration {
+            replaces: Vec::new(),
             long: false,
             timeout: None,
             idempotency: None,
@@ -228,6 +229,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            replaces: Vec::new(),
             long: false,
             timeout: None,
             idempotency: None,
@@ -248,6 +250,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            replaces: Vec::new(),
             long: false,
             timeout: None,
             idempotency: None,
@@ -265,6 +268,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            replaces: Vec::new(),
             long: false,
             timeout: None,
             idempotency: None,
@@ -285,6 +289,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     value(call(&client, "registry.enable", provider.to_json()));
     let mut crash = ProviderDeclarations::new("crash", "1");
     crash.operations.push(OperationDeclaration {
+        replaces: Vec::new(),
         long: false,
         timeout: None,
         idempotency: None,
@@ -304,6 +309,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     value(call(&client, "registry.enable", crash.to_json()));
     let mut cancel_provider = ProviderDeclarations::new("cancel", "1");
     cancel_provider.operations.push(OperationDeclaration {
+        replaces: Vec::new(),
         long: false,
         timeout: None,
         idempotency: None,
@@ -677,6 +683,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
     });
     provider.operations = vec![
         OperationDeclaration {
+            replaces: Vec::new(),
             long: false,
             timeout: None,
             idempotency: None,
@@ -694,6 +701,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            replaces: Vec::new(),
             long: false,
             timeout: None,
             idempotency: None,
@@ -714,6 +722,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            replaces: Vec::new(),
             long: false,
             timeout: None,
             idempotency: None,

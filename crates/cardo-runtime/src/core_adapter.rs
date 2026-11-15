@@ -1461,6 +1461,15 @@ where
                 }
                 let mut discovery = self.discovery();
                 if protocol3 {
+                    let registry = self.registry.snapshot();
+                    for operation in discovery["operations"].as_array_mut().into_iter().flatten() {
+                        if let Some(entry) = operation["name"]
+                            .as_str()
+                            .and_then(|name| registry.operations().get(name))
+                        {
+                            operation["replaces"] = json!(entry.declaration.replaces);
+                        }
+                    }
                     discovery["guides"] = discovery::guides(&self.registry.snapshot());
                     discovery["graphs"] = json!(self.graphs.keys().collect::<Vec<_>>());
                     discovery::with_batch(&mut discovery, self.batch_seconds());

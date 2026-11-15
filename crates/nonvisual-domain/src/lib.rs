@@ -417,6 +417,7 @@ fn declare(
     examples: Vec<OperationExample>,
 ) -> OperationDeclaration {
     OperationDeclaration {
+        replaces: Vec::new(),
         long: false,
         timeout: None,
         idempotency: None,

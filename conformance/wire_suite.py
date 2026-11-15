@@ -1331,8 +1331,8 @@ def envelope(run):
     response = wire.line(json.dumps({"id": "e-3", "args": {}}))
     check(response.get("ok") is False and response["error"].get("code") == "malformed_request",
           "a request without op is malformed_request", response)
-    wire.refused("trial.begin", {}, p.codes["unknown_operation"], "the removed trial operation")
-    error = wire.refused("no.such.operation", {}, p.codes["unknown_operation"], "an unknown operation")
+    wire.refused("trial.begin", {}, "unknown_operation" if V.v3 else p.codes["unknown_operation"], "the removed trial operation")
+    error = wire.refused("no.such.operation", {}, "unknown_operation" if V.v3 else p.codes["unknown_operation"], "an unknown operation")
     check(isinstance(error.get("message"), str) and error["message"], "a refusal carries a message", error)
     if V.v3:
         response = wire.line(json.dumps({"id": "e-generation", "op": "no.such.operation", "args": {}}))

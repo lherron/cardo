@@ -182,6 +182,8 @@ The `Schema` content model (`crates/cardo-core/src/schema.rs`) is what appears u
 - **`map`**: `{"kind": "map", "values": <schema>}`. The value is an object of string keys whose values each satisfy `values`, checked at `<path>.<key>`. A map's values may not hold references (`activation_refused`, rule `map_reference`).
 - **`file_in`** and **`file_out`**: the value is `{"path": <absolute path>}`, a file on the kernel's filesystem, and nothing else: there is no bytes form and no size limit. Any other value is an ordinary schema violation (`schema/kind`, fix `send <path> as {"path": <an absolute path on the kernel's filesystem>}`). A `file_in` belongs in an operation's `input` and a `file_out` in its `output`; either elsewhere, or either in a node payload, refuses `activation_refused`, rule `file_kind`. The kernel never reads or writes the file for a provider; the handler does.
 
+An operation may carry `replaces: [old.operation, ...]`, its retired names. A missing operation is refused `unknown_operation` at admission; when a declared successor names it in `replaces`, the fix names that successor. A replacement name that is still live, or has two successors, refuses `activation_refused`. The field is absent from protocol 2 discovery.
+
 Every schema node may carry `description`, a string, serialised only when non-empty. An operation entry carries `examples`, `[{args, note?}]` (`[]` when none, never absent); built-ins declare none. Each example's `args` is checked against the operation's `input` when the provider is enabled (§4.3). There is no `cli` hint on an operation: a client generates its commands from the schema alone.
 
 **Class assertions.**

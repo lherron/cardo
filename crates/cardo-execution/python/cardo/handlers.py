@@ -65,7 +65,7 @@ class Refusal(Exception):
 
 
 def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None,
-              long=False, idempotency=None, timeout=None):
+              long=False, idempotency=None, timeout=None, replaces=None):
     """Declare `name` as an operation this function answers.
 
     `effect` is "write" or "read". `graph=None` makes it unfenced: it is
@@ -79,7 +79,7 @@ def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None
         _DECLARED.append({
             "name": name, "effect": effect, "graph": graph, "example": example,
             "examples": examples, "long": long, "idempotency": idempotency,
-            "timeout": timeout, "function": function,
+            "timeout": timeout, "replaces": list(replaces or []), "function": function,
             "file": inspect.getsourcefile(function) or "",
         })
         function.__cardo_operation__ = name
@@ -399,6 +399,8 @@ def _declare(entry, directory, base):
         declaration.update(long=True, holds=True, timeout=entry["timeout"])
     if entry["idempotency"] is not None:
         declaration["idempotency"] = {"field": entry["idempotency"]} if isinstance(entry["idempotency"], str) else entry["idempotency"]
+    if entry.get("replaces"):
+        declaration["replaces"] = entry["replaces"]
     if examples:
         declaration["examples"] = examples
     return declaration, bad

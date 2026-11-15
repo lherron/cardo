@@ -256,6 +256,7 @@ fn nvext_declarations() -> ProviderDeclarations {
         live_until: None,
     });
     provider.operations.push(OperationDeclaration {
+        replaces: Vec::new(),
         long: false,
         timeout: None,
         // The idempotency class (wire v2 §10) keys calls by `request_id`.
@@ -312,6 +313,7 @@ fn nvext_declarations() -> ProviderDeclarations {
         examples: Vec::new(),
     });
     provider.operations.push(OperationDeclaration {
+        replaces: Vec::new(),
         long: false,
         timeout: None,
         name: "nvext.wait".into(),
@@ -401,6 +403,7 @@ fn nvingest_declarations() -> ProviderDeclarations {
         live_until: None,
     });
     provider.operations.push(OperationDeclaration {
+        replaces: Vec::new(),
         long: false,
         timeout: None,
         idempotency: None,

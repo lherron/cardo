@@ -254,10 +254,12 @@ impl Owners {
                     json!({"name": declaration.name}),
                 ));
             }
-            entries.push(crate::core_adapter::discovery::operation(
+            let mut entry = crate::core_adapter::discovery::operation(
                 &router.host_provider(&declaration.name),
                 declaration,
-            ));
+            );
+            entry["replaces"] = json!(declaration.replaces);
+            entries.push(entry);
         }
         let hosts: BTreeSet<String> = operations
             .iter()
@@ -574,6 +576,23 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             }
             continue;
         }
+        // Check the operation name at admission, independently of arguments
+        // or later type/guide lookup refusals. Protocol 2 keeps its old code.
+        let catalog = match owners.catalog(&endpoint) {
+            Ok(catalog) => catalog,
+            Err(failure) => {
+                if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
+        if let Err(failure) = names::admit_operation(&op, &catalog) {
+            if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+                break;
+            }
+            continue;
+        }
         let (op2, args) = match names::request_in(&op, request.args) {
             Ok(translated) => translated,
             Err(failure) => {
@@ -595,25 +614,17 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         // reads. The shared wire fence parser still rejects a client-sent
         // "current" and honours any explicit fence before calling this hook.
         let read_graph = if args.get("target").is_none() && args["document_id"].is_string() {
-            match owners.catalog(&endpoint) {
-                Ok(catalog) => catalog["operations"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|entry| {
-                        entry["name"] == op2
-                            && entry["provider"] != "cardo"
-                            && entry["effect"] == "read"
-                            && entry["fences_on"] == "document"
-                    })
-                    .and_then(|_| args["document_id"].as_str().map(str::to_owned)),
-                Err(failure) => {
-                    if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
-                        break;
-                    }
-                    continue;
-                }
-            }
+            catalog["operations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| {
+                    entry["name"] == op2
+                        && entry["provider"] != "cardo"
+                        && entry["effect"] == "read"
+                        && entry["fences_on"] == "document"
+                })
+                .and_then(|_| args["document_id"].as_str().map(str::to_owned))
         } else {
             None
         };

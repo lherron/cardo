@@ -28,7 +28,7 @@ PROGRAM = '''
         with open(base / 'release') as release:
             release.readline()
 
-    @operation('live.echo', graph=None, effect='read', example={'text': 'hello'})
+    @operation('live.echo', graph=None, effect='read', example={'text': 'hello'}, replaces=['live.old_echo'])
     def echo(text: str) -> dict:
         """Echo text from the current program.
 
@@ -136,6 +136,24 @@ def run(suite, claim, broken=False):
             assert client.operations['live.echo']['provider'] == 'live.worker', 'discovery start: stable provider name'
             assert client.ops.live_echo(text='hi')['text'] == 'hi', 'discovery start: contribution answers'
             assert client.ops.live_echo.__doc__, 'discovery start: attributes have docstrings'
+            assert client.operations['live.echo']['replaces'] == ['live.old_echo'], 'discovery start: replacement metadata published'
+            try:
+                client.call('live.old_echo', {'text': 'old'})
+            except client.errors.UnknownOperation as error:
+                assert any('live.echo' in v.get('fix', '') for v in error.details['violations']), \
+                    'discovery start: missing operation names declared successor'
+            else:
+                raise AssertionError('discovery start: replaced operation must refuse')
+            # A retired name cannot still be live or have two successors.
+            for source in (HANDLER.replace('live.handler', 'live.old_echo'),
+                           HANDLER.replace('live.handler', 'live.successor').replace(
+                               "effect='read')", "effect='read', replaces=['live.old_echo'])")):
+                save(directory / 'operations/collision.py', source)
+                refused = events.event('registry.reloaded')
+                assert refused['detail']['outcome'] == 'refused' and any(
+                    v['rule'] in ('replacement_live', 'replacement_duplicate')
+                    for v in refused['detail']['violations']), \
+                    'discovery start: ambiguous replacement refuses activation'
             sent = len(proxy.requests)
             try:
                 client.ops.live_echo(text=13)
