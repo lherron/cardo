@@ -343,12 +343,14 @@ pub fn run() -> Exit {
         .handlers(unfenced(flags.clone(), calls));
     if undescribed {
         // An input field with no description: the start refuses it.
-        app = app.handlers([Unfenced::new(
-            declaration(json!({"name": "fixture.bare", "input": {"kind": "object",
+        app = app.handlers(["fixture.bare", "fixture.bare_too"].map(|name| {
+            Unfenced::new(
+                declaration(json!({"name": name, "input": {"kind": "object",
                 "fields": {"what": {"kind": "string"}}}, "output": {"kind": "json"},
                 "fences": "none", "effect": "read"})),
-            |_: &Call| Ok(json!({})),
-        )]);
+                |_: &Call| Ok(json!({})),
+            )
+        }));
     }
     if graph {
         let target = if bad_current { "nope" } else { "gate" };

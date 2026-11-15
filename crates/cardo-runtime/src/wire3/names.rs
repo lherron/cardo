@@ -202,8 +202,13 @@ fn undescribed(args: &Value) -> Result<(), Refusal> {
     Err(refusal(
         "activation_refused",
         &format!(
-            "provider {:?} declares an operation input field with no description",
-            declarations.provider
+            "provider {:?} declares operation input fields with no description:\n{}",
+            declarations.provider,
+            violations
+                .iter()
+                .map(|v| v.message.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
         ),
         json!({"violations": listed}),
     ))

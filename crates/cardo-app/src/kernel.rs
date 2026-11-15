@@ -922,27 +922,22 @@ fn check_described(providers: &[Value], unfenced: &[Unfenced]) -> Result<(), Fai
         provider.operations.push(handler.declaration.clone());
         declared.push(provider);
     }
-    for provider in &declared {
-        let violations = cardo_core::undescribed_arguments(provider);
-        let Some(first) = violations.first() else {
-            continue;
-        };
-        let at: Vec<&str> = violations.iter().map(|v| v.path.as_str()).collect();
-        let fix = first
-            .fix
-            .as_ref()
-            .and_then(Value::as_str)
-            .unwrap_or("describe every input field")
-            .to_string();
+    let missing: Vec<String> = declared
+        .iter()
+        .flat_map(|provider| {
+            cardo_core::undescribed_arguments(provider)
+                .into_iter()
+                .map(|v| format!("provider {:?}: {}", provider.provider, v.message))
+        })
+        .collect();
+    if !missing.is_empty() {
         return Err(Failure::new(
             "activation_refused",
             format!(
-                "provider {:?} declares an operation input field with no description \
-                 (undescribed_argument): {}",
-                provider.provider,
-                at.join(", ")
+                "operation input fields have no description (undescribed_argument):\n{}",
+                missing.join("\n")
             ),
-            fix,
+            "describe every input field named above: one sentence on what the value means",
         ));
     }
     Ok(())

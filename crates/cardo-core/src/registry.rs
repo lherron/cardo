@@ -654,11 +654,16 @@ pub fn undescribed_arguments(declarations: &ProviderDeclarations) -> Vec<Violati
     }
     let mut out = Vec::new();
     for (index, operation) in declarations.operations.iter().enumerate() {
-        walk(
-            &operation.input,
-            &format!("operations[{index}].input"),
-            &mut out,
-        );
+        let start = out.len();
+        let prefix = format!("operations[{index}].");
+        walk(&operation.input, &format!("{prefix}input"), &mut out);
+        for violation in &mut out[start..] {
+            let path = violation
+                .path
+                .strip_prefix(&prefix)
+                .unwrap_or(&violation.path);
+            violation.message = format!("{}: {path} has no description", operation.name);
+        }
     }
     out
 }
