@@ -103,9 +103,9 @@ pub enum PersistenceIntent {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KernelCommand {
-    /// Attribution label, never identity or admission authority.
+    /// Opaque per-call identity, admitted by a protocol 3 host or passed through.
     #[serde(default)]
-    pub caller: Option<String>,
+    pub caller: Option<Value>,
     pub operation: String,
     pub arguments: Value,
     pub persistence: Option<PersistenceIntent>,

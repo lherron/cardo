@@ -37,6 +37,7 @@ pub mod test;
 pub use args::{Args, Paths};
 pub use cardo_runtime::core_adapter::OperationResult;
 pub use cardo_runtime::operation::{GraphHandler, GraphView};
+pub use cardo_runtime::wire3::{Caller, CallerRequest};
 pub use cardo_store::{Migrations as StoreMigrations, Store};
 pub use kernel::{
     Call, Durability, GraphSpec, Handler, Migration, OwnerControl, Unfenced, decode_core_edits,
@@ -394,6 +395,15 @@ where
     /// (r16 G5).
     pub fn limits(mut self, limits: Limits) -> Self {
         self.openings.limits(limits);
+        self
+    }
+
+    /// Set the admitted caller from the original request and connection.
+    pub fn caller(
+        mut self,
+        admit: impl Fn(&CallerRequest<'_>) -> Option<Value> + Send + Sync + 'static,
+    ) -> Self {
+        self.openings.caller(admit);
         self
     }
 

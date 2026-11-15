@@ -105,7 +105,7 @@ where
         fence: Option<&TargetFence>,
         mut arguments: Value,
         cause: Option<Value>,
-        caller: Option<String>,
+        caller: Option<Value>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let context = self.context();
         let entry = context
@@ -157,7 +157,7 @@ where
             .input
             .check(&arguments, "input")
             .map_err(|v| input_refused(&v, "input."))?;
-        let input = match &graph {
+        let mut input = match &graph {
             None => json!({"arguments": arguments}),
             Some(on) => {
                 let doc = self.graph(&on.id)?;
@@ -168,6 +168,7 @@ where
                 }})
             }
         };
+        input["caller"] = json!(caller);
         let mut report = self.worker_request(
             command_id,
             &provider,
@@ -183,7 +184,7 @@ where
             }),
         )?;
         if let AdapterDisposition::Pending(work) = &mut report.disposition {
-            work.input["caller"] = json!(caller.unwrap_or_else(|| "unknown".into()));
+            work.input["caller"] = json!(caller);
         }
         Ok(report)
     }

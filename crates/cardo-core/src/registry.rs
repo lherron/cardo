@@ -1513,12 +1513,17 @@ fn not_enabled(provider: &str) -> Refusal {
 /// The immutable Registry snapshot handed to every rules call (§3.2).
 #[derive(Clone, Debug, Default)]
 pub struct Context {
+    /// Opaque identity admitted by the host for this call.
+    pub caller: Option<Value>,
     snapshot: Arc<RegistrySnapshot>,
 }
 
 impl Context {
     pub fn new(snapshot: Arc<RegistrySnapshot>) -> Self {
-        Self { snapshot }
+        Self {
+            snapshot,
+            caller: None,
+        }
     }
     pub fn generation(&self) -> u64 {
         self.snapshot.generation

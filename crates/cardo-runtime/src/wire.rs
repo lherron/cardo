@@ -76,6 +76,21 @@ pub type Refusal = DispatchFailure;
 /// Product-owned inventory and lazy owner selection (wire v2 §15).
 /// Names must keep referring to the same retained owner while served.
 pub trait OwnerRouter: Send + Sync {
+    /// Protocol 3 admission. The result replaces the envelope's caller.
+    fn caller(&self, request: &crate::wire3::CallerRequest<'_>) -> Option<Value> {
+        request.envelope.get("caller").cloned()
+    }
+    /// Protocol 3 host dispatch with the admitted caller kept outside args.
+    fn host_op_with_caller(
+        &self,
+        conn: ConnectionId,
+        name: &str,
+        args: &Value,
+        _caller: Option<&Value>,
+    ) -> Result<Value, Refusal> {
+        self.host_op(conn, name, args)
+    }
+
     /// Lists addresses and optional host-owned presence labels without starting owners.
     fn list(&self) -> Vec<OwnerInfo>;
     /// Resolves or starts an owner and attaches this connection's optional label.
@@ -1764,7 +1779,7 @@ pub(crate) fn dispatch_inner(
     operation: &str,
     mut arguments: Value,
     cause: Option<Value>,
-    caller: Option<String>,
+    caller: Option<Value>,
     pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
     dialect: bool,
 ) -> (Value, bool) {

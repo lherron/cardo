@@ -134,6 +134,9 @@ def main():
     legs += [("directory-ledgers", [sys.executable, os.path.join(HERE, "ledger_suite.py"),
         "--binary", proof, "--red-binary", os.path.join(args.bin_dir, "cardo-proof-redproof"),
         "--workdir", os.path.join(args.work, "ledg"), "--log-dir", os.path.join(red, "ledgers")], [])]
+    legs += [("caller-context", [sys.executable, os.path.join(HERE, "caller_context.py"),
+        "--binary", proof, "--red-binary", os.path.join(args.bin_dir, "cardo-proof-redproof"),
+        "--workdir", os.path.join(args.work, "caller"), "--log-dir", os.path.join(red, "caller")], [])]
     status = 0
     try:
         deadline = time.monotonic() + 20

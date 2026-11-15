@@ -48,6 +48,7 @@ pub struct Unfenced {
 /// One unfenced call: its checked arguments and the in-process client of
 /// the app's (default) owner, for a handler that reads or waits on it.
 pub struct Call<'a> {
+    pub caller: Option<&'a Value>,
     pub args: &'a Value,
     pub client: Option<&'a KernelClient>,
     pub store: Option<&'a cardo_store::Store>,
@@ -203,6 +204,7 @@ where
     pub(crate) limits: Limits,
     pub(crate) owner_name: Option<String>,
     pub(crate) format: Option<Format>,
+    pub(crate) caller: Option<wire3::Caller>,
     pub(crate) current: Option<Current>,
     pub(crate) store: Option<cardo_store::Store>,
     pub(crate) store_migrations: Option<cardo_store::Migrations>,
@@ -272,6 +274,7 @@ where
             limits: Limits::default(),
             owner_name: None,
             format: None,
+            caller: None,
             current: None,
             store: None,
             store_migrations: None,
@@ -317,6 +320,7 @@ where
             limits: self.limits,
             owner_name: self.owner_name,
             format: self.format,
+            caller: self.caller,
             current: self.current,
             store: self.store,
             store_migrations: self.store_migrations,
@@ -426,6 +430,14 @@ where
     /// The single owner's name on the wire; the app's name by default.
     pub fn owner_name(&mut self, name: &str) {
         self.owner_name = Some(name.into());
+    }
+
+    /// Admit a caller before protocol 3 dispatch, replacing client attribution.
+    pub fn caller(
+        &mut self,
+        admit: impl Fn(&wire3::CallerRequest<'_>) -> Option<Value> + Send + Sync + 'static,
+    ) {
+        self.caller = Some(Arc::new(admit));
     }
 
     /// Writes at current (design §9.2): `map(op)` names the graph a graph
@@ -668,6 +680,7 @@ impl Kernel {
                 ));
             }
             let router = AppRouter {
+                caller: openings.caller,
                 owners: Owners::Routed(make(control.clone())),
                 unfenced,
                 stop: stop_tx,
@@ -927,6 +940,7 @@ impl Kernel {
             .clone()
             .unwrap_or_else(|| setup.owner.clone());
         let router = AppRouter {
+            caller: openings.caller,
             owners: Owners::One {
                 name: owner_name,
                 client: client.clone(),
@@ -1238,6 +1252,7 @@ enum Owners {
 /// The router every app serves: its owners, its unfenced handlers and the
 /// standard `kernel.*` operations.
 pub(crate) struct AppRouter {
+    caller: Option<wire3::Caller>,
     owners: Owners,
     unfenced: Vec<Unfenced>,
     stop: Sender<String>,
@@ -1409,7 +1424,12 @@ impl AppRouter {
     /// one: a done key answers its stored result, a refusal releases the
     /// key, and a panic keeps it uncertain, since an unfenced handler's
     /// effect is unknown (design §9.1, r18).
-    fn call_unfenced(&self, unfenced: &Unfenced, args: &Value) -> Result<Value, wire::Refusal> {
+    fn call_unfenced(
+        &self,
+        unfenced: &Unfenced,
+        args: &Value,
+        caller: Option<&Value>,
+    ) -> Result<Value, wire::Refusal> {
         let name = unfenced.declaration.name.as_str();
         let key = unfenced
             .declaration
@@ -1454,6 +1474,7 @@ impl AppRouter {
         cardo_store::managed::begin_call();
         let call_store = self.store.as_ref().map(cardo_store::Store::for_call);
         let call = Call {
+            caller,
             args,
             client: client.as_ref(),
             store: call_store.as_ref(),
@@ -1620,6 +1641,23 @@ impl OwnerRouter for AppRouter {
         name: &str,
         args: &Value,
     ) -> Result<Value, wire::Refusal> {
+        self.host_op_with_caller(conn, name, args, None)
+    }
+
+    fn caller(&self, request: &wire3::CallerRequest<'_>) -> Option<Value> {
+        self.caller.as_ref().map_or_else(
+            || request.envelope.get("caller").cloned(),
+            |admit| admit(request),
+        )
+    }
+
+    fn host_op_with_caller(
+        &self,
+        conn: ConnectionId,
+        name: &str,
+        args: &Value,
+        caller: Option<&Value>,
+    ) -> Result<Value, wire::Refusal> {
         match name {
             "call.list" => return Ok(self.calls.list()),
             "call.cancel" => return self.calls.cancel(args["call"].as_str().unwrap_or("")),
@@ -1645,10 +1683,10 @@ impl OwnerRouter for AppRouter {
                     details: json!({"violations": violations}),
                 });
             }
-            return self.call_unfenced(unfenced, args);
+            return self.call_unfenced(unfenced, args, caller);
         }
         match &self.owners {
-            Owners::Routed(router) => router.host_op(conn, name, args),
+            Owners::Routed(router) => router.host_op_with_caller(conn, name, args, caller),
             Owners::One { .. } => Err(wire::Refusal {
                 code: "unknown_operation".into(),
                 message: name.into(),
@@ -1728,6 +1766,18 @@ impl OwnerRouter for Shared {
     }
     fn host_provider(&self, name: &str) -> String {
         self.0.host_provider(name)
+    }
+    fn caller(&self, request: &wire3::CallerRequest<'_>) -> Option<Value> {
+        self.0.caller(request)
+    }
+    fn host_op_with_caller(
+        &self,
+        conn: ConnectionId,
+        name: &str,
+        args: &Value,
+        caller: Option<&Value>,
+    ) -> Result<Value, wire::Refusal> {
+        self.0.host_op_with_caller(conn, name, args, caller)
     }
     fn host_op(
         &self,

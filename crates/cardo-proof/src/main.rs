@@ -22,6 +22,7 @@
 
 mod agent_serve;
 mod app;
+mod caller_fixture;
 mod cli_fixture;
 mod derived;
 mod fixture;
@@ -119,6 +120,7 @@ fn main() {
         ["seats", "--ledger", path, args @ ..] => seats::command(Path::new(path), args),
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
         ["long-fixture", ..] => long_fixture::run(),
+        ["caller-fixture", ..] => std::process::exit(caller_fixture::run().0),
         ["store-fixture", ..] => std::process::exit(store_fixture::run().0),
         ["derived-app", ..] => std::process::exit(derived::run().0),
         ["fixture-app", ..] => std::process::exit(fixture::run().0),

@@ -36,6 +36,15 @@ use std::sync::{Arc, Mutex};
 /// The protocol this module speaks, as discovery reports it.
 pub const PROTOCOL: (u64, u64) = (3, 0);
 
+/// The original protocol 3 envelope and its connection, before admission.
+pub struct CallerRequest<'a> {
+    pub envelope: &'a Value,
+    pub connection: ConnectionId,
+}
+
+/// Host-owned admission, with no interpretation of the returned JSON.
+pub type Caller = Arc<dyn Fn(&CallerRequest<'_>) -> Option<Value> + Send + Sync>;
+
 /// The owners one protocol 3 socket serves.
 pub struct Owners {
     kind: Kind,
@@ -473,7 +482,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             }
             continue;
         };
-        let request = match Request::parse(&line) {
+        let mut request = match Request::parse(&line) {
             Ok(request) => request,
             Err(answer) => {
                 first = false;
@@ -483,6 +492,15 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 continue;
             }
         };
+        if !crate::redproof::broken("caller_admission")
+            && let Kind::Routed { router, .. } = &owners.kind
+        {
+            let envelope = serde_json::from_str(&line).expect("parsed request");
+            request.caller = router.caller(&CallerRequest {
+                envelope: &envelope,
+                connection: conn,
+            });
+        }
         let op = request.op.clone();
         // Neither of these consumes the first-request slot.
         if op == "owner.list" {
@@ -645,11 +663,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             &op2,
             args,
             request.cause,
-            request
-                .caller
-                .as_ref()
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            request.caller,
             Some(&mut pending),
             false,
         );
@@ -745,7 +759,9 @@ fn host(
     let result = endpoint
         .as_ref()
         .map_or(Ok(Value::Null), |endpoint| owners.catalog(endpoint))
-        .and_then(|_| router.host_op(conn, &request.op, &request.args));
+        .and_then(|_| {
+            router.host_op_with_caller(conn, &request.op, &request.args, request.caller.as_ref())
+        });
     let answer = match result {
         Ok(value) => json!({"id": request.id, "ok": true, "result": value}),
         Err(failure) => refused(request.id.clone(), failure),
@@ -787,6 +803,14 @@ fn discover(owners: &Owners, name: &str, endpoint: &Endpoint, request: &Request)
         })
         .unwrap_or_default();
     catalog = names::discovery_out(catalog);
+    if crate::redproof::broken("caller_schema")
+        && let Some(operations) = catalog["operations"].as_array_mut()
+    {
+        for operation in operations {
+            operation["input"]["fields"]["ctx"] =
+                json!({"kind":"json", "description":"broken context input"});
+        }
+    }
     let generation = catalog["generation"].as_u64().unwrap_or(0);
     let since = match narrow {
         Narrow::Since(since) => Some(since),

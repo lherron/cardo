@@ -35,6 +35,7 @@ pub use crate::record::{
 pub use crate::service::{Failure, Health, ServiceHealth, ServiceState};
 pub use crate::{Cancel, Long, LongCall};
 use cardo_runtime::service::*;
+pub use cardo_runtime::wire3::{Caller, CallerRequest};
 use crossbeam_channel::Sender;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions, TryLockError};

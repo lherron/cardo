@@ -18,6 +18,7 @@ pub struct Long {
 }
 /// A long call's checked input, captured graph snapshot and own-app client.
 pub struct LongCall {
+    pub caller: Option<Value>,
     pub args: Value,
     pub snapshot: Option<Value>,
     pub app: KernelClient,
@@ -126,6 +127,7 @@ impl WorkerCall for RustWorker {
         ticket.deadline();
         let result = ticket.start().and_then(|()| {
             let call = LongCall {
+                caller: input.get("caller").filter(|v| !v.is_null()).cloned(),
                 args: input["arguments"].clone(),
                 snapshot: input.get("snapshot").cloned(),
                 app: self.client.get().expect("owner started").clone(),

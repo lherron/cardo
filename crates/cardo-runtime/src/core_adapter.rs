@@ -235,7 +235,7 @@ type WorkerFactory = Arc<dyn Fn() -> Box<dyn WorkerCall> + Send + Sync>;
 
 /// Makes an independent worker for one operation, or selects the serial worker.
 pub type CallFactory =
-    Arc<dyn Fn(&str, &str) -> Result<Option<Box<dyn WorkerCall>>, DispatchFailure> + Send + Sync>;
+    Arc<dyn Fn(&str, &Value) -> Result<Option<Box<dyn WorkerCall>>, DispatchFailure> + Send + Sync>;
 
 pub type CallCancel = Arc<dyn Fn() -> DispatchFailure + Send + Sync>;
 
@@ -1667,7 +1667,8 @@ where
                     ));
                     json!(receipt)
                 } else {
-                    let context = self.context();
+                    let mut context = self.context();
+                    context.caller = caller;
                     let entry = context
                         .registry()
                         .require_operation(&operation)
@@ -1866,12 +1867,7 @@ where
         let independent = instance
             .fork
             .as_ref()
-            .map(|fork| {
-                fork(
-                    &operation,
-                    work.input["caller"].as_str().unwrap_or("unknown"),
-                )
-            })
+            .map(|fork| fork(&operation, &work.input["caller"]))
             .transpose();
         let independent = match independent {
             Ok(value) => value.flatten(),

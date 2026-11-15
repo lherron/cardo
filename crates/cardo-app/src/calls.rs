@@ -71,7 +71,7 @@ impl Calls {
         &self,
         dir: &str,
         op: &str,
-        caller: &str,
+        caller: &Value,
         limit: usize,
         timeout: Duration,
     ) -> Result<Arc<Ticket>, DispatchFailure> {
