@@ -10,6 +10,7 @@
 
 mod address;
 mod args;
+mod batch;
 mod help;
 mod life;
 mod out;
@@ -40,6 +41,7 @@ reads (each prints a fence token):
   get ID                             one node and a node-scoped fence
 writes (take --fence TOKEN from a read; print the fence after the commit):
   op NAME [ARGS-JSON | -] [--fence T]
+  batch FILE|- --fence T             one commit from a file of {op, args} lines
   set ID TYPE PAYLOAD-JSON [--domain JSON] [--links JSON] --fence T
   patch ID [--set path=value]… [--unset path]… --fence T
   link ID HIERARCHY PARENT [--order O] --fence T
@@ -144,6 +146,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "get" => read::get,
         "perf" => read::perf,
         "op" => write::op,
+        "batch" => batch::run,
         "set" => write::set,
         "patch" => write::patch,
         "link" => write::link,
