@@ -1,0 +1,85 @@
+# Cardo store v1
+
+## 1. Managed database
+
+`App::store(Migrations)` opens `<root>/state/<app>/<instance>.db`, using
+`default` for the unnamed instance and the workspace's pinned bundled SQLite.
+The application lock precedes this open. WAL, full synchronous writes, foreign
+keys and a bounded busy timeout apply. `Store::open` applies cardo-store's schema
+before the product component. A migration failure or a file ahead of this
+binary refuses startup with the database path and a fix line. An app declaring
+idempotency gets this database even without `.store(...)`.
+
+Services receive `Context::store`; unfenced handlers receive `Call::store`;
+graph handlers receive `GraphView::store`. `Store::read` opens a read-only
+connection. `Store::write` runs one immediate transaction through `LedgerHub`,
+announcing ledger rows after commit. Store and graph commits are separate.
+A managed write attempt marks the current call before entering product code.
+Handler-handle clones share that marker even when moved to another thread.
+A graph-handler or rules panic after that mark has `effect: unknown` and keeps
+its key uncertain. This implementation tracks writes; it does not roll back
+previously committed store transactions when a handler later panics. A callback
+that itself panics before its store transaction commits rolls back that
+transaction; the write mark is deliberately conservative. Unfenced panics
+always have unknown effect. Product-owned databases are outside this mechanism.
+
+The transaction exposes cursors, intents, timers and reference ledger primitives
+on the same database. `Store::ledger` creates a reference ledger reader with the
+shared post-commit hub. `Store::subscriptions` supplies the shared registry;
+`Store::subscribe_db` and `Store::subscribe_external` open and bind their
+driver connections and registry; subscriptions retain their existing cursor
+contract. The owner exposes that registry in subscription discovery/status. `Store::tick`
+runs a timer scheduler against the managed writer using the caller's clock.
+`Store::timers` starts the optional driver with a bound connection.
+Callbacks must not recursively acquire this writer or call their own kernel.
+
+## 2. Numbered migrations
+
+`Migrations` declares a static component and migrations numbered consecutively
+from 1. `cardo_migrations` records component, version, name and application time.
+`Migrations::migrate(Apply)` checks the ledger is a prefix with matching names.
+An unknown higher version, a gap or divergent name refuses. SQL migrations run
+in consecutive batches under `BEGIN IMMEDIATE`; a failed batch rolls back its
+schema and ledger changes together. Previously committed batches remain.
+A rebuild runs alone with foreign keys disabled outside the transaction and
+checks `foreign_key_check` before commit, restoring the pragma afterwards.
+`HoldBack` and `check_reader` write nothing, even when the ledger is absent.
+Concurrent migrators recheck the prefix under the write lock.
+
+## 3. Durable call keys
+
+Owner and unfenced operations use one `cardo_idempotency` table, keyed by
+operation scope and caller key. The key is the identity; request contents are
+not compared. A claim and attempt commit before dispatch. A successful outcome
+is stored before answering. Repeats return it without dispatch, even across
+restart. A live claim refuses `idempotency_in_flight`. At startup, unfinished
+wire-call rows become uncertain; repeats refuse `idempotency_uncertain` and
+never dispatch. Subscription intents carry no wire-call marker and keep their
+own recovery policy. Refusals that landed nothing release the key; unknown
+effects retain it. Done rows expire after the declared horizon, measured from
+settlement using database time; open and uncertain rows never expire. Operations enabled later use the same shared lazy opener: an app that never
+claims a key and never requests a store creates no database. Parts composers
+may supply `Openings::managed_store`. A custom owner router passes
+`OwnerControl::idempotency_keys()` into each owner's `RuntimeOwner::start_with_keys`;
+this retains the router's ownership of owner construction. Storage
+failure on claim fails closed as uncertain, and failure persisting settlement
+panics rather than silently dropping a key. Products must not alter call rows.
+
+## 4. Durable timers
+
+`timers::schedule` upserts `(kind,key)`, due time, payload and a new revision.
+Scheduling inside a transaction commits with the state it describes. Cancel
+removes that key. A `Scheduler` registers timer kinds and periodic task names;
+registrations are code and are repeated at every startup. Rows and periodic
+status persist. `Store::tick` or `timers::Driver` drives the registered scheduler.
+Overdue rows fire once on the first tick after restart. Each fire has its own
+immediate transaction: handler database effects and removal or rearm commit
+together. A crash before commit leaves both uncommitted and the row retries.
+A handler error rolls effects back, records the attempt/error and retries after
+the scheduler's retry delay. A handler that reschedules its own key wins through
+the revision check. Periodic tasks keep interval, next due, run/failure counts
+and last error durably; errors retry at the next interval. External side effects
+are outside the transaction and need their own idempotency.
+
+Code: `cardo-store::managed::Store`, `migrate::Migrations`, `timers::Scheduler`,
+`cardo-runtime::keys::Keys`, `cardo-app::App::store`.

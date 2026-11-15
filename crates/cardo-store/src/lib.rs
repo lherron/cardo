@@ -1,7 +1,7 @@
 //! Product-neutral SQLite primitives over a connection the product supplies
 //! (docs/cardo-subscriptions-v1.md §1). The crate never opens or owns
-//! the product's database: every primitive takes the product's
-//! `rusqlite::Connection` or `Transaction`. Its one open is [`foreign`]'s,
+//! the product's database unless asked through [`Store`]: primitives take the product's
+//! `rusqlite::Connection` or `Transaction`. [`foreign`] opens another store,
 //! read-only, of a store another process owns.
 //!
 //! - [`migrate`] (C1): the numbered migrations runner.
@@ -22,7 +22,9 @@ pub mod error;
 pub mod foreign;
 pub mod idempotency;
 pub mod ledger;
+pub mod managed;
 pub mod migrate;
+pub use managed::Store;
 mod redproof;
 pub mod retention;
 pub mod schema;
