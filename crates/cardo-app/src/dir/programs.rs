@@ -29,6 +29,12 @@ pub(super) fn contribute(client: KernelClient, staged: Staged, provider: String)
             .into_iter()
             .flatten()
             .any(|p| p["name"] == provider);
+        // A program with no operations contributes no provider. In
+        // particular, starting an ordinary background loop must not move
+        // discovery after its directory's load already answered.
+        if !exists && operations.as_array().is_some_and(Vec::is_empty) {
+            return Ok(());
+        }
         lock(&staged).insert(provider.clone(), caller);
         let result = send(
             &client,
