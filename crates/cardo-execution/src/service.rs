@@ -129,7 +129,7 @@ impl WorkerBackend for NoBackend {
 
 enum Event {
     Started(String, u128),
-    Finished(String, u128, Result<JobOutput, ExecutionError>),
+    Finished(String, u128, Result<JobOutput, ExecutionError>, usize),
     Skipped(String, u128),
 }
 
@@ -246,9 +246,9 @@ impl<D: ExecutionDomain> EvaluationService<D> {
     pub fn poll(&mut self) -> Vec<Value> {
         while let Ok(event) = self.events.1.try_recv() {
             let (id, now) = match &event {
-                Event::Started(id, now) | Event::Finished(id, now, _) | Event::Skipped(id, now) => {
-                    (id.clone(), *now)
-                }
+                Event::Started(id, now)
+                | Event::Finished(id, now, _, _)
+                | Event::Skipped(id, now) => (id.clone(), *now),
             };
             let mut table = self.jobs();
             let before: Vec<_> = table
@@ -273,7 +273,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
                     job.finished_at_ns = Some(now);
                     retire = true;
                 }
-                Event::Finished(_, _, outcome) => {
+                Event::Finished(_, _, outcome, payload_bytes) => {
                     job.finished_at_ns = Some(now);
                     if job.state.terminal() {
                         job.late_result = Some(match outcome {
@@ -288,7 +288,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
                     } else {
                         match outcome {
                             Ok(output) => {
-                                job.payload_bytes = output.result.to_string().len();
+                                job.payload_bytes = payload_bytes;
                                 job.result = Some(Arc::new(output.result));
                                 job.domain_diagnostics = output.diagnostics;
                                 job.state = JobState::Succeeded;
@@ -854,10 +854,20 @@ fn executor<D: ExecutionDomain>(
                 };
                 let broken = matches!(&outcome, Err(error) if error.is_transport_failure());
                 *executing.lock().expect("executing") = None;
+                // Measure once off-owner. Obsolete/canceled payloads will
+                // be dropped by the owner and need no retained-byte count.
+                let payload_bytes = if cancel.load(Ordering::SeqCst) {
+                    0
+                } else {
+                    outcome
+                        .as_ref()
+                        .map_or(0, |output| output.result.to_string().len())
+                };
                 emit(Event::Finished(
                     job_id,
                     started.elapsed().as_nanos(),
                     outcome,
+                    payload_bytes,
                 ));
                 if broken && stopping.load(Ordering::SeqCst) {
                     return;
