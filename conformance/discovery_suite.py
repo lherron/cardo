@@ -267,6 +267,15 @@ def card(run):
     wire, profile = run.wire, run.profile
     whole = discover(wire)
     got = discover(wire, {"card": True})
+    guides = got.get("guides")
+    check(isinstance(guides, list) and all(set(g) == {"name", "provider"} for g in guides),
+          "the card enumerates guide names and providers", guides)
+    check(any(g["name"] == profile["guide"] for g in guides),
+          "the guide list includes the profile guide", guides)
+    for guide in guides:
+        fetched = discover(wire, {"guide": guide["name"]})["guide"]
+        check(fetched["provider"] == guide["provider"] and fetched["text"].strip(),
+              "each listed guide can be read under its provider", fetched)
     body = got.get("card") or {}
     text = body.get("text") or ""
     operations, types = own(whole["operations"]), own(whole["node_types"])

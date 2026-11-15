@@ -723,7 +723,11 @@ fn discover(owners: &Owners, name: &str, endpoint: &Endpoint, request: &Request)
             let card = card::owner(name, &catalog, &graphs, &guides);
             let mut body = card.to_json();
             body["owner"] = json!(name);
-            Ok(json!({"generation": generation, "card": body}))
+            let guides: Vec<Value> = guides
+                .iter()
+                .map(|guide| json!({"name": guide["name"], "provider": guide["provider"]}))
+                .collect();
+            Ok(json!({"generation": generation, "card": body, "guides": guides}))
         }
         Narrow::BaseCard => Ok(json!({"generation": generation, "card": card::base().to_json()})),
     };
