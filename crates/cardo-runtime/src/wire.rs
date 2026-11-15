@@ -131,6 +131,17 @@ pub trait OwnerRouter: Send + Sync {
     fn selection_required(&self) -> Option<Value> {
         None
     }
+    /// Host metadata describing graphs on the protocol 3 card.
+    fn graph_metadata(&self, _owner: &str) -> Value {
+        serde_json::json!({})
+    }
+
+    /// Protocol 3 graph-write admission, before dispatch. In-process clients
+    /// do not pass through this wire policy.
+    fn admit_graph_write(&self, _owner: &str, _graph: &str) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     /// Selected owner's equivalent of [`WireServer::with_current`].
     fn current(&self, _name: &str) -> Option<Current> {
         None

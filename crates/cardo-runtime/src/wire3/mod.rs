@@ -624,6 +624,29 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 continue;
             }
         };
+        let writes = catalog["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|entry| entry["name"] == op2 && entry["effect"] == "write")
+            || matches!(op2.as_str(), "document.undo" | "document.redo");
+        let write_graph = writes
+            .then(|| {
+                args["document_id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| endpoint.current.as_deref().and_then(|f| f(&op2)))
+            })
+            .flatten();
+        if let Some(graph) = write_graph.as_deref()
+            && let Kind::Routed { router, .. } = &owners.kind
+            && let Err(failure) = router.admit_graph_write(&name, graph)
+        {
+            if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+                break;
+            }
+            continue;
+        }
         if op2 == "resync" {
             let answer =
                 names::reply_out(&op2, wire::resync_jobs(&endpoint.client, request.id, &args));
@@ -793,7 +816,7 @@ fn discover(owners: &Owners, name: &str, endpoint: &Endpoint, request: &Request)
         Err(failure) => return names::reply_out("", refused(id, failure)),
     };
     let guides: Vec<Value> = catalog["guides"].as_array().cloned().unwrap_or_default();
-    let graphs: Vec<String> = catalog["graphs"]
+    let mut graphs: Vec<String> = catalog["graphs"]
         .as_array()
         .map(|graphs| {
             graphs
@@ -802,6 +825,14 @@ fn discover(owners: &Owners, name: &str, endpoint: &Endpoint, request: &Request)
                 .collect()
         })
         .unwrap_or_default();
+    if let Kind::Routed { router, .. } = &owners.kind {
+        let metadata = router.graph_metadata(name);
+        for graph in &mut graphs {
+            if metadata[graph.as_str()]["app_written"] == true {
+                graph.push_str(" (app-written)");
+            }
+        }
+    }
     catalog = names::discovery_out(catalog);
     if crate::redproof::broken("caller_schema")
         && let Some(operations) = catalog["operations"].as_array_mut()

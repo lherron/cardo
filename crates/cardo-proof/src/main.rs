@@ -24,6 +24,7 @@ mod agent_serve;
 mod app;
 mod caller_fixture;
 mod cli_fixture;
+mod conversion_fixture;
 mod derived;
 mod fixture;
 mod ledger;
@@ -74,6 +75,7 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["conversion-fixture", ..] => std::process::exit(conversion_fixture::run().0),
         ["cli-fixture", ..] => std::process::exit(cli_fixture::run().0),
         ["install-python", lib, executable] => programs::install(lib, executable),
         ["serve", "--socket", socket, rest @ ..] if rest.contains(&"--program") => {

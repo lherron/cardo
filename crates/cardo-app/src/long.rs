@@ -146,10 +146,7 @@ impl WorkerCall for RustWorker {
                         message: format!("{violations:?}"),
                         details: json!({}),
                     }),
-                Ok(Err(failure)) => {
-                    let details = json!({"violations":[{"path":"","rule":failure.code,"message":failure.message,"fix":failure.fix}]});
-                    Err(DispatchFailure { code:failure.code, message:failure.message, details })
-                },
+                Ok(Err(failure)) => Err(failure.refusal("")),
                 Err(panic) => Err(panic.refusal(op, Effect::Unknown)),
             }
         });

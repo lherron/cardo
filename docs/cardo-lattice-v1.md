@@ -681,6 +681,9 @@ What stays the product's: when to schedule, what goes in the input, what the dom
 
 ## 10. Protocol version
 
+A product runs conformance by importing the suite with its own profile; the CLI
+does not take an external profile.
+
 **Amended (Lance agreed 2026-11-15):** the one-collective-rev ruling (`docs/decisions.md` §5.4) is replaced. Kernels are separate processes, so the wire is the contract between them, and library revs float.
 
 - Discovery and the registry record carry `protocol: {major, minor}`. This spec is 3.0.
@@ -721,6 +724,9 @@ Latency is recorded in each result and never gated.
 The first conversion (jobhunt) is evidence, not a gate: its report records the lines of glue removed and every policy of §9.1 it got with no code of its own, and any opening it had to work around is a flaw in §9.2 to fix before the next conversion.
 
 ## 13. Explicitly unsupported
+
+An unfenced call runs to completion; a caller that gave up reads back. A handler
+that must be cancellable is a Long, which has cancel and `call.cancel`.
 
 - An app that keeps serving while its kernel is down (§9.2).
 - Rust loaded into the stock `cardo serve` binary. An app that needs Rust builds its own binary on `cardo-app`.
@@ -923,3 +929,15 @@ Two corrections from the first people to build on r20.
 
 1. **The caller reaches a handler** (§3.3, §9.2). The praesidium kernel's seat, planning its move to this design, found no route for the caller it admits to reach a program's handler: with the input schema taken from the signature, a `caller` parameter would be published as something any client can pass. r22 gives every handler a `ctx.caller` outside the schema, and gives a host a Caller opening to set it. cardo still enforces nothing with it; §13.1's known gap on identity and authority stands.
 2. **Where a multi-owner app keeps its graphs** (§9.1). §3.8 requires `graphs move` to work while a kernel is down, and §9.1 named a graph path only for an app with one owner. Found by the task that builds `graphs move`.
+
+
+## 31. What r23 changed
+
+1. Product refusals carry an optional JSON object of details beside `violations`.
+   `violations` is reserved; supplying it or a non-object is a programming error
+   reported when constructing the refusal. Rust `Failure::with_details` and Python
+   `Refusal(..., details=None)` share this contract, including long calls.
+2. A graph may be app-written: wire writes, undo and redo refuse `graph_read_only`
+   with a fix explaining that the app writes it itself. In-process writes remain
+   admitted. This is independent of rebuildable ingest-only graphs, whose existing
+   `projection_read_only` rule remains. Status and the card disclose this policy.

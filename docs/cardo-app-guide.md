@@ -695,3 +695,21 @@ replaces its captured mapper code and declaration. The checkpoint's stream
 identity contains the source declaration and mapper operation, not consumer
 paths, so moving the complete graph preserves its position. Source ledger rows
 remain in the source's store and do not move with that graph.
+
+## Conversion openings (r23)
+
+`Failure::new(code, message, fix).with_details(json!({...}))` and Python
+`Refusal(code, message, fix, path="", details=None)` carry product evidence in
+wire `details` beside `violations`. Details must be an object without the reserved
+`violations` key; invalid input is a programming error at construction. Long
+handlers use the same refusal conversion.
+
+`GraphSpec::new(...).app_written()` admits in-process writes (including a
+service's client and graph handlers) and refuses wire writes, undo and redo with
+`graph_read_only`. The app writes this graph itself. This is separate from
+`rebuildable(true)`, which still restricts writes to ingest and refuses
+`projection_read_only` on other writes. `kernel.status` graph metadata and the
+card's graph line disclose app-written graphs.
+
+An unfenced call runs to completion; a caller that gave up reads back. A handler
+that must be cancellable is a `Long`, which has `cancel` and `call.cancel`.

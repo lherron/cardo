@@ -123,6 +123,7 @@ pub struct GraphSpec {
     pub history: Option<Value>,
     pub rebuildable: bool,
     pub ingest_only: bool,
+    pub app_written: bool,
     pub existing: bool,
 }
 
@@ -136,6 +137,7 @@ impl GraphSpec {
             history: None,
             rebuildable: false,
             ingest_only: false,
+            app_written: false,
             existing: false,
         }
     }
@@ -161,6 +163,12 @@ impl GraphSpec {
     pub fn rebuildable(mut self, ingest_only: bool) -> GraphSpec {
         self.rebuildable = true;
         self.ingest_only = ingest_only;
+        self
+    }
+
+    /// Only in-process app code writes this graph; wire clients may read it.
+    pub fn app_written(mut self) -> Self {
+        self.app_written = true;
         self
     }
 
@@ -684,6 +692,7 @@ impl Kernel {
                 owners: Owners::Routed(make(control.clone())),
                 unfenced,
                 stop: stop_tx,
+                app_written: BTreeSet::new(),
                 health,
                 setup: setup.clone(),
                 status: Mutex::new(json!({})),
@@ -949,6 +958,12 @@ impl Kernel {
             },
             unfenced,
             stop: stop_tx,
+            app_written: openings
+                .graphs
+                .iter()
+                .filter(|g| g.app_written)
+                .map(|g| g.graph.clone())
+                .collect(),
             health,
             setup,
             status: Mutex::new(json!({})),
@@ -1256,6 +1271,7 @@ pub(crate) struct AppRouter {
     owners: Owners,
     unfenced: Vec<Unfenced>,
     stop: Sender<String>,
+    app_written: BTreeSet<String>,
     health: Health,
     setup: Setup,
     status: Mutex<Value>,
@@ -1360,6 +1376,10 @@ impl AppRouter {
             "dirs_failed": self.dirs.as_ref().map_or(json!([]), |d| d.status()["failed"].clone()),
             "changes": self.dirs.as_ref().map_or(json!({"hot": null, "warm": null}), |d| d.status()["changes"].clone()),
             "services": self.health.services(),
+            "graphs": self.default_client().and_then(|c| c.inspect_discovery().ok().flatten())
+                .map(|d| d["graphs"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                    .map(|g| json!({"graph":g,"app_written":self.app_written.contains(g)})).collect::<Vec<_>>())
+                .unwrap_or_default(),
         });
         if let Some(client) = self.default_client() {
             status["incarnation"] = json!(client.host_incarnation());
@@ -1712,6 +1732,30 @@ impl OwnerRouter for AppRouter {
         }
     }
 
+    fn graph_metadata(&self, owner: &str) -> Value {
+        let mut metadata = match &self.owners {
+            Owners::Routed(router) => router.graph_metadata(owner),
+            Owners::One { .. } => json!({}),
+        };
+        for graph in &self.app_written {
+            metadata[graph] = json!({"app_written":true});
+        }
+        metadata
+    }
+    fn admit_graph_write(&self, owner: &str, graph: &str) -> Result<(), wire::Refusal> {
+        if self.app_written.contains(graph) {
+            return Err(Failure::new(
+                "graph_read_only",
+                format!("{graph} is app-written"),
+                "the app writes this graph itself; use its declared app operations",
+            )
+            .refusal("graph"));
+        }
+        match &self.owners {
+            Owners::Routed(router) => router.admit_graph_write(owner, graph),
+            Owners::One { .. } => Ok(()),
+        }
+    }
     fn current(&self, name: &str) -> Option<Current> {
         match &self.owners {
             Owners::Routed(router) => router.current(name),
@@ -1730,12 +1774,7 @@ impl OwnerRouter for AppRouter {
 /// A refusal on the wire from a [`Failure`], with its fix as the one
 /// violation's fix (§6.2).
 fn failure_refusal(failure: &Failure, path: &str) -> wire::Refusal {
-    DispatchFailure {
-        code: failure.code.clone(),
-        message: failure.message.clone(),
-        details: json!({"violations": [{"path": path, "rule": failure.code,
-            "message": failure.message, "fix": failure.fix}]}),
-    }
+    failure.refusal(path)
 }
 
 /// The router as `wire3::bind_routed` takes it, shared with the kernel.
@@ -1793,6 +1832,12 @@ impl OwnerRouter for Shared {
     }
     fn selection_required(&self) -> Option<Value> {
         self.0.selection_required()
+    }
+    fn graph_metadata(&self, owner: &str) -> Value {
+        self.0.graph_metadata(owner)
+    }
+    fn admit_graph_write(&self, owner: &str, graph: &str) -> Result<(), wire::Refusal> {
+        self.0.admit_graph_write(owner, graph)
     }
     fn current(&self, name: &str) -> Option<Current> {
         self.0.current(name)

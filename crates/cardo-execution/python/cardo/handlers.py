@@ -56,12 +56,15 @@ _DECLARED = []
 class Refusal(Exception):
     """Refuse the call with a code, a message and a fix line (§6.2)."""
 
-    def __init__(self, code, message, fix, path=""):
+    def __init__(self, code, message, fix, path="", details=None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.fix = fix
         self.path = path
+        if details is not None and (not isinstance(details, dict) or "violations" in details):
+            raise ValueError("Refusal details must be an object without reserved violations")
+        self.details = dict(details or {})
 
 
 def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None,
@@ -539,7 +542,7 @@ def _guard(path):
 def _error(exc):
     if isinstance(exc, Refusal):
         return {"code": exc.code, "message": exc.message,
-                "details": {"violations": [_violation(exc.path, exc.code, exc.message, exc.fix)]}}
+                "details": {**exc.details, "violations": [_violation(exc.path, exc.code, exc.message, exc.fix)]}}
     from cardo.wire import Refused
     if isinstance(exc, Refused) and isinstance(exc.code, str):
         return {"code": exc.code, "message": exc.message,

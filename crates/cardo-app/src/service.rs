@@ -19,6 +19,12 @@ pub struct Failure {
     pub code: String,
     pub message: String,
     pub fix: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_details"
+    )]
+    details: Option<serde_json::Map<String, Value>>,
 }
 
 impl Failure {
@@ -27,12 +33,56 @@ impl Failure {
             code: code.into(),
             message: message.into(),
             fix: fix.into(),
+            details: None,
+        }
+    }
+
+    /// Product evidence beside the reserved `violations` member.
+    /// Panics on a non-object or a reserved key: both are programming errors.
+    pub fn with_details(mut self, details: Value) -> Self {
+        let details = details
+            .as_object()
+            .expect("Failure details must be a JSON object");
+        assert!(
+            !details.contains_key("violations"),
+            "Failure details reserve violations"
+        );
+        self.details = Some(details.clone());
+        self
+    }
+
+    pub(crate) fn refusal(&self, path: &str) -> cardo_runtime::wire::Refusal {
+        let mut details = self.details.clone().unwrap_or_default();
+        details.insert(
+            "violations".into(),
+            json!([{"path":path, "rule":self.code,
+            "message":self.message, "fix":self.fix}]),
+        );
+        cardo_runtime::wire::Refusal {
+            code: self.code.clone(),
+            message: self.message.clone(),
+            details: Value::Object(details),
         }
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"code": self.code, "message": self.message, "fix": self.fix})
+        serde_json::to_value(self).expect("Failure serializes")
     }
+}
+
+fn read_details<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Map<String, Value>>, D::Error> {
+    let details = Option::<serde_json::Map<String, Value>>::deserialize(deserializer)?;
+    if details
+        .as_ref()
+        .is_some_and(|d| d.contains_key("violations"))
+    {
+        return Err(serde::de::Error::custom(
+            "Failure details reserve violations",
+        ));
+    }
+    Ok(details)
 }
 
 impl fmt::Display for Failure {
