@@ -224,7 +224,11 @@ impl Owners {
             )
             .0
         };
-        let mut reply = discover(json!({"protocol": 3}));
+        let mut reply = match endpoint.client.inspect_discovery() {
+            Ok(Some(catalog)) => json!({"ok": true, "result": catalog}),
+            Ok(None) => discover(json!({"protocol": 3})),
+            Err(failure) => return Err(refusal(&failure.code, &failure.message, failure.details)),
+        };
         if reply["ok"] != true && reply["error"]["code"] == "invalid_input" {
             // An owner that is not cardo's own adapter has no card inputs.
             reply = discover(json!({}));

@@ -586,6 +586,25 @@ where
         scheduled
     }
 
+    fn wire_discovery(&self, protocol3: bool) -> Value {
+        let mut discovery = self.discovery();
+        if protocol3 {
+            let registry = self.registry.snapshot();
+            for operation in discovery["operations"].as_array_mut().into_iter().flatten() {
+                if let Some(entry) = operation["name"]
+                    .as_str()
+                    .and_then(|name| registry.operations().get(name))
+                {
+                    operation["replaces"] = json!(entry.declaration.replaces);
+                }
+            }
+            discovery["guides"] = discovery::guides(&self.registry.snapshot());
+            discovery["graphs"] = json!(self.graphs.keys().collect::<Vec<_>>());
+            discovery::with_batch(&mut discovery, self.batch_seconds());
+        }
+        discovery
+    }
+
     fn derived_report(&mut self, report: &mut AdapterDispatchReport) {
         if let Some(scheduled) = self.derived_changes(&mut report.changes)
             && let AdapterDisposition::Complete(CommandOutcome::Succeeded { value }) =
@@ -1459,22 +1478,7 @@ where
                         "discovery takes no arguments or fence",
                     ));
                 }
-                let mut discovery = self.discovery();
-                if protocol3 {
-                    let registry = self.registry.snapshot();
-                    for operation in discovery["operations"].as_array_mut().into_iter().flatten() {
-                        if let Some(entry) = operation["name"]
-                            .as_str()
-                            .and_then(|name| registry.operations().get(name))
-                        {
-                            operation["replaces"] = json!(entry.declaration.replaces);
-                        }
-                    }
-                    discovery["guides"] = discovery::guides(&self.registry.snapshot());
-                    discovery["graphs"] = json!(self.graphs.keys().collect::<Vec<_>>());
-                    discovery::with_batch(&mut discovery, self.batch_seconds());
-                }
-                discovery
+                self.wire_discovery(protocol3)
             }
             batch::OPERATION => {
                 return self.dispatch_batch(command_id, fence, arguments, cause);
@@ -2025,6 +2029,10 @@ where
         }
         Ok(AdapterPollReport { changes })
     }
+    fn inspect_discovery(&mut self) -> Result<Option<Value>, DispatchFailure> {
+        Ok(Some(self.wire_discovery(true)))
+    }
+
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         // A snapshot's readback also names the declared node types and
         // hierarchies, which `document.query` checks `type` against and

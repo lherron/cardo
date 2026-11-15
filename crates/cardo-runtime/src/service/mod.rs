@@ -317,6 +317,17 @@ impl KernelClient {
             id,
         }
     }
+    /// The adapter's catalogue without admitting a command or emitting a
+    /// settlement. None means the adapter uses the wire's legacy fallback.
+    pub fn inspect_discovery(&self) -> Result<Option<serde_json::Value>, DispatchFailure> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .send(OwnerMessage::Discovery { response })
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
+        received
+            .recv()
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
+    }
     pub fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
@@ -582,6 +593,9 @@ enum OwnerMessage {
     Snapshot {
         response: Sender<Result<ServiceSnapshot, DispatchFailure>>,
     },
+    Discovery {
+        response: Sender<Result<Option<serde_json::Value>, DispatchFailure>>,
+    },
     Unsubscribe {
         id: Uuid,
     },
@@ -766,6 +780,12 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     let _ =
                         response.send(Err(refusal("owner_unavailable", "runtime owner stopped")));
                 }
+                OwnerMessage::Discovery { response } => {
+                    let _ = response.send(Err(dispatch_failure(
+                        "owner_unavailable",
+                        "runtime owner stopped",
+                    )));
+                }
                 OwnerMessage::Snapshot { response, .. } => {
                     let _ = response.send(Err(dispatch_failure(
                         "owner_unavailable",
@@ -869,6 +889,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 response,
             } => {
                 let _ = response.send(self.resume(after, graphs.as_ref()));
+            }
+            OwnerMessage::Discovery { response } => {
+                let _ = response.send(self.adapter.inspect_discovery());
             }
             OwnerMessage::Snapshot { response } => {
                 let _ = response.send(self.snapshot());

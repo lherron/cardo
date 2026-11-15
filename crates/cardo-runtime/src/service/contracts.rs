@@ -516,6 +516,12 @@ pub trait DispatchAdapter: Send + 'static {
     ) -> Result<AdapterDispatchReport, DispatchFailure>;
     fn cancel_work(&mut self, work_id: WorkId) -> Result<AdapterCancelReport, DispatchFailure>;
     fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure>;
+    /// Read-only catalogue inspection for wire admission. It is not a
+    /// command: no id, settlement, cursor movement or event. An adapter
+    /// without this opening keeps the wire's registry.discover fallback.
+    fn inspect_discovery(&mut self) -> Result<Option<Value>, DispatchFailure> {
+        Ok(None)
+    }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure>;
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure>;
 }
