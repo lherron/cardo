@@ -10,6 +10,13 @@ task: T-13535
 task_slug: lattice-rewrite-spec
 
 approved_source:
+  draft: r11
+  contract: docs/cardo-lattice-v1.md
+  normative_sections: "0-19"
+  submission: EN-54089
+  repository_revision_reviewed: 4fa0908
+
+previous_approval:
   draft: r2
   artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13535/cardo-lattice-v1.md
   destination: docs/cardo-lattice-v1.md
@@ -18,14 +25,70 @@ approved_source:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the submitted lattice v1 design, including declared apps, the
-  kernel registry, discovery-generated CLI and cards, live Python discovery,
-  the shared kernel builder and protocol 3. This is design approval, not an
-  implementation grade. The approved artifact remains the source until its
-  publication at the destination; rewriting it as implementation lands does
-  not itself amend this approval.
+  Approves the canonical r11 lattice v1 design at 4fa0908. It supersedes
+  earlier lattice approval boundaries where the submitted revisions change
+  them, including Lance's decisions carried in r6-r10. Those revisions had
+  no separate Daedalus approval; the complete r11 proposal now does. Earlier
+  amendments below retain their historical scopes and evidence. This is
+  design approval, not an implementation grade. The pinned canonical source
+  governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: r11-growth-and-joining
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-15
+    task: T-13535
+    submission: EN-54089
+    draft: r11, revised after rejection EN-54088
+    source: docs/cardo-lattice-v1.md
+    repository_revision_reviewed: 4fa0908
+    normative_sections: "0-19"
+    scope: >-
+      Approves the canonical proposal after the three r10 flaws are resolved.
+      Includes directory growth and moves, versioned migrations, cross-app
+      joints, six claims and gates, and the inherited r6-r10 changes and
+      removals. Lance's settled decisions and explicit deferrals stand.
+    review_disposition:
+      F1: >-
+        Address values carry mount, optional owner, graph and id; resolve
+        forwards owner. App feed sources carry owner and require it wherever
+        wire routing requires it. Graph moves accept owner-qualified source
+        and destination mounts. Gate 4 resolves a named-owner address.
+      F2: >-
+        An incompatible same-version reload refuses type_change_needs_version.
+        Raising the version with old stored nodes requires a from_version
+        migration or refuses type_change_strands_nodes. Accepted migrations
+        write payload and schema_version together with the new generation,
+        one commit per graph. Undo restores both old values verbatim; the
+        undeclared old version is unavailable under existing semantics.
+        Cold-load admission and unavailable-version behavior are preserved.
+      F3: >-
+        Map displays declared feed edges and address fields with their types.
+        It no longer derives address destinations from declarations.
+        Check-addresses scans node values for destination counts and failures.
+    law_disposition: >-
+      Amends cardo.lattice-v1 to canonical r11. Its protocol-3 succession of
+      cardo.wire-v2-owner-routing, cardo.ecosystem-v1 and cardo.programs-v1
+      remains explicit; their protocol-2 meanings are unchanged. The managed
+      store amendment to cardo.subscriptions-v1 remains. Registry reload now
+      checks stored nodes and may commit declared version migrations; core
+      unavailable content, undo and cold-load semantics remain unchanged.
+      No additional invariant or accepted-risk record is created.
+    verification:
+      method: Revised canonical proposal, diff, active contracts and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-54086
+        - EN-54088
+        - EN-54089
+        - "docs/cardo-lattice-v1.md at 92705ff and 4fa0908"
+        - "crates/cardo-core/src/registry.rs:643-652"
+        - "crates/cardo-core/src/graph_data.rs:263-274, 1143-1150"
+        - "crates/cardo-core/src/graph.rs:527-535, 914-930"
+        - "crates/cardo-runtime/src/core_adapter/discovery.rs:1003-1012, 1041-1059"
+        - "conformance/wire_suite.py:5296-5302, 5327-5329 (read, not run)"
   - id: r5-declared-cli
     decision: APPROVE
     decided_by: daedalus
@@ -259,10 +322,13 @@ amendments:
 
 boundaries:
   - >-
-    One app directory is one independent kernel process and socket. A
-    declared app composes core edits, declarations and supervised Python
-    children; products with in-process state embed. The foreground server
-    and optional supervisor do not introduce an inter-app request broker.
+    An app comprises one or more directories and optional Rust, and runs
+    independent instances with their own kernel, socket, lock and saved
+    state. A directory owns its declaration namespace, can be loaded into
+    a serving app or served alone, and retains wire names when moved.
+    Unloading disables its provider and closes its saved graphs. Graph
+    moves require closed graphs and owner-qualified source/destination
+    addresses. Colliding declaration or graph names refuse a load.
   - >-
     Core fences, stage/commit, registry snapshots, write lanes, history,
     receipts and persistence retain core-semantics-v1 behavior, under the
@@ -271,10 +337,16 @@ boundaries:
     validate stages in the write lane with the existing timeout behavior.
     A failed hot reload preserves the serving generation; a successful
     reload moves it and old-generation stages refuse at commit.
+    Section 3.9 adds stored-node checks and versioned migrations to reload:
+    incompatible changes must raise schema_version, and old-version nodes
+    require declared migrations. Payload, version and generation publish
+    together, one commit per graph; a migration error refuses the reload.
+    Undo restores old payload and version verbatim. Undeclared versions
+    remain unavailable under existing core admission and edit rules.
   - >-
     Kernels register unique node-local mount names and live socket records.
     The CLI is a short-lived direct client, names its destination explicitly
-    and contains no app code. Cards, help, tools and live Python clients
+    and contains no app code. Cards, help and live Python clients
     derive app operations and schemas from discovery. Section 6 owns the
     card budgets, schema prose, examples, narrow discovery and refusal shape.
   - >-
@@ -292,15 +364,48 @@ boundaries:
     Programs contribute declarations at startup through the shared operation
     decorator. Exited programs retain their declarations and answer
     program_unavailable until back. Live consumers refresh discovery on
-    generation changes. Static generation remains available from the same
-    reader. Cross-app writes take their fences from the destination app.
+    generation changes. Cross-app writes take their fences from the
+    destination app. Tool definitions, stubs and static generation are
+    deferred or removed by the submitted section 13/18 decisions.
   - >-
     Apps add typed operations without shadowing base operations, changing
     core revision/session/fence meanings, encoding structured refusals in
     message strings or requiring a product client library. The owner
-    inspect dialect is removed for protocol 3. The cardo-kernel builder
-    serves declared and embedded apps, including graphless apps and custom
-    DispatchAdapter owner loops, through the common serving boundary.
+    inspect dialect is removed for protocol 3. App::run owns the lifecycle,
+    essential kernel, services, programs and standard policies. Lower-level
+    parts remain public and are graded on policies the product composes.
+    The optional managed store follows the r4 amendment; store writes and
+    graph commits remain separate transactions.
+  - >-
+    Python dependencies are installed explicitly into one environment per
+    app at its final path, while every instance is stopped. Kernels only
+    read it and refuse mismatched requirements. Install failure leaves no
+    environment until a successful install; numbered environments, pruning,
+    implicit installs and install-time preservation are not promised.
+  - >-
+    Cardo run executes operator scripts outside kernels with bounded output
+    and duration and retained run artifacts. Graph batches queue permitted
+    write calls on one candidate in one write lane, checking schemas and
+    structure per call and rules on the final candidate; they produce one
+    commit, receipt and undo step or none. A batch has one deadline and at
+    most 1000 calls. Cross-graph batches and open stages across requests
+    are unsupported.
+  - >-
+    Addresses hold mount, optional owner, graph and id; commit checks shape
+    only and resolve routes to the named owner. Cross-app ledger/query
+    feeds declare their source owner and run through a cardo-shipped source
+    program and existing ingest mechanisms on one node. Map shows declared
+    feed edges and address fields/types; check-addresses scans node data for
+    destination counts and unresolved values. No cross-app transaction,
+    reverse reference index or commit-time destination check is introduced.
+  - >-
+    Generated commands use the deterministic naming and reserved-command
+    rules of sections 5.2 and 5.5. File arguments/results are paths on one
+    node; transported file bytes and advisory cli hints are removed.
+    Start, kernel.stop and restart follow the record's launch information;
+    cardo supervise, up/down and supervised restart are removed. Startup
+    failure remains in the lock-holder's registry record; previous_start
+    is no longer part of the started event.
   - >-
     Protocol 3 renames document to graph on the wire without aliases.
     Protocol major/minor is advertised in discovery and kernel records.
@@ -310,7 +415,7 @@ boundaries:
     Product-owned conformance profiles and fakes move to their product repos.
 
 law_disposition:
-  creates: cardo.lattice-v1
+  amends: cardo.lattice-v1
   protocol_3_supersedes:
     - >-
       cardo.wire-v2-owner-routing: per-connection owner selection and
@@ -331,6 +436,10 @@ law_disposition:
     - >-
       Section 3.3 builds automatic read recording for Python handlers,
       previously specified but unbuilt in core-semantics-v1 section 12.
+    - >-
+      Section 3.9 adds stored-node admission checks and declared version
+      migrations to registry reload. Core section 8.2 unavailable content,
+      verbatim undo and cold-load admission retain their existing meanings.
   preserved: >-
     Protocol 2 kernels and their existing contracts are unchanged. Other
     routing, isolation and core-semantic boundaries remain in force except
@@ -338,18 +447,31 @@ law_disposition:
     exclusions are retained. No additional accepted-risk record is created.
 
 acceptance:
-  source: Approved artifact section 12
+  source: "docs/cardo-lattice-v1.md section 12 at 4fa0908"
   claims:
-    - Mount and operate a declared app without Rust or a build.
-    - Operate a second app within its card budget plus one describe.
-    - Hot-add an operation without restart; a bad load keeps the old generation.
+    - Interoperate across one minor version and refuse a major mismatch.
+    - >-
+      Grow a directory from one handler through a type, a raised-version
+      migration and a program; move its graph to another app with data and
+      wire names intact. Same-version incompatible reload, missing migration
+      and invalid handler declarations preserve the serving state.
+    - >-
+      Execute a queued batch as one commit and undo step, with printed-only
+      script output; a refusing call leaves the revision unchanged.
+    - >-
+      Join two apps with a ledger feed and address, replay across consumer
+      restart, show declared edges and node-scanned destination counts,
+      resolve a named-owner address and identify a deleted target as dangling.
     - >-
       Drive Arris create/edit/undo/deliver through cardo, then separately
       edit each of two frames with no default using distinct CLI invocations
       and observe owner_required when the owner is omitted. The owner half
       also runs against the routed reference app with duplicate graph names
-      at build step 2.
-    - Interoperate across one minor version and refuse a major mismatch.
+      when the CLI lands.
+    - >-
+      A fresh agent builds and operates a declared app without Rust or a
+      build, then operates an unfamiliar app within its card budget plus
+      one describe.
   evidence_form: >-
     Requester-run installed-binary scripts and results in the task artifact
     directory, with falsification runs. Latency is recorded, not gated.
@@ -362,10 +484,17 @@ review_disposition:
     their intended destinations. Section 12 gate 4 exercises the cited path.
 
 verification:
-  method: Source, contract and revised proposal reading.
+  method: Canonical r11, revision diff, active contracts and source reading.
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
+    - EN-54088
+    - EN-54089
+    - "docs/cardo-lattice-v1.md at 4fa0908"
+    - "crates/cardo-core/src/registry.rs:643-652"
+    - "crates/cardo-core/src/graph_data.rs:263-274, 1143-1150"
+    - "crates/cardo-core/src/graph.rs:527-535, 914-930"
+    - "crates/cardo-runtime/src/core_adapter/discovery.rs:1003-1012, 1041-1059"
     - EN-54045
     - EN-54046
     - EN-54047
