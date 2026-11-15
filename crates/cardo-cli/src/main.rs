@@ -17,6 +17,7 @@ mod dirs;
 mod generated;
 mod help;
 mod life;
+mod new;
 mod out;
 mod read;
 mod registry;
@@ -37,6 +38,7 @@ const USAGE: &str = "\
 cardo [--root DIR] [--text] help [search WORDS]
 cardo [--root DIR] [--text] ls [--all] | apps
 cardo [--root DIR] <app>[:instance] start [ARGS]
+cardo new DIR                         scaffold a declared app (new --help)
 cardo serve DIR [--root DIR] [--instance NAME] [--socket PATH]
 cardo [--root DIR] check DIR | deps install DIR
 cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …
@@ -135,6 +137,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "apps" => return apps::list(&root, rest),
         "deps" => return deps::install(&root, rest),
         "check" => return deps::check(&root, rest),
+        "new" => return new::new(rest),
         "help" => return help::help(&root, rest),
         word if RESERVED_NAMES.contains(&word) => {
             return Err(Fail::Usage(format!(

@@ -336,6 +336,7 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
 /// fences, the refusal shape and the CLI's exit codes (design §5.1, §6.2).
 const BASE_TEXT: &[&str] = &[
     "address  cardo <mount>[@<owner>][/<graph>] <verb>. @owner when a kernel has several owners and no default; /graph when the owner serves several graphs.",
+    "create   cardo new DIR makes an app, handler and guide; cardo check DIR; cardo serve DIR. cardo new --help explains. Optional rules.py checks its graphs.",
     "learn    <mount> card: its types and operations; describe NAME: one in full, with examples; help TOPIC: a guide.",
     "fences   every read prints a fence and a write presents it (--fence TOKEN); a stale one is refused and nothing changes: read again.",
     "writes   an app's operations, or node.* on its generic types; a commit moves the revision by one and answers a receipt.",

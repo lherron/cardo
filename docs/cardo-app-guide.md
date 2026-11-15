@@ -459,6 +459,8 @@ A projection of another store is a rebuildable graph that only ingest writes. Th
 
 ## 11. Directories
 
+`cardo new DIR` creates a complete app with no build: `app.json`, `types/item.json`, `operations/items.py` and `guides/<name>-start.md`. The directory must not exist; its final component becomes the app name and first graph name. Reserved and invalid names refuse. Run `cardo check DIR`, then `cardo serve DIR --root ROOT`, and in another terminal `cardo --root ROOT <name> help <name>-start`. The served guide walks through create, query, patch, undo and the example `finish` handler, and shows an optional rules.py. Each scaffold's guide name includes its app name so several scaffolds load beside each other. `cardo new --help` is available without a running kernel.
+
 A directory is types, Python handlers, programs and guides under one name of its own (design §3.1, §3.8). `crates/cardo-app/src/dir.rs` loads it; the stock `cardo serve DIR` is `App::new(name).dir(DIR).run()` (`crates/cardo-cli/src/dirs.rs`).
 
 ```
