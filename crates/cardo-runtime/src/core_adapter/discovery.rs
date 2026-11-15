@@ -13,7 +13,7 @@ pub const WIRE: u64 = 2;
 
 /// The base provider's error vocabulary: what the runtime and the wire refuse
 /// with, whatever the domain.
-const ERRORS: &[(&str, &str)] = &[
+pub(crate) const ERRORS: &[(&str, &str)] = &[
     (
         "calls_outstanding",
         "answer outstanding calls before selecting an owner",

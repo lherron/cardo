@@ -14,6 +14,7 @@ pub mod perf;
 mod query;
 mod redproof;
 pub mod wire;
+pub mod wire3;
 
 pub mod service;
 

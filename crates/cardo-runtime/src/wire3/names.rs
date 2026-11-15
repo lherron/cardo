@@ -1,0 +1,598 @@
+//! Protocol 3's names for what the owner calls by protocol 2's.
+//!
+//! The owner, the adapter and the shared wire code still name a graph
+//! `document_id`, its operations `document.*`, its fence `whole_document`
+//! and so on. This module is the one place those names meet protocol 3:
+//! requests are put into the owner's names on the way in, and replies, event
+//! lines and discovery are put into protocol 3's on the way out
+//! (`docs/cardo-wire-v3.md` §1). Nothing here renames a node's payload, a
+//! provider's own input or output, or the saved file.
+//!
+//! Every violation leaving the wire carries a `fix` sentence (design §6.2):
+//! the one core gave, phrased from its advisory `{use}`/`{expected}` value,
+//! or the code's own advice. A provider's violation with none is answered
+//! `fix: ""` and logged as `provider_contract_violation`.
+
+use crate::perf;
+use crate::wire::{Refusal, refusal};
+use serde_json::{Map, Value, json};
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+/// Graph operations: protocol 3's name, then the owner's.
+const OPS: &[(&str, &str)] = &[
+    ("graph.close", "document.close"),
+    ("graph.inspect", "document.inspect"),
+    ("graph.open", "document.open"),
+    ("graph.query", "document.query"),
+    ("graph.redo", "document.redo"),
+    ("graph.save", "document.save"),
+    ("graph.undo", "document.undo"),
+];
+
+/// Base codes: the owner's, then protocol 3's.
+const CODES: &[(&str, &str)] = &[
+    ("cross_document_batch", "cross_graph_batch"),
+    ("document_id_mismatch", "graph_name_mismatch"),
+    ("document_id_required", "graph_required"),
+    ("document_mismatch", "graph_mismatch"),
+    ("document_not_open", "graph_not_open"),
+    ("document_open", "graph_open"),
+    ("document_unknown", "graph_unknown"),
+];
+
+/// Base codes protocol 3 cannot produce: they belong to `owner.select`.
+const DROPPED: &[&str] = &["calls_outstanding", "owner_retired"];
+
+/// Protocol 3's own wording for the owner codes.
+const OWNER_CODES: &[(&str, &str)] = &[
+    (
+        "owner_required",
+        "the kernel serves several owners and none is the default; name one in the request's \
+         top-level owner, from owner.list",
+    ),
+    (
+        "owner_unknown",
+        "the request's owner is not one this kernel serves; name one from owner.list",
+    ),
+];
+
+pub(super) fn op_out(op: &str) -> Cow<'_, str> {
+    OPS.iter()
+        .find(|(_, owner)| *owner == op)
+        .map_or(Cow::Borrowed(op), |(name, _)| Cow::Borrowed(*name))
+}
+
+fn code_out(code: &str) -> &str {
+    CODES
+        .iter()
+        .find(|(owner, _)| *owner == code)
+        .map_or(code, |(_, name)| name)
+}
+
+/// Protocol 2's prose put into protocol 3's words.
+fn words(text: &str) -> String {
+    let mut text = text
+        .replace("whole-document", "whole-graph")
+        .replace("whole_document", "whole_graph")
+        .replace("document_id", "graph");
+    for (name, owner) in OPS {
+        text = text.replace(owner, name);
+    }
+    text.replace("documents", "graphs")
+        .replace("document", "graph")
+}
+
+/// The base error vocabulary in protocol 3's codes and words.
+static ERRORS: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
+    let mut errors: Vec<(String, String)> = crate::core_adapter::discovery::ERRORS
+        .iter()
+        .filter(|(code, _)| !DROPPED.contains(code))
+        .filter(|(code, _)| !OWNER_CODES.iter().any(|(owner, _)| owner == code))
+        .map(|(code, description)| (code_out(code).to_owned(), words(description)))
+        .chain(
+            OWNER_CODES
+                .iter()
+                .map(|(code, description)| ((*code).to_owned(), (*description).to_owned())),
+        )
+        .collect();
+    errors.sort();
+    errors
+});
+
+fn invalid(code: &str, path: &str, rule: &str, message: &str, fix: &str) -> Refusal {
+    refusal(
+        code,
+        message,
+        json!({"violations": [{"path": path, "rule": rule, "message": message, "fix": fix}]}),
+    )
+}
+
+/// A protocol 3 request in the owner's names: the operation, then its
+/// arguments. A protocol 2 spelling is refused, never accepted as an alias.
+pub(super) fn request_in(op: &str, mut args: Value) -> Result<(String, Value), Refusal> {
+    let owner_op = match OPS.iter().find(|(name, _)| *name == op) {
+        Some((_, owner)) => (*owner).to_owned(),
+        None if op.starts_with("document.") || op == "owner.select" => {
+            return Err(invalid(
+                "unknown_operation",
+                "",
+                "unknown_operation",
+                &format!("protocol 3 has no operation {op}"),
+                "use an operation listed in registry.discover; graph operations are graph.*",
+            ));
+        }
+        None => op.to_owned(),
+    };
+    let Some(map) = args.as_object_mut() else {
+        return Ok((owner_op, args));
+    };
+    if map.contains_key("document_id") {
+        return Err(invalid(
+            "invalid_input",
+            "document_id",
+            "unknown_field",
+            "protocol 3 names the graph `graph`",
+            "send the graph's name as graph",
+        ));
+    }
+    if let Some(graph) = map.remove("graph") {
+        map.insert("document_id".into(), graph);
+    }
+    if let Some(target) = map.get_mut("target") {
+        fence_in(target)?;
+    }
+    if owner_op == "events.subscribe" {
+        if map.contains_key("documents") {
+            return Err(invalid(
+                "invalid_argument",
+                "documents",
+                "unknown_field",
+                "protocol 3 filters a stream by graphs",
+                "send the graph names as graphs",
+            ));
+        }
+        if let Some(graphs) = map.remove("graphs") {
+            map.insert("documents".into(), graphs);
+        }
+    }
+    if matches!(owner_op.as_str(), "registry.enable" | "registry.reload")
+        && let Some(operations) = map.get_mut("operations").and_then(Value::as_array_mut)
+    {
+        for (index, operation) in operations.iter_mut().enumerate() {
+            match operation.get("fences").and_then(Value::as_str) {
+                Some("graph") => operation["fences"] = json!("document"),
+                Some("document") => {
+                    return Err(invalid(
+                        "invalid_input",
+                        &format!("operations[{index}].fences"),
+                        "schema/enum",
+                        "protocol 3 spells an operation's fences graph or none",
+                        "send fences as graph or none",
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok((owner_op, args))
+}
+
+fn fence_in(target: &mut Value) -> Result<(), Refusal> {
+    let Some(fence) = target.get_mut("fence").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    let refuse = |message: &str, fix: &str| {
+        Err(invalid(
+            "invalid_target",
+            "target.fence",
+            "invalid_target",
+            message,
+            fix,
+        ))
+    };
+    match fence.get("kind").and_then(Value::as_str) {
+        Some("whole_graph") => {
+            fence.insert("kind".into(), json!("whole_document"));
+        }
+        Some("whole_document") => {
+            return refuse(
+                "protocol 3 names this fence kind whole_graph",
+                "send kind whole_graph, or node_scoped with reads",
+            );
+        }
+        _ => {}
+    }
+    if fence.contains_key("document_id") {
+        return refuse(
+            "protocol 3 names the fence's graph `graph`",
+            "send the fence a read answered, which names its graph as graph",
+        );
+    }
+    if let Some(graph) = fence.remove("graph") {
+        fence.insert("document_id".into(), graph);
+    }
+    Ok(())
+}
+
+fn rename(value: &mut Value, from: &str, to: &str) {
+    if let Some(map) = value.as_object_mut()
+        && let Some(item) = map.remove(from)
+    {
+        map.insert(to.into(), item);
+    }
+}
+
+fn graph_key(value: &mut Value) {
+    rename(value, "document_id", "graph");
+}
+
+fn fence_out(fence: &mut Value) {
+    graph_key(fence);
+    if fence["kind"] == "whole_document" {
+        fence["kind"] = json!("whole_graph");
+    }
+}
+
+fn readback_out(readback: &mut Value) {
+    graph_key(readback);
+    if let Some(error) = readback.get_mut("error") {
+        error_out(error);
+    }
+}
+
+fn is_receipt(value: &Value) -> bool {
+    ["receipt_id", "revision_after", "document_id", "fence"]
+        .iter()
+        .all(|key| value.get(key).is_some())
+}
+
+fn receipt_out(receipt: &mut Value) {
+    graph_key(receipt);
+    if let Some(operation) = receipt.get("operation").and_then(Value::as_str) {
+        let name = op_out(operation).into_owned();
+        receipt["operation"] = json!(name);
+    }
+    if receipt["fence"] == "whole_document" {
+        receipt["fence"] = json!("whole_graph");
+    }
+}
+
+/// A reply line for the owner's operation `op`, in protocol 3's names.
+pub(super) fn reply_out(op: &str, mut reply: Value) -> Value {
+    if reply["ok"] == true {
+        if let Some(result) = reply.get_mut("result") {
+            result_out(op, result);
+        }
+        if let Some(receipt) = reply.get_mut("receipt").filter(|r| r.is_object()) {
+            receipt_out(receipt);
+        }
+    } else if let Some(error) = reply.get_mut("error") {
+        error_out(error);
+    }
+    reply
+}
+
+fn result_out(op: &str, result: &mut Value) {
+    if is_receipt(result) {
+        return receipt_out(result);
+    }
+    match op {
+        "document.open" | "document.close" | "document.save" | "ingest.attach"
+        | "ingest.detach" | "ingest.wake" => graph_key(result),
+        "document.inspect" => readback_out(result),
+        "document.query" | "query.subscribe" => {
+            if let Some(fence) = result.get_mut("fence") {
+                fence_out(fence);
+            }
+        }
+        "resync" => {
+            rename(result, "documents", "graphs");
+            if let Some(graphs) = result.get_mut("graphs").and_then(Value::as_object_mut) {
+                graphs.values_mut().for_each(readback_out);
+            }
+        }
+        "ingest.status" => {
+            graph_key(result);
+            if let Some(bindings) = result.get_mut("bindings").and_then(Value::as_array_mut) {
+                bindings.iter_mut().for_each(graph_key);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A stream line (`{"event"}` or `{"diff"}`) in protocol 3's names.
+pub(super) fn line_out(mut line: Value) -> Value {
+    if let Some(event) = line.get_mut("event") {
+        event_out(event);
+    } else if let Some(fence) = line
+        .get_mut("diff")
+        .and_then(|diff| diff.get_mut("fence"))
+        .filter(|fence| fence.is_object())
+    {
+        fence_out(fence);
+    }
+    line
+}
+
+fn event_out(event: &mut Value) {
+    let kind = event["kind"].as_str().unwrap_or("").to_owned();
+    let kind = match kind.strip_prefix("document.") {
+        Some(rest) => format!("graph.{rest}"),
+        None => kind,
+    };
+    event["kind"] = json!(kind);
+    graph_key(event);
+    rename(event, "document", "readback");
+    if let Some(readback) = event.get_mut("readback").filter(|r| r.is_object()) {
+        graph_key(readback);
+    }
+    if let Some(job) = event.get_mut("job").filter(|j| j.is_object()) {
+        graph_key(job);
+    }
+    let Some(detail) = event.get_mut("detail").filter(|d| d.is_object()) else {
+        return;
+    };
+    match kind.as_str() {
+        "receipt" => receipt_out(detail),
+        "result.settled" => {
+            if let Some(outcome) = detail
+                .get_mut("Command")
+                .and_then(Value::as_object_mut)
+                .and_then(|command| command.values_mut().next())
+                && let Some(failure) = outcome.get_mut("failure")
+            {
+                error_out(failure);
+            }
+        }
+        _ => graph_key(detail),
+    }
+}
+
+/// A refusal's `{code, message, details}` in protocol 3's names, every
+/// violation with its fix.
+pub(super) fn error_out(error: &mut Value) {
+    let code = error["code"]
+        .as_str()
+        .map(code_out)
+        .unwrap_or("")
+        .to_owned();
+    error["code"] = json!(code);
+    if let Some(message) = error["message"].as_str() {
+        let message = words_in_message(message);
+        error["message"] = json!(message);
+    }
+    let Some(details) = error.get_mut("details").filter(|d| d.is_object()) else {
+        return;
+    };
+    graph_key(details);
+    if let Some(fence) = details.get_mut("fence").filter(|f| f.is_object()) {
+        fence_out(fence);
+    }
+    if let Some(violations) = details.get_mut("violations").and_then(Value::as_array_mut) {
+        for violation in violations {
+            violation_out(&code, violation);
+        }
+    }
+}
+
+/// Only identifiers change in a message: the owner's op names, codes and
+/// `document_id`. Its prose is left alone.
+fn words_in_message(message: &str) -> String {
+    let mut message = message.replace("document_id", "graph");
+    for (name, owner) in OPS {
+        message = message.replace(owner, name);
+    }
+    for (owner, name) in CODES {
+        message = message.replace(owner, name);
+    }
+    message.replace("whole_document", "whole_graph")
+}
+
+fn path_out(path: &str) -> String {
+    for prefix in ["document_id", "target.fence.document_id"] {
+        if let Some(rest) = path.strip_prefix(prefix)
+            && (rest.is_empty() || rest.starts_with(['.', '[']))
+        {
+            return format!("{}{rest}", prefix.replace("document_id", "graph"));
+        }
+    }
+    path.to_owned()
+}
+
+fn violation_out(code: &str, violation: &mut Value) {
+    let Some(map) = violation.as_object_mut() else {
+        return;
+    };
+    let path = path_out(map.get("path").and_then(Value::as_str).unwrap_or(""));
+    let rule = code_out(map.get("rule").and_then(Value::as_str).unwrap_or("")).to_owned();
+    let fix = fix(code, &rule, &path, map.get("fix"));
+    map.insert("path".into(), json!(path));
+    map.insert("rule".into(), json!(rule));
+    map.insert("fix".into(), json!(fix));
+}
+
+/// Whether cardo, not a provider, raised a violation with this rule.
+fn cardo_rule(code: &str, rule: &str) -> bool {
+    code == "activation_refused"
+        || rule.starts_with("schema/")
+        || ERRORS.iter().any(|(known, _)| known == rule)
+        || (code != "edit_rejected" && ERRORS.iter().any(|(known, _)| known == code))
+}
+
+/// A violation's fix sentence: one sentence saying what to send instead.
+fn fix(code: &str, rule: &str, path: &str, advisory: Option<&Value>) -> String {
+    let compact = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map_or_else(|| item.to_string(), str::to_owned)
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => other.to_string(),
+    };
+    let field = if path.is_empty() { "the value" } else { path };
+    match advisory {
+        Some(Value::String(text)) if !text.is_empty() => return text.clone(),
+        Some(Value::Object(advice)) => {
+            let used = advice.get("use");
+            match (rule, used) {
+                ("stale_revision", Some(revision)) => {
+                    return format!(
+                        "present revision {} from a fresh read of the graph",
+                        compact(revision)
+                    );
+                }
+                ("stale_session", Some(session)) => {
+                    return format!(
+                        "present session {} from a fresh read of the graph",
+                        compact(session)
+                    );
+                }
+                ("natural_key_conflict", Some(existing)) => {
+                    let key = advice
+                        .get("key")
+                        .map(|key| format!(" (key {key})"))
+                        .unwrap_or_default();
+                    return format!(
+                        "address the existing node {}{key}, or give this node another key",
+                        compact(existing)
+                    );
+                }
+                (_, Some(used)) => return format!("use {} for {field}", compact(used)),
+                _ => {}
+            }
+            if let Some(expected) = advice.get("expected") {
+                return match expected {
+                    Value::Array(_) => format!("send {field} as one of {}", compact(expected)),
+                    Value::Object(schema) => match (schema.get("kind"), schema.get("values")) {
+                        (_, Some(values)) => {
+                            format!("send {field} as one of {}", compact(values))
+                        }
+                        (Some(kind), None) => format!("send {field} as a {}", compact(kind)),
+                        _ => format!("send {field} as {}", compact(expected)),
+                    },
+                    _ => format!("send {field} as {}", compact(expected)),
+                };
+            }
+        }
+        _ => {}
+    }
+    match rule {
+        "schema/unknown_field" => return format!("remove {field}; the schema does not declare it"),
+        "schema/required" => return format!("send {field}; the schema requires it"),
+        _ => {}
+    }
+    if !cardo_rule(code, rule) {
+        perf::emit_log(json!({
+            "ts": crate::clock::format_rfc3339(crate::clock::millis(std::time::SystemTime::now())),
+            "level": "warn", "component": "wire", "event": "provider_contract_violation",
+            "data": {"code": code, "rule": rule, "path": path,
+                     "reason": "a provider violation carries no fix"}
+        }));
+        return String::new();
+    }
+    let advice = ERRORS
+        .iter()
+        .find(|(known, _)| known == rule)
+        .or_else(|| ERRORS.iter().find(|(known, _)| known == code))
+        .map(|(_, description)| description.as_str());
+    match advice.and_then(|description| description.rsplit_once("; ")) {
+        Some((_, fix)) => fix.to_owned(),
+        None => format!("correct {field} so it satisfies {rule}, then send the request again"),
+    }
+}
+
+/// `registry.discover`'s result, from the owner's catalog.
+pub(super) fn discovery_out(mut catalog: Value) -> Value {
+    let Some(map) = catalog.as_object_mut() else {
+        return catalog;
+    };
+    map.remove("wire");
+    map.insert(
+        "protocol".into(),
+        json!({"major": super::PROTOCOL.0, "minor": super::PROTOCOL.1}),
+    );
+    if let Some(kinds) = map.get_mut("fence_kinds").and_then(Value::as_array_mut) {
+        for kind in kinds.iter_mut().filter(|kind| *kind == "whole_document") {
+            *kind = json!("whole_graph");
+        }
+    }
+    let per = |ring: &mut Value| {
+        if ring["per"] == "document" {
+            ring["per"] = json!("graph");
+        }
+    };
+    if let Some(ring) = map.get_mut("ring") {
+        per(ring);
+    }
+    if let Some(sources) = map.get_mut("sources").and_then(Value::as_array_mut) {
+        for source in sources {
+            if let Some(retention) = source.get_mut("retention") {
+                per(retention);
+            }
+        }
+    }
+    if let Some(operations) = map.get_mut("operations").and_then(Value::as_array_mut) {
+        for operation in operations.iter_mut() {
+            if operation["fences_on"] == "document" {
+                operation["fences_on"] = json!("graph");
+            }
+            if operation["provider"] != "cardo" {
+                continue;
+            }
+            let name = op_out(operation["name"].as_str().unwrap_or("")).into_owned();
+            operation["name"] = json!(name);
+            if let Some(description) = operation["description"].as_str() {
+                let description = words(description);
+                operation["description"] = json!(description);
+            }
+            for schema in ["input", "output"] {
+                if let Some(schema) = operation.get_mut(schema) {
+                    schema_out(schema);
+                }
+            }
+        }
+        operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    }
+    if let Some(errors) = map.get_mut("errors").and_then(Value::as_array_mut) {
+        errors.retain(|error| error["provider"] != "cardo");
+        errors.extend(ERRORS.iter().map(|(code, description)| {
+            json!({"code": code, "provider": "cardo", "description": description})
+        }));
+        errors.sort_by(|a, b| {
+            (a["code"].as_str(), a["provider"].as_str())
+                .cmp(&(b["code"].as_str(), b["provider"].as_str()))
+        });
+    }
+    catalog
+}
+
+/// A built-in's top-level object schema with its graph fields renamed.
+fn schema_out(schema: &mut Value) {
+    let renames = [("document_id", "graph"), ("documents", "graphs")];
+    if let Some(fields) = schema.get_mut("fields").and_then(Value::as_object_mut) {
+        let renamed: Map<String, Value> = std::mem::take(fields)
+            .into_iter()
+            .map(|(key, value)| {
+                let key = renames
+                    .iter()
+                    .find(|(from, _)| *from == key)
+                    .map_or(key.clone(), |(_, to)| (*to).to_owned());
+                (key, value)
+            })
+            .collect();
+        *fields = renamed;
+    }
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        for name in required.iter_mut() {
+            if let Some((_, to)) = renames.iter().find(|(from, _)| *name == *from) {
+                *name = json!(to);
+            }
+        }
+    }
+}

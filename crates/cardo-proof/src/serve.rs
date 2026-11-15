@@ -14,12 +14,17 @@
 //! clock at the time in FILE, which a test moves (projections v1 §4).
 //! The process shape is `cardo-host`'s: one serve per socket (a second exits
 //! 75), and SIGTERM stops the wire, then the owner, and removes the socket.
+//!
+//! `--protocol 3`, anywhere after `serve`, serves the same composition on
+//! protocol 3 (`cardo_runtime::wire3`, `docs/cardo-wire-v3.md`): the single
+//! owner is named `proof`, the routed fixture's owners `a` and `b`. Without
+//! it, or with `--protocol 2`, the socket speaks protocol 2 unchanged.
 
 use crate::{
     INGEST_SOURCE, INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations,
     send, start_runtime_with,
 };
-use cardo_runtime::wire;
+use cardo_runtime::{wire, wire3};
 use cardo_store::subscribe::SubscriptionRegistry;
 use serde_json::json;
 use std::path::Path;
@@ -27,6 +32,33 @@ use std::time::Duration;
 
 /// The bound on teardown after SIGTERM, as arris uses.
 const SHUTDOWN_WATCHDOG: Duration = Duration::from_secs(10);
+
+/// The protocol `serve` speaks: 2 unless `--protocol 3` was given.
+static PROTOCOL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+fn v3() -> bool {
+    PROTOCOL.load(std::sync::atomic::Ordering::Relaxed) == 3
+}
+
+/// Takes `--protocol N` out of a `serve` command line and remembers it.
+pub fn take_protocol(args: &mut Vec<String>) {
+    if args.first().map(String::as_str) != Some("serve") {
+        return;
+    }
+    let Some(at) = args.iter().position(|arg| arg == "--protocol") else {
+        return;
+    };
+    let protocol = match args.get(at + 1).map(String::as_str) {
+        Some("2") => 2,
+        Some("3") => 3,
+        other => {
+            eprintln!("cardo-proof: --protocol is 2 or 3, not {other:?}");
+            std::process::exit(2);
+        }
+    };
+    args.drain(at..at + 2);
+    PROTOCOL.store(protocol, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: Option<&Path>) {
     let _lock = cardo_host::SingleInstance::acquire(socket).unwrap_or_else(|error| {
@@ -62,9 +94,13 @@ pub fn serve(socket: &Path, ledger: Option<&Path>, subscriptions: bool, clock: O
     }
 
     // Serve.
-    let server = wire::bind(client, socket)
-        .expect("bind socket")
-        .with_ledger_sources(sources);
+    let server = if v3() {
+        wire3::bind(client, "proof", socket)
+    } else {
+        wire::bind(client, socket)
+    }
+    .expect("bind socket")
+    .with_ledger_sources(sources);
     cardo_host::ready_line(socket, json!({}));
     if let Err(error) = cardo_host::run(server, owner, triggers, SHUTDOWN_WATCHDOG) {
         eprintln!("cardo-proof: {error}");
@@ -87,11 +123,14 @@ fn workers(socket: &Path) -> std::path::PathBuf {
 
 fn enable(client: &cardo_runtime::service::KernelClient) {
     let mut host = cardo_core::ProviderDeclarations::new("cardo-proof", "1");
-    host.errors.push(cardo_core::ErrorDeclaration {
-        code: "owner_unknown".into(),
-        description: "the reference host has no owner with this name; choose one from owner.list"
-            .into(),
-    });
+    // Protocol 3 has owner_unknown as a base code.
+    if !v3() {
+        host.errors.push(cardo_core::ErrorDeclaration {
+            code: "owner_unknown".into(),
+            description:
+                "the reference host has no owner with this name; choose one from owner.list".into(),
+        });
+    }
     for declarations in [
         host.to_json(),
         nvext_declarations().to_json(),
@@ -266,33 +305,37 @@ pub fn serve_routed(socket: &Path, default: bool) {
     );
     enable(&ca);
     enable(&cb);
-    // Owner b deliberately speaks its own inspect dialect; owner a keeps
-    // the wire fallback. Both still use the same generic owner runtime.
-    let mut declarations = nvext_declarations().to_json();
-    declarations["operations"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "name": "document.inspect", "kind": "command", "effect": "read",
-            "input": {"kind": "object", "fields": {"probe": {"kind": "json"}}},
-            "output": {"kind": "object", "fields": {
-                "owner": {"kind": "string"}, "arguments": {"kind": "json"}}}
-        }));
-    expect_ok(send(&cb, None, "registry.reload", declarations));
+    // On protocol 2, owner b deliberately speaks its own inspect dialect;
+    // owner a keeps the wire fallback. Protocol 3 has no such exception.
+    if !v3() {
+        let mut declarations = nvext_declarations().to_json();
+        declarations["operations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "name": "document.inspect", "kind": "command", "effect": "read",
+                "input": {"kind": "object", "fields": {"probe": {"kind": "json"}}},
+                "output": {"kind": "object", "fields": {
+                    "owner": {"kind": "string"}, "arguments": {"kind": "json"}}}
+            }));
+        expect_ok(send(&cb, None, "registry.reload", declarations));
+    }
     let handle = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let server = wire::bind_routed(
-        ProofRouter {
-            owners: std::sync::Mutex::new(std::collections::BTreeMap::from([
-                ("a".into(), (a, ca)),
-                ("b".into(), (b, cb)),
-            ])),
-            worker_dir,
-            default,
-            attached: Default::default(),
-            handle: handle.clone(),
-        },
-        socket,
-    )
+    let router = ProofRouter {
+        owners: std::sync::Mutex::new(std::collections::BTreeMap::from([
+            ("a".into(), (a, ca)),
+            ("b".into(), (b, cb)),
+        ])),
+        worker_dir,
+        default,
+        attached: Default::default(),
+        handle: handle.clone(),
+    };
+    let server = if v3() {
+        wire3::bind_routed(router, socket)
+    } else {
+        wire::bind_routed(router, socket)
+    }
     .expect("bind routed socket");
     *handle.lock().unwrap() = server.routed_handle();
     println!(

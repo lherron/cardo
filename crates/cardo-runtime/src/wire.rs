@@ -43,6 +43,8 @@ use std::time::Duration;
 pub struct WireServer {
     client: Option<KernelClient>,
     routed: Option<Arc<Routes>>,
+    /// Set when this socket speaks protocol 3 (`crate::wire3`).
+    v3: Option<Arc<crate::wire3::Owners>>,
     listener: UnixListener,
     socket: PathBuf,
     current: Option<Current>,
@@ -61,7 +63,7 @@ pub struct OwnerInfo {
 
 /// Opaque connection identity, unique within a routed server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ConnectionId(u64);
+pub struct ConnectionId(pub(crate) u64);
 
 /// A router refusal, including host-supplied recovery details.
 pub type Refusal = DispatchFailure;
@@ -110,10 +112,10 @@ pub trait OwnerRouter: Send + Sync {
 }
 
 #[derive(Clone)]
-struct Endpoint {
-    client: KernelClient,
-    current: Option<Current>,
-    ledger: LedgerSources,
+pub(crate) struct Endpoint {
+    pub(crate) client: KernelClient,
+    pub(crate) current: Option<Current>,
+    pub(crate) ledger: LedgerSources,
 }
 
 #[derive(Default)]
@@ -122,7 +124,7 @@ struct Selection {
     retired: Option<String>,
 }
 
-struct Routes {
+pub(crate) struct Routes {
     router: Box<dyn OwnerRouter>,
     operations: Vec<OperationDeclaration>,
     retired: Mutex<BTreeSet<String>>,
@@ -133,20 +135,33 @@ struct Routes {
 /// Host-only control of routed owners. Retirement never affects other owners.
 #[derive(Clone)]
 pub struct RoutedHandle {
-    routes: Arc<Routes>,
+    routes: Handle,
+}
+
+#[derive(Clone)]
+enum Handle {
+    V2(Arc<Routes>),
+    V3(Arc<crate::wire3::Owners>),
 }
 
 impl RoutedHandle {
     /// Removes an owner, clears its selections and ends their subscriptions.
     /// A retirement racing an in-flight select is explicitly unsupported.
+    /// On protocol 3 it ends the subscriptions bound to that owner, and a
+    /// request naming it refuses `owner_unknown` until the router lists it
+    /// again.
     pub fn retire(&self, name: &str) {
-        lock(&self.routes.retired).insert(name.into());
-        let mut connections = lock(&self.routes.connections);
+        let routes = match &self.routes {
+            Handle::V2(routes) => routes,
+            Handle::V3(owners) => return owners.retire(name),
+        };
+        lock(&routes.retired).insert(name.into());
+        let mut connections = lock(&routes.connections);
         for (conn, selection) in connections.iter_mut() {
             if selection.name.as_deref() == Some(name) {
                 selection.name = None;
                 selection.retired = Some(name.into());
-                self.routes.router.release(*conn);
+                routes.router.release(*conn);
             }
         }
     }
@@ -163,7 +178,7 @@ impl Drop for Attachment<'_> {
     }
 }
 
-fn refusal(code: &str, message: &str, details: Value) -> Refusal {
+pub(crate) fn refusal(code: &str, message: &str, details: Value) -> Refusal {
     Refusal {
         code: code.into(),
         message: message.into(),
@@ -171,7 +186,7 @@ fn refusal(code: &str, message: &str, details: Value) -> Refusal {
     }
 }
 
-fn refused(id: Value, failure: Refusal) -> Value {
+pub(crate) fn refused(id: Value, failure: Refusal) -> Value {
     json!({"id": id, "ok": false, "error": failure})
 }
 
@@ -249,6 +264,7 @@ impl Routes {
                 "registry.discover",
                 json!({}),
                 None,
+                true,
             );
             if reply["ok"] != true {
                 return Err(
@@ -406,6 +422,7 @@ pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Res
     }
     socket_server(
         None,
+        None,
         Some(Arc::new(Routes {
             router: Box::new(router),
             operations,
@@ -449,11 +466,12 @@ pub type Current = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// already-composed owner client; the caller keeps its `RuntimeOwner`
 /// alive for as long as it serves.
 pub fn bind(client: KernelClient, socket: &Path) -> io::Result<WireServer> {
-    socket_server(Some(client), None, socket)
+    socket_server(Some(client), None, None, socket)
 }
 
-fn socket_server(
+pub(crate) fn socket_server(
     client: Option<KernelClient>,
+    v3: Option<Arc<crate::wire3::Owners>>,
     routed: Option<Arc<Routes>>,
     socket: &Path,
 ) -> io::Result<WireServer> {
@@ -464,6 +482,7 @@ fn socket_server(
     Ok(WireServer {
         client,
         routed,
+        v3,
         listener,
         socket: socket.to_path_buf(),
         current: None,
@@ -478,8 +497,13 @@ fn socket_server(
 impl WireServer {
     /// Host-only owner retirement control, available on routed servers.
     pub fn routed_handle(&self) -> Option<RoutedHandle> {
+        if let Some(owners) = self.v3.as_ref().filter(|owners| owners.routed()) {
+            return Some(RoutedHandle {
+                routes: Handle::V3(owners.clone()),
+            });
+        }
         self.routed.as_ref().map(|routes| RoutedHandle {
-            routes: routes.clone(),
+            routes: Handle::V2(routes.clone()),
         })
     }
 
@@ -551,6 +575,7 @@ impl WireServer {
                 ledger: self.ledger.clone(),
             });
             let routed = self.routed.clone();
+            let v3 = self.v3.clone();
             threads.retain(|thread| !thread.is_finished());
             let socket = Socket::new(stream);
             lock(&open).insert(accepted, socket.clone());
@@ -562,7 +587,10 @@ impl WireServer {
                 .name("cardo-wire-connection".into())
                 .spawn(move || {
                     let _ended = ended;
-                    connection(socket, endpoint, routed.as_deref());
+                    match v3 {
+                        Some(owners) => crate::wire3::connection(socket, endpoint, &owners),
+                        None => connection(socket, endpoint, routed.as_deref()),
+                    }
                 })
                 .expect("spawn a wire connection thread");
             threads.push(thread);
@@ -584,7 +612,7 @@ impl WireServer {
 pub(crate) struct Socket(Arc<UnixStream>);
 
 impl Socket {
-    fn new(stream: UnixStream) -> Socket {
+    pub(crate) fn new(stream: UnixStream) -> Socket {
         Socket(Arc::new(stream))
     }
 }
@@ -641,23 +669,28 @@ impl Drop for WireServer {
 }
 
 /// A lock whose holder panicked still guards consistent data here.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// One per-connection completer owns the pending reply channels. Its stop
 /// message drops every waiter and cancels through the command's original owner.
-struct HeldCall {
-    id: Value,
-    client: KernelClient,
-    command_id: CommandId,
-    reply: crossbeam_channel::Receiver<CorrelatedReply>,
-    request_log: RequestLog,
-    started: std::time::Instant,
-    operation: String,
+pub(crate) struct HeldCall {
+    pub(crate) id: Value,
+    pub(crate) client: KernelClient,
+    pub(crate) command_id: CommandId,
+    pub(crate) reply: crossbeam_channel::Receiver<CorrelatedReply>,
+    pub(crate) request_log: RequestLog,
+    pub(crate) started: std::time::Instant,
+    pub(crate) operation: String,
+    /// Puts the owner's answer into the connection's protocol.
+    pub(crate) finish: Finish,
 }
 
-struct HeldCalls {
+/// Maps an owner's answer to the line the connection's protocol writes.
+pub(crate) type Finish = Box<dyn FnOnce(Value) -> Value + Send>;
+
+pub(crate) struct HeldCalls {
     sender: crossbeam_channel::Sender<Option<HeldCall>>,
     outstanding: Arc<std::sync::atomic::AtomicUsize>,
     completed: crossbeam_channel::Receiver<()>,
@@ -665,7 +698,7 @@ struct HeldCalls {
 }
 
 impl HeldCalls {
-    fn new(writer: Arc<Mutex<Socket>>) -> Self {
+    pub(crate) fn new(writer: Arc<Mutex<Socket>>) -> Self {
         let (sender, incoming) = crossbeam_channel::unbounded::<Option<HeldCall>>();
         let (done, completed) = crossbeam_channel::bounded(1);
         let outstanding = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -701,7 +734,7 @@ impl HeldCalls {
                         let _ = done.try_send(());
                         continue;
                     }
-                    let answer = command_answer(call.id, reply);
+                    let answer = (call.finish)(command_answer(call.id, reply));
                     call.request_log.reply(&answer);
                     let sent = write_line(&mut socket, &answer);
                     drop(socket);
@@ -738,20 +771,20 @@ impl HeldCalls {
             stopped,
         }
     }
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
     }
     fn len(&self) -> usize {
         self.outstanding.load(Ordering::Acquire)
     }
-    fn capacity(&self) {
+    pub(crate) fn capacity(&self) {
         while self.len() >= 16 {
             if self.completed.recv().is_err() {
                 break;
             }
         }
     }
-    fn submit(&self, call: HeldCall) {
+    pub(crate) fn submit(&self, call: HeldCall) {
         self.outstanding.fetch_add(1, Ordering::AcqRel);
         if let Err(failed) = self.sender.send(Some(call)) {
             self.outstanding.fetch_sub(1, Ordering::AcqRel);
@@ -1003,7 +1036,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                             subscription_writer,
                             subscription,
                             render,
-                            context,
+                            |reader, writer| subscribed_requests(reader, writer, context),
                         )
                     {
                         endpoint = selected;
@@ -1039,6 +1072,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                 request_log,
                 started: std::time::Instant::now() - started.elapsed().wall,
                 operation: operation.unwrap_or_default(),
+                finish: Box::new(|answer| answer),
             });
             continue;
         }
@@ -1056,7 +1090,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
 
 /// One `op.<operation>` span, from the parsed request to its written reply
 /// line; a request that names no op has none.
-fn op_span(operation: Option<&str>, started: perf::Timer) {
+pub(crate) fn op_span(operation: Option<&str>, started: perf::Timer) {
     if let Some(operation) = operation {
         perf::record_measurement(&format!("op.{operation}"), started.elapsed());
     }
@@ -1065,7 +1099,7 @@ fn op_span(operation: Option<&str>, started: perf::Timer) {
 /// An off-ring `after` (wire v2 §3.2), or a ledger source that is unknown or
 /// can't answer (§3.7), leaves the connection unsubscribed and free to
 /// subscribe again.
-fn reusable(answer: &Value) -> bool {
+pub(crate) fn reusable(answer: &Value) -> bool {
     matches!(
         answer["error"]["code"].as_str(),
         Some("lag" | "source_unknown" | "source_unavailable")
@@ -1074,7 +1108,7 @@ fn reusable(answer: &Value) -> bool {
 
 /// The next line's bytes, or `None` at EOF or on a failed read. The bytes
 /// are not decoded here, so a line that is not UTF-8 can still be answered.
-fn read_line(reader: &mut BufReader<impl Read>) -> Option<Vec<u8>> {
+pub(crate) fn read_line(reader: &mut BufReader<impl Read>) -> Option<Vec<u8>> {
     let mut line = Vec::new();
     match reader.read_until(b'\n', &mut line) {
         Ok(0) | Err(_) => None,
@@ -1082,7 +1116,7 @@ fn read_line(reader: &mut BufReader<impl Read>) -> Option<Vec<u8>> {
     }
 }
 
-fn write_line(writer: &mut Socket, value: &Value) -> std::io::Result<()> {
+pub(crate) fn write_line(writer: &mut Socket, value: &Value) -> std::io::Result<()> {
     writer.write_all(format!("{value}\n").as_bytes())
 }
 
@@ -1110,7 +1144,9 @@ pub fn serve_subscription(
     }
     if sent.is_ok() {
         request_log.open(&answer);
-        subscribed(reader, writer, subscription, render, None);
+        subscribed(reader, writer, subscription, render, |reader, writer| {
+            subscribed_requests(reader, writer, None)
+        });
     }
     Ok(())
 }
@@ -1124,11 +1160,11 @@ fn subscribe_op(line: &str) -> Option<&'static str> {
 }
 
 /// Maps one change on a subscribed connection to the lines it emits.
-type Render = Box<dyn FnMut(&ServiceChange) -> Vec<Value> + Send>;
+pub(crate) type Render = Box<dyn FnMut(&ServiceChange) -> Vec<Value> + Send>;
 
 /// A subscribe request's reply, its runtime subscription, its renderer and
 /// the ring lines it replays before the first live line.
-type Subscribed = (Value, Subscription, Render, Vec<RingLine>);
+pub(crate) type Subscribed = (Value, Subscription, Render, Vec<RingLine>);
 
 /// A subscribe request's id and args, strictly shaped.
 fn subscribe_envelope(line: &str) -> Result<(Value, Value), Value> {
@@ -1146,7 +1182,7 @@ fn subscribe_envelope(line: &str) -> Result<(Value, Value), Value> {
     Ok((id, args))
 }
 
-fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Value> {
+pub(crate) fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Value> {
     let (id, args) = subscribe_envelope(line)?;
     let Some(args) = args.as_object() else {
         return Err(error(id, "invalid_argument", "args must be an object"));
@@ -1291,7 +1327,10 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
 
 /// `query.subscribe`: the matching rows of the subscription's own initial
 /// snapshot, then one `diff` per change to that row set.
-fn query_subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Value> {
+pub(crate) fn query_subscribe_request(
+    client: &KernelClient,
+    line: &str,
+) -> Result<Subscribed, Value> {
     let (id, args) = subscribe_envelope(line)?;
     let refuse = |failure: query::Failure| {
         json!({"id": id, "ok": false, "error": {
@@ -1418,13 +1457,15 @@ fn query_render(
     })
 }
 
-fn subscribed(
-    reader: &mut BufReader<impl Read + AsRawFd>,
+/// Streams `subscription` through `render` while `requests` answers the
+/// connection's other lines; ends with whatever `requests` returns.
+pub(crate) fn subscribed<R: Read + AsRawFd, T>(
+    reader: &mut BufReader<R>,
     stream: Socket,
     mut subscription: Subscription,
     mut render: Render,
-    routed: Option<(&Routes, ConnectionId)>,
-) -> Option<(Option<Endpoint>, Value)> {
+    requests: impl FnOnce(&mut BufReader<R>, &Mutex<Socket>) -> T,
+) -> T {
     let writer = Arc::new(Mutex::new(stream));
     let (stop, stopping) = crossbeam_channel::bounded::<()>(1);
     let stopped = Arc::new(AtomicBool::new(false));
@@ -1469,7 +1510,7 @@ fn subscribed(
             event_stopped.store(true, Ordering::Relaxed);
         })
         .expect("spawn a subscriber thread");
-    let rebound = subscribed_requests(reader, &writer, routed);
+    let rebound = requests(reader, &writer);
     {
         let _socket = lock(&writer);
         stopped.store(true, Ordering::Release);
@@ -1494,9 +1535,18 @@ fn routed_line(
     routes: &Routes,
     conn: ConnectionId,
 ) -> Result<Option<Vec<u8>>, ()> {
+    polled_line(reader, &|| routes.retired(conn).is_some())
+}
+
+/// The next line, polled so that `ended` can end the wait: `Err` once it
+/// holds, `Ok(None)` at EOF or on a failed read.
+pub(crate) fn polled_line(
+    reader: &mut BufReader<impl Read + AsRawFd>,
+    ended: &dyn Fn() -> bool,
+) -> Result<Option<Vec<u8>>, ()> {
     let mut line = Vec::new();
     loop {
-        if routes.retired(conn).is_some() {
+        if ended() {
             return Err(());
         }
         if reader.buffer().is_empty() {
@@ -1587,7 +1637,7 @@ fn subscribed_requests(
     None
 }
 
-fn error(id: Value, code: &str, message: &str) -> Value {
+pub(crate) fn error(id: Value, code: &str, message: &str) -> Value {
     json!({"id": id, "ok": false, "error": {"code": code, "message": message, "details": {}}})
 }
 
@@ -1611,6 +1661,7 @@ fn answer(
         arguments,
         cause,
         Some(pending),
+        true,
     );
     (line, detach, Some(operation.to_owned()))
 }
@@ -1657,18 +1708,24 @@ fn parse_request(line: &str) -> Result<ParsedRequest, Value> {
 
 /// Answers one well-formed request: a pre-dispatch verb here, anything else
 /// as a kernel command.
-fn dispatch(
+pub(crate) fn dispatch(
     client: &KernelClient,
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
     id: Value,
     operation: &str,
     arguments: Value,
     cause: Option<Value>,
+    dialect: bool,
 ) -> (Value, bool) {
-    dispatch_inner(client, current, id, operation, arguments, cause, None)
+    dispatch_inner(
+        client, current, id, operation, arguments, cause, None, dialect,
+    )
 }
 
-fn dispatch_inner(
+/// `dialect`: protocol 2's owner `document.inspect` exception (wire v2 §1)
+/// applies. Protocol 3 removed it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_inner(
     client: &KernelClient,
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
     id: Value,
@@ -1676,10 +1733,11 @@ fn dispatch_inner(
     mut arguments: Value,
     cause: Option<Value>,
     pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
+    dialect: bool,
 ) -> (Value, bool) {
     // Only document.inspect may use an owner's declared dialect. Read the
     // owner's discovery each time so provider enable/reload/disable applies.
-    let owner_inspect = if operation == "document.inspect" {
+    let owner_inspect = if dialect && operation == "document.inspect" {
         let (catalog, _) = dispatch(
             client,
             None,
@@ -1687,6 +1745,7 @@ fn dispatch_inner(
             "registry.discover",
             json!({}),
             None,
+            true,
         );
         if catalog["ok"] != true {
             let mut failure = catalog;
@@ -1972,7 +2031,7 @@ static REQUEST_SAMPLES: std::sync::LazyLock<Mutex<BTreeMap<(String, String, Stri
     std::sync::LazyLock::new(Mutex::default);
 
 /// Scope-bound completion ensures early returns and routing refusals log too.
-struct RequestLog {
+pub(crate) struct RequestLog {
     started: std::time::Instant,
     op: String,
     client: String,
@@ -1981,7 +2040,7 @@ struct RequestLog {
     stream: bool,
 }
 impl RequestLog {
-    fn new(line: &str) -> Self {
+    pub(crate) fn new(line: &str) -> Self {
         let started = std::time::Instant::now();
         let value = serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
         let caller = match value.get("caller") {
@@ -1998,7 +2057,7 @@ impl RequestLog {
             stream: false,
         }
     }
-    fn reply(&mut self, reply: &Value) {
+    pub(crate) fn reply(&mut self, reply: &Value) {
         self.outcome = if reply["ok"] == true {
             "ok"
         } else {
@@ -2006,7 +2065,7 @@ impl RequestLog {
         }
         .into();
     }
-    fn open(&mut self, reply: &Value) {
+    pub(crate) fn open(&mut self, reply: &Value) {
         self.reply(reply);
         self.stream = true;
         self.emit("rpc.stream.open", None);
