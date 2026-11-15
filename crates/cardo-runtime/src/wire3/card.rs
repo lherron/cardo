@@ -13,6 +13,7 @@
 //! discovery, so the `cardo` binary prints it with no kernel running.
 
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// The base card's budget, in estimated tokens.
 pub const BASE_BUDGET: usize = 1500;
@@ -343,7 +344,7 @@ const BASE_TEXT: &[&str] = &[
 ];
 
 /// The base card from the base provider's protocol 3 discovery (`catalog`):
-/// the fixed text, one line per built-in operation and base type, and the
+/// the fixed text, built-ins grouped by family, one line per base type, and the
 /// base error codes.
 pub fn from_base(catalog: &Value) -> Card {
     let base = |family: &str| -> Vec<&Value> {
@@ -364,12 +365,24 @@ pub fn from_base(catalog: &Value) -> Card {
     );
     fit(BASE_BUDGET, |cut| {
         let mut body: Vec<String> = BASE_TEXT.iter().map(|line| (*line).to_owned()).collect();
+        let mut families: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for op in base("operations") {
+            let name = op["name"].as_str().unwrap_or("");
+            let (family, verb) = name.split_once('.').unwrap_or((name, ""));
+            families.entry(family).or_default().push(verb);
+        }
         section(
             &mut body,
             "built-ins",
-            base("operations")
-                .iter()
-                .map(|op| operation_line(op, cut))
+            families
+                .into_iter()
+                .map(|(family, verbs)| {
+                    if verbs == [""] {
+                        family.to_owned()
+                    } else {
+                        format!("{family}.{{{}}}", verbs.join(", "))
+                    }
+                })
                 .collect(),
         );
         section(

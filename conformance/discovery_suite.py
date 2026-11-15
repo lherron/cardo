@@ -298,7 +298,10 @@ def card(run):
     base_lines = _card_lines(base_text, "built-ins")
     for op in whole["operations"]:
         if op["provider"] == "cardo" and op["name"] not in OPTIONAL_BUILT_INS:
-            check(any(line.startswith(op["name"] + "(") for line in base_lines),
+            family, dot, verb = op["name"].partition(".")
+            listed = [line for line in base_lines if line.startswith(family + ".{")]
+            check((not dot and family in base_lines) or
+                  any(verb in line[len(family) + 2:-1].split(", ") for line in listed),
                   f"the base card lists the built-in {op['name']}", base_text)
     for word in ("fence", "exit", "fix", "@<owner>"):
         check(word in base_text, f"the base card states {word}", base_text)
