@@ -1,8 +1,8 @@
-//! The per-document write lane (spec §4.3), shared by every adapter.
+//! The per-graph write lane (spec §4.3), shared by every adapter.
 //!
-//! One command at a time holds a document's lane while its work runs off the
-//! owner. Any other write to that document parks behind it as queued work;
-//! reads and writes to other documents continue. Releasing the lane hands it
+//! One command at a time holds a graph's lane while its work runs off the
+//! owner. Any other write to that graph parks behind it as queued work;
+//! reads and writes to other graphs continue. Releasing the lane hands it
 //! to the oldest parked command and yields the completion that resumes it.
 
 use crate::service::{CommandId, WorkCompletion, WorkId, WorkRequest};
@@ -13,9 +13,9 @@ use std::collections::{BTreeMap, VecDeque};
 /// execute it: the lane resumes it by sending its completion.
 pub const QUEUED_WORK_KIND: &str = "core.queued";
 
-/// A command waiting for its document's lane.
+/// A command waiting for its graph's lane.
 pub struct Parked<C> {
-    pub document_id: String,
+    pub graph_id: String,
     pub command_id: CommandId,
     pub command: C,
 }
@@ -37,24 +37,24 @@ impl<C> Default for WriteLanes<C> {
 }
 
 impl<C> WriteLanes<C> {
-    pub fn holder(&self, document_id: &str) -> Option<CommandId> {
-        self.held.get(document_id).copied()
+    pub fn holder(&self, graph_id: &str) -> Option<CommandId> {
+        self.held.get(graph_id).copied()
     }
 
-    /// Whether another command holds this document's lane.
-    pub fn blocks(&self, document_id: &str, command_id: CommandId) -> bool {
+    /// Whether another command holds this graph's lane.
+    pub fn blocks(&self, graph_id: &str, command_id: CommandId) -> bool {
         self.held
-            .get(document_id)
+            .get(graph_id)
             .is_some_and(|holder| *holder != command_id)
     }
 
-    pub fn hold(&mut self, document_id: &str, command_id: CommandId) {
-        self.held.insert(document_id.into(), command_id);
+    pub fn hold(&mut self, graph_id: &str, command_id: CommandId) {
+        self.held.insert(graph_id.into(), command_id);
     }
 
     /// Park `command` behind the lane's holder. The returned work is pending
     /// until [`WriteLanes::release`] resumes it.
-    pub fn park(&mut self, document_id: &str, command_id: CommandId, command: C) -> WorkRequest {
+    pub fn park(&mut self, graph_id: &str, command_id: CommandId, command: C) -> WorkRequest {
         let work = WorkRequest {
             work_id: uuid::Uuid::new_v4(),
             command_id,
@@ -65,13 +65,13 @@ impl<C> WriteLanes<C> {
         self.parked.insert(
             work.work_id,
             Parked {
-                document_id: document_id.into(),
+                graph_id: graph_id.into(),
                 command_id,
                 command,
             },
         );
         self.queued
-            .entry(document_id.into())
+            .entry(graph_id.into())
             .or_default()
             .push_back(work.work_id);
         work
@@ -88,14 +88,14 @@ impl<C> WriteLanes<C> {
 
     /// Free the lane. The oldest parked command, if any, becomes the holder,
     /// and the caller sends the returned completion to resume it.
-    pub fn release(&mut self, document_id: &str) -> Option<WorkCompletion> {
-        self.held.remove(document_id);
-        let queue = self.queued.get_mut(document_id)?;
+    pub fn release(&mut self, graph_id: &str) -> Option<WorkCompletion> {
+        self.held.remove(graph_id);
+        let queue = self.queued.get_mut(graph_id)?;
         let mut resume = None;
         if let Some(work_id) = queue.pop_front()
             && let Some(parked) = self.parked.get(&work_id)
         {
-            self.held.insert(document_id.into(), parked.command_id);
+            self.held.insert(graph_id.into(), parked.command_id);
             resume = Some(WorkCompletion {
                 work_id,
                 command_id: parked.command_id,
@@ -103,7 +103,7 @@ impl<C> WriteLanes<C> {
             });
         }
         if queue.is_empty() {
-            self.queued.remove(document_id);
+            self.queued.remove(graph_id);
         }
         resume
     }
@@ -112,11 +112,11 @@ impl<C> WriteLanes<C> {
     /// lane passes on and the completion for the next holder is returned.
     pub fn cancel(&mut self, work_id: &WorkId) -> Option<(Parked<C>, Option<WorkCompletion>)> {
         let parked = self.parked.remove(work_id)?;
-        if let Some(queue) = self.queued.get_mut(&parked.document_id) {
+        if let Some(queue) = self.queued.get_mut(&parked.graph_id) {
             queue.retain(|item| item != work_id);
         }
-        let resume = if self.held.get(&parked.document_id) == Some(&parked.command_id) {
-            self.release(&parked.document_id)
+        let resume = if self.held.get(&parked.graph_id) == Some(&parked.command_id) {
+            self.release(&parked.graph_id)
         } else {
             None
         };

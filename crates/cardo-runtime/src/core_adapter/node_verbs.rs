@@ -5,7 +5,7 @@
 
 use super::failure;
 use crate::service::DispatchFailure;
-use cardo_core::doms::{Doms, Link};
+use cardo_core::graph_data::{GraphData, Link};
 use cardo_core::{Context, CoreEdit, NodeEdits};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -95,8 +95,9 @@ fn require_generic(type_name: &str, context: &Context) -> Result<Vec<String>, Di
 }
 
 /// The type of an existing node, or `node_missing`.
-fn existing<'a>(doms: &'a Doms, id: &str) -> Result<&'a str, DispatchFailure> {
-    doms.get(id)
+fn existing<'a>(graph_data: &'a GraphData, id: &str) -> Result<&'a str, DispatchFailure> {
+    graph_data
+        .get(id)
         .map(|node| node.type_name.as_str())
         .ok_or_else(|| failure("node_missing", id))
 }
@@ -109,14 +110,14 @@ fn key_field(path: &str) -> &str {
 pub(super) fn edits(
     verb: &str,
     arguments: Value,
-    doms: &Doms,
+    graph_data: &GraphData,
     context: &Context,
 ) -> Result<Vec<CoreEdit>, DispatchFailure> {
     Ok(match verb {
         "node.set" => {
             let args: SetArgs = parse(arguments)?;
             let natural_key = require_generic(&args.type_name, context)?;
-            let current = doms.get(&args.id);
+            let current = graph_data.get(&args.id);
             let domain = args
                 .domain
                 .or_else(|| current.map(|node| node.domain_attributes.clone()))
@@ -171,7 +172,7 @@ pub(super) fn edits(
             if args.set.is_empty() && args.unset.is_empty() {
                 return Err(failure("invalid_input", "node.patch needs set or unset"));
             }
-            let natural_key = require_generic(existing(doms, &args.id)?, context)?;
+            let natural_key = require_generic(existing(graph_data, &args.id)?, context)?;
             if let Some(path) = args
                 .set
                 .keys()
@@ -191,7 +192,7 @@ pub(super) fn edits(
         }
         "node.link" => {
             let args: LinkVerbArgs = parse(arguments)?;
-            require_generic(existing(doms, &args.id)?, context)?;
+            require_generic(existing(graph_data, &args.id)?, context)?;
             vec![CoreEdit::SetLink {
                 id: args.id,
                 hierarchy: args.hierarchy,
@@ -203,7 +204,7 @@ pub(super) fn edits(
         }
         "node.unlink" => {
             let args: UnlinkArgs = parse(arguments)?;
-            require_generic(existing(doms, &args.id)?, context)?;
+            require_generic(existing(graph_data, &args.id)?, context)?;
             vec![CoreEdit::SetLink {
                 id: args.id,
                 hierarchy: args.hierarchy,
@@ -215,7 +216,7 @@ pub(super) fn edits(
         }
         _ => {
             let args: RemoveArgs = parse(arguments)?;
-            require_generic(existing(doms, &args.id)?, context)?;
+            require_generic(existing(graph_data, &args.id)?, context)?;
             vec![CoreEdit::Delete(vec![args.id])]
         }
     })

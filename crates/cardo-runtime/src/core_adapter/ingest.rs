@@ -9,8 +9,8 @@ use crate::ingest::{
 };
 use crate::redproof::broken;
 use crate::service::{AdapterChange, ChangeKind, DispatchFailure, fatal_on_panic};
-use cardo_core::document::{CoreEdit, Document, Domain, Origin};
-use cardo_core::doms::{KeyedTarget, Node};
+use cardo_core::graph::{CoreEdit, Graph, Origin, Rules};
+use cardo_core::graph_data::{KeyedTarget, Node};
 use cardo_core::schema::{JsonSchema, ObjectSchema, StringSchema};
 use cardo_core::{
     Context, Fence, INGEST_CURSOR_TYPE, NodeScopedFence, NodeTypeDeclaration, OperationKind,
@@ -85,7 +85,8 @@ pub(super) fn cursor_declarations() -> ProviderDeclarations {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Attach {
-    document_id: String,
+    #[serde(rename = "document_id")]
+    graph_id: String,
     binding: String,
     operation: String,
     config: Value,
@@ -102,7 +103,8 @@ struct Attach {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Named {
-    document_id: String,
+    #[serde(rename = "document_id")]
+    graph_id: String,
     binding: String,
 }
 
@@ -110,7 +112,8 @@ struct Named {
 #[serde(deny_unknown_fields)]
 struct Status {
     #[serde(default)]
-    document_id: Option<String>,
+    #[serde(rename = "document_id")]
+    graph_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -210,7 +213,7 @@ fn invalid(error: serde_json::Error) -> DispatchFailure {
     failure("invalid_input", &error.to_string())
 }
 
-impl<D: Domain + Send + 'static> CoreAdapter<D>
+impl<D: Rules + Send + 'static> CoreAdapter<D>
 where
     D::Edit: Send,
 {
@@ -232,11 +235,9 @@ where
                 self.attach(args, changes)
             }
             "ingest.detach" => {
-                let Named {
-                    document_id,
-                    binding,
-                } = serde_json::from_value(arguments).map_err(invalid)?;
-                let key = (document_id, binding);
+                let Named { graph_id, binding } =
+                    serde_json::from_value(arguments).map_err(invalid)?;
+                let key = (graph_id, binding);
                 if !self.ingest.detach(&key) {
                     return Err(failure("binding_unknown", &key.1));
                 }
@@ -245,11 +246,9 @@ where
                 Ok(json!({"document_id": key.0, "binding": key.1, "detached": true}))
             }
             "ingest.wake" => {
-                let Named {
-                    document_id,
-                    binding,
-                } = serde_json::from_value(arguments).map_err(invalid)?;
-                let key = (document_id, binding);
+                let Named { graph_id, binding } =
+                    serde_json::from_value(arguments).map_err(invalid)?;
+                let key = (graph_id, binding);
                 if self.ingest.get(&key).is_none() {
                     return Err(failure("binding_unknown", &key.1));
                 }
@@ -258,14 +257,14 @@ where
                 Ok(json!({"document_id": key.0, "binding": key.1, "state": status["state"]}))
             }
             _ => {
-                let Status { document_id } = serde_json::from_value(arguments).map_err(invalid)?;
-                if let Some(id) = &document_id {
-                    self.document(id)?;
+                let Status { graph_id } = serde_json::from_value(arguments).map_err(invalid)?;
+                if let Some(id) = &graph_id {
+                    self.graph(id)?;
                 }
                 let keys: Vec<BindingKey> = self
                     .ingest
                     .keys()
-                    .filter(|(document, _)| document_id.as_ref().is_none_or(|id| id == document))
+                    .filter(|(graph, _)| graph_id.as_ref().is_none_or(|id| id == graph))
                     .cloned()
                     .collect();
                 let bindings: Vec<Value> = keys
@@ -301,7 +300,7 @@ where
                 &format!("resync_every_ms is at least {MIN_INTERVAL_MS}"),
             ));
         }
-        let document = self.document(&args.document_id)?;
+        let graph = self.graph(&args.graph_id)?;
         let context = self.context();
         let entry = context
             .registry()
@@ -339,15 +338,15 @@ where
         };
         // A cursor belongs to one stream definition (§3.2): the same
         // operation and config resume it, anything else resets the binding.
-        let stored = document
-            .doms()
+        let stored = graph
+            .graph_data()
             .get(&cursor_id(&args.binding))
             .map(|node| node.payload.clone());
         let resumed = stored.as_ref().is_some_and(|payload| {
             payload.get("operation") == Some(&json!(args.operation))
                 && payload.get("config") == Some(&args.config)
         });
-        let key = (args.document_id, args.binding);
+        let key = (args.graph_id, args.binding);
         self.sources.remove(&key);
         // The new epoch is taken before the reset stages, so a run of the
         // previous attach can never commit into the reset stream.
@@ -380,7 +379,7 @@ where
                 .clone();
             self.start_source(&key, worker, entry, config, 0);
         }
-        // A new binding hasn't caught up, so the document is bootstrapping
+        // A new binding hasn't caught up, so the graph is bootstrapping
         // again from this attach (R3).
         self.refresh_sweep(&key);
         self.update_bootstrapping(&key.0, changes);
@@ -457,9 +456,8 @@ where
         }
     }
 
-    pub(super) fn stop_document_sources(&mut self, document_id: &str) {
-        self.sources
-            .retain(|(document, _), _| document != document_id);
+    pub(super) fn stop_graph_sources(&mut self, graph_id: &str) {
+        self.sources.retain(|(graph, _), _| graph != graph_id);
     }
 
     pub(super) fn stop_provider_sources(&mut self, provider: &str) {
@@ -545,7 +543,7 @@ where
                     "violation":event.violation});
                 changes.push(Self::change(
                     ChangeKind::IngestSource,
-                    self.documents.get(&key.0),
+                    self.graphs.get(&key.0),
                     Some(detail),
                     None,
                 ));
@@ -568,9 +566,9 @@ where
             .get(&binding.operation)
             .map(|entry| entry.provider.clone());
         let cursor = self
-            .documents
+            .graphs
             .get(&key.0)
-            .and_then(|document| document.doms().get(&cursor_id(&key.1)))
+            .and_then(|graph| graph.graph_data().get(&cursor_id(&key.1)))
             .map(|node| {
                 (
                     node.payload.get("cursor").cloned().unwrap_or(Value::Null),
@@ -584,9 +582,9 @@ where
             self.timeout,
         )?;
         let quarantine = self
-            .documents
+            .graphs
             .get(&key.0)
-            .and_then(|document| document.doms().get(&cursor_id(&key.1)))
+            .and_then(|graph| graph.graph_data().get(&cursor_id(&key.1)))
             .and_then(|node| node.payload.get("quarantine"))
             .cloned()
             .unwrap_or_else(|| json!([]));
@@ -612,7 +610,7 @@ where
         let binding = self.ingest.get(key).expect("started binding");
         let (operation, config) = (binding.operation.clone(), binding.config.clone());
         let prepared = (|| {
-            let document = self.document(&key.0)?;
+            let graph = self.graph(&key.0)?;
             let context = self.context();
             let entry = context
                 .registry()
@@ -629,7 +627,7 @@ where
                 .get(&entry.provider)
                 .map(|worker| worker.call.clone())
                 .ok_or_else(|| failure("worker_unknown", &entry.provider))?;
-            let read = document.doms().get(&cursor_id(&key.1)).map(|node| {
+            let read = graph.graph_data().get(&cursor_id(&key.1)).map(|node| {
                 (
                     node.payload.get("cursor").cloned().unwrap_or(Value::Null),
                     node.updated_revision,
@@ -638,7 +636,7 @@ where
             Ok((
                 worker,
                 entry.declaration.writes.clone(),
-                document.session().to_owned(),
+                graph.session().to_owned(),
                 read,
             ))
         })();
@@ -737,21 +735,21 @@ where
             }
         }
         while let Ok(run) = self.ingest_runs.1.try_recv() {
-            let document_id = run.key.0.clone();
-            if self.lanes.holder(&document_id).is_some() {
+            let graph_id = run.key.0.clone();
+            if self.lanes.holder(&graph_id).is_some() {
                 // Wait for the lane in order behind the commands before it.
-                let work =
-                    self.lanes
-                        .park(&document_id, uuid::Uuid::new_v4(), LaneWork::Ingest(run));
+                let work = self
+                    .lanes
+                    .park(&graph_id, uuid::Uuid::new_v4(), LaneWork::Ingest(run));
                 self.ingest_turns.insert(work.work_id);
             } else {
                 self.finish_run(run, &mut changes);
             }
         }
         while !self.ingest_holding.is_empty() {
-            for (document_id, run) in std::mem::take(&mut self.ingest_holding) {
+            for (graph_id, run) in std::mem::take(&mut self.ingest_holding) {
                 self.finish_run(run, &mut changes);
-                self.release_lane(&document_id);
+                self.release_lane(&graph_id);
             }
         }
         changes
@@ -797,8 +795,8 @@ where
             Ok(reply) => reply,
             Err(failure) => return error(&failure.code, &failure.message),
         };
-        match self.documents.get(&run.key.0) {
-            Some(document) if document.session() == run.session => {}
+        match self.graphs.get(&run.key.0) {
+            Some(graph) if graph.session() == run.session => {}
             _ => {
                 return Settled::Discarded {
                     reason: "the document was closed or reopened during the call".into(),
@@ -856,10 +854,10 @@ where
         // for a scope homed elsewhere); either's remove, explicit or expired,
         // would delete the other's live node and refuse on its children.
         let foreign: BTreeSet<Key> = self
-            .documents
+            .graphs
             .get(&run.key.0)
             .expect("checked document")
-            .doms()
+            .graph_data()
             .nodes()
             .values()
             .filter(|node| {
@@ -883,9 +881,9 @@ where
             .filter(|edit| matches!(edit, CoreEdit::Upsert { .. }))
             .filter_map(|edit| edit_key(edit, &context))
             .collect();
-        let document = self.documents.get(&run.key.0).expect("checked document");
-        let stamped = stamped(document, &run.key.1, &context);
-        let previous_quarantine = quarantine(document, &run.key.1, &context);
+        let graph = self.graphs.get(&run.key.0).expect("checked document");
+        let stamped = stamped(graph, &run.key.1, &context);
+        let previous_quarantine = quarantine(graph, &run.key.1, &context);
         let mut next_quarantine = previous_quarantine.clone();
         let held: BTreeSet<&Key> = stamped.iter().map(|node| &node.key).collect();
         let added = upserted.iter().filter(|key| !held.contains(key)).count() as u64;
@@ -918,7 +916,7 @@ where
             !page && run.read.as_ref().map(|(cursor, _)| cursor) != Some(&answer.cursor);
         let mut count = edits.len() + removes.len();
         edits.extend(removes);
-        order_remove_runs(&mut edits, document, &context);
+        order_remove_runs(&mut edits, graph, &context);
         // Clear only nodes whose own edits commit. A pass can also retire
         // an absent key it never re-emitted, including on a metadata-only Page.
         if !next_quarantine.is_empty() {
@@ -927,8 +925,8 @@ where
                 .filter_map(|edit| edit_key(edit, &context))
                 .collect();
             let existing: BTreeSet<Key> = if last_page {
-                document
-                    .doms()
+                graph
+                    .graph_data()
                     .nodes()
                     .values()
                     .filter_map(|node| stamped_node(node, &context).map(|node| node.key))
@@ -992,16 +990,13 @@ where
             None => ReadPredicate::Absent { id: id.clone() },
         };
         let target = Target::Fence(Fence::NodeScoped(NodeScopedFence {
-            document_id: run.key.0.clone(),
+            graph_id: run.key.0.clone(),
             session: run.session,
             reads: vec![read],
         }));
-        let document = self
-            .documents
-            .get_mut(&run.key.0)
-            .expect("checked document");
+        let graph = self.graphs.get_mut(&run.key.0).expect("checked document");
         let origin = Origin::new(run.operation.clone(), "ingest").with_cause(answer.cause.clone());
-        let initial = stage_ingest(document, &target, edits, origin.clone(), &context);
+        let initial = stage_ingest(graph, &target, edits, origin.clone(), &context);
         let mut quarantined = 0;
         let staged = match initial {
             Ok(stage) => Ok(stage),
@@ -1009,13 +1004,13 @@ where
                 // The fast path did no partitioning or edit cloning. Only
                 // after an edit refusal recover its original batch here.
                 edits.retain(|edit| !matches!(edit, CoreEdit::PutById { .. }));
-                let units = isolation_units(&edits, document, &context);
+                let units = isolation_units(&edits, graph, &context);
                 let mut passing = BTreeSet::new();
                 let mut refused_keys = BTreeSet::new();
                 let mut partial_quarantine = previous_quarantine.clone();
                 for unit in units {
                     let batch = unit.iter().map(|index| edits[*index].clone()).collect();
-                    match stage_ingest(document, &target, batch, origin.clone(), &context) {
+                    match stage_ingest(graph, &target, batch, origin.clone(), &context) {
                         Ok(_) => passing.extend(unit),
                         Err((unit_refusal, _)) if edit_refusal(&unit_refusal) => {
                             let failed = refused(unit_refusal);
@@ -1088,21 +1083,21 @@ where
                     // Every partial Page changes durable quarantine. Its
                     // cursor value stays the same under the existing fence.
                     batch.push(cursor_put(&partial_quarantine));
-                    stage_ingest(document, &target, batch, origin, &context)
+                    stage_ingest(graph, &target, batch, origin, &context)
                         .map_err(|(refusal, _)| refusal)
                 }
             }
             Err((refusal, _)) => Err(refusal),
         };
-        let outcome = staged
-            .and_then(|stage| crate::perf::span("commit", || document.commit(stage, &context)));
+        let outcome =
+            staged.and_then(|stage| crate::perf::span("commit", || graph.commit(stage, &context)));
         match outcome {
             Ok(receipt) => {
                 let receipt_id = receipt.receipt_id.clone();
                 let cause = receipt.cause.clone();
                 changes.push(Self::change(
                     ChangeKind::Receipt,
-                    Some(document),
+                    Some(graph),
                     Some(json!(receipt)),
                     None,
                 ));
@@ -1155,11 +1150,11 @@ where
     fn refresh_sweep(&mut self, key: &BindingKey) {
         let context = self.context();
         let at = self
-            .documents
+            .graphs
             .get(&key.0)
             .filter(|_| !broken("skip_sweep"))
-            .and_then(|document| {
-                stamped(document, &key.1, &context)
+            .and_then(|graph| {
+                stamped(graph, &key.1, &context)
                     .iter()
                     .filter_map(|node| node.live_until)
                     .min()
@@ -1167,28 +1162,24 @@ where
         self.ingest.sweep_at(key, at);
     }
 
-    /// A rebuildable document's `bootstrapping` flag (projections v1 §5,
+    /// A rebuildable graph's `bootstrapping` flag (projections v1 §5,
     /// R2): true until every binding has answered `caught_up: true` since
-    /// its last attach or reset. Only a document whose every binding's
-    /// operation reports catch-up has one; an `ingest_only` document has it
+    /// its last attach or reset. Only a graph whose every binding's
+    /// operation reports catch-up has one; an `ingest_only` graph has it
     /// from open, before any binding attaches.
-    pub(super) fn bootstrapping(&self, document_id: &str) -> Option<bool> {
-        let document = self.documents.get(document_id)?;
-        if !document.is_rebuildable() {
+    pub(super) fn bootstrapping(&self, graph_id: &str) -> Option<bool> {
+        let graph = self.graphs.get(graph_id)?;
+        if !graph.is_rebuildable() {
             return None;
         }
         let mut bound = false;
         let mut caught_up = true;
-        for key in self
-            .ingest
-            .keys()
-            .filter(|(document, _)| document == document_id)
-        {
+        for key in self.ingest.keys().filter(|(graph, _)| graph == graph_id) {
             bound = true;
             caught_up &= self.ingest.caught_up(key)?;
         }
         if !bound {
-            return self.ingest_only.contains(document_id).then_some(true);
+            return self.ingest_only.contains(graph_id).then_some(true);
         }
         Some(!caught_up)
     }
@@ -1197,21 +1188,21 @@ where
     /// in either direction.
     pub(super) fn update_bootstrapping(
         &mut self,
-        document_id: &str,
+        graph_id: &str,
         changes: &mut Vec<AdapterChange>,
     ) {
-        let now = self.bootstrapping(document_id);
+        let now = self.bootstrapping(graph_id);
         let before = match now {
-            Some(flag) => self.flags.insert(document_id.to_owned(), flag),
-            None => self.flags.remove(document_id),
+            Some(flag) => self.flags.insert(graph_id.to_owned(), flag),
+            None => self.flags.remove(graph_id),
         };
         if let Some(flag) = now
             && before != Some(flag)
         {
             changes.push(Self::change(
-                ChangeKind::DocumentBootstrapping,
+                ChangeKind::GraphBootstrapping,
                 None,
-                Some(json!({"document_id": document_id, "bootstrapping": flag})),
+                Some(json!({"document_id": graph_id, "bootstrapping": flag})),
                 None,
             ));
         }
@@ -1226,9 +1217,9 @@ where
         changes: &mut Vec<AdapterChange>,
     ) -> Result<Option<String>, DispatchFailure> {
         let cursor = cursor_id(&key.1);
-        let document = self.document(&key.0)?;
-        let ids: Vec<String> = document
-            .doms()
+        let graph = self.graph(&key.0)?;
+        let ids: Vec<String> = graph
+            .graph_data()
             .nodes()
             .iter()
             .filter(|(id, node)| {
@@ -1241,10 +1232,10 @@ where
         if ids.is_empty() {
             return Ok(None);
         }
-        let target = Target::Fence(Fence::WholeDocument(document.fence()));
+        let target = Target::Fence(Fence::WholeGraph(graph.fence()));
         let context = self.context();
-        let document = self.documents.get_mut(&key.0).expect("checked document");
-        let stage = document
+        let graph = self.graphs.get_mut(&key.0).expect("checked document");
+        let stage = graph
             .stage_core(
                 &target,
                 vec![CoreEdit::Delete(ids)],
@@ -1253,11 +1244,11 @@ where
             )
             .map_err(refused)?;
         let receipt =
-            crate::perf::span("commit", || document.commit(stage, &context)).map_err(refused)?;
+            crate::perf::span("commit", || graph.commit(stage, &context)).map_err(refused)?;
         let receipt_id = receipt.receipt_id.clone();
         changes.push(Self::change(
             ChangeKind::Receipt,
-            Some(document),
+            Some(graph),
             Some(json!(receipt)),
             None,
         ));
@@ -1443,21 +1434,17 @@ fn expire(
 
 /// Order only adjacent removes: an upsert between runs may renew a key
 /// removed by an earlier expired upsert. Depth comes from the pre-commit
-/// document and includes parents in every hierarchy, not just one lineage.
+/// graph and includes parents in every hierarchy, not just one lineage.
 ///
 /// A remove can land in a later run than its ancestor's: the provider resends
 /// an expired parent ahead of a live upsert, and the sweep appends the expired
 /// children it never resent. A remove whose key no other edit in the batch
 /// touches commutes with every upsert, so it first moves up to just before the
 /// earliest ancestor remove, joining that run.
-fn order_remove_runs<D: Domain>(
-    edits: &mut Vec<CoreEdit>,
-    document: &Document<D>,
-    context: &Context,
-) {
-    fn depth<D: Domain>(
+fn order_remove_runs<D: Rules>(edits: &mut Vec<CoreEdit>, graph: &Graph<D>, context: &Context) {
+    fn depth<D: Rules>(
         id: &str,
-        document: &Document<D>,
+        graph: &Graph<D>,
         depths: &mut BTreeMap<String, usize>,
         visiting: &mut BTreeSet<String>,
     ) -> usize {
@@ -1469,11 +1456,11 @@ fn order_remove_runs<D: Domain>(
         if !visiting.insert(id.to_owned()) {
             return 0;
         }
-        let result = document.doms().get(id).map_or(0, |node| {
+        let result = graph.graph_data().get(id).map_or(0, |node| {
             node.hierarchies
                 .values()
                 .filter_map(|link| link.parent.as_deref())
-                .map(|parent| 1 + depth(parent, document, depths, visiting))
+                .map(|parent| 1 + depth(parent, graph, depths, visiting))
                 .max()
                 .unwrap_or(0)
         });
@@ -1488,8 +1475,8 @@ fn order_remove_runs<D: Domain>(
     {
         return;
     }
-    let nodes: BTreeMap<Key, &Node> = document
-        .doms()
+    let nodes: BTreeMap<Key, &Node> = graph
+        .graph_data()
         .nodes()
         .values()
         .filter_map(|node| stamped_node(node, context).map(|stamped| (stamped.key, node.as_ref())))
@@ -1520,7 +1507,7 @@ fn order_remove_runs<D: Domain>(
             .filter_map(|link| link.parent.as_deref())
             .collect();
         while let Some(id) = pending.pop() {
-            if let Some(parent) = document.doms().get(id)
+            if let Some(parent) = graph.graph_data().get(id)
                 && ancestors.insert(id)
             {
                 pending.extend(
@@ -1550,9 +1537,7 @@ fn order_remove_runs<D: Domain>(
             std::cmp::Reverse(
                 edit_key(edit, context)
                     .and_then(|key| nodes.get(&key))
-                    .map_or(0, |node| {
-                        depth(&node.id, document, &mut depths, &mut visiting)
-                    }),
+                    .map_or(0, |node| depth(&node.id, graph, &mut depths, &mut visiting)),
             )
         });
     }
@@ -1578,9 +1563,9 @@ impl Stamped {
 /// Every keyed node stamped with `binding` as its `source`. A
 /// `live_until` that isn't a time is treated as live: the commit that
 /// wrote it already checked it.
-fn stamped<D: Domain>(document: &Document<D>, binding: &str, context: &Context) -> Vec<Stamped> {
-    document
-        .doms()
+fn stamped<D: Rules>(graph: &Graph<D>, binding: &str, context: &Context) -> Vec<Stamped> {
+    graph
+        .graph_data()
         .nodes()
         .values()
         .filter(|node| {
@@ -1640,14 +1625,14 @@ fn edit_refusal(refusal: &cardo_core::Refusal) -> bool {
     )
 }
 
-fn stage_ingest<D: Domain>(
-    document: &Document<D>,
+fn stage_ingest<D: Rules>(
+    graph: &Graph<D>,
     target: &Target,
     edits: Vec<CoreEdit>,
     origin: Origin,
     context: &Context,
-) -> Result<cardo_core::document::Stage<D::Edit>, (cardo_core::Refusal, Vec<CoreEdit>)> {
-    document
+) -> Result<cardo_core::graph::Stage<D::Edit>, (cardo_core::Refusal, Vec<CoreEdit>)> {
+    graph
         .stage_core_retaining(target, edits, origin, context)
         .and_then(|mut stage| {
             if !stage.extension_checks().is_empty() {
@@ -1675,13 +1660,13 @@ struct Quarantined {
     attempts: u64,
 }
 
-fn quarantine<D: Domain>(
-    document: &Document<D>,
+fn quarantine<D: Rules>(
+    graph: &Graph<D>,
     binding: &str,
     context: &Context,
 ) -> BTreeMap<Key, Quarantined> {
-    document
-        .doms()
+    graph
+        .graph_data()
         .get(&cursor_id(binding))
         .and_then(|node| node.payload.get("quarantine"))
         .and_then(|value| serde_json::from_value::<Vec<Quarantined>>(value.clone()).ok())
@@ -1706,9 +1691,9 @@ fn quarantine<D: Domain>(
 
 /// Connected components of touched nodes only. Edges include both the
 /// incoming relationships and the pre-run relationships being replaced.
-fn isolation_units<D: Domain>(
+fn isolation_units<D: Rules>(
     edits: &[CoreEdit],
-    document: &Document<D>,
+    graph: &Graph<D>,
     context: &Context,
 ) -> Vec<Vec<usize>> {
     let mut by_key: BTreeMap<Key, usize> = BTreeMap::new();
@@ -1731,8 +1716,8 @@ fn isolation_units<D: Domain>(
             join(&mut parents, index, previous);
         }
     }
-    let by_id: BTreeMap<&str, usize> = document
-        .doms()
+    let by_id: BTreeMap<&str, usize> = graph
+        .graph_data()
         .nodes()
         .values()
         .filter_map(|node| {
@@ -1793,7 +1778,7 @@ fn isolation_units<D: Domain>(
             }
         }
     }
-    for node in document.doms().nodes().values() {
+    for node in graph.graph_data().nodes().values() {
         let Some(index) = by_id.get(node.id.as_str()).copied() else {
             continue;
         };

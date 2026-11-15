@@ -1,7 +1,7 @@
 //! Run with: cargo run --release --locked -p cardo-core --example perf
-use cardo_core::doms::{Doms, Link, Node, NodeLayer};
+use cardo_core::graph_data::{GraphData, Link, Node, NodeLayer};
 use cardo_core::{
-    CoreDomain, CoreEdit, Document, HistoryPolicy, Origin, ProviderDeclarations, Registry, Target,
+    CoreEdit, CoreRules, Graph, HistoryPolicy, Origin, ProviderDeclarations, Registry, Target,
 };
 use im::OrdMap;
 use rpds::HashTrieMap;
@@ -64,10 +64,10 @@ fn main() {
         );
         nodes.push(node);
     }
-    let loaded = Doms::from_nodes("bench", 0, nodes).unwrap();
-    // Everything below the load runs through the Document guard: fence
+    let loaded = GraphData::from_nodes("bench", 0, nodes).unwrap();
+    // Everything below the load runs through the Graph guard: fence
     // check, stage (copy, apply, full checks), commit with full history.
-    let mut doc = Document::open(CoreDomain, loaded, HistoryPolicy::Full, &context).unwrap();
+    let mut doc = Graph::open(CoreRules, loaded, HistoryPolicy::Full, &context).unwrap();
     let origin = || Origin::new("bench.edit", "bench");
     let set_width = |i: usize, value: f64| CoreEdit::SetField {
         id: format!("shape-{i}"),
@@ -101,7 +101,13 @@ fn main() {
     doc.undo(&Target::Current, "bench", &context).unwrap();
     black_box(&doc);
     println!("undo_us={}", start.elapsed().as_micros());
-    let view_nodes: Vec<_> = doc.doms().nodes().values().take(1000).cloned().collect();
+    let view_nodes: Vec<_> = doc
+        .graph_data()
+        .nodes()
+        .values()
+        .take(1000)
+        .cloned()
+        .collect();
     let start = Instant::now();
     for node in &view_nodes {
         let view = node.payload_view::<View>().unwrap();

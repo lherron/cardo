@@ -12,7 +12,7 @@
 //! register NAME` writes a must-see C3 row with no driver: a dormant
 //! consumer. `proof.cause` is an external-mode consumer that, for each
 //! `proof.cause` row (`cardo-proof ledger cause DOC`), creates `cause-<seq>`
-//! in the document the row names through the kernel, from `perform`, and
+//! in the graph the row names through the kernel, from `perform`, and
 //! passes no cause: S3's scope supplies it (wire v2 §12).
 
 use cardo_runtime::ledger::LedgerSources;
@@ -134,7 +134,7 @@ impl ExternalHandler for Causer {
         if row.kind != CAUSE {
             return Ok(Intend::Skip);
         }
-        let document_id = row.payload["document_id"].as_str().ok_or_else(|| {
+        let graph_id = row.payload["document_id"].as_str().ok_or_else(|| {
             HandlerError::new(
                 "proof_cause_row",
                 format!("row {} names no document", row.seq),
@@ -143,11 +143,11 @@ impl ExternalHandler for Causer {
         Ok(Intend::Effect {
             key: format!("{}:{}", at.incarnation, at.seq),
             correlation: json!({}),
-            intent: json!({"document_id": document_id, "node_id": format!("cause-{}", at.seq)}),
+            intent: json!({"document_id": graph_id, "node_id": format!("cause-{}", at.seq)}),
         })
     }
     fn perform(&mut self, stamp: &Value, _: Instant) -> Evidence {
-        let (Some(document_id), Some(node_id)) =
+        let (Some(graph_id), Some(node_id)) =
             (stamp["document_id"].as_str(), stamp["node_id"].as_str())
         else {
             return Evidence::Unknown(format!("{stamp} is not a proof.cause intent"));
@@ -157,7 +157,7 @@ impl ExternalHandler for Causer {
             &self.client,
             None,
             "nonvisual.apply_batch",
-            crate::current(document_id, edits),
+            crate::current(graph_id, edits),
         ) {
             CommandOutcome::Succeeded { value } => Evidence::Landed(value),
             CommandOutcome::Refused { .. } => Evidence::NotWritten,
@@ -170,7 +170,7 @@ impl ExternalHandler for Causer {
             Err(failure) => return Evidence::Unknown(failure.message),
         };
         let landed = snapshot
-            .documents
+            .graphs
             .get(stamp["document_id"].as_str().unwrap_or_default())
             .and_then(|readback| readback.authored.as_ref().ok())
             .and_then(|authored| authored.get("nodes"))

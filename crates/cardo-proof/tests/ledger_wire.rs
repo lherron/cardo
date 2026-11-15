@@ -3,7 +3,7 @@
 //! here, not in cardo-runtime, because the runtime links no SQLite.
 
 use cardo_core::Format;
-use cardo_core::document::{CoreDomain, CoreEdit};
+use cardo_core::graph::{CoreEdit, CoreRules};
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::ledger::LedgerSources;
 use cardo_runtime::service::*;
@@ -95,8 +95,8 @@ fn serve() -> Served {
     sources
         .register(Arc::new(source), json!({"kind": "json"}), "test ledger")
         .unwrap();
-    let mut adapter = CoreAdapter::<CoreDomain>::new(
-        || CoreDomain,
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
         |_| Ok(Vec::<CoreEdit>::new()),
         Duration::from_millis(50),
     )

@@ -29,7 +29,7 @@ impl OwnerWaker {
 }
 
 /// A command's `args.document_id`, when it is a string.
-fn addressed_document(command: &KernelCommand) -> Option<String> {
+fn addressed_graph(command: &KernelCommand) -> Option<String> {
     command
         .arguments
         .get("document_id")
@@ -148,7 +148,7 @@ impl Subscription {
         self.complete_recv(received)
             .ok_or(crossbeam_channel::RecvTimeoutError::Disconnected)
     }
-    /// A plain snapshot of the current documents and cursor. It does not
+    /// A plain snapshot of the current graphs and cursor. It does not
     /// re-arm a lagged subscription: that one has ended, and the caller
     /// subscribes again.
     pub fn resync(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
@@ -273,19 +273,19 @@ impl KernelClient {
     /// greater cursor plus a live subscription, or `Lagged` when the ring
     /// no longer holds every line after `after` (or `after` is ahead of
     /// the newest seq). With `documents`, only the kernel lane and those
-    /// documents' lanes are consulted (§3.6), so another document's
+    /// graphs' lanes are consulted (§3.6), so another graph's
     /// traffic cannot make it lag; the lines are the consulted lanes'
-    /// and the caller still filters them by document.
+    /// and the caller still filters them by graph.
     pub fn resume(
         &self,
         after: ServiceSeq,
-        documents: Option<BTreeSet<String>>,
+        graphs: Option<BTreeSet<String>>,
     ) -> Result<Resumed, AdmissionRefusal> {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
             .try_send(OwnerMessage::Resume {
                 after,
-                documents,
+                graphs,
                 response,
             })
             .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?;
@@ -426,7 +426,7 @@ impl RuntimeOwner {
     ) -> Result<SubmissionReceipt, AdmissionRefusal> {
         self.client.request(Request::Shutdown(request))
     }
-    /// The ids of the ring's document lanes, sorted (wire v2 §3.6).
+    /// The ids of the ring's graph lanes, sorted (wire v2 §3.6).
     #[cfg(test)]
     pub(crate) fn test_lanes(&self) -> Vec<String> {
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -565,7 +565,7 @@ enum OwnerMessage {
     },
     Resume {
         after: ServiceSeq,
-        documents: Option<BTreeSet<String>>,
+        graphs: Option<BTreeSet<String>>,
         response: Sender<Result<ResumeParts, AdmissionRefusal>>,
     },
     Snapshot {
@@ -615,9 +615,9 @@ struct LiveCommand {
     _permit: Permit,
     pending: Option<WorkId>,
     kind: LiveKind,
-    /// The document the command addressed, which its settlement carries
+    /// The graph the command addressed, which its settlement carries
     /// (wire v2 §3.6 L1).
-    document: Option<String>,
+    graph: Option<String>,
     /// The idempotency key the command holds (wire v2 §10).
     key: Option<IdempotencyKey>,
     receipt: Option<Value>,
@@ -673,9 +673,9 @@ struct OwnerLoop<A: DispatchAdapter> {
     tombstones: VecDeque<Tombstone>,
     subscribers: HashMap<Uuid, Subscriber>,
     seq: ServiceSeq,
-    /// The ring (wire v2 §3.6): lines with no open document's lane.
+    /// The ring (wire v2 §3.6): lines with no open graph's lane.
     kernel_lane: Lane,
-    /// One lane per open document, from its `document.opened` line to
+    /// One lane per open graph, from its `document.opened` line to
     /// its `document.closed` line.
     lanes: HashMap<String, Lane>,
     /// The cursor of the newest retired lane's last line (0: none yet).
@@ -850,10 +850,10 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             }
             OwnerMessage::Resume {
                 after,
-                documents,
+                graphs,
                 response,
             } => {
-                let _ = response.send(self.resume(after, documents.as_ref()));
+                let _ = response.send(self.resume(after, graphs.as_ref()));
             }
             OwnerMessage::Snapshot { response } => {
                 let _ = response.send(self.snapshot());
@@ -887,12 +887,11 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         let command_id = Uuid::new_v4();
         let admitted = self.next_seq();
         let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-        let document = match request {
-            Request::Command(CommandRequest::Guarded { fence, command }) => fence
-                .document_id
-                .clone()
-                .or_else(|| addressed_document(command)),
-            Request::Command(CommandRequest::Unguarded(command)) => addressed_document(command),
+        let graph = match request {
+            Request::Command(CommandRequest::Guarded { fence, command }) => {
+                fence.graph_id.clone().or_else(|| addressed_graph(command))
+            }
+            Request::Command(CommandRequest::Unguarded(command)) => addressed_graph(command),
             _ => None,
         };
         let kind = match request {
@@ -909,7 +908,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 _permit: permit,
                 pending: None,
                 kind,
-                document,
+                graph,
                 key: None,
                 receipt: None,
             },
@@ -1265,9 +1264,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         self.capture(
             AdapterChange {
                 kind: ChangeKind::AvailabilityChanged,
-                document: None,
+                graph: None,
                 detail: None,
-                document_id: None,
+                graph_id: None,
                 persistence: None,
                 registry_generation: None,
                 job: None,
@@ -1469,9 +1468,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 self.capture(
                     AdapterChange {
                         kind: ChangeKind::ActorReset,
-                        document: None,
+                        graph: None,
                         detail: None,
-                        document_id: None,
+                        graph_id: None,
                         persistence: None,
                         registry_generation: None,
                         job: None,
@@ -1562,12 +1561,12 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     fn resume(
         &mut self,
         after: ServiceSeq,
-        documents: Option<&BTreeSet<String>>,
+        graphs: Option<&BTreeSet<String>>,
     ) -> Result<ResumeParts, AdmissionRefusal> {
         let newest = self.seq;
         let mut lanes = vec![&self.kernel_lane];
         let mut floor = 0;
-        match documents {
+        match graphs {
             None => {
                 lanes.extend(self.lanes.values());
                 floor = self.retired_through;
@@ -1601,13 +1600,13 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         lines.sort_by_key(|line| line.cursor);
         Ok(Ok((lines, self.subscribe()?)))
     }
-    /// Files the change's line in its document's lane, or the kernel
-    /// lane when that document has none (wire v2 §3.6 L1, L2).
+    /// Files the change's line in its graph's lane, or the kernel
+    /// lane when that graph has none (wire v2 §3.6 L1, L2).
     fn retain(&mut self, change: &ServiceChange) -> usize {
         let Some(body) = event_body(change) else {
             return usize::MAX;
         };
-        let document = body
+        let graph = body
             .get("document_id")
             .and_then(Value::as_str)
             .map(str::to_owned);
@@ -1616,11 +1615,11 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             line: json!({ "event": body }).to_string().into(),
         };
         let bytes = line.line.len();
-        let Some(id) = document else {
+        let Some(id) = graph else {
             self.kernel_lane.push(line, &self.config);
             return bytes;
         };
-        if change.change.kind == ChangeKind::DocumentOpened {
+        if change.change.kind == ChangeKind::GraphOpened {
             let floor = self.retired_through;
             self.lanes.entry(id.clone()).or_insert_with(|| Lane {
                 floor,
@@ -1632,7 +1631,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             return bytes;
         };
         lane.push(line, &self.config);
-        if change.change.kind == ChangeKind::DocumentClosed {
+        if change.change.kind == ChangeKind::GraphClosed {
             self.lanes.remove(&id);
             self.retired_through = change.seq;
         }
@@ -1644,7 +1643,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             cursor: self.seq,
             host_incarnation: self.incarnation,
             availability: self.availability,
-            documents: snapshot.documents,
+            graphs: snapshot.graphs,
             persistence: snapshot.persistence,
             registry_generation: snapshot.registry_generation,
             jobs: snapshot.jobs,
@@ -1717,12 +1716,12 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 self.capture(
                     AdapterChange {
                         kind: ChangeKind::ResultSettled,
-                        document: None,
+                        graph: None,
                         persistence: None,
                         registry_generation: None,
                         job: None,
                         detail: Some(detail),
-                        document_id: live.document.clone(),
+                        graph_id: live.graph.clone(),
                     },
                     Some(id),
                 );

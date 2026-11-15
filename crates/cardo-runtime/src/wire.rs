@@ -19,7 +19,7 @@
 //! `document.query` and `query.subscribe` (`docs/cardo-wire-v2.md` §2) are
 //! served here from an owner snapshot, not as registry operations: rows are
 //! the readback's nodes filtered by [`crate::query`]. A query subscription
-//! diffs its row set on every receipt for its document and resets on open
+//! diffs its row set on every receipt for its graph and resets on open
 //! and close.
 
 use crate::ledger::{self, LedgerSources};
@@ -442,7 +442,7 @@ impl WireStop {
     }
 }
 
-/// The product's map from an op to the document it runs on at `"current"`.
+/// The product's map from an op to the graph it runs on at `"current"`.
 pub type Current = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Replaces a stale socket at `socket` and binds it. `client` is an
@@ -492,7 +492,7 @@ impl WireServer {
     /// target the client left out.
     ///
     /// Mapping an op here is the product's declaration that the op is safe
-    /// without a client fence (a read, or a write outside the document).
+    /// without a client fence (a read, or a write outside the graph).
     /// cardo does not police it. Without a map, every request is served as
     /// the wire contract states.
     pub fn with_current(
@@ -1184,7 +1184,7 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
             })
             .transpose()
     };
-    let documents = strings("documents")?;
+    let graphs = strings("documents")?;
     let kinds = strings("kinds")?;
     if kinds.as_ref().is_some_and(|kinds| {
         kinds.iter().any(|kind| {
@@ -1231,12 +1231,12 @@ fn subscribe_request(client: &KernelClient, line: &str) -> Result<Subscribed, Va
         }
         _ => {}
     }
-    // A resume consults only the lanes these documents name (wire v2 §3.6).
-    let lanes = documents.clone();
+    // A resume consults only the lanes these graphs name (wire v2 §3.6).
+    let lanes = graphs.clone();
     let admits = move |event: &Value| {
-        let document_id = event.get("document_id").and_then(Value::as_str);
+        let graph_id = event.get("document_id").and_then(Value::as_str);
         let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
-        !(document_id.is_some_and(|id| documents.as_ref().is_some_and(|ids| !ids.contains(id)))
+        !(graph_id.is_some_and(|id| graphs.as_ref().is_some_and(|ids| !ids.contains(id)))
             || kinds.as_ref().is_some_and(|kinds| !kinds.contains(kind)))
     };
     let refused = |failure: AdmissionRefusal| error(id.clone(), &failure.code, &failure.message);
@@ -1302,8 +1302,8 @@ fn query_subscribe_request(client: &KernelClient, line: &str) -> Result<Subscrib
         .subscribe()
         .map_err(|failure| error(id.clone(), &failure.code, &failure.message))?;
     let snapshot = subscription.initial();
-    let Some(readback) = snapshot.documents.get(&filter.document_id) else {
-        return Err(error(id, "document_unknown", &filter.document_id));
+    let Some(readback) = snapshot.graphs.get(&filter.graph_id) else {
+        return Err(error(id, "document_unknown", &filter.graph_id));
     };
     filter.check(readback).map_err(refuse)?;
     let hierarchies = query::hierarchies(readback);
@@ -1336,9 +1336,9 @@ fn query_render(
     Box::new(move |change| {
         let Some(readback) = change
             .change
-            .document
+            .graph
             .as_ref()
-            .filter(|readback| readback.document_id == filter.document_id)
+            .filter(|readback| readback.graph_id == filter.graph_id)
         else {
             return vec![];
         };
@@ -1403,12 +1403,12 @@ fn query_render(
                     "cursor": change.seq, "receipt_id": receipt_id, "cause": change.cause,
                     "fence": query::fence(readback), "upsert": upsert, "remove": remove}})]
             }
-            ChangeKind::DocumentOpened | ChangeKind::DocumentReplaced => {
+            ChangeKind::GraphOpened | ChangeKind::GraphReplaced => {
                 rows = fresh(readback);
                 vec![json!({"diff": {"cursor": change.seq, "reset": true,
                     "fence": query::fence(readback), "rows": rows.values().collect::<Vec<_>>()}})]
             }
-            ChangeKind::DocumentClosed => {
+            ChangeKind::GraphClosed => {
                 rows.clear();
                 vec![json!({"diff": {"cursor": change.seq, "reset": true,
                     "fence": null, "rows": []}})]
@@ -1725,7 +1725,7 @@ fn dispatch_inner(
             );
         }
         "document.inspect" if !owner_inspect => return (inspect(client, id, &arguments), false),
-        "document.query" => return (document_query(client, id, &arguments), false),
+        "document.query" => return (graph_query(client, id, &arguments), false),
         "perf.snapshot" => return (perf_snapshot(id, &arguments), false),
         _ => {}
     }
@@ -1739,10 +1739,10 @@ fn dispatch_inner(
     };
     if !owner_inspect
         && fence.is_none()
-        && let Some(document_id) = current.and_then(|current| current(operation))
+        && let Some(graph_id) = current.and_then(|current| current(operation))
         && let Some(map) = arguments.as_object_mut()
     {
-        map.insert("document_id".into(), json!(document_id));
+        map.insert("document_id".into(), json!(graph_id));
         map.insert("target".into(), json!("current"));
     }
     let command = KernelCommand {
@@ -1795,7 +1795,7 @@ fn command_answer(
     }
 }
 
-/// The wire fence: `args.target` is a tagged whole-document or node-scoped
+/// The wire fence: `args.target` is a tagged whole-graph or node-scoped
 /// fence, strictly shaped, or absent. `"current"` never crosses the wire.
 fn fence(
     client: &KernelClient,
@@ -1829,18 +1829,18 @@ fn fence(
     })?;
     // Constant for the owner's life (wire v2 §3.5). Reading it from the
     // client costs nothing; a snapshot here was a Full readback of every
-    // document on each fenced write (T-12539 measurement).
+    // graph on each fenced write (T-12539 measurement).
     let host_incarnation = client.host_incarnation();
     Ok(Some(match fence {
-        Fence::WholeDocument(fence) => TargetFence {
-            document_id: Some(fence.document_id),
+        Fence::WholeGraph(fence) => TargetFence {
+            graph_id: Some(fence.graph_id),
             session_token: Some(fence.session),
             expected_revision: Some(fence.revision),
             host_incarnation,
             reads: None,
         },
         Fence::NodeScoped(fence) => TargetFence {
-            document_id: Some(fence.document_id),
+            graph_id: Some(fence.graph_id),
             session_token: Some(fence.session),
             expected_revision: None,
             host_incarnation,
@@ -1849,31 +1849,31 @@ fn fence(
     }))
 }
 
-/// Recover the current owner cursor and every document's node readback.
+/// Recover the current owner cursor and every graph's node readback.
 pub fn resync(client: &KernelClient, id: Value, arguments: &Value) -> Value {
     if arguments.as_object().is_none_or(|args| !args.is_empty()) {
         return error(id, "invalid_argument", "resync takes no arguments");
     }
     match client.snapshot() {
         Ok(snapshot) => {
-            let documents: BTreeMap<_, _> = snapshot
-                .documents
+            let graphs: BTreeMap<_, _> = snapshot
+                .graphs
                 .iter()
                 .map(|(key, readback)| {
                     (
                         key.clone(),
-                        document_result(readback, snapshot.registry_generation),
+                        graph_result(readback, snapshot.registry_generation),
                     )
                 })
                 .collect();
             json!({"id": id, "ok": true, "result": {"cursor": snapshot.cursor,
-                "host_incarnation": snapshot.host_incarnation, "documents": documents}})
+                "host_incarnation": snapshot.host_incarnation, "documents": graphs}})
         }
         Err(failure) => error(id, &failure.code, &failure.message),
     }
 }
 
-/// The process's profile (wire v2 §14): unfenced, needing no document.
+/// The process's profile (wire v2 §14): unfenced, needing no graph.
 fn perf_snapshot(id: Value, arguments: &Value) -> Value {
     if arguments.as_object().is_none_or(|args| !args.is_empty()) {
         return error(id, "invalid_argument", "perf.snapshot takes no arguments");
@@ -1881,8 +1881,8 @@ fn perf_snapshot(id: Value, arguments: &Value) -> Value {
     json!({"id": id, "ok": true, "result": perf::snapshot()})
 }
 
-/// One page of a document's rows, read at one owner snapshot.
-pub fn document_query(client: &KernelClient, id: Value, arguments: &Value) -> Value {
+/// One page of a graph's rows, read at one owner snapshot.
+pub fn graph_query(client: &KernelClient, id: Value, arguments: &Value) -> Value {
     let refuse = |failure: query::Failure| {
         json!({"id": id, "ok": false, "error": {
             "code": failure.code, "message": failure.message, "details": failure.details}})
@@ -1895,8 +1895,8 @@ pub fn document_query(client: &KernelClient, id: Value, arguments: &Value) -> Va
         Ok(snapshot) => snapshot,
         Err(failure) => return error(id, &failure.code, &failure.message),
     };
-    let Some(readback) = snapshot.documents.get(&filter.document_id) else {
-        return error(id, "document_unknown", &filter.document_id);
+    let Some(readback) = snapshot.graphs.get(&filter.graph_id) else {
+        return error(id, "document_unknown", &filter.graph_id);
     };
     match query::query(&filter, &page, readback, snapshot.cursor) {
         Ok(result) => json!({"id": id, "ok": true, "result": result}),
@@ -1904,9 +1904,9 @@ pub fn document_query(client: &KernelClient, id: Value, arguments: &Value) -> Va
     }
 }
 
-/// A document's readback: id, session, revision and its nodes.
+/// A graph's readback: id, session, revision and its nodes.
 fn inspect(client: &KernelClient, id: Value, arguments: &Value) -> Value {
-    let Some(document_id) = arguments
+    let Some(graph_id) = arguments
         .as_object()
         .filter(|args| args.len() == 1)
         .and_then(|args| args.get("document_id"))
@@ -1922,36 +1922,36 @@ fn inspect(client: &KernelClient, id: Value, arguments: &Value) -> Value {
         Ok(snapshot) => snapshot,
         Err(failure) => return error(id, &failure.code, &failure.message),
     };
-    let Some(readback) = snapshot.documents.get(document_id) else {
-        return error(id, "document_unknown", document_id);
+    let Some(readback) = snapshot.graphs.get(graph_id) else {
+        return error(id, "document_unknown", graph_id);
     };
     match &readback.authored {
         Ok(_) => {
-            json!({"id": id, "ok": true, "result": document_result(readback, snapshot.registry_generation)})
+            json!({"id": id, "ok": true, "result": graph_result(readback, snapshot.registry_generation)})
         }
         Err(failure) => json!({"id": id, "ok": false, "error": {
             "code": failure.code, "message": failure.message, "details": failure.details}}),
     }
 }
 
-fn document_result(readback: &DocumentReadback, registry_generation: u64) -> Value {
-    let mut document = Map::new();
-    document.insert("document_id".into(), json!(readback.document_id));
-    document.insert("session".into(), json!(readback.session_token));
-    document.insert("revision".into(), json!(readback.revision));
-    document.insert("registry_generation".into(), json!(registry_generation));
+fn graph_result(readback: &GraphReadback, registry_generation: u64) -> Value {
+    let mut graph = Map::new();
+    graph.insert("document_id".into(), json!(readback.graph_id));
+    graph.insert("session".into(), json!(readback.session_token));
+    graph.insert("revision".into(), json!(readback.revision));
+    graph.insert("registry_generation".into(), json!(registry_generation));
     match &readback.authored {
         Ok(authored) => {
-            document.insert(
+            graph.insert(
                 "nodes".into(),
                 authored.get("nodes").cloned().unwrap_or_else(|| json!([])),
             );
             if let Some(flag) = authored.get("bootstrapping") {
-                document.insert("bootstrapping".into(), flag.clone());
+                graph.insert("bootstrapping".into(), flag.clone());
             }
         }
         Err(failure) => {
-            document.insert(
+            graph.insert(
                 "error".into(),
                 json!({
                     "code": failure.code, "message": failure.message, "details": failure.details,
@@ -1959,7 +1959,7 @@ fn document_result(readback: &DocumentReadback, registry_generation: u64) -> Val
             );
         }
     }
-    Value::Object(document)
+    Value::Object(graph)
 }
 
 /// Successful polls whose request lines may be sampled (L3). Failures always log.

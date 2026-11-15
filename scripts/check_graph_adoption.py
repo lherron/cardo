@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep one core document model, one schema system, and nonvisual on both."""
+"""Keep one core graph model, one schema system, and nonvisual on both."""
 from pathlib import Path
 import re
 import sys
@@ -12,21 +12,21 @@ nonvisual = "\n".join(
 )
 errors = []
 for path in core.glob("*.rs"):
-    if re.search(r"pub\s+trait\s+DomainModel\b|struct\s+Document\s*<\s*\w+\s*:\s*DomainModel", path.read_text()):
-        errors.append(f"legacy core document model in {path}")
-# The Document guard is the one owner of a doms document, and only it installs.
-guard = (core / "document.rs").read_text()
-if not re.search(r"pub\s+struct\s+Document<D: Domain>\s*\{[^}]*\bdoms:\s*Doms,", guard):
-    errors.append("cardo-core Document guard does not own a Doms")
-if re.search(r"pub\s+fn\s+(install|restore)\b", (core / "doms.rs").read_text()):
-    errors.append("doms state swap is public; only the Document guard may install")
+    if re.search(r"pub\s+trait\s+DomainModel\b|struct\s+(Document|Graph)\s*<\s*\w+\s*:\s*DomainModel", path.read_text()):
+        errors.append(f"legacy core graph model in {path}")
+# The Graph guard is the one owner of a graph's data, and only it installs.
+guard = (core / "graph.rs").read_text()
+if not re.search(r"pub\s+struct\s+Graph<D: Rules>\s*\{[^}]*\bgraph_data:\s*GraphData,", guard):
+    errors.append("cardo-core Graph guard does not own a GraphData")
+if re.search(r"pub\s+fn\s+(install|restore)\b", (core / "graph_data.rs").read_text()):
+    errors.append("graph data swap is public; only the Graph guard may install")
 
-# Nonvisual is a cardo Domain over Document<NonvisualDomain>, and it keeps no
-# document state of its own: no revision counter, undo/redo stack or commit.
-if not re.search(r"impl\s+Domain\s+for\s+NonvisualDomain\b", nonvisual):
-    errors.append("nonvisual does not implement cardo_core::Domain")
-if "Document<NonvisualDomain>" not in nonvisual:
-    errors.append("nonvisual does not run on Document<NonvisualDomain>")
+# Nonvisual is cardo Rules over Graph<NonvisualRules>, and it keeps no
+# graph state of its own: no revision counter, undo/redo stack or commit.
+if not re.search(r"impl\s+Rules\s+for\s+NonvisualRules\b", nonvisual):
+    errors.append("nonvisual does not implement cardo_core::Rules")
+if "Graph<NonvisualRules>" not in nonvisual:
+    errors.append("nonvisual does not run on Graph<NonvisualRules>")
 for pattern, what in [
     (r"\bimpl\s+DomainModel\b", "legacy DomainModel"),
     (r"\b\w*revision\w*\s*:\s*(u64|usize|AtomicU64)", "a revision counter"),
@@ -40,7 +40,7 @@ for pattern, what in [
 
 # One schema system: Registry schemas only. No JSON Schema checker survives.
 # cardo-agent* sits outside the kernel (cardo-agent v1 D1) and validates agent
-# tool input against the tool's own JSON Schema; that is not a document schema.
+# tool input against the tool's own JSON Schema; that is not a graph schema.
 # The effect-wire reference host declares its tools' schemas the same way.
 AGENT_TOOL_SCHEMAS = {Path("crates/cardo-proof/src/agent_serve.rs")}
 for path in sorted(Path("crates").glob("*/src/**/*.rs")):
@@ -53,4 +53,4 @@ for path in sorted(Path("crates").glob("*/src/**/*.rs")):
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
-print("doms adoption: ok")
+print("graph adoption: ok")

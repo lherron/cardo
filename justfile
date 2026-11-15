@@ -10,7 +10,7 @@ mac_release := "target/aarch64-apple-darwin/release"
 
 check:
     python3 scripts/check_layering.py
-    python3 scripts/check_doms_adoption.py
+    python3 scripts/check_graph_adoption.py
     python3 scripts/check_agent_boundary.py
     cargo fmt --check
     # The four named lints are present in the extracted Arris source; all others remain denied.

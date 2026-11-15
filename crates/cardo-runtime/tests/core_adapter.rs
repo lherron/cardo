@@ -1,5 +1,5 @@
-use cardo_core::document::{CoreDomain, CoreEdit};
-use cardo_core::doms::Node;
+use cardo_core::graph::{CoreEdit, CoreRules};
+use cardo_core::graph_data::Node;
 use cardo_core::schema::{BooleanSchema, ObjectSchema, Schema};
 use cardo_core::{
     Format, NodeTypeDeclaration, OperationDeclaration, OperationKind, ProviderDeclarations, Refusal,
@@ -105,9 +105,9 @@ fn refusal_code(outcome: CommandOutcome) -> String {
 }
 
 #[test]
-fn two_documents_bindings_process_worker_timeout_and_events() {
-    let mut adapter = CoreAdapter::<CoreDomain>::new(
-        || CoreDomain,
+fn two_graphs_bindings_process_worker_timeout_and_events() {
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
         |wire| {
             if wire == json!([]) {
                 Ok(Vec::<CoreEdit>::new())
@@ -328,7 +328,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     ));
     assert_ne!(first["session"], second["session"]);
     let mut subscription = client.subscribe().expect("subscribe");
-    assert_eq!(subscription.initial().documents.len(), 2);
+    assert_eq!(subscription.initial().graphs.len(), 2);
     assert_eq!(
         value(call(
             &client,
@@ -346,7 +346,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         json!({"before":0})
     );
     let stale = TargetFence {
-        document_id: Some("one".into()),
+        graph_id: Some("one".into()),
         session_token: first["session"].as_str().map(str::to_owned),
         expected_revision: Some(0),
         host_incarnation: subscription.initial().host_incarnation,
@@ -473,7 +473,7 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         "demo.create",
         json!({"document_id":"one", "target":"current", "reject":false}),
     ));
-    let before_timeout = client.snapshot().unwrap().documents["two"].revision;
+    let before_timeout = client.snapshot().unwrap().graphs["two"].revision;
     assert_eq!(
         refusal_code(call(
             &client,
@@ -483,8 +483,8 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
         "resource_currentness_unavailable"
     );
     let snapshot = client.snapshot().unwrap();
-    assert_eq!(snapshot.documents["one"].revision, 3);
-    assert_eq!(snapshot.documents["two"].revision, before_timeout);
+    assert_eq!(snapshot.graphs["one"].revision, 3);
+    assert_eq!(snapshot.graphs["two"].revision, before_timeout);
     assert_eq!(snapshot.registry_generation, generation);
     let path =
         std::env::temp_dir().join(format!("cardo-runtime-test-{}.json", uuid::Uuid::new_v4()));
@@ -538,13 +538,13 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
                 break;
             }
             Observation::Lagged { .. } => {
-                assert_eq!(subscription.resync().unwrap().documents.len(), 3);
+                assert_eq!(subscription.resync().unwrap().graphs.len(), 3);
                 break;
             }
             _ => {}
         }
     }
-    assert!(saw_receipt || subscription.resync().unwrap().documents.len() == 3);
+    assert!(saw_receipt || subscription.resync().unwrap().graphs.len() == 3);
     let mut ordered = client.subscribe().expect("ordered subscription");
     value(call(
         &client,
@@ -564,15 +564,15 @@ fn two_documents_bindings_process_worker_timeout_and_events() {
     }
     println!(
         "two docs: one rev {}, two rev {}; worker timeout refused; explicit and per-commit saves passed; event cursor {}",
-        snapshot.documents["one"].revision, snapshot.documents["two"].revision, snapshot.cursor
+        snapshot.graphs["one"].revision, snapshot.graphs["two"].revision, snapshot.cursor
     );
     drop(subscription);
     owner.join().expect("owner joins");
 }
 
 fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
-    let mut adapter = CoreAdapter::<CoreDomain>::new(
-        || CoreDomain,
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
         |wire| {
             if wire == json!([]) {
                 Ok(Vec::<CoreEdit>::new())
@@ -737,7 +737,7 @@ fn receipt_latency(subscription: &mut Subscription, started: std::time::Instant)
 }
 
 #[test]
-fn parked_lane_keeps_other_document_live_and_reloads_refuse() {
+fn parked_lane_keeps_other_graph_live_and_reloads_refuse() {
     use std::time::Instant;
     let (owner, client, mut provider) = lane_runtime();
     let mut baseline_events = client.subscribe().unwrap();
@@ -792,12 +792,8 @@ fn parked_lane_keeps_other_document_live_and_reloads_refuse() {
     let stale = client
         .request(Request::Command(CommandRequest::Guarded {
             fence: TargetFence {
-                document_id: Some("A".into()),
-                session_token: Some(
-                    client.snapshot().unwrap().documents["A"]
-                        .session_token
-                        .clone(),
-                ),
+                graph_id: Some("A".into()),
+                session_token: Some(client.snapshot().unwrap().graphs["A"].session_token.clone()),
                 expected_revision: Some(0),
                 host_incarnation: client.snapshot().unwrap().host_incarnation,
                 reads: None,
@@ -830,11 +826,11 @@ fn parked_lane_keeps_other_document_live_and_reloads_refuse() {
     assert!(
         matches!(stale.reply.recv().unwrap().outcome, RequestOutcome::Command(CommandOutcome::Refused { failure }) if failure.code == "stale_revision")
     );
-    assert_eq!(client.snapshot().unwrap().documents["A"].revision, 2);
+    assert_eq!(client.snapshot().unwrap().graphs["A"].revision, 2);
     std::fs::remove_file(&marker).unwrap();
 
     let marker = std::env::temp_dir().join(format!("cardo-reload-{}.txt", uuid::Uuid::new_v4()));
-    let before = client.snapshot().unwrap().documents["A"].revision;
+    let before = client.snapshot().unwrap().graphs["A"].revision;
     let mut reload_events = client.subscribe().unwrap();
     let operation = client
         .request(command(
@@ -848,7 +844,7 @@ fn parked_lane_keeps_other_document_live_and_reloads_refuse() {
     assert!(
         matches!(operation.reply.recv().unwrap().outcome, RequestOutcome::Command(CommandOutcome::Refused { failure }) if failure.code == "registry_generation_moved")
     );
-    assert_eq!(client.snapshot().unwrap().documents["A"].revision, before);
+    assert_eq!(client.snapshot().unwrap().graphs["A"].revision, before);
     for expected in [ChangeKind::RegistryChanged, ChangeKind::ResultSettled] {
         assert!(
             matches!(reload_events.recv(), Some(Observation::Change(change)) if change.change.kind == expected)
@@ -992,8 +988,8 @@ fn expiry_case(class: &str) {
         json!({"cursor":1, "edits":[], "more":false}),
     ]));
     let worker_batches = batches.clone();
-    let mut adapter = CoreAdapter::<CoreDomain>::new(
-        || CoreDomain,
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
         |_| Ok(Vec::<CoreEdit>::new()),
         Duration::from_secs(2),
     )
@@ -1180,8 +1176,8 @@ impl cardo_runtime::core_adapter::WorkerCall for OwnerWorker {
 
 #[test]
 fn expired_upsert_leaves_another_bindings_node() {
-    let mut adapter = CoreAdapter::<CoreDomain>::new(
-        || CoreDomain,
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
         |_| Ok(Vec::<CoreEdit>::new()),
         Duration::from_secs(2),
     )

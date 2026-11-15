@@ -1,14 +1,16 @@
-//! The Document guard (spec §4, §8.2): fence, stage/commit, history
-//! and receipts over one `doms` document.
+//! The Graph guard (spec §4, §8.2): fence, stage/commit, history
+//! and receipts over one graph's data.
 //!
-//! `Document` is the only way outside this crate to reach a new document
-//! state. It owns the one revision counter (inside its `Doms`), the session,
+//! `Graph` is the only way outside this crate to reach a new graph
+//! state. It owns the one revision counter (inside its `GraphData`), the session,
 //! history. Every write names a `Target`; a refusal changes
 //! nothing. Receipts are returned, never persisted here.
 
-use crate::doms::{Candidate, Changes, Doms, KeyedTarget, Link, Node, NodeLayer, Placements};
+use crate::graph_data::{
+    Candidate, Changes, GraphData, KeyedTarget, Link, Node, NodeLayer, Placements,
+};
 use crate::registry::{Context, INGEST_CURSOR_TYPE};
-use crate::{Fence, ReadPredicate, Refusal, Target, WholeDocumentFence};
+use crate::{Fence, ReadPredicate, Refusal, Target, WholeGraphFence};
 use im::OrdMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -19,8 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type Nodes = OrdMap<String, Arc<Node>>;
 
-/// A product's Rust layer: its edit kinds and whole-document rules.
-pub trait Domain {
+/// A product's Rust layer: its edit kinds and whole-graph rules.
+pub trait Rules {
     type Edit: Clone;
     /// Apply edits to the candidate only (stage step 3).
     fn apply(
@@ -29,15 +31,15 @@ pub trait Domain {
         edits: &[Self::Edit],
         context: &Context,
     ) -> Result<(), Refusal>;
-    /// Whole-document rules (step 6), run on every stage and load,
+    /// Whole-graph rules (step 6), run on every stage and load,
     /// including batches made only of core edits.
     fn validate(&self, _nodes: &Nodes, _context: &Context) -> Result<(), Refusal> {
         Ok(())
     }
     /// Validation after `apply` and core candidate checks. The default runs
-    /// the same whole-document rule as load. A domain whose `apply` already
+    /// the same whole-graph rule as load. Rules whose `apply` already
     /// validated the complete candidate may check only changed nodes here;
-    /// load still calls `validate` on the whole saved document.
+    /// load still calls `validate` on the whole saved graph.
     fn validate_staged(
         &self,
         nodes: &Nodes,
@@ -46,12 +48,12 @@ pub trait Domain {
     ) -> Result<(), Refusal> {
         self.validate(nodes, context)
     }
-    /// Optional domain facts for a successful commit receipt. The candidate
-    /// has passed every check, and the receipt remains owned by Document.
+    /// Optional rules facts for a successful commit receipt. The candidate
+    /// has passed every check, and the receipt remains owned by Graph.
     fn receipt_summary(
         &self,
         _edits: &[Self::Edit],
-        _before: &Doms,
+        _before: &GraphData,
         _candidate: &Candidate,
         _changes: &Changes,
     ) -> Option<Value> {
@@ -59,7 +61,7 @@ pub trait Domain {
     }
 }
 
-/// The kernel's own edits. A domain may embed these in its edit kind.
+/// The kernel's own edits. Rules may embed these in their edit kind.
 #[derive(Clone, Debug)]
 pub enum CoreEdit {
     Create(Node),
@@ -280,11 +282,11 @@ impl CoreEdit {
     }
 }
 
-/// A domain with core edits only and no whole-document rules.
+/// Rules with core edits only and no whole-graph check.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct CoreDomain;
+pub struct CoreRules;
 
-impl Domain for CoreDomain {
+impl Rules for CoreRules {
     type Edit = CoreEdit;
     fn apply(
         &self,
@@ -338,7 +340,8 @@ impl Origin {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FenceForm {
-    WholeDocument,
+    #[serde(rename = "whole_document")]
+    WholeGraph,
     NodeScoped,
     Current,
 }
@@ -357,7 +360,8 @@ pub enum ReceiptKind {
 pub struct Receipt {
     pub receipt_id: String,
     pub kind: ReceiptKind,
-    pub document_id: String,
+    #[serde(rename = "document_id")]
+    pub graph_id: String,
     pub operation: String,
     pub client_role: String,
     pub session: String,
@@ -376,7 +380,7 @@ pub struct Receipt {
     /// For undo and redo: the commit receipt whose state was restored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restores_receipt_id: Option<String>,
-    /// The document moved after staging, the node-scoped fence still held,
+    /// The graph moved after staging, the node-scoped fence still held,
     /// and commit re-applied the batch to live state (spec §4.2).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rebased: bool,
@@ -393,7 +397,7 @@ pub struct Receipt {
 /// Commit refuses while any remain.
 #[derive(Clone, Debug)]
 pub struct Stage<E> {
-    document_id: String,
+    graph_id: String,
     session: String,
     base_revision: u64,
     generation: u64,
@@ -420,7 +424,7 @@ impl<E> Stage<E> {
     pub fn origin(&self) -> &Origin {
         &self.origin
     }
-    /// The domain edits this stage applied against the candidate.
+    /// The rules' edits this stage applied against the candidate.
     pub fn edits(&self) -> &[E] {
         &self.edits
     }
@@ -439,9 +443,9 @@ impl<E> Stage<E> {
 
 /// Per-commit durability (spec §8.1): called with the next state after every
 /// check and before the swap, for commit, undo and redo. An error refuses
-/// the write and leaves the document unchanged.
+/// the write and leaves the graph unchanged.
 pub trait CommitStore: Send {
-    fn write(&mut self, next: &Doms) -> Result<(), Refusal>;
+    fn write(&mut self, next: &GraphData) -> Result<(), Refusal>;
 }
 
 struct HistoryEntry {
@@ -452,9 +456,9 @@ struct HistoryEntry {
     changes: Changes,
 }
 
-pub struct Document<D: Domain> {
-    domain: D,
-    doms: Doms,
+pub struct Graph<D: Rules> {
+    rules: D,
+    graph_data: GraphData,
     session: String,
     policy: HistoryPolicy,
     undo: VecDeque<HistoryEntry>,
@@ -464,12 +468,12 @@ pub struct Document<D: Domain> {
     rebuildable: bool,
 }
 
-impl<D: Domain> Document<D> {
-    /// A new empty document at revision 0 with a new session.
-    pub fn create(domain: D, document_id: impl Into<String>, policy: HistoryPolicy) -> Self {
+impl<D: Rules> Graph<D> {
+    /// A new empty graph at revision 0 with a new session.
+    pub fn create(rules: D, graph_id: impl Into<String>, policy: HistoryPolicy) -> Self {
         Self {
-            domain,
-            doms: Doms::new(document_id),
+            rules,
+            graph_data: GraphData::new(graph_id),
             session: mint_session(),
             policy,
             undo: VecDeque::new(),
@@ -480,52 +484,52 @@ impl<D: Domain> Document<D> {
         }
     }
 
-    /// A new empty rebuildable document (spec §2.12): it admits only node
+    /// A new empty rebuildable graph (spec §2.12): it admits only node
     /// types declared `observation: true`, plus the ingest cursor type.
-    /// Rebuildable is fixed when a document is created or opened.
+    /// Rebuildable is fixed when a graph is created or opened.
     pub fn create_rebuildable(
-        domain: D,
-        document_id: impl Into<String>,
+        rules: D,
+        graph_id: impl Into<String>,
         policy: HistoryPolicy,
     ) -> Self {
-        let mut document = Self::create(domain, document_id, policy);
-        document.rebuildable = true;
-        document
+        let mut graph = Self::create(rules, graph_id, policy);
+        graph.rebuildable = true;
+        graph
     }
 
-    /// `open` for a rebuildable document; every loaded node must be admitted.
+    /// `open` for a rebuildable graph; every loaded node must be admitted.
     pub fn open_rebuildable(
-        domain: D,
-        doms: Doms,
+        rules: D,
+        graph_data: GraphData,
         policy: HistoryPolicy,
         context: &Context,
     ) -> Result<Self, Refusal> {
-        let mut document = Self::create_rebuildable(domain, doms.document_id(), policy);
-        document.load(doms, context)?;
-        Ok(document)
+        let mut graph = Self::create_rebuildable(rules, graph_data.graph_id(), policy);
+        graph.load(graph_data, context)?;
+        Ok(graph)
     }
 
-    /// Open a loaded document: new session, revision restored from it. An
-    /// unavailable type never fails a load; structure and domain rules do.
+    /// Open a loaded graph: new session, revision restored from it. An
+    /// unavailable type never fails a load; structure and the rules do.
     pub fn open(
-        domain: D,
-        doms: Doms,
+        rules: D,
+        graph_data: GraphData,
         policy: HistoryPolicy,
         context: &Context,
     ) -> Result<Self, Refusal> {
-        let mut document = Self::create(domain, doms.document_id(), policy);
-        document.load(doms, context)?;
-        Ok(document)
+        let mut graph = Self::create(rules, graph_data.graph_id(), policy);
+        graph.load(graph_data, context)?;
+        Ok(graph)
     }
 
     /// Load or reset: a new session and history cleared, the revision
-    /// taken from the loaded document. A refused load changes nothing.
-    pub fn load(&mut self, mut doms: Doms, context: &Context) -> Result<(), Refusal> {
-        doms.validate_loaded(context)?;
-        doms.index_keys(context)?;
-        self.check_rebuildable(doms.nodes(), doms.nodes().keys(), context)?;
-        self.domain.validate(doms.nodes(), context)?;
-        self.doms = doms;
+    /// taken from the loaded graph. A refused load changes nothing.
+    pub fn load(&mut self, mut graph_data: GraphData, context: &Context) -> Result<(), Refusal> {
+        graph_data.validate_loaded(context)?;
+        graph_data.index_keys(context)?;
+        self.check_rebuildable(graph_data.nodes(), graph_data.nodes().keys(), context)?;
+        self.rules.validate(graph_data.nodes(), context)?;
+        self.graph_data = graph_data;
         self.session = mint_session();
         self.undo.clear();
         self.redo.clear();
@@ -535,20 +539,20 @@ impl<D: Domain> Document<D> {
     pub fn set_store(&mut self, store: Option<Box<dyn CommitStore>>) {
         self.store = store;
     }
-    pub fn doms(&self) -> &Doms {
-        &self.doms
+    pub fn graph_data(&self) -> &GraphData {
+        &self.graph_data
     }
-    pub fn domain(&self) -> &D {
-        &self.domain
+    pub fn rules(&self) -> &D {
+        &self.rules
     }
-    pub fn document_id(&self) -> &str {
-        self.doms.document_id()
+    pub fn graph_id(&self) -> &str {
+        self.graph_data.graph_id()
     }
     pub fn session(&self) -> &str {
         &self.session
     }
     pub fn revision(&self) -> u64 {
-        self.doms.revision()
+        self.graph_data.revision()
     }
     pub fn is_rebuildable(&self) -> bool {
         self.rebuildable
@@ -563,31 +567,31 @@ impl<D: Domain> Document<D> {
         self.redo.len()
     }
     /// The fence a client presents to write against the current state.
-    pub fn fence(&self) -> WholeDocumentFence {
-        WholeDocumentFence {
-            document_id: self.document_id().into(),
+    pub fn fence(&self) -> WholeGraphFence {
+        WholeGraphFence {
+            graph_id: self.graph_id().into(),
             session: self.session.clone(),
             revision: self.revision(),
         }
     }
-    /// Ids unique in the document and never issued in this session (§2.4).
+    /// Ids unique in the graph and never issued in this session (§2.4).
     pub fn provision(&mut self, count: usize, prefix: Option<&str>) -> Vec<String> {
-        self.doms.provision(count, prefix)
+        self.graph_data.provision(count, prefix)
     }
 
-    /// Checked in every build. Order: document id, session, revision.
+    /// Checked in every build. Order: graph id, session, revision.
     /// Public so a runtime can judge a request's fence before work that must
     /// not start against a stale target; stage, undo and redo call it
     /// again themselves.
     pub fn check_target(&self, target: &Target) -> Result<FenceForm, Refusal> {
         match target {
             Target::Current => Ok(FenceForm::Current),
-            Target::Fence(Fence::WholeDocument(fence)) => {
-                self.check_fence(&fence.document_id, &fence.session, fence.revision)?;
-                Ok(FenceForm::WholeDocument)
+            Target::Fence(Fence::WholeGraph(fence)) => {
+                self.check_fence(&fence.graph_id, &fence.session, fence.revision)?;
+                Ok(FenceForm::WholeGraph)
             }
             Target::Fence(Fence::NodeScoped(fence)) => {
-                self.check_session(&fence.document_id, &fence.session)?;
+                self.check_session(&fence.graph_id, &fence.session)?;
                 for read in &fence.reads {
                     self.check_read(read)?;
                 }
@@ -597,7 +601,7 @@ impl<D: Domain> Document<D> {
     }
     fn check_read(&self, read: &ReadPredicate) -> Result<(), Refusal> {
         let (holds, message) = match read {
-            ReadPredicate::Node { id, revision } => match self.doms.get(id) {
+            ReadPredicate::Node { id, revision } => match self.graph_data.get(id) {
                 Some(node) if node.updated_revision == *revision => (true, String::new()),
                 Some(node) => (
                     false,
@@ -608,9 +612,10 @@ impl<D: Domain> Document<D> {
                 ),
                 None => (false, format!("node {id:?} does not exist")),
             },
-            ReadPredicate::Absent { id } => {
-                (self.doms.get(id).is_none(), format!("node {id:?} exists"))
-            }
+            ReadPredicate::Absent { id } => (
+                self.graph_data.get(id).is_none(),
+                format!("node {id:?} exists"),
+            ),
         };
         if holds {
             Ok(())
@@ -618,8 +623,8 @@ impl<D: Domain> Document<D> {
             Err(guard("stale_read", message))
         }
     }
-    fn check_fence(&self, document_id: &str, session: &str, revision: u64) -> Result<(), Refusal> {
-        self.check_session(document_id, session)?;
+    fn check_fence(&self, graph_id: &str, session: &str, revision: u64) -> Result<(), Refusal> {
+        self.check_session(graph_id, session)?;
         if revision != self.revision() {
             return Err(guard(
                 "stale_revision",
@@ -628,11 +633,11 @@ impl<D: Domain> Document<D> {
         }
         Ok(())
     }
-    fn check_session(&self, document_id: &str, session: &str) -> Result<(), Refusal> {
-        if document_id != self.document_id() {
+    fn check_session(&self, graph_id: &str, session: &str) -> Result<(), Refusal> {
+        if graph_id != self.graph_id() {
             return Err(guard(
                 "document_mismatch",
-                format!("{document_id:?} is not {:?}", self.document_id()),
+                format!("{graph_id:?} is not {:?}", self.graph_id()),
             ));
         }
         if session != self.session {
@@ -645,7 +650,7 @@ impl<D: Domain> Document<D> {
     }
 
     /// Stage steps 1–6 and list the step-7 extension checks. Pure: a refusal
-    /// leaves the document unchanged.
+    /// leaves the graph unchanged.
     pub fn stage(
         &self,
         target: &Target,
@@ -664,9 +669,9 @@ impl<D: Domain> Document<D> {
         )
     }
 
-    /// Stage a batch of kernel edits for any domain, such as an ingest run's
+    /// Stage a batch of kernel edits under any rules, such as an ingest run's
     /// upserts and removes plus its cursor `PutById` (ingest spec §3.3).
-    /// Domain rules still run on the candidate.
+    /// The rules still run on the candidate.
     pub fn stage_core(
         &self,
         target: &Target,
@@ -709,8 +714,8 @@ impl<D: Domain> Document<D> {
         origin: Origin,
         context: &Context,
     ) -> Result<Stage<D::Edit>, Refusal> {
-        let mut candidate = self.doms.candidate();
-        self.domain.apply(&mut candidate, &edits, context)?;
+        let mut candidate = self.graph_data.candidate();
+        self.rules.apply(&mut candidate, &edits, context)?;
         for (index, edit) in core.iter().enumerate() {
             edit.apply(&mut candidate, context)
                 .map_err(|refusal| refusal.in_edit(index))?;
@@ -723,7 +728,7 @@ impl<D: Domain> Document<D> {
             changes.created.iter().chain(&changes.changed),
             context,
         )?;
-        self.domain
+        self.rules
             .validate_staged(candidate.nodes(), candidate.changes(), context)?;
         let changes = candidate.changes();
         let extension_checks = changes
@@ -741,7 +746,7 @@ impl<D: Domain> Document<D> {
             .cloned()
             .collect();
         Ok(Stage {
-            document_id: self.document_id().into(),
+            graph_id: self.graph_id().into(),
             session: self.session.clone(),
             base_revision: self.revision(),
             generation: context.generation(),
@@ -755,7 +760,7 @@ impl<D: Domain> Document<D> {
         })
     }
 
-    /// A rebuildable document admits only observation types and the ingest
+    /// A rebuildable graph admits only observation types and the ingest
     /// cursor type (`not_rebuildable`).
     fn check_rebuildable<'a>(
         &self,
@@ -787,7 +792,7 @@ impl<D: Domain> Document<D> {
         Ok(())
     }
 
-    /// Commit found the document moved past a node-scoped stage: re-check
+    /// Commit found the graph moved past a node-scoped stage: re-check
     /// its predicates against live state and re-apply its edits there.
     /// Extension checks already passed stand for nodes whose staged value
     /// is unchanged; any other check refuses `extension_checks_pending`.
@@ -822,9 +827,9 @@ impl<D: Domain> Document<D> {
         Ok(fresh)
     }
 
-    /// Step 8. Commits only if the document is still at the staged revision
+    /// Step 8. Commits only if the graph is still at the staged revision
     /// in the same session and registry generation. A node-scoped stage
-    /// whose document moved is rebased onto live state instead, and never
+    /// whose graph moved is rebased onto live state instead, and never
     /// swapped in stale.
     pub fn commit(
         &mut self,
@@ -837,11 +842,11 @@ impl<D: Domain> Document<D> {
             && stage.generation == context.generation()
             && stage.extension_checks.is_empty()
         {
-            self.check_session(&stage.document_id, &stage.session)?;
+            self.check_session(&stage.graph_id, &stage.session)?;
             stage = self.rebase(stage, context)?;
             rebased = true;
         }
-        self.check_fence(&stage.document_id, &stage.session, stage.base_revision)?;
+        self.check_fence(&stage.graph_id, &stage.session, stage.base_revision)?;
         if stage.generation != context.generation() {
             return Err(guard(
                 "registry_generation_moved",
@@ -860,20 +865,20 @@ impl<D: Domain> Document<D> {
         }
         let changes = stage.candidate.changes().clone();
         let summary =
-            self.domain
-                .receipt_summary(&stage.edits, &self.doms, &stage.candidate, &changes);
-        let before = self.doms.nodes().clone();
-        let mut next = self.doms.clone();
+            self.rules
+                .receipt_summary(&stage.edits, &self.graph_data, &stage.candidate, &changes);
+        let before = self.graph_data.nodes().clone();
+        let mut next = self.graph_data.clone();
         next.install(stage.candidate)?;
         self.write_store(&next)?;
         let revision_before = self.revision();
-        self.doms = next;
+        self.graph_data = next;
         let discarded = self.redo.len();
         self.redo.clear();
         let receipt = Receipt {
             receipt_id: self.next_receipt_id(),
             kind: ReceiptKind::Commit,
-            document_id: self.document_id().into(),
+            graph_id: self.graph_id().into(),
             operation: stage.origin.operation,
             client_role: stage.origin.client_role,
             session: self.session.clone(),
@@ -895,7 +900,7 @@ impl<D: Domain> Document<D> {
         self.push_history(HistoryEntry {
             receipt: receipt.clone(),
             before,
-            after: self.doms.nodes().clone(),
+            after: self.graph_data.nodes().clone(),
             changes,
         });
         Ok(self.with_depths(receipt))
@@ -920,7 +925,7 @@ impl<D: Domain> Document<D> {
             .undo
             .back()
             .ok_or_else(|| guard("history_unavailable", "nothing to undo".into()))?;
-        let mut next = self.doms.clone();
+        let mut next = self.graph_data.clone();
         next.restore(entry.before.clone());
         self.write_store(&next)?;
         let entry = self.undo.pop_back().expect("checked above");
@@ -953,7 +958,7 @@ impl<D: Domain> Document<D> {
             .redo
             .last()
             .ok_or_else(|| guard("history_unavailable", "nothing to redo".into()))?;
-        let mut next = self.doms.clone();
+        let mut next = self.graph_data.clone();
         next.restore(entry.after.clone());
         self.write_store(&next)?;
         let entry = self.redo.pop().expect("checked above");
@@ -974,7 +979,7 @@ impl<D: Domain> Document<D> {
     #[allow(clippy::too_many_arguments)]
     fn history_receipt(
         &mut self,
-        next: Doms,
+        next: GraphData,
         kind: ReceiptKind,
         fence: FenceForm,
         client_role: &str,
@@ -983,11 +988,11 @@ impl<D: Domain> Document<D> {
         changes: Changes,
     ) -> Receipt {
         let revision_before = self.revision();
-        self.doms = next;
+        self.graph_data = next;
         Receipt {
             receipt_id: self.next_receipt_id(),
             kind,
-            document_id: self.document_id().into(),
+            graph_id: self.graph_id().into(),
             operation: match kind {
                 ReceiptKind::Undo => "undo",
                 _ => "redo",
@@ -1017,7 +1022,7 @@ impl<D: Domain> Document<D> {
         receipt
     }
 
-    fn write_store(&mut self, next: &Doms) -> Result<(), Refusal> {
+    fn write_store(&mut self, next: &GraphData) -> Result<(), Refusal> {
         match &mut self.store {
             Some(store) => store.write(next),
             None => Ok(()),

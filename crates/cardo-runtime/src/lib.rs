@@ -1,7 +1,7 @@
 //! Product-neutral, single-owner application runtime.
 //!
 //! The service owns admission and ordered publication; [`core_adapter`] binds
-//! core documents and operations to that existing owner thread.
+//! core graphs and operations to that existing owner thread.
 
 pub mod clock;
 pub mod core_adapter;

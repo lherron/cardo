@@ -175,7 +175,7 @@ pub(crate) fn emit_log(line: Value) {
 /// limiter lives in the existing capped registry, never in a second map.
 pub fn warn_run(
     name: &str,
-    document: &str,
+    graph: &str,
     binding: &str,
     sample: Measurement,
     result: &str,
@@ -207,7 +207,7 @@ pub fn warn_run(
     sink(json!({
         "ts": crate::clock::format_rfc3339(crate::clock::millis(SystemTime::now())),
         "level": "warn", "component": "cardo-runtime", "event": "ingest.slow_run",
-        "data": {"document": document, "binding": binding, "span": name,
+        "data": {"document": graph, "binding": binding, "span": name,
             "wall_ms": sample.wall.as_secs_f64() * 1000.0,
             "cpu_ms": sample.cpu.map(|cpu| cpu.as_secs_f64() * 1000.0),
             "result": result, "edits": edits, "suppressed": suppressed}

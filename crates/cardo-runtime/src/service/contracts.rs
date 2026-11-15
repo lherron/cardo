@@ -113,7 +113,8 @@ pub struct KernelCommand {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetFence {
-    pub document_id: Option<String>,
+    #[serde(rename = "document_id")]
+    pub graph_id: Option<String>,
     pub session_token: Option<String>,
     pub expected_revision: Option<u64>,
     pub host_incarnation: u64,
@@ -219,7 +220,7 @@ pub struct SubmissionReceipt {
     pub command_id: CommandId,
     pub reply: ReplyWaiter,
 }
-/// Whether authored contains the complete document or a receipt delta.
+/// Whether authored contains the complete graph or a receipt delta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadbackExtent {
@@ -227,9 +228,10 @@ pub enum ReadbackExtent {
     Changed,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DocumentReadback {
+pub struct GraphReadback {
     pub extent: ReadbackExtent,
-    pub document_id: String,
+    #[serde(rename = "document_id")]
+    pub graph_id: String,
     pub session_token: String,
     pub revision: u64,
     pub authored: Result<Value, DispatchFailure>,
@@ -246,7 +248,8 @@ pub struct PersistenceReadback {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobReadback {
     pub job_id: String,
-    pub document_id: String,
+    #[serde(rename = "document_id")]
+    pub graph_id: String,
     pub session_token: String,
     pub revision: u64,
     pub epoch: u64,
@@ -255,7 +258,8 @@ pub struct JobReadback {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeKind {
-    DocumentReplaced,
+    #[serde(rename = "DocumentReplaced")]
+    GraphReplaced,
     AuthoredCommitted,
     PersistenceChanged,
     RegistryChanged,
@@ -263,8 +267,10 @@ pub enum ChangeKind {
     CurrentnessChanged,
     AvailabilityChanged,
     ActorReset,
-    DocumentOpened,
-    DocumentClosed,
+    #[serde(rename = "DocumentOpened")]
+    GraphOpened,
+    #[serde(rename = "DocumentClosed")]
+    GraphClosed,
     Receipt,
     ResultSettled,
     /// An ingest run settled (ingest spec §7); `detail` carries
@@ -273,24 +279,27 @@ pub enum ChangeKind {
     /// A binding's source process restarted or broke protocol (ingest
     /// spec §5, §7). Reserved for the source supervisor.
     IngestSource,
-    /// A rebuildable document's `bootstrapping` flag changed
+    /// A rebuildable graph's `bootstrapping` flag changed
     /// (projections v1 §5, R3); `detail` carries `{document_id,
     /// bootstrapping}`.
-    DocumentBootstrapping,
+    #[serde(rename = "DocumentBootstrapping")]
+    GraphBootstrapping,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdapterChange {
     pub kind: ChangeKind,
-    pub document: Option<DocumentReadback>,
+    #[serde(rename = "document")]
+    pub graph: Option<GraphReadback>,
     pub persistence: Option<PersistenceReadback>,
     pub registry_generation: Option<RegistryGeneration>,
     pub job: Option<JobReadback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<Value>,
-    /// The document a change without a readback concerns: a
-    /// `result.settled`'s command's document (wire v2 §3.6 L1).
+    /// The graph a change without a readback concerns: a
+    /// `result.settled`'s command's graph (wire v2 §3.6 L1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document_id: Option<String>,
+    #[serde(rename = "document_id")]
+    pub graph_id: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServiceChange {
@@ -322,12 +331,7 @@ pub fn event_body(change: &ServiceChange) -> Option<Value> {
     map.insert("cursor".into(), json!(change.seq));
     map.insert("cause".into(), json!(change.cause));
     map.insert("host_incarnation".into(), json!(change.host_incarnation));
-    if let Some(id) = change
-        .change
-        .document
-        .as_ref()
-        .map(|document| &document.document_id)
-    {
+    if let Some(id) = change.change.graph.as_ref().map(|graph| &graph.graph_id) {
         map.insert("document_id".into(), json!(id));
     } else if let Some(id) = change
         .change
@@ -342,7 +346,8 @@ pub fn event_body(change: &ServiceChange) -> Option<Value> {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdapterSnapshot {
-    pub documents: BTreeMap<String, DocumentReadback>,
+    #[serde(rename = "documents")]
+    pub graphs: BTreeMap<String, GraphReadback>,
     pub persistence: Option<PersistenceReadback>,
     pub registry_generation: RegistryGeneration,
     pub jobs: Vec<JobReadback>,
@@ -352,7 +357,8 @@ pub struct ServiceSnapshot {
     pub cursor: ServiceSeq,
     pub host_incarnation: u64,
     pub availability: Availability,
-    pub documents: BTreeMap<String, DocumentReadback>,
+    #[serde(rename = "documents")]
+    pub graphs: BTreeMap<String, GraphReadback>,
     pub persistence: Option<PersistenceReadback>,
     pub registry_generation: RegistryGeneration,
     pub jobs: Vec<JobReadback>,
@@ -528,7 +534,7 @@ pub trait LifecycleParticipant: Send + 'static {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Observation {
     /// One immutable payload shared by all live subscribers. Cloning an
-    /// observation never copies its document readback. A Receipt carries only
+    /// observation never copies its graph readback. A Receipt carries only
     /// the surviving created/touched nodes (`extent: changed`); apply deleted
     /// ids before changed nodes to maintain state seeded from a Full read.
     Change(Arc<ServiceChange>),

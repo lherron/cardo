@@ -66,7 +66,7 @@ impl DispatchAdapter for Adapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],
@@ -161,9 +161,9 @@ fn operation(name: &str) -> Request {
 fn change() -> AdapterChange {
     AdapterChange {
         kind: ChangeKind::AuthoredCommitted,
-        document: None,
+        graph: None,
         detail: None,
-        document_id: None,
+        graph_id: None,
         persistence: None,
         registry_generation: None,
         job: None,
@@ -190,7 +190,7 @@ impl DispatchAdapter for ScriptAdapter {
         id: CommandId,
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        let document = command
+        let graph = command
             .arguments
             .get("document_id")
             .map(|id| json!({ "document_id": id }));
@@ -212,13 +212,13 @@ impl DispatchAdapter for ScriptAdapter {
             changes: match command.operation.as_str() {
                 "change" | "open" | "close" => {
                     let kind = match command.operation.as_str() {
-                        "open" => ChangeKind::DocumentOpened,
-                        "close" => ChangeKind::DocumentClosed,
+                        "open" => ChangeKind::GraphOpened,
+                        "close" => ChangeKind::GraphClosed,
                         _ => ChangeKind::AuthoredCommitted,
                     };
                     vec![AdapterChange {
                         kind,
-                        detail: document,
+                        detail: graph,
                         ..change()
                     }]
                 }
@@ -258,7 +258,7 @@ impl DispatchAdapter for ScriptAdapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],
@@ -593,11 +593,11 @@ fn the_ring_evicts_by_bytes() {
 }
 /// A command addressed to `document`: `open`, `close` and `change`
 /// capture a line for it, any other operation only its settlement.
-fn addressed(client: &KernelClient, operation: &str, document: &str) -> CorrelatedReply {
+fn addressed(client: &KernelClient, operation: &str, graph: &str) -> CorrelatedReply {
     client
         .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
             operation: operation.into(),
-            arguments: json!({ "document_id": document }),
+            arguments: json!({ "document_id": graph }),
             persistence: None,
             cause: None,
         })))
@@ -623,7 +623,7 @@ fn described(lines: &[RingLine]) -> Vec<(String, String)> {
         .collect()
 }
 #[test]
-fn a_chatty_document_cannot_push_another_documents_cursor_off_the_ring() {
+fn a_chatty_graph_cannot_push_another_graphs_cursor_off_the_ring() {
     let owner = ringed(4, usize::MAX);
     let client = owner.client(ClientRole::External);
     addressed(&client, "open", "A");
@@ -704,10 +704,10 @@ fn only_an_open_creates_a_lane_and_a_close_retires_it() {
         ]
         .map(|(id, kind)| (id.to_string(), kind.to_string()))
     );
-    // A cursor before the close lags when it names B or no document.
-    for documents in [only(&["B"]), None] {
+    // A cursor before the close lags when it names B or no graph.
+    for graphs in [only(&["B"]), None] {
         assert!(matches!(
-            client.resume(c, documents).unwrap(),
+            client.resume(c, graphs).unwrap(),
             Resumed::Lagged { .. }
         ));
     }
@@ -776,7 +776,7 @@ fn tombstones_are_origin_scoped_and_guarded_fences_refuse() {
     let stale = origin
         .request(Request::Command(CommandRequest::Guarded {
             fence: TargetFence {
-                document_id: None,
+                graph_id: None,
                 session_token: None,
                 expected_revision: None,
                 host_incarnation: 2,
@@ -972,9 +972,9 @@ impl DispatchAdapter for PollingAdapter {
             Ok(AdapterPollReport {
                 changes: vec![AdapterChange {
                     kind: ChangeKind::JobChanged,
-                    document: None,
+                    graph: None,
                     detail: None,
-                    document_id: None,
+                    graph_id: None,
                     persistence: None,
                     registry_generation: Some(9),
                     job: None,
@@ -984,7 +984,7 @@ impl DispatchAdapter for PollingAdapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],
@@ -1081,7 +1081,7 @@ impl DispatchAdapter for PolicyAdapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],
@@ -1261,7 +1261,7 @@ impl DispatchAdapter for PendingPolicyAdapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],
@@ -1494,7 +1494,7 @@ impl DispatchAdapter for SuccessPendingAdapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],
@@ -1703,7 +1703,7 @@ impl DispatchAdapter for SimplePendingAdapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],
@@ -1850,7 +1850,7 @@ impl DispatchAdapter for AmbiguousCompleteAdapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],
@@ -2118,7 +2118,7 @@ impl DispatchAdapter for AttestingAdapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],
@@ -2354,7 +2354,7 @@ impl DispatchAdapter for PendingSavedAdapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],
@@ -2487,7 +2487,7 @@ impl DispatchAdapter for OrdinaryCauseAdapter {
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             persistence: None,
             registry_generation: 0,
             jobs: vec![],

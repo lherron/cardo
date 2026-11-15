@@ -108,11 +108,11 @@ impl AsyncKernelClient {
     pub async fn resume(
         &self,
         after: ServiceSeq,
-        documents: Option<BTreeSet<String>>,
+        graphs: Option<BTreeSet<String>>,
     ) -> Result<Resumed, AdmissionRefusal> {
         let client = self.client.clone();
         Ok(
-            match blocking(move || client.resume(after, documents)).await? {
+            match blocking(move || client.resume(after, graphs)).await? {
                 cardo_runtime::service::Resumed::Replay {
                     lines,
                     subscription,
@@ -232,7 +232,7 @@ impl SubscriptionStream {
         self.cursor
     }
 
-    /// A plain snapshot of the current documents and cursor. It does not
+    /// A plain snapshot of the current graphs and cursor. It does not
     /// re-arm a lagged stream: that one has ended, and the caller subscribes
     /// again.
     pub async fn resync(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {

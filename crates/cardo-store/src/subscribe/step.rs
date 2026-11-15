@@ -2,7 +2,7 @@
 //! and reset checks and invariant 3's advance, as a pure function over a
 //! [`LedgerSource`] and a position. It touches no store, so S3's driver calls
 //! it with its C3 cursor and spec 2's ledger-backed ingest with the cursor in
-//! its document.
+//! its graph.
 
 use crate::cursors::{Cursor, OnReset, Start, StoredCursor};
 use crate::ledger::{LedgerRow, LedgerSource, SourceError};

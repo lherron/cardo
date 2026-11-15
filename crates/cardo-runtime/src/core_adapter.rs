@@ -1,5 +1,5 @@
-//! Core documents and operation bindings on the existing service owner.
-//! Extension calls leave the owner through a per-document write lane.
+//! Core graphs and operation bindings on the existing service owner.
+//! Extension calls leave the owner through a per-graph write lane.
 
 pub mod discovery;
 mod ingest;
@@ -12,8 +12,8 @@ use crate::lane::{QUEUED_WORK_KIND, WriteLanes};
 pub use crate::operation::OperationBinding;
 use crate::operation::OperationBindings;
 use crate::service::*;
-use cardo_core::document::{Document, Domain, HistoryPolicy, Origin, Stage};
-use cardo_core::doms::Node;
+use cardo_core::graph::{Graph, HistoryPolicy, Origin, Rules, Stage};
+use cardo_core::graph_data::Node;
 use cardo_core::persist::{self, FileStore, Format};
 use cardo_core::{Context, Fence, ProviderDeclarations, Refusal, Registry, Target, Violation};
 use cardo_execution::source::SourceProcess;
@@ -84,15 +84,15 @@ impl<E> OperationResult<E> {
 
 /// Product composition supplies its domain and a strict decoder for worker
 /// proposed edits. No domain vocabulary is compiled into this crate.
-pub struct CoreAdapter<D: Domain + Send + 'static>
+pub struct CoreAdapter<D: Rules + Send + 'static>
 where
     D::Edit: Send,
 {
-    documents: BTreeMap<String, Document<D>>,
+    graphs: BTreeMap<String, Graph<D>>,
     registry: Registry,
-    domain: Arc<dyn Fn() -> D + Send + Sync>,
+    rules: Arc<dyn Fn() -> D + Send + Sync>,
     decode_edits: Arc<dyn Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync>,
-    bindings: OperationBindings<Document<D>, Context, OperationResult<D::Edit>, Refusal>,
+    bindings: OperationBindings<Graph<D>, Context, OperationResult<D::Edit>, Refusal>,
     worker_configs: BTreeMap<String, WorkerConfiguration>,
     in_process: BTreeMap<String, WorkerFactory>,
     workers: BTreeMap<String, WorkerInstance>,
@@ -101,7 +101,7 @@ where
     timeout: Duration,
     format: Option<Format>,
     explicit_paths: BTreeMap<String, PathBuf>,
-    explicit_documents: BTreeSet<String>,
+    explicit_graphs: BTreeSet<String>,
     active_call: Arc<Mutex<BTreeMap<CommandId, (WorkerAbort, Arc<AtomicBool>)>>>,
     pending: BTreeMap<WorkId, Pending<D::Edit>>,
     lanes: WriteLanes<LaneWork>,
@@ -127,13 +127,13 @@ where
     /// The runtime's wall clock, which `live_until` is compared with
     /// (projections v1 §4).
     clock: crate::clock::Clock,
-    /// Documents only ingest may write (projections v1 §5).
+    /// Graphs only ingest may write (projections v1 §5).
     ingest_only: BTreeSet<String>,
-    /// Each document's last `bootstrapping` flag (§5, R2), for R3's events.
+    /// Each graph's last `bootstrapping` flag (§5, R2), for R3's events.
     flags: BTreeMap<String, bool>,
 }
 
-/// What waits in a document's write lane: a command, or an ingest run's
+/// What waits in a graph's write lane: a command, or an ingest run's
 /// commit (ingest spec §3.4: only the commit enters the lane).
 enum LaneWork {
     Command(Option<TargetFence>, KernelCommand),
@@ -156,7 +156,7 @@ struct WorkerInstance {
 
 enum Pending<E> {
     Operation {
-        document_id: String,
+        graph_id: String,
         target: Target,
         operation: String,
         generation: u64,
@@ -165,7 +165,7 @@ enum Pending<E> {
         cause: Option<Value>,
     },
     Check {
-        document_id: String,
+        graph_id: String,
         stage: Stage<E>,
         checks: Vec<String>,
         index: usize,
@@ -180,7 +180,8 @@ pub const MAX_PROVISION: usize = 10_000;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenArgs {
-    document_id: String,
+    #[serde(rename = "document_id")]
+    graph_id: String,
     #[serde(default)]
     history: Option<HistoryPolicy>,
     #[serde(default)]
@@ -204,13 +205,14 @@ enum Durability {
     PerCommit {
         path: PathBuf,
     },
-    /// Never persisted; the document opens empty (rebuildable only).
+    /// Never persisted; the graph opens empty (rebuildable only).
     None,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdArgs {
-    document_id: String,
+    #[serde(rename = "document_id")]
+    graph_id: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -222,27 +224,27 @@ struct ProposedBatch {
 }
 #[derive(Serialize)]
 struct Snapshot<'a> {
-    fence: cardo_core::WholeDocumentFence,
+    fence: cardo_core::WholeGraphFence,
     generation: u64,
     nodes: Vec<&'a Node>,
 }
 
-impl<D: Domain + Send + 'static> CoreAdapter<D>
+impl<D: Rules + Send + 'static> CoreAdapter<D>
 where
     D::Edit: Send,
 {
     pub fn new(
-        domain: impl Fn() -> D + Send + Sync + 'static,
+        rules: impl Fn() -> D + Send + Sync + 'static,
         decode_edits: impl Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync + 'static,
         timeout: Duration,
     ) -> Self {
         Self {
-            documents: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             registry: Registry::with_base(vec![discovery::base_declarations(
                 ingest::cursor_declarations(),
             )])
             .expect("the base declarations compose"),
-            domain: Arc::new(domain),
+            rules: Arc::new(rules),
             decode_edits: Arc::new(decode_edits),
             bindings: OperationBindings::default(),
             workers: BTreeMap::new(),
@@ -253,7 +255,7 @@ where
             timeout,
             format: None,
             explicit_paths: BTreeMap::new(),
-            explicit_documents: BTreeSet::new(),
+            explicit_graphs: BTreeSet::new(),
             active_call: Arc::new(Mutex::new(BTreeMap::new())),
             pending: BTreeMap::new(),
             lanes: WriteLanes::default(),
@@ -288,7 +290,7 @@ where
 
     pub fn bind(
         &mut self,
-        binding: OperationBinding<Document<D>, Context, OperationResult<D::Edit>, Refusal>,
+        binding: OperationBinding<Graph<D>, Context, OperationResult<D::Edit>, Refusal>,
     ) -> Result<(), DispatchFailure> {
         self.bindings
             .bind(binding)
@@ -414,20 +416,20 @@ where
         Value::Array(tools)
     }
 
-    fn readback(document: &Document<D>) -> DocumentReadback {
+    fn readback(graph: &Graph<D>) -> GraphReadback {
         crate::perf::span("owner.readback", || {
-            Self::readback_inner(document, ReadbackExtent::Full, None)
+            Self::readback_inner(graph, ReadbackExtent::Full, None)
         })
     }
     fn readback_inner(
-        document: &Document<D>,
+        graph: &Graph<D>,
         extent: ReadbackExtent,
         detail: Option<&Value>,
-    ) -> DocumentReadback {
+    ) -> GraphReadback {
         let authored = match extent {
             ReadbackExtent::Full => {
-                let nodes: Vec<&Node> = document
-                    .doms()
+                let nodes: Vec<&Node> = graph
+                    .graph_data()
                     .nodes()
                     .values()
                     .map(AsRef::as_ref)
@@ -447,31 +449,31 @@ where
                     .collect();
                 let changed: Vec<&Node> = ids
                     .into_iter()
-                    .filter_map(|id| document.doms().nodes().get(id).map(AsRef::as_ref))
+                    .filter_map(|id| graph.graph_data().nodes().get(id).map(AsRef::as_ref))
                     .collect();
                 json!({"changed": changed})
             }
         };
-        DocumentReadback {
+        GraphReadback {
             extent,
-            document_id: document.document_id().into(),
-            session_token: document.session().into(),
-            revision: document.revision(),
+            graph_id: graph.graph_id().into(),
+            session_token: graph.session().into(),
+            revision: graph.revision(),
             authored: Ok(authored),
             current: true,
         }
     }
     fn change(
         kind: ChangeKind,
-        document: Option<&Document<D>>,
+        graph: Option<&Graph<D>>,
         detail: Option<Value>,
         generation: Option<u64>,
     ) -> AdapterChange {
         AdapterChange {
             kind,
-            document: document.map(|document| {
+            graph: graph.map(|graph| {
                 let extent = match kind {
-                    ChangeKind::Receipt | ChangeKind::DocumentClosed | ChangeKind::IngestSource => {
+                    ChangeKind::Receipt | ChangeKind::GraphClosed | ChangeKind::IngestSource => {
                         ReadbackExtent::Changed
                     }
                     _ => ReadbackExtent::Full,
@@ -480,32 +482,32 @@ where
                     .then_some(detail.as_ref())
                     .flatten();
                 crate::perf::span("owner.readback", || {
-                    Self::readback_inner(document, extent, receipt)
+                    Self::readback_inner(graph, extent, receipt)
                 })
             }),
             persistence: None,
             registry_generation: generation,
             job: None,
             detail,
-            document_id: None,
+            graph_id: None,
         }
     }
-    fn document(&self, id: &str) -> Result<&Document<D>, DispatchFailure> {
-        self.documents
+    fn graph(&self, id: &str) -> Result<&Graph<D>, DispatchFailure> {
+        self.graphs
             .get(id)
             .ok_or_else(|| failure("document_unknown", id))
     }
     fn check_target(&self, id: &str, target: &Target) -> Result<(), DispatchFailure> {
         if let Target::Fence(Fence::NodeScoped(_)) = target {
             return self
-                .document(id)?
+                .graph(id)?
                 .check_target(target)
                 .map(|_| ())
                 .map_err(refused);
         }
-        let current = self.document(id)?.fence();
-        if let Target::Fence(Fence::WholeDocument(expected)) = target {
-            if expected.document_id != current.document_id {
+        let current = self.graph(id)?.fence();
+        if let Target::Fence(Fence::WholeGraph(expected)) = target {
+            if expected.graph_id != current.graph_id {
                 return Err(failure("document_id_mismatch", id));
             }
             if expected.session != current.session {
@@ -538,7 +540,7 @@ where
     ) -> Result<(String, Target), DispatchFailure> {
         if let Some(fence) = fence {
             let id = fence
-                .document_id
+                .graph_id
                 .clone()
                 .ok_or_else(|| failure("document_id_required", "guarded command"))?;
             let session = fence
@@ -567,7 +569,7 @@ where
                 return Ok((
                     id.clone(),
                     Target::Fence(Fence::NodeScoped(cardo_core::NodeScopedFence {
-                        document_id: id,
+                        graph_id: id,
                         session,
                         reads: reads.clone(),
                     })),
@@ -590,8 +592,8 @@ where
             }
             return Ok((
                 id.clone(),
-                Target::Fence(Fence::WholeDocument(cardo_core::WholeDocumentFence {
-                    document_id: id,
+                Target::Fence(Fence::WholeGraph(cardo_core::WholeGraphFence {
+                    graph_id: id,
                     session,
                     revision,
                 })),
@@ -643,7 +645,7 @@ where
     fn check_request(
         &mut self,
         command_id: CommandId,
-        document_id: String,
+        graph_id: String,
         stage: Stage<D::Edit>,
         checks: Vec<String>,
         index: usize,
@@ -655,14 +657,14 @@ where
             .get(id)
             .ok_or_else(|| failure("extension_check_missing", id))?;
         let provider = node.provider.clone();
-        let input = json!({"document_id": document_id, "generation": stage.generation(), "node": node.as_ref()});
+        let input = json!({"document_id": graph_id, "generation": stage.generation(), "node": node.as_ref()});
         self.worker_request(
             command_id,
             &provider,
             "validate",
             input,
             Pending::Check {
-                document_id,
+                graph_id,
                 stage,
                 checks,
                 index,
@@ -683,13 +685,13 @@ where
         }
         stage.extension_checks_passed();
         let context = self.context();
-        let document = self.documents.get_mut(id).expect("checked document");
+        let graph = self.graphs.get_mut(id).expect("checked document");
         let receipt =
-            crate::perf::span("commit", || document.commit(stage, &context)).map_err(refused)?;
+            crate::perf::span("commit", || graph.commit(stage, &context)).map_err(refused)?;
         let receipt_value = json!(receipt);
         let change = Self::change(
             ChangeKind::Receipt,
-            Some(self.document(id)?),
+            Some(self.graph(id)?),
             Some(receipt_value.clone()),
             None,
         );
@@ -715,12 +717,12 @@ where
         let context = self.context();
         let origin = Origin::new(operation, "runtime").with_cause(cause);
         let stage = self
-            .document(id)?
+            .graph(id)?
             .stage(&target, edits, origin, &context)
             .map_err(refused)?;
         self.commit_stage(command_id, id, stage, Some(value))
     }
-    /// Only ingest writes an `ingest_only` document (projections v1 §5).
+    /// Only ingest writes an `ingest_only` graph (projections v1 §5).
     fn writable(&self, id: &str) -> Result<(), DispatchFailure> {
         if self.ingest_only.contains(id) {
             return Err(failure(
@@ -768,7 +770,7 @@ where
             .ok_or_else(|| failure("unexpected_work", "work is no longer pending"))?;
         match pending {
             Pending::Operation {
-                document_id,
+                graph_id,
                 target,
                 operation,
                 generation,
@@ -798,13 +800,13 @@ where
                 if matches!(target, Target::Fence(_)) && proposal_target != target {
                     return Err(failure("stale_target", "worker proposal fence differs"));
                 }
-                self.check_target(&document_id, &proposal_target)?;
+                self.check_target(&graph_id, &proposal_target)?;
                 let wire_edits = proposed.edits.clone();
                 let edits = (self.decode_edits)(proposed.edits)
                     .map_err(|error| rooted(refused(error), &wire_edits))?;
                 self.stage_edits(
                     completion.command_id,
-                    &document_id,
+                    &graph_id,
                     proposal_target,
                     edits,
                     &operation,
@@ -814,7 +816,7 @@ where
                 .map_err(|failure| rooted(failure, &wire_edits))
             }
             Pending::Check {
-                document_id,
+                graph_id,
                 mut stage,
                 checks,
                 index,
@@ -840,7 +842,7 @@ where
                 if index + 1 < checks.len() {
                     return self.check_request(
                         completion.command_id,
-                        document_id,
+                        graph_id,
                         stage,
                         checks,
                         index + 1,
@@ -849,16 +851,13 @@ where
                 }
                 stage.extension_checks_passed();
                 let context = self.context();
-                let document = self
-                    .documents
-                    .get_mut(&document_id)
-                    .expect("checked document");
-                let receipt = crate::perf::span("commit", || document.commit(stage, &context))
+                let graph = self.graphs.get_mut(&graph_id).expect("checked document");
+                let receipt = crate::perf::span("commit", || graph.commit(stage, &context))
                     .map_err(refused)?;
                 let receipt_value = json!(receipt);
                 let change = Self::change(
                     ChangeKind::Receipt,
-                    Some(self.document(&document_id)?),
+                    Some(self.graph(&graph_id)?),
                     Some(receipt_value.clone()),
                     None,
                 );
@@ -884,9 +883,9 @@ where
             command.operation.as_str(),
             "ingest.wake" | "ingest.detach" | "ingest.status"
         );
-        let document_id = fence
+        let graph_id = fence
             .as_ref()
-            .and_then(|f| f.document_id.clone())
+            .and_then(|f| f.graph_id.clone())
             .or_else(|| {
                 command
                     .arguments
@@ -895,7 +894,7 @@ where
                     .map(str::to_owned)
             })
             .filter(|_| !laneless);
-        if let Some(id) = document_id.as_ref()
+        if let Some(id) = graph_id.as_ref()
             && self.lanes.blocks(id, command_id)
         {
             let work = self
@@ -908,7 +907,7 @@ where
             });
         }
         let result = self.dispatch_command(command_id, fence, command);
-        if let Some(id) = document_id {
+        if let Some(id) = graph_id {
             match &result {
                 Ok(AdapterDispatchReport {
                     disposition: AdapterDisposition::Pending(_),
@@ -942,7 +941,7 @@ where
                 }
                 let args: OpenArgs = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
-                if self.documents.contains_key(&args.document_id) {
+                if self.graphs.contains_key(&args.graph_id) {
                     return Err(failure("document_open", "already open"));
                 }
                 if args.ingest_only && !args.rebuildable {
@@ -966,34 +965,34 @@ where
                     }
                 }
                 let policy = args.history.unwrap_or(HistoryPolicy::Full);
-                let mut document = if let Some(source) = &args.source {
+                let mut graph = if let Some(source) = &args.source {
                     let format = self
                         .format
                         .as_ref()
                         .ok_or_else(|| failure("format_required", "open from file"))?;
-                    let doms = persist::load(source, format).map_err(refused)?;
-                    if doms.document_id() != args.document_id {
+                    let graph_data = persist::load(source, format).map_err(refused)?;
+                    if graph_data.graph_id() != args.graph_id {
                         return Err(failure(
                             "document_id_mismatch",
                             "file and open argument differ",
                         ));
                     }
                     if args.rebuildable {
-                        Document::open_rebuildable((self.domain)(), doms, policy, &self.context())
+                        Graph::open_rebuildable((self.rules)(), graph_data, policy, &self.context())
                     } else {
-                        Document::open((self.domain)(), doms, policy, &self.context())
+                        Graph::open((self.rules)(), graph_data, policy, &self.context())
                     }
                     .map_err(refused)?
                 } else if args.rebuildable {
-                    Document::create_rebuildable((self.domain)(), &args.document_id, policy)
+                    Graph::create_rebuildable((self.rules)(), &args.graph_id, policy)
                 } else {
-                    Document::create((self.domain)(), &args.document_id, policy)
+                    Graph::create((self.rules)(), &args.graph_id, policy)
                 };
                 match args.durability {
                     Durability::ExplicitSave { path } => {
-                        self.explicit_documents.insert(args.document_id.clone());
+                        self.explicit_graphs.insert(args.graph_id.clone());
                         if let Some(path) = path.or(args.source) {
-                            self.explicit_paths.insert(args.document_id.clone(), path);
+                            self.explicit_paths.insert(args.graph_id.clone(), path);
                         }
                     }
                     Durability::PerCommit { path } => {
@@ -1001,23 +1000,23 @@ where
                             .format
                             .clone()
                             .ok_or_else(|| failure("format_required", "per-commit document"))?;
-                        document.set_store(Some(Box::new(FileStore::new(path, format))));
+                        graph.set_store(Some(Box::new(FileStore::new(path, format))));
                     }
                     Durability::None => {}
                 }
-                let value = json!(document.fence());
+                let value = json!(graph.fence());
                 changes.push(Self::change(
-                    ChangeKind::DocumentOpened,
-                    Some(&document),
+                    ChangeKind::GraphOpened,
+                    Some(&graph),
                     None,
                     None,
                 ));
                 if args.ingest_only {
-                    self.ingest_only.insert(args.document_id.clone());
+                    self.ingest_only.insert(args.graph_id.clone());
                 }
-                let document_id = args.document_id.clone();
-                self.documents.insert(args.document_id, document);
-                self.update_bootstrapping(&document_id, &mut changes);
+                let graph_id = args.graph_id.clone();
+                self.graphs.insert(args.graph_id, graph);
+                self.update_bootstrapping(&graph_id, &mut changes);
                 value
             }
             "document.close" => {
@@ -1026,23 +1025,23 @@ where
                 }
                 let args: IdArgs = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
-                let document = self
-                    .documents
-                    .remove(&args.document_id)
-                    .ok_or_else(|| failure("document_unknown", &args.document_id))?;
-                self.explicit_paths.remove(&args.document_id);
-                self.explicit_documents.remove(&args.document_id);
-                self.ingest_only.remove(&args.document_id);
-                self.flags.remove(&args.document_id);
-                self.ingest.detach_document(&args.document_id);
-                self.stop_document_sources(&args.document_id);
+                let graph = self
+                    .graphs
+                    .remove(&args.graph_id)
+                    .ok_or_else(|| failure("document_unknown", &args.graph_id))?;
+                self.explicit_paths.remove(&args.graph_id);
+                self.explicit_graphs.remove(&args.graph_id);
+                self.ingest_only.remove(&args.graph_id);
+                self.flags.remove(&args.graph_id);
+                self.ingest.detach_graph(&args.graph_id);
+                self.stop_graph_sources(&args.graph_id);
                 changes.push(Self::change(
-                    ChangeKind::DocumentClosed,
-                    Some(&document),
+                    ChangeKind::GraphClosed,
+                    Some(&graph),
                     None,
                     None,
                 ));
-                json!({"document_id": args.document_id})
+                json!({"document_id": args.graph_id})
             }
             "registry.enable" | "registry.reload" => {
                 if fence.is_some() {
@@ -1083,7 +1082,7 @@ where
                     // A reload wakes the provider's bindings (ingest spec §4).
                     self.wake_provider(&provider, &mut changes);
                 }
-                let ids: Vec<String> = self.documents.keys().cloned().collect();
+                let ids: Vec<String> = self.graphs.keys().cloned().collect();
                 for id in ids {
                     self.update_bootstrapping(&id, &mut changes);
                 }
@@ -1128,8 +1127,8 @@ where
                     .and_then(|map| map.remove("document_id"))
                     .and_then(|v| v.as_str().map(str::to_owned))
                     .ok_or_else(|| failure("invalid_input", "resource.attach needs document_id"))?;
-                let doms = self.document(&id)?.doms();
-                resources::attach(doms, &self.context(), &self.attachers, arguments)?
+                let graph_data = self.graph(&id)?.graph_data();
+                resources::attach(graph_data, &self.context(), &self.attachers, arguments)?
             }
             subscriptions::STATUS if self.subscriptions.is_some() => {
                 if fence.is_some() {
@@ -1157,13 +1156,14 @@ where
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Save {
-                    document_id: String,
+                    #[serde(rename = "document_id")]
+                    graph_id: String,
                     #[serde(default)]
                     path: Option<PathBuf>,
                 }
                 let args: Save = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
-                if !self.explicit_documents.contains(&args.document_id) {
+                if !self.explicit_graphs.contains(&args.graph_id) {
                     return Err(failure("save_mode", "document is not explicit-save"));
                 }
                 let format = self
@@ -1172,17 +1172,17 @@ where
                     .ok_or_else(|| failure("format_required", "save"))?;
                 let path = args
                     .path
-                    .or_else(|| self.explicit_paths.get(&args.document_id).cloned())
+                    .or_else(|| self.explicit_paths.get(&args.graph_id).cloned())
                     .ok_or_else(|| failure("save_path_required", "no save path"))?;
-                persist::save(self.document(&args.document_id)?.doms(), &path, format)
+                persist::save(self.graph(&args.graph_id)?.graph_data(), &path, format)
                     .map_err(refused)?;
                 self.explicit_paths
-                    .insert(args.document_id.clone(), path.clone());
-                json!({"document_id": args.document_id, "path": path})
+                    .insert(args.graph_id.clone(), path.clone());
+                json!({"document_id": args.graph_id, "path": path})
             }
             _ => {
                 // Name the operation before reading a target, so an unknown
-                // name refuses as unknown rather than as a missing document.
+                // name refuses as unknown rather than as a missing graph.
                 let built_in = matches!(
                     operation.as_str(),
                     "ids.provision" | "document.undo" | "document.redo"
@@ -1196,7 +1196,7 @@ where
                 let (id, target) = Self::target(fence.as_ref(), &mut arguments)?;
                 self.check_target(&id, &target)?;
                 // Everything but provisioning ids and a read-only operation
-                // writes the document.
+                // writes the graph.
                 let reads = operation == "ids.provision"
                     || self
                         .context()
@@ -1224,15 +1224,16 @@ where
                         ));
                     }
                     let ids = self
-                        .documents
+                        .graphs
                         .get_mut(&id)
                         .expect("checked document")
                         .provision(args.count, args.prefix.as_deref());
                     json!({"ids": ids})
                 } else if node_verbs::is_verb(&operation) {
                     let context = self.context();
-                    let doc = self.document(&id)?;
-                    let edits = node_verbs::edits(&operation, arguments, doc.doms(), &context)?;
+                    let doc = self.graph(&id)?;
+                    let edits =
+                        node_verbs::edits(&operation, arguments, doc.graph_data(), &context)?;
                     let stage = doc
                         .stage_core(
                             &target,
@@ -1253,7 +1254,7 @@ where
                         return Err(failure("invalid_input", "unknown history arguments"));
                     }
                     let context = self.context();
-                    let doc = self.documents.get_mut(&id).expect("checked document");
+                    let doc = self.graphs.get_mut(&id).expect("checked document");
                     let mut receipt = if operation == "document.undo" {
                         doc.undo(&target, "runtime", &context)
                     } else {
@@ -1291,12 +1292,12 @@ where
                         if binding.provider != provider {
                             return Err(failure("provider_mismatch", &operation));
                         }
-                        let document = self
-                            .documents
+                        let graph = self
+                            .graphs
                             .get_mut(&id)
                             .ok_or_else(|| failure("document_not_open", &id))?;
                         let wire_edits = arguments.get("edits").cloned().unwrap_or_default();
-                        let result = (binding.handler)(document, &context, arguments)
+                        let result = (binding.handler)(graph, &context, arguments)
                             .map_err(|error| rooted(refused(error), &wire_edits))?;
                         entry
                             .declaration
@@ -1327,11 +1328,16 @@ where
                                 "an extension operation takes a whole_document fence",
                             ));
                         }
-                        let doc = self.document(&id)?;
+                        let doc = self.graph(&id)?;
                         let snapshot = Snapshot {
                             fence: doc.fence(),
                             generation: context.generation(),
-                            nodes: doc.doms().nodes().values().map(AsRef::as_ref).collect(),
+                            nodes: doc
+                                .graph_data()
+                                .nodes()
+                                .values()
+                                .map(AsRef::as_ref)
+                                .collect(),
                         };
                         return self.worker_request(
                             command_id,
@@ -1339,7 +1345,7 @@ where
                             &operation,
                             json!({"snapshot": snapshot, "arguments": arguments}),
                             Pending::Operation {
-                                document_id: id,
+                                graph_id: id,
                                 target,
                                 operation: operation.clone(),
                                 generation: context.generation(),
@@ -1359,7 +1365,7 @@ where
     }
 }
 
-impl<D: Domain + Send + 'static> DispatchAdapter for CoreAdapter<D>
+impl<D: Rules + Send + 'static> DispatchAdapter for CoreAdapter<D>
 where
     D::Edit: Send,
 {
@@ -1511,9 +1517,9 @@ where
             None
         } else {
             match self.pending.get(&completion.work_id) {
-                Some(
-                    Pending::Operation { document_id, .. } | Pending::Check { document_id, .. },
-                ) => Some(document_id.clone()),
+                Some(Pending::Operation { graph_id, .. } | Pending::Check { graph_id, .. }) => {
+                    Some(graph_id.clone())
+                }
                 None => return Err(failure("unexpected_work", "work is no longer pending")),
             }
         };
@@ -1541,12 +1547,12 @@ where
     fn cancel_work(&mut self, work_id: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
         if let Some((parked, resume)) = self.lanes.cancel(&work_id) {
             if let Some(resume) = resume {
-                self.resume_lane(&parked.document_id, resume);
+                self.resume_lane(&parked.graph_id, resume);
             }
         } else if let Some(pending) = self.pending.remove(&work_id) {
             match pending {
-                Pending::Operation { document_id, .. } | Pending::Check { document_id, .. } => {
-                    let id = document_id;
+                Pending::Operation { graph_id, .. } | Pending::Check { graph_id, .. } => {
+                    let id = graph_id;
                     if let Some(command_id) = self.lanes.holder(&id).as_ref()
                         && let Some((abort, cancelled)) = self
                             .active_call
@@ -1579,8 +1585,8 @@ where
         let node_types: Vec<_> = registry.node_types().keys().collect();
         let hierarchies: Vec<_> = registry.hierarchies().keys().collect();
         Ok(AdapterSnapshot {
-            documents: self
-                .documents
+            graphs: self
+                .graphs
                 .iter()
                 .map(|(id, doc)| {
                     let mut readback = Self::readback(doc);
@@ -1616,7 +1622,7 @@ fn failure(code: &str, message: &str) -> DispatchFailure {
         details: json!({}),
     }
 }
-/// A stale whole-document fence: the code and message as v1 had them, and
+/// A stale whole-graph fence: the code and message as v1 had them, and
 /// one violation at the fence field with the current value to use.
 fn stale(code: &str, id: &str, field: &str, message: String, current: Value) -> DispatchFailure {
     let path = format!("target.fence.{field}");

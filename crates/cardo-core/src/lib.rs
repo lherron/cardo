@@ -1,19 +1,19 @@
 //! Typed, product-neutral authored-state and registration mechanisms.
 //!
-//! This crate deliberately contains no product operation names, domain
+//! This crate deliberately contains no product operation names, app
 //! identifiers, rendering concepts, or facade dependency. Products contribute
 //! their closed vocabulary and typed candidate behaviour at composition.
 
-pub mod document;
-pub mod doms;
+pub mod graph;
+pub mod graph_data;
 mod keys;
 pub mod persist;
 pub mod registry;
 pub mod schema;
 
-pub use document::{
-    CommitStore, CoreDomain, CoreEdit, Document, Domain, FenceForm, HistoryPolicy, Origin, Receipt,
-    ReceiptKind, Stage, decode_batch, decode_core_edit,
+pub use graph::{
+    CommitStore, CoreEdit, CoreRules, FenceForm, Graph, HistoryPolicy, Origin, Receipt,
+    ReceiptKind, Rules, Stage, decode_batch, decode_core_edit,
 };
 pub use persist::{FileStore, Format};
 pub use registry::{
@@ -29,11 +29,12 @@ pub use schema::{Schema, Violation};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// The whole-document fence payload for the document API and derived work.
+/// The whole-graph fence payload for the graph API and derived work.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WholeDocumentFence {
-    pub document_id: String,
+pub struct WholeGraphFence {
+    #[serde(rename = "document_id")]
+    pub graph_id: String,
     pub session: String,
     pub revision: u64,
 }
@@ -43,7 +44,8 @@ pub struct WholeDocumentFence {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeScopedFence {
-    pub document_id: String,
+    #[serde(rename = "document_id")]
+    pub graph_id: String,
     pub session: String,
     pub reads: Vec<ReadPredicate>,
 }
@@ -63,7 +65,8 @@ pub enum ReadPredicate {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Fence {
-    WholeDocument(WholeDocumentFence),
+    #[serde(rename = "whole_document")]
+    WholeGraph(WholeGraphFence),
     NodeScoped(NodeScopedFence),
 }
 
@@ -78,9 +81,9 @@ pub enum Target {
     Fence(Fence),
 }
 
-impl From<WholeDocumentFence> for Target {
-    fn from(fence: WholeDocumentFence) -> Self {
-        Self::Fence(Fence::WholeDocument(fence))
+impl From<WholeGraphFence> for Target {
+    fn from(fence: WholeGraphFence) -> Self {
+        Self::Fence(Fence::WholeGraph(fence))
     }
 }
 
@@ -99,14 +102,14 @@ pub enum Refusal {
     SchemaRefused {
         violations: Vec<Violation>,
     },
-    /// A domain or doms rule refused the candidate. `violations` locate it
+    /// A rules or graph-data rule refused the candidate. `violations` locate it
     /// where the rule knows where (wire v2 §8.1); empty when it does not.
     InvalidCandidate {
         rule: String,
         message: String,
         violations: Vec<Violation>,
     },
-    /// The Document guard refused: a stale fence, a moved registry
+    /// The Graph guard refused: a stale fence, a moved registry
     /// generation, pending extension checks, history or store.
     Guard {
         rule: &'static str,

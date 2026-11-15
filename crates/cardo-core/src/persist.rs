@@ -1,16 +1,16 @@
-//! Persistence (spec §8.1, §8.2): the generic native `doms` codec and the
+//! Persistence (spec §8.1, §8.2): the generic native graph codec (file key `cardo_doms`) and the
 //! one durable write routine behind both durability modes.
 //!
-//! - Per-commit: attach a `FileStore` to the `Document`; every commit, undo
+//! - Per-commit: attach a `FileStore` to the `Graph`; every commit, undo
 //!   and redo writes before the swap, and a failed write refuses it.
 //! - Explicit save: `save` on demand.
 //!
-//! A saved file restores its revision: `load` returns the `Doms`, and
-//! `Document::open`/`load` validates it, starts a new session and keeps the
-//! document id. Unavailable nodes load, and save again byte for byte.
+//! A saved file restores its revision: `load` returns the `GraphData`, and
+//! `Graph::open`/`load` validates it, starts a new session and keeps the
+//! graph id. Unavailable nodes load, and save again byte for byte.
 
 use crate::Refusal;
-use crate::doms::{Doms, Link, Node};
+use crate::graph_data::{GraphData, Link, Node};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
@@ -25,7 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The version of the generic envelope below, owned by cardo.
 const CODEC_VERSION: u64 = 1;
 
-/// A domain's file format: the only thing a domain contributes to the codec.
+/// An app's file format: the only thing an app contributes to the codec.
 /// A file whose identity or version differs is refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Format {
@@ -47,7 +47,8 @@ struct FileOut<'a> {
     cardo_doms: u64,
     format: &'a str,
     format_version: u64,
-    document_id: &'a str,
+    #[serde(rename = "document_id")]
+    graph_id: &'a str,
     revision: u64,
     nodes: Vec<&'a Node>,
 }
@@ -58,7 +59,8 @@ struct FileIn {
     cardo_doms: u64,
     format: String,
     format_version: u64,
-    document_id: String,
+    #[serde(rename = "document_id")]
+    graph_id: String,
     revision: u64,
     nodes: Vec<NodeIn>,
 }
@@ -81,16 +83,20 @@ struct NodeIn {
     payload: Box<RawValue>,
 }
 
-/// Encode a document: nodes in id order, pretty JSON, trailing newline.
+/// Encode a graph: nodes in id order, pretty JSON, trailing newline.
 /// Session state (issued ids) is not saved.
-pub fn encode(doms: &Doms, format: &Format) -> Vec<u8> {
+pub fn encode(graph_data: &GraphData, format: &Format) -> Vec<u8> {
     let file = FileOut {
         cardo_doms: CODEC_VERSION,
         format: &format.identity,
         format_version: format.version,
-        document_id: doms.document_id(),
-        revision: doms.revision(),
-        nodes: doms.nodes().values().map(|node| node.as_ref()).collect(),
+        graph_id: graph_data.graph_id(),
+        revision: graph_data.revision(),
+        nodes: graph_data
+            .nodes()
+            .values()
+            .map(|node| node.as_ref())
+            .collect(),
     };
     let mut bytes = serde_json::to_vec_pretty(&file).expect("doms is plain JSON");
     bytes.push(b'\n');
@@ -99,7 +105,7 @@ pub fn encode(doms: &Doms, format: &Format) -> Vec<u8> {
 
 /// Decode a file of the declared format. Structural and codec errors refuse;
 /// node types are not consulted, so an unavailable type never does.
-pub fn decode(bytes: &[u8], format: &Format) -> Result<Doms, Refusal> {
+pub fn decode(bytes: &[u8], format: &Format) -> Result<GraphData, Refusal> {
     let file: FileIn =
         serde_json::from_slice(bytes).map_err(|e| persistence("codec_invalid", e.to_string()))?;
     if file.cardo_doms != CODEC_VERSION {
@@ -136,23 +142,23 @@ pub fn decode(bytes: &[u8], format: &Format) -> Result<Doms, Refusal> {
         })
         .collect::<Result<Vec<_>, serde_json::Error>>()
         .map_err(|e| persistence("codec_invalid", e.to_string()))?;
-    Doms::from_nodes(file.document_id, file.revision, nodes)
+    GraphData::from_nodes(file.graph_id, file.revision, nodes)
 }
 
 /// Explicit save: encode and run the durable write routine.
-pub fn save(doms: &Doms, path: &Path, format: &Format) -> Result<(), Refusal> {
-    write_durable(path, &encode(doms, format)).map_err(|e| write_failed(path, e))
+pub fn save(graph_data: &GraphData, path: &Path, format: &Format) -> Result<(), Refusal> {
+    write_durable(path, &encode(graph_data, format)).map_err(|e| write_failed(path, e))
 }
 
-/// Read and decode a saved document. Temporary files are never read.
-pub fn load(path: &Path, format: &Format) -> Result<Doms, Refusal> {
+/// Read and decode a saved graph. Temporary files are never read.
+pub fn load(path: &Path, format: &Format) -> Result<GraphData, Refusal> {
     let bytes = fs::read(path)
         .map_err(|e| persistence("load_read_failed", format!("{}: {e}", path.display())))?;
     decode(&bytes, format)
 }
 
 /// Per-commit durability: a `CommitStore` that saves every next state with
-/// the durable write routine before the Document swaps it in.
+/// the durable write routine before the Graph swaps it in.
 pub struct FileStore {
     path: PathBuf,
     format: Format,
@@ -179,7 +185,7 @@ impl FileStore {
 }
 
 impl crate::CommitStore for FileStore {
-    fn write(&mut self, next: &Doms) -> Result<(), Refusal> {
+    fn write(&mut self, next: &GraphData) -> Result<(), Refusal> {
         let bytes = encode(next, &self.format);
         match &mut self.observer {
             Some(observer) => write_durable_observed(&self.path, &bytes, observer.as_mut()),
@@ -252,7 +258,7 @@ pub fn write_durable_observed(
     Ok(())
 }
 
-/// Temporary files left by a crashed write. Each document has one owner
+/// Temporary files left by a crashed write. Each graph has one owner
 /// thread (§7.1), so no live write to this destination can own one.
 fn remove_stale_temps(dir: &Path, prefix: &str) {
     let Ok(entries) = fs::read_dir(dir) else {

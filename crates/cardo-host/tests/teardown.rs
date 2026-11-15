@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use ui_domain::{UiDomain, decode_edits};
+use ui_domain::{UiRules, decode_edits};
 
 const CHILD: &str = "CARDO_HOST_TEARDOWN_CHILD";
 const WATCHDOG: Duration = Duration::from_millis(1500);
@@ -63,7 +63,7 @@ fn child() {
         "stuck" => Box::new(Stuck),
         _ => Box::new(Idle),
     };
-    let adapter = CoreAdapter::<UiDomain>::new(|| UiDomain, decode_edits, Duration::from_secs(1))
+    let adapter = CoreAdapter::<UiRules>::new(|| UiRules, decode_edits, Duration::from_secs(1))
         .with_format(Format::new("ui", 1));
     let owner = RuntimeOwner::start(
         adapter,

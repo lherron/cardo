@@ -6,7 +6,7 @@
 //! writes its numbers to `starvation.json` under the cargo target tmpdir; the
 //! naive leg proves the probe sees a parked worker.
 
-use cardo_core::document::{CoreDomain, CoreEdit};
+use cardo_core::graph::{CoreEdit, CoreRules};
 use cardo_core::schema::{ObjectSchema, Schema};
 use cardo_core::{Format, OperationDeclaration, OperationKind, ProviderDeclarations};
 use cardo_runtime::core_adapter::{CoreAdapter, OperationBinding, OperationResult};
@@ -79,10 +79,10 @@ impl LifecycleParticipant for Lifecycle {
 }
 
 /// A runtime with `demo.slow`, a write that holds the owner thread for
-/// `args.ms`, and document `one` open.
+/// `args.ms`, and graph `one` open.
 fn host() -> (RuntimeOwner, KernelClient) {
-    let mut adapter = CoreAdapter::<CoreDomain>::new(
-        || CoreDomain,
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
         |_| Ok(Vec::<CoreEdit>::new()),
         Duration::from_millis(50),
     )

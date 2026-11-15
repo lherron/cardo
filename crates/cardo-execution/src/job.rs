@@ -19,14 +19,14 @@ use std::collections::BTreeMap;
 
 use crate::error::ExecutionError;
 use crate::identity::IdentityMap;
-use cardo_core::WholeDocumentFence;
+use cardo_core::WholeGraphFence;
 
-/// Product-neutral execution identity: document/session identity, source
+/// Product-neutral execution identity: graph/session identity, source
 /// revision, registry/provider generation, product context identity, and
 /// applicability — without embedding product payloads.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionBinding {
-    pub fence: WholeDocumentFence,
+    pub fence: WholeGraphFence,
     pub registry_generation: u64,
     pub provider_id: String,
     pub provider_generation: u64,
@@ -46,7 +46,7 @@ pub struct ExecutionBinding {
 /// suppression live here; products supply observations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Currentness {
-    pub fence: WholeDocumentFence,
+    pub fence: WholeGraphFence,
     pub registry_generation: u64,
     pub provider_id: String,
     pub provider_generation: u64,
@@ -122,7 +122,7 @@ pub struct Job {
     /// context presentation). Small by contract: never counted, never
     /// released.
     pub presentation: Value,
-    /// The page this job was started against, when the document has one.
+    /// The page this job was started against, when the graph has one.
     pub page: Option<Value>,
     /// Captured authored data reported back to the caller, never sent to a
     /// provider. Opaque here.

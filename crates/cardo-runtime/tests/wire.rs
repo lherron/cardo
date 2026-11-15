@@ -1,6 +1,6 @@
 //! The wire library's `"current"` hook, over a real Unix socket.
 
-use cardo_core::document::{CoreDomain, CoreEdit};
+use cardo_core::graph::{CoreEdit, CoreRules};
 use cardo_core::schema::{ObjectSchema, Schema};
 use cardo_core::{Format, OperationDeclaration, OperationKind, ProviderDeclarations};
 use cardo_runtime::core_adapter::{CoreAdapter, OperationBinding, OperationResult};
@@ -97,12 +97,12 @@ fn demo_provider() -> ProviderDeclarations {
 }
 
 /// A runtime with `demo.hooked` and `demo.plain`, both reads of the
-/// document's revision, `demo.panic`, whose handler panics on the owner
-/// thread, and `demo.feed`, an ingest op with no worker; document `one` is
+/// graph's revision, `demo.panic`, whose handler panics on the owner
+/// thread, and `demo.feed`, an ingest op with no worker; graph `one` is
 /// open.
 fn host() -> (RuntimeOwner, KernelClient) {
-    let mut adapter = CoreAdapter::<CoreDomain>::new(
-        || CoreDomain,
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
         |_| Ok(Vec::<CoreEdit>::new()),
         Duration::from_millis(50),
     )
@@ -371,7 +371,7 @@ fn malformed_wire_input_never_panics() {
 }
 
 /// Puts back what a fuzz line may have taken away: the `demo` provider and
-/// document `one`. Both refuse harmlessly when already in place.
+/// graph `one`. Both refuse harmlessly when already in place.
 fn restore(client: &KernelClient) {
     for (operation, arguments) in [
         ("registry.enable", demo_provider().to_json()),
@@ -411,7 +411,7 @@ impl Rng {
 /// Lines that could name a filesystem path, and `demo.panic`, are left out.
 fn fuzz_lines(client: &KernelClient) -> Vec<Vec<u8>> {
     let snapshot = client.snapshot().expect("snapshot");
-    let one = &snapshot.documents["one"];
+    let one = &snapshot.graphs["one"];
     let fence = json!({"fence": {"kind": "whole_document", "document_id": "one",
         "session": one.session_token, "revision": one.revision}});
     let discovery = call(client, "registry.discover", json!({}));

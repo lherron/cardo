@@ -8,7 +8,7 @@
 //! object`) then value, puts `null`/absent last in either direction, and
 //! breaks ties by id ascending, so a page sequence is total.
 
-use crate::service::DocumentReadback;
+use crate::service::GraphReadback;
 use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,7 +36,7 @@ fn failure(code: &str, message: impl Into<String>) -> Failure {
 /// The row filter both verbs share.
 #[derive(Debug, Clone)]
 pub(crate) struct Filter {
-    pub document_id: String,
+    pub graph_id: String,
     type_name: Option<String>,
     conditions: BTreeMap<String, Value>,
     fields: Vec<String>,
@@ -80,7 +80,7 @@ pub(crate) fn parse(arguments: &Value, subscribe: bool) -> Result<(Filter, Page)
     if let Some(key) = args.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(invalid(&format!("unknown argument {key:?}")));
     }
-    let document_id = args
+    let graph_id = args
         .get("document_id")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("document_id is a string"))?
@@ -144,7 +144,7 @@ pub(crate) fn parse(arguments: &Value, subscribe: bool) -> Result<(Filter, Page)
     };
     Ok((
         Filter {
-            document_id,
+            graph_id,
             type_name,
             conditions,
             fields,
@@ -157,14 +157,14 @@ pub(crate) fn parse(arguments: &Value, subscribe: bool) -> Result<(Filter, Page)
     ))
 }
 
-/// The readback's nodes and declarations, or the document's own error.
+/// The readback's nodes and declarations, or the graph's own error.
 struct Readable<'a> {
     nodes: &'a [Value],
     node_types: Option<BTreeSet<&'a str>>,
     hierarchies: Option<Vec<String>>,
 }
 
-fn readable(readback: &DocumentReadback) -> Result<Readable<'_>, Failure> {
+fn readable(readback: &GraphReadback) -> Result<Readable<'_>, Failure> {
     let authored = readback.authored.as_ref().map_err(|error| Failure {
         code: error.code.clone(),
         message: error.message.clone(),
@@ -192,11 +192,11 @@ fn readable(readback: &DocumentReadback) -> Result<Readable<'_>, Failure> {
 /// The hierarchies a snapshot declares, which every row reports `links`
 /// for. `None` when the adapter does not declare them; a row then reports
 /// the hierarchies its node is placed in.
-pub(crate) fn hierarchies(readback: &DocumentReadback) -> Option<Vec<String>> {
+pub(crate) fn hierarchies(readback: &GraphReadback) -> Option<Vec<String>> {
     readable(readback).ok()?.hierarchies
 }
 
-pub(crate) fn fence(readback: &DocumentReadback) -> Value {
+pub(crate) fn fence(readback: &GraphReadback) -> Value {
     // Product adapters may spell their outward read fence differently. Keep
     // the typed owner identity as the paging authority; this is output only.
     if let Some(fence) = readback
@@ -208,7 +208,7 @@ pub(crate) fn fence(readback: &DocumentReadback) -> Value {
     {
         return fence.clone();
     }
-    json!({"document_id": readback.document_id, "session": readback.session_token,
+    json!({"document_id": readback.graph_id, "session": readback.session_token,
            "revision": readback.revision})
 }
 
@@ -357,7 +357,7 @@ impl Filter {
     /// snapshot the filter was first checked against.
     pub(crate) fn rows(
         &self,
-        readback: &DocumentReadback,
+        readback: &GraphReadback,
         hierarchies: Option<&[String]>,
     ) -> Result<BTreeMap<String, Value>, Failure> {
         let readable = readable(readback)?;
@@ -373,7 +373,7 @@ impl Filter {
     }
 
     /// Refuses a `type` that the snapshot does not declare.
-    pub(crate) fn check(&self, readback: &DocumentReadback) -> Result<(), Failure> {
+    pub(crate) fn check(&self, readback: &GraphReadback) -> Result<(), Failure> {
         let readable = readable(readback)?;
         match (&self.type_name, &readable.node_types) {
             (Some(name), Some(types)) if !types.contains(name.as_str()) => Err(failure(
@@ -386,7 +386,7 @@ impl Filter {
 
     fn digest(&self, page: &Page) -> String {
         let canonical = json!({
-            "document_id": self.document_id, "type": self.type_name,
+            "document_id": self.graph_id, "type": self.type_name,
             "where": self.conditions, "fields": self.fields,
             "order": page.order, "limit": page.limit,
         });
@@ -412,7 +412,7 @@ fn unhex(text: &str) -> Option<String> {
 pub(crate) fn query(
     filter: &Filter,
     page: &Page,
-    readback: &DocumentReadback,
+    readback: &GraphReadback,
     cursor: u64,
 ) -> Result<Value, Failure> {
     filter.check(readback)?;
@@ -464,7 +464,7 @@ pub(crate) fn query(
         format!("p:{}", hex(&state.to_string()))
     });
     let mut result = json!({"fence": fence, "cursor": cursor, "rows": rows, "next": next});
-    // A rebuildable document's flag (projections v1 §5, R2).
+    // A rebuildable graph's flag (projections v1 §5, R2).
     if let Ok(authored) = &readback.authored
         && let Some(flag) = authored.get("bootstrapping")
     {
@@ -501,10 +501,10 @@ mod tests {
                "payload": payload, "domain_attributes": {}, "hierarchies": {}})
     }
 
-    fn readback(revision: u64, nodes: Vec<Value>) -> DocumentReadback {
-        DocumentReadback {
+    fn readback(revision: u64, nodes: Vec<Value>) -> GraphReadback {
+        GraphReadback {
             extent: crate::service::ReadbackExtent::Full,
-            document_id: "d-1".into(),
+            graph_id: "d-1".into(),
             session_token: "s-1".into(),
             revision,
             authored: Ok(json!({"nodes": nodes, "node_types": ["metric", "ledger"],
@@ -537,7 +537,7 @@ mod tests {
         ]
     }
 
-    fn run(args: Value, readback: &DocumentReadback) -> Result<Value, Failure> {
+    fn run(args: Value, readback: &GraphReadback) -> Result<Value, Failure> {
         let (filter, page) = parse(&args, false)?;
         query(&filter, &page, readback, 7)
     }
@@ -619,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn paging_yields_every_row_once_and_refuses_a_moved_document() {
+    fn paging_yields_every_row_once_and_refuses_a_moved_graph() {
         let snapshot = readback(12, metrics());
         let mut seen = vec![];
         let mut after = None;

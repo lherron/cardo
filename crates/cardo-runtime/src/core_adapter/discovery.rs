@@ -417,7 +417,7 @@ const ERRORS: &[(&str, &str)] = &[
 ];
 
 /// The runtime's own declarations: the ingest cursor type, the core edit
-/// kinds every document accepts, and the error vocabulary.
+/// kinds every graph accepts, and the error vocabulary.
 pub(super) fn base_declarations(mut provider: ProviderDeclarations) -> ProviderDeclarations {
     let object = |fields: Value, required: &[&str]| -> Schema {
         serde_json::from_value(json!({"kind": "object", "fields": fields, "required": required}))
@@ -481,7 +481,7 @@ fn object(pairs: &[(&str, Value)], required: &[&str]) -> Value {
 
 fn built_ins() -> Vec<BuiltIn> {
     use OperationEffect::{Read, Write};
-    use OperationFences::{Document, None};
+    use OperationFences::{Graph, None};
     let text = || json!({"kind": "string", "nonblank": true});
     let any = || json!({"kind": "json"});
     let flag = || json!({"kind": "boolean"});
@@ -499,7 +499,7 @@ fn built_ins() -> Vec<BuiltIn> {
             &["document_id", "session", "revision"],
         )
     };
-    let document = || {
+    let graph = || {
         object(
             &[
                 ("document_id", text()),
@@ -557,7 +557,7 @@ fn built_ins() -> Vec<BuiltIn> {
     vec![
         op(
             "document.open",
-            Document,
+            Graph,
             Write,
             "open a document; durability is {mode: explicit_save, path?} | {mode: per_commit, \
              path} | {mode: none}; history is the undo policy; source loads a saved file",
@@ -576,7 +576,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "document.close",
-            Document,
+            Graph,
             Write,
             "close an open document",
             named(),
@@ -584,7 +584,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "document.save",
-            Document,
+            Graph,
             Write,
             "save an explicit-save document to its path, or to path",
             object(
@@ -598,15 +598,15 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "document.inspect",
-            Document,
+            Graph,
             Read,
             "read a document's session, revision and every node",
             named(),
-            document(),
+            graph(),
         ),
         op(
             "document.query",
-            Document,
+            Graph,
             Read,
             "filtered read over one document: rows, the whole-document fence they were read \
              at, the event cursor, and next when more rows match",
@@ -642,7 +642,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "document.undo",
-            Document,
+            Graph,
             Write,
             "undo the last commit under a whole-document fence",
             object(&[], &[]),
@@ -650,7 +650,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "document.redo",
-            Document,
+            Graph,
             Write,
             "redo the last undone commit under a whole-document fence",
             object(&[], &[]),
@@ -658,7 +658,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "ids.provision",
-            Document,
+            Graph,
             Write,
             "reserve count fresh node ids in a document",
             object(
@@ -676,7 +676,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "node.set",
-            Document,
+            Graph,
             Write,
             "create a node of an edits: generic type, or replace its payload (and domain, when \
              given) whole; links is {hierarchy: {parent, order?}}, a root where omitted on create",
@@ -695,7 +695,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "node.patch",
-            Document,
+            Graph,
             Write,
             "set and unset dotted payload paths of a node of an edits: generic type",
             object(
@@ -711,7 +711,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "node.link",
-            Document,
+            Graph,
             Write,
             "put a node of an edits: generic type under a parent in a hierarchy",
             object(
@@ -728,7 +728,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "node.unlink",
-            Document,
+            Graph,
             Write,
             "make a node of an edits: generic type a root in a hierarchy",
             object(
@@ -743,7 +743,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "node.remove",
-            Document,
+            Graph,
             Write,
             "delete a node of an edits: generic type; children follow the hierarchy's on_delete",
             object(
@@ -754,7 +754,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             RESOURCE_ATTACH,
-            Document,
+            Graph,
             Read,
             "the attach descriptor for a node of an attachable type: {transport, revision (the \
              node's updated_revision at issue), descriptor {socket, target, mode, argv?, \
@@ -776,7 +776,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "ingest.attach",
-            Document,
+            Graph,
             Write,
             "bind an ingest operation to a document",
             object(
@@ -795,7 +795,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "ingest.detach",
-            Document,
+            Graph,
             Write,
             "remove an ingest binding",
             binding(),
@@ -803,7 +803,7 @@ fn built_ins() -> Vec<BuiltIn> {
         ),
         op(
             "ingest.wake",
-            Document,
+            Graph,
             Write,
             "run an ingest binding now",
             binding(),
@@ -1095,7 +1095,7 @@ pub(super) fn project_with(
             .iter()
             .map(|(name, version)| json!({"name": name, "version": version}))
             .collect::<Vec<_>>(),
-        // Each lane is bounded on its own: one per open document (§3.6).
+        // Each lane is bounded on its own: one per open graph (§3.6).
         // The ring backs the live class (docs/cardo-subscriptions-v1.md §7).
         "ring": {"events": ring.events, "bytes": ring.bytes, "per": "document", "class": "live"},
         "operations": operations,

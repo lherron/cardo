@@ -6,7 +6,7 @@
 use super::failure;
 use crate::service::DispatchFailure;
 use cardo_core::Context;
-use cardo_core::doms::{Doms, Node};
+use cardo_core::graph_data::{GraphData, Node};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -45,7 +45,7 @@ struct AttachArgs {
 
 /// The `resource.attach` answer for `arguments` (`document_id` removed).
 pub(super) fn attach(
-    doms: &Doms,
+    graph_data: &GraphData,
     context: &Context,
     attachers: &BTreeMap<String, Attacher>,
     arguments: Value,
@@ -59,7 +59,7 @@ pub(super) fn attach(
             &format!("mode {mode:?} is not one of {MODES:?}"),
         ));
     }
-    let node = doms
+    let node = graph_data
         .get(&args.id)
         .ok_or_else(|| failure("node_missing", &args.id))?;
     let not_attachable = |message: &str| DispatchFailure {

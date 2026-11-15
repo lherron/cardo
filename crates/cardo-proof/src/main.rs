@@ -3,7 +3,7 @@
 //! It drives the nonvisual reference domain through the runtime's public
 //! surface only (`RuntimeOwner`, `KernelClient`, subscriptions), with a real
 //! Python worker for the extension provider. It writes `transcript.jsonl` and
-//! the saved documents to `--out`. Sessions and the output directory are
+//! the saved graphs to `--out`. Sessions and the output directory are
 //! replaced by placeholders, so a second run writes the same transcript.
 //!
 //! Usage: `cardo-proof [--out DIR]`. `--crash-child PATH` is the internal
@@ -37,7 +37,7 @@ use cardo_core::{
 use cardo_host::{HostDefault, Idle, NoWork};
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::service::*;
-use nonvisual_domain::{NonvisualDomain, bindings, contribution, decode_edits};
+use nonvisual_domain::{NonvisualRules, bindings, contribution, decode_edits};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -149,7 +149,7 @@ fn start_runtime_with(
     clock: cardo_runtime::clock::Clock,
 ) -> (RuntimeOwner, KernelClient) {
     let mut adapter =
-        CoreAdapter::<NonvisualDomain>::new(|| NonvisualDomain, decode_edits, CALL_TIMEOUT)
+        CoreAdapter::<NonvisualRules>::new(|| NonvisualRules, decode_edits, CALL_TIMEOUT)
             .with_format(Format::new("nonvisual", 1))
             .with_clock(clock.clone());
     for binding in bindings() {
@@ -267,7 +267,7 @@ fn nvext_declarations() -> ProviderDeclarations {
         holds: true,
         kind: OperationKind::Command,
         effect: cardo_core::OperationEffect::Read,
-        fences: cardo_core::OperationFences::Document,
+        fences: cardo_core::OperationFences::Graph,
         description: "hold a read answer in the nvext worker".into(),
         input: object(
             vec![
@@ -375,7 +375,7 @@ fn nvingest_declarations() -> ProviderDeclarations {
 
 // --- requests ----------------------------------------------------------------
 
-/// Send one command: unguarded, or guarded by a whole-document fence.
+/// Send one command: unguarded, or guarded by a whole-graph fence.
 fn send(
     client: &KernelClient,
     fence: Option<TargetFence>,
@@ -411,12 +411,12 @@ fn expect_ok(outcome: CommandOutcome) -> Value {
     }
 }
 
-/// A document's current fence as a guarded command presents it.
-fn fence(client: &KernelClient, document_id: &str, revision: Option<u64>) -> TargetFence {
+/// A graph's current fence as a guarded command presents it.
+fn fence(client: &KernelClient, graph_id: &str, revision: Option<u64>) -> TargetFence {
     let snapshot = client.snapshot().expect("snapshot");
-    let readback = &snapshot.documents[document_id];
+    let readback = &snapshot.graphs[graph_id];
     TargetFence {
-        document_id: Some(document_id.into()),
+        graph_id: Some(graph_id.into()),
         session_token: Some(readback.session_token.clone()),
         expected_revision: Some(revision.unwrap_or(readback.revision)),
         host_incarnation: snapshot.host_incarnation,
@@ -424,17 +424,17 @@ fn fence(client: &KernelClient, document_id: &str, revision: Option<u64>) -> Tar
     }
 }
 
-fn readback(client: &KernelClient, document_id: &str) -> (u64, Value) {
+fn readback(client: &KernelClient, graph_id: &str) -> (u64, Value) {
     let snapshot = client.snapshot().expect("snapshot");
-    let readback = &snapshot.documents[document_id];
+    let readback = &snapshot.graphs[graph_id];
     (
         readback.revision,
         readback.authored.clone().expect("authored readback"),
     )
 }
 
-fn current(document_id: &str, mut arguments: Value) -> Value {
-    arguments["document_id"] = json!(document_id);
+fn current(graph_id: &str, mut arguments: Value) -> Value {
+    arguments["document_id"] = json!(graph_id);
     arguments["target"] = json!("current");
     arguments
 }
@@ -445,7 +445,7 @@ fn put(id: &str, family: &str, value: Value) -> Value {
 
 // --- receipts, from the event stream ---------------------------------------
 
-/// Receipt events per document, collected from one subscription.
+/// Receipt events per graph, collected from one subscription.
 struct Receipts {
     seen: Arc<Mutex<Seen>>,
 }
@@ -466,10 +466,10 @@ impl Receipts {
                 match observation {
                     Observation::Change(change) => {
                         let mut seen = sink.lock().unwrap();
-                        match (change.change.kind, &change.change.document) {
-                            (ChangeKind::Receipt, Some(document)) => seen
+                        match (change.change.kind, &change.change.graph) {
+                            (ChangeKind::Receipt, Some(graph)) => seen
                                 .receipts
-                                .entry(document.document_id.clone())
+                                .entry(graph.graph_id.clone())
                                 .or_default()
                                 .push(change.change.detail.clone().unwrap_or(Value::Null)),
                             (ChangeKind::ResultSettled, _) => {
@@ -486,10 +486,10 @@ impl Receipts {
         Self { seen }
     }
 
-    /// A document's receipts once every earlier change has arrived: the
+    /// A graph's receipts once every earlier change has arrived: the
     /// runtime publishes a command's settled event before its reply, so the
     /// settled event of a later barrier command orders after them all.
-    fn of(&self, client: &KernelClient, document_id: &str) -> Vec<Value> {
+    fn of(&self, client: &KernelClient, graph_id: &str) -> Vec<Value> {
         let barrier = client
             .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
                 operation: "registry.discover".into(),
@@ -505,7 +505,7 @@ impl Receipts {
             {
                 let seen = self.seen.lock().unwrap();
                 if seen.settled.contains(&id) {
-                    return seen.receipts.get(document_id).cloned().unwrap_or_default();
+                    return seen.receipts.get(graph_id).cloned().unwrap_or_default();
                 }
             }
             assert!(Instant::now() < deadline, "events never caught up");
@@ -538,7 +538,7 @@ impl Transcript {
     ) -> CommandOutcome {
         let guarded = fence.as_ref().map(|fence| {
             json!({
-                "document_id": fence.document_id,
+                "document_id": fence.graph_id,
                 "session": fence.session_token,
                 "revision": fence.expected_revision,
             })
@@ -671,7 +671,7 @@ fn run(out: PathBuf) {
         inspect,
     );
 
-    // b. stale refusal on the whole-document fence
+    // b. stale refusal on the whole-graph fence
     t.leg("stale_fence");
     let before = readback(&client, "alpha");
     let stale = t.step(
@@ -819,7 +819,7 @@ fn run(out: PathBuf) {
         json!({"revision": readback(&client, "alpha").0}),
     );
 
-    // g. two documents open at once
+    // g. two graphs open at once
     t.leg("two_documents");
     t.step(
         &client,
@@ -938,7 +938,7 @@ fn crash(path: &Path) -> (u64, u64) {
     (last, acks)
 }
 
-/// The crash child: commit forever to a per-commit document, printing each
+/// The crash child: commit forever to a per-commit graph, printing each
 /// acknowledged revision, until the parent kills it.
 fn crash_child(path: &Path) {
     let (_owner, client) = start_runtime(None, false);
@@ -958,7 +958,7 @@ fn crash_child(path: &Path) {
             "nonvisual.apply_batch",
             current("crash", json!({"edits": [put("c-1", "metric", json!(n))]})),
         ));
-        let revision = client.snapshot().expect("snapshot").documents["crash"].revision;
+        let revision = client.snapshot().expect("snapshot").graphs["crash"].revision;
         writeln!(stdout, "ack {revision}").expect("acknowledge");
         stdout.flush().expect("flush");
     }

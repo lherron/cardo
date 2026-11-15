@@ -159,7 +159,7 @@ fn baseline(server: &Server) -> usize {
     server.fds()
 }
 
-fn kinds(server: &Server, base: usize, document: &str) {
+fn kinds(server: &Server, base: usize, graph: &str) {
     measure(server, base, "plain", |c| {
         c.ok("resync", json!({}));
     });
@@ -167,21 +167,21 @@ fn kinds(server: &Server, base: usize, document: &str) {
         c.ok("events.subscribe", json!({}));
     });
     measure(server, base, "query.subscribe", |c| {
-        c.ok("query.subscribe", json!({"document_id": document}));
+        c.ok("query.subscribe", json!({"document_id": graph}));
     });
 }
 
-fn open_document(server: &Server, document: &str) {
+fn open_graph(server: &Server, graph: &str) {
     server.connect().ok(
         "document.open",
-        json!({"document_id": document, "durability": {"mode": "none"}, "rebuildable": true}),
+        json!({"document_id": graph, "durability": {"mode": "none"}, "rebuildable": true}),
     );
 }
 
 #[test]
 fn single_owner_connection_costs_one_descriptor() {
     let server = Server::start(false);
-    open_document(&server, "fds");
+    open_graph(&server, "fds");
     let base = baseline(&server);
     kinds(&server, base, "fds");
 }
@@ -189,7 +189,7 @@ fn single_owner_connection_costs_one_descriptor() {
 #[test]
 fn routed_connection_costs_one_descriptor() {
     let server = Server::start(true);
-    open_document(&server, "fds");
+    open_graph(&server, "fds");
     let base = baseline(&server);
     kinds(&server, base, "fds");
     measure(&server, base, "owner.select", |c| {

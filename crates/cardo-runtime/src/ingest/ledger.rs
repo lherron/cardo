@@ -3,7 +3,7 @@
 //! [`LedgerIngest`] is a [`WorkerCall`] for one ingest operation, registered
 //! with [`CoreAdapter::in_process_worker`](crate::core_adapter::CoreAdapter::in_process_worker).
 //! It is spec 1's cursor rule run by the ingest scheduler: the cursor lives
-//! in the document's `cardo.ingest_cursor` node, and every step past the
+//! in the graph's `cardo.ingest_cursor` node, and every step past the
 //! bootstrap goes through [`next_step`]. A [`Projector`] never folds deltas:
 //! each row names keys, and the projector re-reads their current state.
 
@@ -139,7 +139,7 @@ impl<S: LedgerSource, P: Projector> LedgerIngest<S, P> {
             .map_or(super::INGEST_LIMIT, |limit| limit as usize);
         if let Some(resync) = input.get("resync") {
             // A resync pass's page (§2.1): the same paged state read as a
-            // bootstrap, at call time, against the live document. The
+            // bootstrap, at call time, against the live graph. The
             // cursor doesn't move, so its `at` is unused.
             let page = resync["page"].clone();
             let page = self

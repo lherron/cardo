@@ -1,7 +1,7 @@
 //! The Registry (spec §3.1) and the Context (§3.2).
 //!
 //! The Registry is data: declarations and the provider that owns each one. It
-//! runs nothing. Rust domains declare statically; extensions declare the same
+//! runs nothing. Rust providers declare statically; extensions declare the same
 //! [`ProviderDeclarations`] as JSON when activated. Every enable, reload or
 //! disable composes all providers into a new immutable snapshot at a higher
 //! generation. A refused change leaves the current snapshot untouched, so a
@@ -41,7 +41,7 @@ pub struct ProviderDeclarations {
     pub families: BTreeMap<String, Vec<NamedSchema>>,
 }
 
-/// A domain's node family: the domain-attribute schema its node types share.
+/// An app's node family: the domain-attribute schema its node types share.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeFamilyDeclaration {
@@ -77,12 +77,12 @@ pub struct NodeTypeDeclaration {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub validate: bool,
     /// Payload or domain-attribute fields, in order, whose values identify a
-    /// node of this type within a document (spec §2.11). Each names a
+    /// node of this type within a graph (spec §2.11). Each names a
     /// `string`, `integer`, `enum` or `boolean` field of exactly one layer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub natural_key: Vec<String>,
     /// The type records a fact about an external system (spec §2.9). Only
-    /// observation types may live in a rebuildable document (§2.12).
+    /// observation types may live in a rebuildable graph (§2.12).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub observation: bool,
     /// The domain attribute that ends an observation's membership of its
@@ -99,7 +99,7 @@ pub struct NodeTypeDeclaration {
     pub hints: NodeTypeHints,
     /// Which edits may change a node of this type (wire v2 §1.1): `generic`
     /// admits the kernel's `node.*` verbs (wire v2 §7), which still commit
-    /// through the domain's `validate`. Observation and `cardo.*` types may
+    /// through the rules' `validate`. Observation and `cardo.*` types may
     /// not declare it.
     #[serde(default, skip_serializing_if = "NodeEdits::is_domain_only")]
     pub edits: NodeEdits,
@@ -197,7 +197,7 @@ impl NodeEdits {
 pub const RESERVED_TYPE_PREFIX: &str = "cardo.";
 
 /// The ingest runtime's cursor node type (ingest spec §3.2). It is the one
-/// non-observation type a rebuildable document admits.
+/// non-observation type a rebuildable graph admits.
 pub const INGEST_CURSOR_TYPE: &str = "cardo.ingest_cursor";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -205,7 +205,7 @@ pub const INGEST_CURSOR_TYPE: &str = "cardo.ingest_cursor";
 pub enum SortKey {
     /// The authored order key.
     Authored,
-    /// A key the domain declares and computes; the kernel does not interpret it.
+    /// A key the app declares and computes; the kernel does not interpret it.
     Domain(String),
 }
 
@@ -269,7 +269,7 @@ pub struct OperationDeclaration {
     #[serde(default, skip_serializing_if = "OperationEffect::is_write")]
     pub effect: OperationEffect,
     /// How the operation is addressed: `<mount>:<document_id>` or `<mount>`.
-    #[serde(default, skip_serializing_if = "OperationFences::is_document")]
+    #[serde(default, skip_serializing_if = "OperationFences::is_graph")]
     pub fences: OperationFences,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -277,7 +277,7 @@ pub struct OperationDeclaration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency: Option<IdempotencyDeclaration>,
     /// An ingest operation whose every result carries `caught_up: bool`
-    /// (projections v1 §5). Only then does its document have a
+    /// (projections v1 §5). Only then does its graph have a
     /// `bootstrapping` flag; `more` keeps its scheduling meaning only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reports_catch_up: bool,
@@ -322,20 +322,21 @@ impl OperationEffect {
     }
 }
 
-/// `document`: addressed to one document (a write presents a fence on it, a
+/// `document`: addressed to one graph (a write presents a fence on it, a
 /// read names it in its arguments). `none`: addressed to the kernel alone; a
 /// fence is refused.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationFences {
     #[default]
-    Document,
+    #[serde(rename = "document")]
+    Graph,
     None,
 }
 
 impl OperationFences {
-    pub fn is_document(&self) -> bool {
-        *self == Self::Document
+    pub fn is_graph(&self) -> bool {
+        *self == Self::Graph
     }
 }
 
@@ -346,7 +347,7 @@ pub struct SourceDeclaration {
 }
 
 /// A command runs on a snapshot; an ingest operation reads its source from a
-/// cursor and never sees the document (ingest spec §3.1).
+/// cursor and never sees the graph (ingest spec §3.1).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationKind {
@@ -1341,7 +1342,7 @@ fn not_enabled(provider: &str) -> Refusal {
     )
 }
 
-/// The immutable Registry snapshot handed to every domain call (§3.2).
+/// The immutable Registry snapshot handed to every rules call (§3.2).
 #[derive(Clone, Debug, Default)]
 pub struct Context {
     snapshot: Arc<RegistrySnapshot>,

@@ -5,7 +5,7 @@
 //! `resource_unavailable` (`ended`) once it is gone, so the `resources` class
 //! runs on the reference host without foundry.
 
-use cardo_core::doms::Node;
+use cardo_core::graph_data::Node;
 use cardo_runtime::core_adapter::resources::{Attachment, unavailable};
 use cardo_runtime::service::DispatchFailure;
 use serde_json::{Value, json};

@@ -1,7 +1,7 @@
 //! The ingest runtime's run state (ingest spec §4, §6, §7): bindings, wake
 //! coalescing, backoff and the safety-net schedule. The owner drives it; a
 //! provider never sees it. Runs themselves are started and committed by the
-//! adapter that owns the documents ([`crate::core_adapter`]).
+//! adapter that owns the graphs ([`crate::core_adapter`]).
 //!
 //! [`LedgerIngest`] is the ledger-backed ingest provider over a
 //! [`Projector`] (docs/cardo-projections-v1.md §2).
@@ -29,7 +29,7 @@ pub fn cursor_id(binding: &str) -> String {
     format!("ingest-cursor:{binding}")
 }
 
-/// A binding is named per document.
+/// A binding is named per graph.
 pub type BindingKey = (String, String);
 
 /// Wakes a binding from outside the owner: a source supervisor, a hook, a
@@ -42,11 +42,8 @@ pub struct IngestWaker {
 
 impl IngestWaker {
     /// False once the runtime has stopped. An unknown binding is ignored.
-    pub fn wake(&self, document_id: &str, binding: &str) -> bool {
-        let sent = self
-            .sender
-            .send((document_id.into(), binding.into()))
-            .is_ok();
+    pub fn wake(&self, graph_id: &str, binding: &str) -> bool {
+        let sent = self.sender.send((graph_id.into(), binding.into())).is_ok();
         if sent {
             self.notify_owner();
         }
@@ -99,7 +96,7 @@ pub enum Settled {
     Reset {
         receipt_id: Option<String>,
     },
-    /// The cursor moved, the document was reset or the registry changed
+    /// The cursor moved, the graph was reset or the registry changed
     /// during the call: the batch was dropped and the binding runs again.
     Discarded {
         reason: String,
@@ -155,9 +152,9 @@ impl Settled {
     }
 
     /// The `ingest.settled` event body (ingest spec §7).
-    pub fn event(&self, document_id: &str, binding: &str) -> Value {
+    pub fn event(&self, graph_id: &str, binding: &str) -> Value {
         let mut event = json!({
-            "document_id": document_id,
+            "document_id": graph_id,
             "binding": binding,
             "result": self.name(),
             "edits": self.edits(),
@@ -204,7 +201,7 @@ pub struct Pass {
     /// Every `(type, key)` an upsert of this binding committed since the
     /// pass started, by a page or a steady-state call.
     pub recorded: BTreeSet<(String, String)>,
-    /// Upserts whose key the document didn't hold.
+    /// Upserts whose key the graph didn't hold.
     pub added: u64,
 }
 
@@ -435,9 +432,8 @@ impl Bindings {
         self.bindings.remove(key).is_some()
     }
 
-    pub fn detach_document(&mut self, document_id: &str) {
-        self.bindings
-            .retain(|(document, _), _| document != document_id);
+    pub fn detach_graph(&mut self, graph_id: &str) {
+        self.bindings.retain(|(graph, _), _| graph != graph_id);
     }
 
     pub fn get(&self, key: &BindingKey) -> Option<&Binding> {

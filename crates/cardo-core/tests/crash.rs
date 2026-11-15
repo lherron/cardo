@@ -2,10 +2,10 @@
 //! per-commit `FileStore` and is killed with SIGKILL at each step of the
 //! durable write routine. Reopening must yield exactly the old or the new
 //! revision, never a torn file.
-use cardo_core::doms::{Link, Node, NodeLayer};
+use cardo_core::graph_data::{Link, Node, NodeLayer};
 use cardo_core::persist::{self, DurableStep};
 use cardo_core::{
-    CoreDomain, CoreEdit, Document, FileStore, Format, HistoryPolicy, Origin, ProviderDeclarations,
+    CoreEdit, CoreRules, FileStore, Format, Graph, HistoryPolicy, Origin, ProviderDeclarations,
     Registry,
 };
 use serde_json::json;
@@ -45,7 +45,7 @@ fn step_named(name: &str) -> DurableStep {
     }
 }
 
-/// The document's width is always 100 × its revision, so any reopened file
+/// The graph's width is always 100 × its revision, so any reopened file
 /// proves which revision it holds and that its content matches it.
 fn width_at(revision: u64) -> u64 {
     revision * 100
@@ -61,8 +61,8 @@ fn crash_child() {
     let (step, path) = spec.split_once('|').unwrap();
     let (step, path) = (step_named(step), PathBuf::from(path));
     let ctx = registry().context();
-    let doms = persist::load(&path, &format()).unwrap();
-    let mut doc = Document::open(CoreDomain, doms, HistoryPolicy::Full, &ctx).unwrap();
+    let graph_data = persist::load(&path, &format()).unwrap();
+    let mut doc = Graph::open(CoreRules, graph_data, HistoryPolicy::Full, &ctx).unwrap();
     let store = FileStore::new(&path, format()).observed(Box::new(move |at| {
         if at == step {
             // A marker file: libtest captures the child's stdout.
@@ -98,9 +98,9 @@ fn marker(path: &Path) -> PathBuf {
 /// Reopen as a fresh process would: decode and admit through the guard.
 fn reopen(path: &Path) -> (u64, u64) {
     let ctx = registry().context();
-    let doms = persist::load(path, &format()).expect("reopen must never see a torn file");
-    let doc = Document::open(CoreDomain, doms, HistoryPolicy::Full, &ctx).unwrap();
-    let width = doc.doms().get("a").unwrap().payload["width"]
+    let graph_data = persist::load(path, &format()).expect("reopen must never see a torn file");
+    let doc = Graph::open(CoreRules, graph_data, HistoryPolicy::Full, &ctx).unwrap();
+    let width = doc.graph_data().get("a").unwrap().payload["width"]
         .as_u64()
         .unwrap();
     (doc.revision(), width)
@@ -164,7 +164,7 @@ fn a_killed_write_reopens_as_the_old_or_the_new_revision() {
             order: None,
         },
     );
-    let seed = cardo_core::doms::Doms::from_nodes("crash-doc", 1, [seed]).unwrap();
+    let seed = cardo_core::graph_data::GraphData::from_nodes("crash-doc", 1, [seed]).unwrap();
     persist::save(&seed, &path, &format()).unwrap();
 
     for (step, advances) in [

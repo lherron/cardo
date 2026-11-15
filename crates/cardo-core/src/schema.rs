@@ -1,12 +1,12 @@
 //! Schema content model v1 (spec §3.3) and its checker.
 //!
 //! One representation: the same [`Schema`] value is built in Rust by a static
-//! domain and parsed from JSON when a Python extension declares at activation.
+//! provider and parsed from JSON when a Python extension declares at activation.
 //! Unknown keys are refused on the wire.
 //!
 //! `default` is declarative only. Discovery and clients may read it; the
 //! checker never inserts it into a value and nothing in core fills one in.
-//! A stored document holds only what was authored.
+//! A stored graph holds only what was authored.
 //!
 //! `null` is never a value. An absent object field means unset.
 

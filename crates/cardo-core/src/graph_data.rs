@@ -1,4 +1,4 @@
-//! Authored document graph. Nodes hold authored JSON only; evaluation results
+//! Authored graph data. Nodes hold authored JSON only; evaluation results
 //! belong to execution and cannot be inserted through this API as a result.
 //! Callers may explicitly author any schema-admitted value through an edit.
 
@@ -118,7 +118,7 @@ impl Node {
         }
     }
     /// The node, a root in every registered hierarchy it has no link in:
-    /// doms requires each node to be linked in each one, whichever provider
+    /// the graph requires each node to be linked in each one, whichever provider
     /// declared it.
     pub fn rooted(mut self, context: &Context) -> Self {
         for hierarchy in context.registry().hierarchies().keys() {
@@ -143,7 +143,7 @@ impl Node {
     ) -> Result<Arc<T>, serde_json::Error> {
         decode_cached(&self.payload, &self.payload_cache, self.updated_revision)
     }
-    /// Cache a domain's immutable projection of this complete node. Derived
+    /// Cache the rules' immutable projection of this complete node. Derived
     /// values live on the node, so a changed node gets a fresh cache while
     /// an unchanged shared node can be decoded once across stages.
     pub fn derived_view<T: Send + Sync + 'static, E>(
@@ -189,8 +189,8 @@ pub struct Changes {
 }
 
 #[derive(Clone, Debug)]
-pub struct Doms {
-    document_id: String,
+pub struct GraphData {
+    graph_id: String,
     revision: u64,
     nodes: OrdMap<String, Arc<Node>>,
     issued: OrdSet<String>,
@@ -198,10 +198,10 @@ pub struct Doms {
     keys: KeyIndex,
 }
 
-impl Doms {
-    pub fn new(document_id: impl Into<String>) -> Self {
+impl GraphData {
+    pub fn new(graph_id: impl Into<String>) -> Self {
         Self {
-            document_id: document_id.into(),
+            graph_id: graph_id.into(),
             revision: 0,
             nodes: OrdMap::new(),
             issued: OrdSet::new(),
@@ -210,11 +210,11 @@ impl Doms {
         }
     }
     pub fn from_nodes(
-        document_id: impl Into<String>,
+        graph_id: impl Into<String>,
         revision: u64,
         nodes: impl IntoIterator<Item = Node>,
     ) -> Result<Self, Refusal> {
-        let mut doc = Self::new(document_id);
+        let mut doc = Self::new(graph_id);
         doc.revision = revision;
         for node in nodes {
             if doc.nodes.contains_key(&node.id) {
@@ -225,8 +225,8 @@ impl Doms {
         }
         Ok(doc)
     }
-    pub fn document_id(&self) -> &str {
-        &self.document_id
+    pub fn graph_id(&self) -> &str {
+        &self.graph_id
     }
     pub fn revision(&self) -> u64 {
         self.revision
@@ -250,7 +250,7 @@ impl Doms {
             unindexed: BTreeSet::new(),
         }
     }
-    /// Build the natural-key index for a loaded document, refusing a key
+    /// Build the natural-key index for a loaded graph, refusing a key
     /// held twice or a keyed node without its key fields.
     pub(crate) fn index_keys(&mut self, context: &Context) -> Result<(), Refusal> {
         let mut index = KeyIndex::default();
@@ -274,7 +274,7 @@ impl Doms {
         candidate.validate(context)
     }
     /// Provisioned ids are never reissued within this session, including after
-    /// use and deletion. A loaded document starts a new session.
+    /// use and deletion. A loaded graph starts a new session.
     pub fn provision(&mut self, count: usize, prefix: Option<&str>) -> Vec<String> {
         let prefix = prefix.unwrap_or("n");
         let mut result = Vec::with_capacity(count);
@@ -287,12 +287,12 @@ impl Doms {
         }
         result
     }
-    /// Only the Document guard installs, after checking the fence; outside
-    /// this crate a new state is reachable only through `Document`. The
-    /// candidate is a shared snapshot; swap does not deep-copy the document.
+    /// Only the Graph guard installs, after checking the fence; outside
+    /// this crate a new state is reachable only through `Graph`. The
+    /// candidate is a shared snapshot; swap does not deep-copy the graph.
     pub(crate) fn install(&mut self, candidate: Candidate) -> Result<(), Refusal> {
         if candidate.base_revision != self.revision {
-            return Err(err("stale_candidate", &self.document_id));
+            return Err(err("stale_candidate", &self.graph_id));
         }
         // An id the candidate minted may since have been provisioned to a
         // client; committing it would issue it twice.
@@ -353,7 +353,7 @@ pub struct Candidate {
     base_revision: u64,
     changes: Changes,
     used_ids: BTreeSet<String>,
-    /// The document's issued ids and counter, so a stage can mint ids
+    /// The graph's issued ids and counter, so a stage can mint ids
     /// (upsert) without reissuing one within the session.
     issued: OrdSet<String>,
     next_id: u64,
@@ -628,7 +628,7 @@ impl Candidate {
         self.keys.sync(&self.nodes, &mut self.unindexed, context)
     }
 
-    /// A new id, unique in the document and never issued in its session.
+    /// A new id, unique in the graph and never issued in its session.
     pub fn mint(&mut self, prefix: &str) -> String {
         loop {
             self.next_id += 1;
@@ -772,7 +772,7 @@ impl Candidate {
     /// Create a node of `type_name` under a fixed id, or replace an existing
     /// one's payload and domain attributes. An identical replace changes
     /// nothing. A created node is a root in every registered hierarchy, as
-    /// doms requires each node to be linked in each one; a type that may
+    /// the graph requires each node to be linked in each one; a type that may
     /// not be a root is refused there.
     pub fn put(
         &mut self,
@@ -814,7 +814,7 @@ impl Candidate {
         self.validate_selected(context, false)
     }
 
-    /// A candidate starts from a fully admitted Doms. An edit can invalidate
+    /// A candidate starts from a fully admitted GraphData. An edit can invalidate
     /// only the nodes it created or changed: node types are immutable, and
     /// existing inbound links keep their admitted targets. `delete` checks
     /// inbound references and children, then marks any cleared holder changed.
@@ -967,7 +967,7 @@ impl Candidate {
         }
         Ok(())
     }
-    /// Copy one hierarchy subtree. New ids are supplied by the document's
+    /// Copy one hierarchy subtree. New ids are supplied by the graph's
     /// provisioner. References to copied nodes are remapped, external refs stay.
     pub fn copy_subtree(
         &mut self,
@@ -1371,5 +1371,5 @@ fn compare_sort_values(a: Option<&Value>, b: Option<&Value>) -> Ordering {
 }
 
 #[cfg(test)]
-#[path = "doms_tests.rs"]
+#[path = "graph_data_tests.rs"]
 mod tests;

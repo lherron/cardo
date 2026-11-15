@@ -1,9 +1,9 @@
 //! Persistence tests, written from spec §8.1 and §8.2: the codec, the
 //! durable write routine and both durability modes.
-use cardo_core::doms::{Doms, Link, Node, NodeLayer};
+use cardo_core::graph_data::{GraphData, Link, Node, NodeLayer};
 use cardo_core::persist::{self, decode, encode, write_durable};
 use cardo_core::{
-    Context, CoreDomain, CoreEdit, Document, FileStore, Format, HistoryPolicy, Origin,
+    Context, CoreEdit, CoreRules, FileStore, Format, Graph, HistoryPolicy, Origin,
     ProviderDeclarations, Refusal, Registry, Target,
 };
 use serde_json::{Value, json};
@@ -73,7 +73,7 @@ fn computed_floats() -> Vec<f64> {
 
 /// Revision 7: an available item, an unknown type and an unknown version,
 /// each unavailable node carrying layers the Context cannot interpret.
-fn mixed() -> Doms {
+fn mixed() -> GraphData {
     let mut ghost = node(
         "ghost",
         "retired",
@@ -83,7 +83,7 @@ fn mixed() -> Doms {
     ghost.domain_attributes = json!({"transform": [1.5, 0.30000000000000004], "flag": true});
     ghost.created_revision = 2;
     ghost.updated_revision = 6;
-    Doms::from_nodes(
+    GraphData::from_nodes(
         "doc-1",
         7,
         [
@@ -113,29 +113,29 @@ fn save_and_load_restore_the_revision_under_a_new_session() {
     let ctx = context();
     let dir = dir();
     let path = dir.join("doc.json");
-    let doc = Document::open(CoreDomain, mixed(), HistoryPolicy::Full, &ctx).unwrap();
+    let doc = Graph::open(CoreRules, mixed(), HistoryPolicy::Full, &ctx).unwrap();
     let session = doc.session().to_string();
-    persist::save(doc.doms(), &path, &format()).unwrap();
+    persist::save(doc.graph_data(), &path, &format()).unwrap();
     assert_eq!(
         (doc.session(), doc.revision()),
         (session.as_str(), 7),
         "save changes nothing"
     );
 
-    let reopened = Document::open(
-        CoreDomain,
+    let reopened = Graph::open(
+        CoreRules,
         persist::load(&path, &format()).unwrap(),
         HistoryPolicy::Full,
         &ctx,
     )
     .unwrap();
-    assert_eq!(reopened.document_id(), "doc-1");
+    assert_eq!(reopened.graph_id(), "doc-1");
     assert_eq!(reopened.revision(), 7, "the revision is restored");
     assert_ne!(reopened.session(), session, "load starts a new session");
     for id in ["a", "ghost", "future"] {
         let (before, after) = (
-            doc.doms().get(id).unwrap(),
-            reopened.doms().get(id).unwrap(),
+            doc.graph_data().get(id).unwrap(),
+            reopened.graph_data().get(id).unwrap(),
         );
         assert_eq!(before.payload, after.payload, "{id} payload exact");
         assert_eq!(before.domain_attributes, after.domain_attributes);
@@ -171,9 +171,9 @@ fn unavailable_content_round_trips_byte_for_byte() {
 #[test]
 fn numbers_parse_exactly() {
     let floats = computed_floats();
-    let doms =
-        Doms::from_nodes("d", 1, [node("a", "item", 1, json!({"samples": floats}))]).unwrap();
-    let loaded = decode(&encode(&doms, &format()), &format()).unwrap();
+    let graph_data =
+        GraphData::from_nodes("d", 1, [node("a", "item", 1, json!({"samples": floats}))]).unwrap();
+    let loaded = decode(&encode(&graph_data, &format()), &format()).unwrap();
     let samples: Vec<f64> = loaded.get("a").unwrap().payload["samples"]
         .as_array()
         .unwrap()
@@ -290,9 +290,9 @@ fn per_commit_writes_before_the_swap_and_refuses_on_failure() {
     let ctx = context();
     let dir = dir();
     let path = dir.join("doc.json");
-    let mut doc = Document::create(CoreDomain, "doc-1", HistoryPolicy::Full);
+    let mut doc = Graph::create(CoreRules, "doc-1", HistoryPolicy::Full);
     doc.set_store(Some(Box::new(FileStore::new(&path, format()))));
-    let commit = |doc: &mut Document<CoreDomain>, edit: CoreEdit| {
+    let commit = |doc: &mut Graph<CoreRules>, edit: CoreEdit| {
         let stage = doc
             .stage(
                 &doc.fence().into(),
@@ -319,10 +319,10 @@ fn per_commit_writes_before_the_swap_and_refuses_on_failure() {
     )
     .unwrap();
     let on_disk = |path: &PathBuf| {
-        let doms = persist::load(path, &format()).unwrap();
+        let graph_data = persist::load(path, &format()).unwrap();
         (
-            doms.revision(),
-            doms.get("a").unwrap().payload["width"].clone(),
+            graph_data.revision(),
+            graph_data.get("a").unwrap().payload["width"].clone(),
         )
     };
     assert_eq!(on_disk(&path), (2, json!(2)));
@@ -342,5 +342,8 @@ fn per_commit_writes_before_the_swap_and_refuses_on_failure() {
     .unwrap_err();
     assert_eq!(rule(refused), "store_write_failed");
     assert_eq!(doc.revision(), 3, "a refused store write changes nothing");
-    assert_eq!(doc.doms().get("a").unwrap().payload["width"], json!(1));
+    assert_eq!(
+        doc.graph_data().get("a").unwrap().payload["width"],
+        json!(1)
+    );
 }

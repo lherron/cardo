@@ -1,4 +1,4 @@
-use super::{Doms, Link, Node, NodeLayer};
+use super::{GraphData, Link, Node, NodeLayer};
 use crate::{Context, ProviderDeclarations, Registry};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -78,7 +78,7 @@ fn check_rule(error: crate::Refusal, rule: &str) {
 }
 #[test]
 fn ids_are_one_namespace_and_provisioned_ids_are_session_unique() {
-    let mut doc = Doms::new("d");
+    let mut doc = GraphData::new("d");
     let ids = doc.provision(2, Some("x"));
     let mut candidate = doc.candidate();
     candidate
@@ -97,11 +97,11 @@ fn ids_are_one_namespace_and_provisioned_ids_are_session_unique() {
         .unwrap();
     doc.install(candidate).unwrap();
     assert!(!doc.provision(100, Some("x")).contains(&ids[0]));
-    let loaded = Doms::from_nodes("d", 2, [node(&ids[1], json!({}), None, None)]).unwrap();
+    let loaded = GraphData::from_nodes("d", 2, [node(&ids[1], json!({}), None, None)]).unwrap();
     let mut loaded = loaded;
     assert_ne!(loaded.provision(1, Some("x")), vec![ids[1].clone()]);
     check_rule(
-        Doms::from_nodes(
+        GraphData::from_nodes(
             "d",
             0,
             [
@@ -116,7 +116,7 @@ fn ids_are_one_namespace_and_provisioned_ids_are_session_unique() {
 #[test]
 fn hierarchy_order_parent_cycle_and_orphaning_are_checked() {
     let ctx = context("authored");
-    let mut doc = Doms::new("d");
+    let mut doc = GraphData::new("d");
     let mut c = doc.candidate();
     c.create(node("root", json!({}), None, None)).unwrap();
     c.create(node("b", json!({}), Some("root"), Some("b")))
@@ -158,7 +158,7 @@ fn hierarchy_order_parent_cycle_and_orphaning_are_checked() {
 #[test]
 fn domain_order_and_references_use_declarations_only() {
     let ctx = context("domain:plane,order");
-    let mut doc = Doms::new("d");
+    let mut doc = GraphData::new("d");
     let mut c = doc.candidate();
     c.create(node("root", json!({}), None, None)).unwrap();
     let mut b = node(
@@ -189,7 +189,7 @@ fn domain_order_and_references_use_declarations_only() {
 #[test]
 fn delete_policies_and_copy_remap_are_complete() {
     let ctx = context("authored");
-    let mut doc = Doms::new("d");
+    let mut doc = GraphData::new("d");
     let mut c = doc.candidate();
     c.create(node("root", json!({}), None, None)).unwrap();
     c.create(node("a", json!({}), Some("root"), Some("a")))
@@ -221,7 +221,7 @@ fn delete_policies_and_copy_remap_are_complete() {
 #[test]
 fn clear_and_cascade_do_not_lose_unrelated_content() {
     let ctx = context("authored");
-    let mut doc = Doms::new("d");
+    let mut doc = GraphData::new("d");
     let mut c = doc.candidate();
     c.create(node("a", json!({}), None, None)).unwrap();
     c.create(node("b", json!({"clear":"a", "name":"keep"}), None, None))
@@ -243,7 +243,7 @@ fn unavailable_nodes_round_trip_and_required_dependents_refuse_edit() {
     unknown.type_name = "unloaded".into();
     let mut holder = node("holder", json!({"required_ref":"missing"}), None, None);
     holder.type_name = "required".into();
-    let doc = Doms::from_nodes("d", 7, [unknown.clone(), holder]).unwrap();
+    let doc = GraphData::from_nodes("d", 7, [unknown.clone(), holder]).unwrap();
     let mut c = doc.candidate();
     c.validate(&ctx).unwrap();
     check_rule(
@@ -264,7 +264,7 @@ fn unavailable_nodes_round_trip_and_required_dependents_refuse_edit() {
 #[test]
 fn null_is_not_unset_and_typed_views_share_a_node_revision() {
     let ctx = context("authored");
-    let mut doc = Doms::new("d");
+    let mut doc = GraphData::new("d");
     let mut c = doc.candidate();
     c.create(node("a", json!({"name":"x"}), None, None))
         .unwrap();
@@ -325,18 +325,18 @@ fn fractional_order_keys_insert_without_renumbering() {
 fn loaded_known_nodes_are_schema_checked_while_unknown_nodes_are_preserved() {
     let ctx = context("authored");
     let invalid = node("invalid", json!({"unexpected":true}), None, None);
-    let doc = Doms::from_nodes("d", 4, [invalid]).unwrap();
+    let doc = GraphData::from_nodes("d", 4, [invalid]).unwrap();
     assert!(doc.validate_loaded(&ctx).is_err());
     let mut unknown = node("opaque", json!({"unexpected":true}), None, None);
     unknown.type_name = "unloaded".into();
-    let doc = Doms::from_nodes("d", 4, [unknown]).unwrap();
+    let doc = GraphData::from_nodes("d", 4, [unknown]).unwrap();
     doc.validate_loaded(&ctx).unwrap();
 }
 
 #[test]
 fn hierarchy_cascade_is_explicit_and_recurses() {
     let ctx = context_with_cascade("authored", true);
-    let mut doc = Doms::new("d");
+    let mut doc = GraphData::new("d");
     let mut c = doc.candidate();
     c.create(node("root", json!({}), None, None)).unwrap();
     c.create(node("child", json!({}), Some("root"), Some("a")))
@@ -354,7 +354,7 @@ fn hierarchy_cascade_is_explicit_and_recurses() {
 #[test]
 fn reference_target_and_list_cardinality_are_structural() {
     let ctx = context("authored");
-    let mut c = Doms::new("d").candidate();
+    let mut c = GraphData::new("d").candidate();
     c.create(node("a", json!({}), None, None)).unwrap();
     let mut required = node("other", json!({"required_ref":"a"}), None, None);
     required.type_name = "required".into();
@@ -372,7 +372,7 @@ fn reference_target_and_list_cardinality_are_structural() {
 #[test]
 fn clearing_multiple_list_references_removes_each_matching_slot() {
     let ctx = context("authored");
-    let mut doc = Doms::new("d");
+    let mut doc = GraphData::new("d");
     let mut c = doc.candidate();
     c.create(node("a", json!({}), None, None)).unwrap();
     c.create(node("b", json!({}), None, None)).unwrap();
@@ -394,7 +394,7 @@ fn clearing_multiple_list_references_removes_each_matching_slot() {
 #[test]
 fn create_then_delete_is_net_empty_but_provisioner_remembers_id() {
     let ctx = context("authored");
-    let mut doc = Doms::new("d");
+    let mut doc = GraphData::new("d");
     let mut c = doc.candidate();
     c.create(node("n-1", json!({}), None, None)).unwrap();
     c.delete(&["n-1".into()], &ctx).unwrap();
@@ -406,7 +406,7 @@ fn create_then_delete_is_net_empty_but_provisioner_remembers_id() {
 #[test]
 fn replace_is_a_new_incarnation_and_rechecks_holders() {
     let ctx = context("authored");
-    let base = Doms::from_nodes(
+    let base = GraphData::from_nodes(
         "d",
         1,
         vec![

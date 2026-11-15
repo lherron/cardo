@@ -1,10 +1,10 @@
 //! The neutral nonvisual reference domain: record node types, edit kinds and
-//! operations declared through the Registry, a `cardo_core::Domain` that
-//! applies its edits to a `Document<NonvisualDomain>`, the runtime operation
+//! operations declared through the Registry, a `cardo_core::Rules` that
+//! applies its edits to a `Graph<NonvisualRules>`, the runtime operation
 //! bindings, and a native execution adapter for cardo-execution.
 //!
-//! The domain owns no document state. Revision, session, history and
-//! persistence belong to the Document guard and the runtime; every shape
+//! The domain owns no graph state. Revision, session, history and
+//! persistence belong to the Graph guard and the runtime; every shape
 //! check is a Registry schema.
 
 use std::collections::BTreeMap;
@@ -13,16 +13,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use cardo_core::doms::Placements;
-use cardo_core::doms::{Candidate, Node, NodeLayer};
+use cardo_core::graph_data::Placements;
+use cardo_core::graph_data::{Candidate, Node, NodeLayer};
 use cardo_core::schema::{
     ArraySchema, EnumSchema, JsonSchema, NumberSchema, ObjectSchema, StringSchema,
 };
 use cardo_core::{
-    Context, CoreEdit, Document, Domain, EditKindDeclaration, ErrorDeclaration, NamedSchema,
-    NodeEdits, NodeTypeDeclaration, NodeTypeHints, OperationDeclaration, OperationEffect,
-    OperationFences, OperationKind, PortDeclaration, ProviderDeclarations, Refusal, Registry,
-    Schema, decode_batch, decode_core_edit,
+    Context, CoreEdit, EditKindDeclaration, ErrorDeclaration, Graph, NamedSchema, NodeEdits,
+    NodeTypeDeclaration, NodeTypeHints, OperationDeclaration, OperationEffect, OperationFences,
+    OperationKind, PortDeclaration, ProviderDeclarations, Refusal, Registry, Rules, Schema,
+    decode_batch, decode_core_edit,
 };
 use cardo_execution::error::ExecutionError;
 use cardo_execution::identity::{ProjectionVocabulary, PublicIdentity};
@@ -41,7 +41,7 @@ pub const RECORD_FAMILIES: &[&str] = &["metric", "ledger", "signal", "memo"];
 /// answers both a generic verb's commit and its `edit_refused`.
 pub const GENERIC: &[&str] = &["metric", "ledger"];
 
-/// Closed edit kinds over a nonvisual document.
+/// Closed edit kinds over a nonvisual graph.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NonvisualEdit {
     /// Replace an existing record's value, or create the record. A record
@@ -77,9 +77,9 @@ pub enum NonvisualEdit {
 
 /// The nonvisual domain: it applies edits to a candidate and nothing else.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct NonvisualDomain;
+pub struct NonvisualRules;
 
-impl Domain for NonvisualDomain {
+impl Rules for NonvisualRules {
     type Edit = NonvisualEdit;
 
     fn apply(
@@ -393,7 +393,7 @@ fn operations() -> Vec<OperationDeclaration> {
             reports_catch_up: false,
             holds: false,
             effect: OperationEffect::Read,
-            fences: OperationFences::Document,
+            fences: OperationFences::Graph,
             description: "read every record in the document".into(),
             name: "nonvisual.inspect".into(),
             kind: OperationKind::Command,
@@ -407,7 +407,7 @@ fn operations() -> Vec<OperationDeclaration> {
             reports_catch_up: false,
             holds: false,
             effect: OperationEffect::Write,
-            fences: OperationFences::Document,
+            fences: OperationFences::Graph,
             description: "apply a batch of nonvisual edits".into(),
             name: "nonvisual.apply_batch".into(),
             kind: OperationKind::Command,
@@ -424,7 +424,7 @@ fn operations() -> Vec<OperationDeclaration> {
             reports_catch_up: false,
             holds: false,
             effect: OperationEffect::Read,
-            fences: OperationFences::Document,
+            fences: OperationFences::Graph,
             description: "count the document's records by family".into(),
             name: "nonvisual.summarize".into(),
             kind: OperationKind::Command,
@@ -557,10 +557,10 @@ pub fn registry() -> Result<Registry, Refusal> {
     Ok(registry)
 }
 
-/// The record nodes of a document, in id order, as `{id, family, value?}`.
-fn records(document: &Document<NonvisualDomain>) -> Vec<Value> {
-    document
-        .doms()
+/// The record nodes of a graph, in id order, as `{id, family, value?}`.
+fn records(graph: &Graph<NonvisualRules>) -> Vec<Value> {
+    graph
+        .graph_data()
         .nodes()
         .values()
         .filter(|node| RECORD_FAMILIES.contains(&node.type_name.as_str()))
@@ -583,14 +583,13 @@ fn count_by_family<'a>(families: impl Iterator<Item = &'a str>) -> BTreeMap<Stri
 }
 
 /// The runtime bindings for the declared nonvisual operations. Handlers read
-/// the document and propose edits; the runtime stages and commits them.
-pub fn bindings() -> Vec<
-    OperationBinding<Document<NonvisualDomain>, Context, OperationResult<NonvisualEdit>, Refusal>,
-> {
+/// the graph and propose edits; the runtime stages and commits them.
+pub fn bindings()
+-> Vec<OperationBinding<Graph<NonvisualRules>, Context, OperationResult<NonvisualEdit>, Refusal>> {
     let binding = |name: &str,
                    handler: Box<
         dyn Fn(
-                &mut Document<NonvisualDomain>,
+                &mut Graph<NonvisualRules>,
                 &Context,
                 Value,
             ) -> Result<OperationResult<NonvisualEdit>, Refusal>
@@ -604,9 +603,7 @@ pub fn bindings() -> Vec<
     vec![
         binding(
             "nonvisual.inspect",
-            Box::new(|document, _, _| {
-                Ok(OperationResult::read(json!({"records": records(document)})))
-            }),
+            Box::new(|graph, _, _| Ok(OperationResult::read(json!({"records": records(graph)})))),
         ),
         binding(
             "nonvisual.apply_batch",
@@ -632,8 +629,8 @@ pub fn bindings() -> Vec<
         ),
         binding(
             "nonvisual.summarize",
-            Box::new(|document, _, _| {
-                let records = records(document);
+            Box::new(|graph, _, _| {
+                let records = records(graph);
                 let by_family =
                     count_by_family(records.iter().filter_map(|r| r["family"].as_str()));
                 Ok(OperationResult::read(
@@ -941,8 +938,8 @@ mod tests {
 
     fn binding(context: &str, revision: u64) -> ExecutionBinding {
         ExecutionBinding {
-            fence: cardo_core::WholeDocumentFence {
-                document_id: "nonvisual-doc".into(),
+            fence: cardo_core::WholeGraphFence {
+                graph_id: "nonvisual-doc".into(),
                 session: "nonvisual-session".into(),
                 revision,
             },
@@ -1187,8 +1184,8 @@ mod tests {
     #[test]
     fn currentness_compares_the_whole_tuple() {
         let current = Currentness {
-            fence: cardo_core::WholeDocumentFence {
-                document_id: "nonvisual-doc".into(),
+            fence: cardo_core::WholeGraphFence {
+                graph_id: "nonvisual-doc".into(),
                 session: "nonvisual-session".into(),
                 revision: 1,
             },

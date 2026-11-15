@@ -7,7 +7,7 @@
 //! runtime links no SQLite.
 
 use cardo_core::Refusal;
-use cardo_core::document::{CoreDomain, CoreEdit};
+use cardo_core::graph::{CoreEdit, CoreRules};
 use cardo_runtime::core_adapter::{CoreAdapter, WorkerCall};
 use cardo_runtime::ingest::{
     Applied, BootstrapPage, LedgerIngest, Projector, ProjectorError, forward_wake,
@@ -303,8 +303,8 @@ fn declarations() -> Value {
 }
 
 fn start(store: &Store, pause_ms: Arc<AtomicU64>) -> (RuntimeOwner, KernelClient) {
-    let mut adapter = CoreAdapter::<CoreDomain>::new(
-        || CoreDomain,
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
         |_| Ok::<_, Refusal>(Vec::<CoreEdit>::new()),
         TIMEOUT,
     );
@@ -395,7 +395,7 @@ fn wake(client: &KernelClient) {
 /// The projected facts, key → value.
 fn projected(client: &KernelClient) -> BTreeMap<String, String> {
     let snapshot = client.snapshot().expect("snapshot");
-    let authored = snapshot.documents[DOC].authored.clone().expect("authored");
+    let authored = snapshot.graphs[DOC].authored.clone().expect("authored");
     authored["nodes"]
         .as_array()
         .expect("nodes")
@@ -430,7 +430,7 @@ fn quiet(client: &KernelClient) -> Value {
     })
 }
 
-/// The document equals the product's state and the cursor is at the head.
+/// The graph equals the product's state and the cursor is at the head.
 fn converged(client: &KernelClient, store: &Store, what: &str) -> Value {
     wait(what, Duration::from_secs(10), || {
         let status = quiet(client);

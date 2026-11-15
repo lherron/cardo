@@ -1,9 +1,9 @@
 //! `cardo-ui serve --socket PATH [--state DIR]`: the reference host for the
 //! `ui` domain on the cardo wire (wire v2 §4, T-10990).
 //!
-//! It composes `CoreAdapter<UiDomain>` the way `cardo-proof serve` composes
+//! It composes `CoreAdapter<UiRules>` the way `cardo-proof serve` composes
 //! the nonvisual domain, with no workers, no ingest and no extension
-//! operations. On start it opens the document `ui` per-commit at
+//! operations. On start it opens the graph `ui` per-commit at
 //! `<state>/ui.doms.json`, loading it when the file exists, so a SIGKILLed
 //! host restarts at the last committed revision under a new session. The
 //! ready line is `{"status": "serving", "socket", "pid", "document": "ui",
@@ -22,7 +22,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use ui_domain::{DOCUMENT, UiDomain, bindings, contribution, decode_edits};
+use ui_domain::{GRAPH, UiRules, bindings, contribution, decode_edits};
 
 /// The adapter's extension-call bound. cardo-ui has no workers; the bound is
 /// the constructor's, as in cardo-proof.
@@ -63,7 +63,7 @@ fn serve(socket: &Path, state: PathBuf) {
     });
     let triggers = vec![Shutdown::on_signal()];
     std::fs::create_dir_all(&state).expect("create state dir");
-    let mut adapter = CoreAdapter::<UiDomain>::new(|| UiDomain, decode_edits, CALL_TIMEOUT)
+    let mut adapter = CoreAdapter::<UiRules>::new(|| UiRules, decode_edits, CALL_TIMEOUT)
         .with_format(Format::new("ui", 1));
     for binding in bindings() {
         adapter.bind(binding).expect("ui binding");
@@ -77,18 +77,18 @@ fn serve(socket: &Path, state: PathBuf) {
     let client = owner.client(ClientRole::Tui);
     expect_ok(&client, "registry.enable", contribution().to_json());
 
-    let document = state.join("ui.doms.json");
-    let mut open = json!({"document_id": DOCUMENT,
-        "durability": {"mode": "per_commit", "path": document}});
-    if document.exists() {
-        open["source"] = json!(document);
+    let graph = state.join("ui.doms.json");
+    let mut open = json!({"document_id": GRAPH,
+        "durability": {"mode": "per_commit", "path": graph}});
+    if graph.exists() {
+        open["source"] = json!(graph);
     }
     let opened = expect_ok(&client, "document.open", open);
 
     let server = wire::bind(client, socket).expect("bind socket");
     ready_line(
         socket,
-        json!({"document": DOCUMENT, "revision": opened["revision"]}),
+        json!({"document": GRAPH, "revision": opened["revision"]}),
     );
     if let Err(error) = cardo_host::run(server, owner, triggers, SHUTDOWN_WATCHDOG) {
         eprintln!("cardo-ui: {error}");

@@ -397,7 +397,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
 
     /// Every job whose binding no longer describes the world, marked with why.
     ///
-    /// Eager rather than lazy on purpose: the reason a document went dirty is
+    /// Eager rather than lazy on purpose: the reason a graph went dirty is
     /// known here, at the edit or the provider change, and reconstructing it
     /// later from two revision numbers would be a guess.
     pub fn invalidate<F>(&self, reason: &str, detail: Value, current: F) -> Vec<Value>
@@ -420,9 +420,9 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             // A resource-obsolete record kept for `allow_stale` inspection is
             // already `Obsolete`, so the test above cannot see it. Its
             // inspection lifetime ends exactly here, when its ORDINARY
-            // binding stops describing the world -- a document edit, a
+            // binding stops describing the world -- a graph edit, a
             // provider epoch change, a
-            // document or session replaced. Without this it would never be
+            // graph or session replaced. Without this it would never be
             // released by an edit at all.
             let retained_inspection = job.inspection_retained && !job.is_released();
             if (!eligible && !retained_inspection) || current(&job.binding) {
@@ -846,8 +846,8 @@ mod tests {
 
     fn binding(revision: u64) -> ExecutionBinding {
         ExecutionBinding {
-            fence: cardo_core::WholeDocumentFence {
-                document_id: "doc".into(),
+            fence: cardo_core::WholeGraphFence {
+                graph_id: "doc".into(),
                 session: "session".into(),
                 revision,
             },
@@ -1130,8 +1130,8 @@ mod tests {
     #[test]
     fn currentness_compares_the_whole_tuple() {
         let current = Currentness {
-            fence: cardo_core::WholeDocumentFence {
-                document_id: "doc".into(),
+            fence: cardo_core::WholeGraphFence {
+                graph_id: "doc".into(),
                 session: "session".into(),
                 revision: 1,
             },

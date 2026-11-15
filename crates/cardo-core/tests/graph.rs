@@ -1,8 +1,8 @@
-//! Document guard tests, written from spec §4 and §8.2.
-use cardo_core::doms::{Candidate, Changes, Doms, Link, Node, NodeLayer};
+//! Graph guard tests, written from spec §4 and §8.2.
+use cardo_core::graph_data::{Candidate, Changes, GraphData, Link, Node, NodeLayer};
 use cardo_core::{
-    CommitStore, Context, CoreDomain, CoreEdit, Document, Domain, Fence, FenceForm, HistoryPolicy,
-    Origin, ProviderDeclarations, ReceiptKind, Refusal, Registry, Target, WholeDocumentFence,
+    CommitStore, Context, CoreEdit, CoreRules, Fence, FenceForm, Graph, HistoryPolicy, Origin,
+    ProviderDeclarations, ReceiptKind, Refusal, Registry, Rules, Target, WholeGraphFence,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -82,7 +82,7 @@ fn origin() -> Origin {
     Origin::new("test.edit", "agent")
 }
 
-fn fenced(doc: &Document<CoreDomain>) -> Target {
+fn fenced(doc: &Graph<CoreRules>) -> Target {
     doc.fence().into()
 }
 
@@ -95,7 +95,7 @@ fn rule(refusal: Refusal) -> String {
 }
 
 fn commit(
-    doc: &mut Document<CoreDomain>,
+    doc: &mut Graph<CoreRules>,
     target: &Target,
     edits: Vec<CoreEdit>,
     ctx: &Context,
@@ -104,13 +104,13 @@ fn commit(
     doc.commit(stage, ctx)
 }
 
-fn width_of(doc: &Document<CoreDomain>, id: &str) -> Value {
-    doc.doms().get(id).unwrap().payload["width"].clone()
+fn width_of(doc: &Graph<CoreRules>, id: &str) -> Value {
+    doc.graph_data().get(id).unwrap().payload["width"].clone()
 }
 
-/// A document at revision 1 holding items a and b.
-fn seeded(policy: HistoryPolicy, ctx: &Context) -> Document<CoreDomain> {
-    let mut doc = Document::create(CoreDomain, "doc", policy);
+/// A graph at revision 1 holding items a and b.
+fn seeded(policy: HistoryPolicy, ctx: &Context) -> Graph<CoreRules> {
+    let mut doc = Graph::create(CoreRules, "doc", policy);
     commit(
         &mut doc,
         &Target::Current,
@@ -205,7 +205,7 @@ fn incremental_candidate_validation_agrees_with_full_for_changed_nodes_and_delet
         ),
     ];
     for (label, mutate) in cases {
-        let mut candidate = doc.doms().candidate();
+        let mut candidate = doc.graph_data().candidate();
         mutate(&mut candidate);
         assert_eq!(
             candidate.validate_incremental(&ctx).map_err(rule),
@@ -216,19 +216,19 @@ fn incremental_candidate_validation_agrees_with_full_for_changed_nodes_and_delet
 }
 
 #[test]
-fn fence_refuses_wrong_document_stale_session_and_stale_revision_with_no_change() {
+fn fence_refuses_wrong_graph_stale_session_and_stale_revision_with_no_change() {
     let ctx = registry().context();
     let mut doc = seeded(HistoryPolicy::Full, &ctx);
     let good = doc.fence();
-    let wrong_doc = WholeDocumentFence {
-        document_id: "other".into(),
+    let wrong_doc = WholeGraphFence {
+        graph_id: "other".into(),
         ..good.clone()
     };
-    let wrong_session = WholeDocumentFence {
+    let wrong_session = WholeGraphFence {
         session: "s-old".into(),
         ..good.clone()
     };
-    let wrong_revision = WholeDocumentFence {
+    let wrong_revision = WholeGraphFence {
         revision: 0,
         ..good.clone()
     };
@@ -244,7 +244,7 @@ fn fence_refuses_wrong_document_stale_session_and_stale_revision_with_no_change(
         assert_eq!(doc.undo_depth(), 1);
     }
     let receipt = commit(&mut doc, &good.into(), vec![width("a", 5)], &ctx).unwrap();
-    assert_eq!(receipt.fence, FenceForm::WholeDocument);
+    assert_eq!(receipt.fence, FenceForm::WholeGraph);
     assert_eq!((receipt.revision_before, receipt.revision_after), (1, 2));
 }
 
@@ -253,7 +253,7 @@ fn a_session_from_before_a_load_is_stale_and_sessions_never_repeat() {
     let ctx = registry().context();
     let mut doc = seeded(HistoryPolicy::Full, &ctx);
     let before = doc.fence();
-    let saved = doc.doms().clone();
+    let saved = doc.graph_data().clone();
     doc.load(saved.clone(), &ctx).unwrap();
     let first_load = doc.session().to_string();
     doc.load(saved, &ctx).unwrap();
@@ -289,7 +289,7 @@ fn a_stage_from_a_previous_session_is_refused() {
     let stage = doc
         .stage(&Target::Current, vec![width("a", 7)], origin(), &ctx)
         .unwrap();
-    doc.load(doc.doms().clone(), &ctx).unwrap();
+    doc.load(doc.graph_data().clone(), &ctx).unwrap();
     assert_eq!(rule(doc.commit(stage, &ctx).unwrap_err()), "stale_session");
 }
 
@@ -334,7 +334,7 @@ fn extension_checks_are_listed_and_block_commit_until_passed() {
     let mut stage = doc.stage(&Target::Current, edits, origin(), &ctx).unwrap();
     stage.extension_checks_passed();
     doc.commit(stage, &ctx).unwrap();
-    assert!(doc.doms().get("c").is_some());
+    assert!(doc.graph_data().get("c").is_some());
 }
 
 struct FlakyStore {
@@ -343,7 +343,7 @@ struct FlakyStore {
 }
 
 impl CommitStore for FlakyStore {
-    fn write(&mut self, next: &Doms) -> Result<(), Refusal> {
+    fn write(&mut self, next: &GraphData) -> Result<(), Refusal> {
         if *self.fail.lock().unwrap() {
             return Err(Refusal::invalid("store_failed", "disk full"));
         }
@@ -391,15 +391,15 @@ fn a_store_failure_refuses_commit_undo_and_redo_with_no_change() {
 
 struct NoWideItems;
 
-impl Domain for NoWideItems {
+impl Rules for NoWideItems {
     type Edit = CoreEdit;
     fn apply(
         &self,
-        candidate: &mut cardo_core::doms::Candidate,
+        candidate: &mut cardo_core::graph_data::Candidate,
         edits: &[CoreEdit],
         context: &Context,
     ) -> Result<(), Refusal> {
-        CoreDomain.apply(candidate, edits, context)
+        CoreRules.apply(candidate, edits, context)
     }
     fn validate(
         &self,
@@ -420,7 +420,7 @@ impl Domain for NoWideItems {
 #[test]
 fn apply_schema_structural_and_domain_refusals_leave_nothing() {
     let ctx = registry().context();
-    let mut doc = Document::create(NoWideItems, "doc", HistoryPolicy::Full);
+    let mut doc = Graph::create(NoWideItems, "doc", HistoryPolicy::Full);
     let stage = doc
         .stage(&Target::Current, vec![create("a")], origin(), &ctx)
         .unwrap();
@@ -456,7 +456,7 @@ fn apply_schema_structural_and_domain_refusals_leave_nothing() {
             "{expected}: {refused}"
         );
         assert_eq!(doc.revision(), 1);
-        assert_eq!(doc.doms().nodes().len(), 1);
+        assert_eq!(doc.graph_data().nodes().len(), 1);
         assert_eq!(doc.undo_depth(), 1);
     }
 }
@@ -483,12 +483,12 @@ fn undo_and_redo_restore_verbatim_and_advance_the_revision() {
     doc.undo(&Target::Current, "gui", &ctx).unwrap();
     let undo_create = doc.undo(&Target::Current, "gui", &ctx).unwrap();
     assert_eq!(undo_create.deleted.len(), 2);
-    assert!(doc.doms().nodes().is_empty());
+    assert!(doc.graph_data().nodes().is_empty());
     assert_eq!(
         rule(doc.undo(&Target::Current, "gui", &ctx).unwrap_err()),
         "history_unavailable"
     );
-    let stale = WholeDocumentFence {
+    let stale = WholeGraphFence {
         revision: 1,
         ..doc.fence()
     };
@@ -553,7 +553,7 @@ fn history_policies_none_bounded_and_full() {
 fn history_is_cleared_on_load() {
     let ctx = registry().context();
     let mut doc = seeded(HistoryPolicy::Full, &ctx);
-    doc.load(doc.doms().clone(), &ctx).unwrap();
+    doc.load(doc.graph_data().clone(), &ctx).unwrap();
     assert_eq!(
         rule(doc.undo(&Target::Current, "gui", &ctx).unwrap_err()),
         "history_unavailable"
@@ -563,7 +563,7 @@ fn history_is_cleared_on_load() {
 #[test]
 fn receipts_carry_the_spec_fields() {
     let ctx = registry().context();
-    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let mut doc = Graph::create(CoreRules, "doc", HistoryPolicy::Full);
     let stage = doc
         .stage(
             &Target::Current,
@@ -607,9 +607,9 @@ fn receipts_carry_the_spec_fields() {
     assert_ne!(receipt.receipt_id, wire["receipt_id"]);
 }
 
-struct SummaryDomain;
+struct SummaryRules;
 
-impl Domain for SummaryDomain {
+impl Rules for SummaryRules {
     type Edit = CoreEdit;
 
     fn apply(
@@ -626,7 +626,7 @@ impl Domain for SummaryDomain {
     fn receipt_summary(
         &self,
         edits: &[Self::Edit],
-        before: &Doms,
+        before: &GraphData,
         candidate: &Candidate,
         changes: &Changes,
     ) -> Option<Value> {
@@ -642,7 +642,7 @@ impl Domain for SummaryDomain {
 #[test]
 fn domain_summary_is_kept_on_the_commit_and_history_receipt() {
     let ctx = registry().context();
-    let mut doc = Document::create(SummaryDomain, "doc", HistoryPolicy::Full);
+    let mut doc = Graph::create(SummaryRules, "doc", HistoryPolicy::Full);
     let stage = doc
         .stage(&Target::Current, vec![create("a")], origin(), &ctx)
         .unwrap();
@@ -658,8 +658,8 @@ fn domain_summary_is_kept_on_the_commit_and_history_receipt() {
 
 #[test]
 fn the_target_is_a_tagged_wire_type_and_refuses_unknown_keys() {
-    let fence = WholeDocumentFence {
-        document_id: "doc".into(),
+    let fence = WholeGraphFence {
+        graph_id: "doc".into(),
         session: "s-1".into(),
         revision: 4,
     };
@@ -689,12 +689,12 @@ fn the_target_is_a_tagged_wire_type_and_refuses_unknown_keys() {
             "{bad}"
         );
     }
-    assert!(matches!(target, Target::Fence(Fence::WholeDocument(f)) if f == fence));
+    assert!(matches!(target, Target::Fence(Fence::WholeGraph(f)) if f == fence));
 }
 
-fn with_unavailable(ctx: &Context) -> (Registry, Document<CoreDomain>) {
+fn with_unavailable(ctx: &Context) -> (Registry, Graph<CoreRules>) {
     let mut registry = registry();
-    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let mut doc = Graph::create(CoreRules, "doc", HistoryPolicy::Full);
     commit(
         &mut doc,
         &Target::Current,
@@ -726,7 +726,10 @@ fn unavailable_nodes_refuse_edits_and_extend_over_required_references_only() {
     );
     commit(&mut doc, &Target::Current, vec![width("loose", 2)], &ctx).unwrap();
     commit(&mut doc, &Target::Current, vec![width("plain", 2)], &ctx).unwrap();
-    assert_eq!(doc.doms().get("x").unwrap().payload, json!({"width": 1}));
+    assert_eq!(
+        doc.graph_data().get("x").unwrap().payload,
+        json!({"width": 1})
+    );
 }
 
 #[test]
@@ -735,7 +738,7 @@ fn load_never_fails_on_an_unavailable_type_and_keeps_it_verbatim() {
     let (registry, doc) = with_unavailable(&full);
     let ctx = registry.context();
     let saved: Vec<Value> = doc
-        .doms()
+        .graph_data()
         .nodes()
         .values()
         .map(|n| serde_json::to_value(n.as_ref()).unwrap())
@@ -743,10 +746,10 @@ fn load_never_fails_on_an_unavailable_type_and_keeps_it_verbatim() {
     let nodes = saved
         .iter()
         .map(|v| serde_json::from_value::<Node>(v.clone()).unwrap());
-    let loaded = Doms::from_nodes("doc", doc.revision(), nodes).unwrap();
-    let reopened = Document::open(CoreDomain, loaded, HistoryPolicy::Full, &ctx).unwrap();
+    let loaded = GraphData::from_nodes("doc", doc.revision(), nodes).unwrap();
+    let reopened = Graph::open(CoreRules, loaded, HistoryPolicy::Full, &ctx).unwrap();
     let resaved: Vec<Value> = reopened
-        .doms()
+        .graph_data()
         .nodes()
         .values()
         .map(|n| serde_json::to_value(n.as_ref()).unwrap())
@@ -766,7 +769,7 @@ fn load_never_fails_on_an_unavailable_type_and_keeps_it_verbatim() {
 fn undo_after_a_provider_disable_restores_verbatim_without_revalidation() {
     let mut registry = registry();
     let ctx = registry.context();
-    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let mut doc = Graph::create(CoreRules, "doc", HistoryPolicy::Full);
     commit(
         &mut doc,
         &Target::Current,
@@ -786,7 +789,10 @@ fn undo_after_a_provider_disable_restores_verbatim_without_revalidation() {
     let receipt = doc.undo(&Target::Current, "gui", &ctx).unwrap();
     assert_eq!(receipt.created.iter().collect::<Vec<_>>(), ["x"]);
     assert_eq!(receipt.registry_generation, ctx.generation());
-    assert!(doc.doms().get("x").is_some(), "restored, now unavailable");
+    assert!(
+        doc.graph_data().get("x").is_some(),
+        "restored, now unavailable"
+    );
     assert_eq!(
         rule(commit(&mut doc, &Target::Current, vec![width("x", 2)], &ctx).unwrap_err()),
         "node_unavailable"
@@ -803,12 +809,12 @@ fn provisioned_ids_are_usable_through_the_guard() {
 }
 
 #[test]
-fn document_is_send() {
+fn graph_is_send() {
     fn send<T: Send>() {}
-    send::<Document<CoreDomain>>();
+    send::<Graph<CoreRules>>();
 }
 
-// Ingest v1 §2: natural keys, upsert, rebuildable documents, node-scoped fence.
+// Ingest v1 §2: natural keys, upsert, rebuildable graphs, node-scoped fence.
 
 fn keyed_registry() -> Registry {
     let mut registry = registry();
@@ -873,7 +879,7 @@ fn cursor(value: i64) -> CoreEdit {
 }
 
 fn core_commit(
-    doc: &mut Document<CoreDomain>,
+    doc: &mut Graph<CoreRules>,
     target: &Target,
     edits: Vec<CoreEdit>,
     ctx: &Context,
@@ -882,17 +888,17 @@ fn core_commit(
     doc.commit(stage, ctx)
 }
 
-fn id_of(doc: &Document<CoreDomain>, name: &str) -> Option<String> {
-    doc.doms()
+fn id_of(doc: &Graph<CoreRules>, name: &str) -> Option<String> {
+    doc.graph_data()
         .nodes()
         .values()
         .find(|node| node.type_name == "obs" && node.payload["name"] == json!(name))
         .map(|node| node.id.clone())
 }
 
-fn node_scoped(doc: &Document<CoreDomain>, reads: Value) -> Target {
+fn node_scoped(doc: &Graph<CoreRules>, reads: Value) -> Target {
     serde_json::from_value(json!({"fence": {
-        "kind": "node_scoped", "document_id": doc.document_id(),
+        "kind": "node_scoped", "document_id": doc.graph_id(),
         "session": doc.session(), "reads": reads
     }}))
     .unwrap()
@@ -941,7 +947,7 @@ fn natural_key_declarations_are_checked_and_the_cardo_prefix_is_reserved() {
 #[test]
 fn natural_keys_are_unique_per_type_and_upsert_and_remove_are_idempotent() {
     let ctx = keyed_registry().context();
-    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let mut doc = Graph::create(CoreRules, "doc", HistoryPolicy::Full);
     let obs = |id: &str, name: &str| {
         let mut node = Node::new(id, "obs", 1, "obs", json!({"name": name}));
         node.hierarchies.insert(
@@ -971,7 +977,7 @@ fn natural_keys_are_unique_per_type_and_upsert_and_remove_are_idempotent() {
     assert!(replay.created.is_empty() && replay.touched.is_empty());
     let changed = core_commit(&mut doc, &Target::Current, vec![upsert("a", 2)], &ctx).unwrap();
     assert_eq!(changed.touched.iter().collect::<Vec<_>>(), vec![&a]);
-    assert_eq!(doc.doms().get(&a).unwrap().payload["n"], json!(2));
+    assert_eq!(doc.graph_data().get(&a).unwrap().payload["n"], json!(2));
 
     // A plain create of an existing key is a conflict, not a second node.
     let err = core_commit(&mut doc, &Target::Current, vec![obs("z", "a")], &ctx).unwrap_err();
@@ -1011,7 +1017,10 @@ fn natural_keys_are_unique_per_type_and_upsert_and_remove_are_idempotent() {
     )
     .unwrap();
     assert_eq!(
-        doc.doms().get(&id_of(&doc, "c").unwrap()).unwrap().payload["n"],
+        doc.graph_data()
+            .get(&id_of(&doc, "c").unwrap())
+            .unwrap()
+            .payload["n"],
         json!(3)
     );
 
@@ -1033,7 +1042,7 @@ fn natural_keys_are_unique_per_type_and_upsert_and_remove_are_idempotent() {
 }
 
 #[test]
-fn a_loaded_document_with_a_duplicate_key_is_refused() {
+fn a_loaded_graph_with_a_duplicate_key_is_refused() {
     let ctx = keyed_registry().context();
     let obs = |id: &str| {
         let mut node = Node::new(id, "obs", 1, "obs", json!({"name": "same"}));
@@ -1046,8 +1055,8 @@ fn a_loaded_document_with_a_duplicate_key_is_refused() {
         );
         node
     };
-    let doms = Doms::from_nodes("doc", 3, [obs("x"), obs("y")]).unwrap();
-    let err = Document::open(CoreDomain, doms, HistoryPolicy::None, &ctx)
+    let graph_data = GraphData::from_nodes("doc", 3, [obs("x"), obs("y")]).unwrap();
+    let err = Graph::open(CoreRules, graph_data, HistoryPolicy::None, &ctx)
         .err()
         .unwrap();
     assert_eq!(rule(err), "natural_key_conflict");
@@ -1056,7 +1065,7 @@ fn a_loaded_document_with_a_duplicate_key_is_refused() {
 #[test]
 fn node_scoped_fence_checks_node_and_absent_and_rebases_on_commit() {
     let ctx = keyed_registry().context();
-    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let mut doc = Graph::create(CoreRules, "doc", HistoryPolicy::Full);
     core_commit(&mut doc, &Target::Current, vec![upsert("other", 0)], &ctx).unwrap();
 
     // First run: the cursor is absent.
@@ -1071,7 +1080,7 @@ fn node_scoped_fence_checks_node_and_absent_and_rebases_on_commit() {
     assert_eq!(receipt.fence, FenceForm::NodeScoped);
     assert_eq!(json!(receipt)["rebased"], json!(true));
     assert_eq!(
-        doc.doms()
+        doc.graph_data()
             .get(&id_of(&doc, "other").unwrap())
             .unwrap()
             .payload["n"],
@@ -1083,7 +1092,11 @@ fn node_scoped_fence_checks_node_and_absent_and_rebases_on_commit() {
     assert_eq!(rule(err), "stale_read");
 
     // node(X)@r holds until X changes; an unmoved commit is not rebased.
-    let at = doc.doms().get("ingest-cursor:b").unwrap().updated_revision;
+    let at = doc
+        .graph_data()
+        .get("ingest-cursor:b")
+        .unwrap()
+        .updated_revision;
     let next = node_scoped(
         &doc,
         json!([{"kind": "node", "id": "ingest-cursor:b", "revision": at}]),
@@ -1105,7 +1118,7 @@ fn node_scoped_fence_checks_node_and_absent_and_rebases_on_commit() {
     assert_eq!(rule(doc.commit(stage, &ctx).unwrap_err()), "stale_read");
     assert_eq!(doc.revision(), before);
     assert_eq!(
-        doc.doms().get("ingest-cursor:b").unwrap().payload["cursor"],
+        doc.graph_data().get("ingest-cursor:b").unwrap().payload["cursor"],
         json!(4)
     );
 
@@ -1127,7 +1140,7 @@ fn node_scoped_fence_checks_node_and_absent_and_rebases_on_commit() {
 #[test]
 fn concurrent_upserts_of_different_keys_both_commit_with_distinct_ids() {
     let ctx = keyed_registry().context();
-    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::None);
+    let mut doc = Graph::create(CoreRules, "doc", HistoryPolicy::None);
     let fence = node_scoped(&doc, json!([]));
     let first = doc
         .stage_core(&fence, vec![upsert("a", 1)], origin(), &ctx)
@@ -1140,13 +1153,13 @@ fn concurrent_upserts_of_different_keys_both_commit_with_distinct_ids() {
     assert!(!one.rebased && two.rebased);
     assert_ne!(one.created, two.created);
     assert_eq!(two.created.iter().next(), id_of(&doc, "b").as_ref());
-    assert_eq!(doc.doms().nodes().len(), 2);
+    assert_eq!(doc.graph_data().nodes().len(), 2);
 }
 
 #[test]
-fn a_rebuildable_document_admits_only_observations_and_the_cursor() {
+fn a_rebuildable_graph_admits_only_observations_and_the_cursor() {
     let ctx = keyed_registry().context();
-    let mut doc = Document::create_rebuildable(CoreDomain, "doc", HistoryPolicy::None);
+    let mut doc = Graph::create_rebuildable(CoreRules, "doc", HistoryPolicy::None);
     assert!(doc.is_rebuildable());
     let err = core_commit(&mut doc, &Target::Current, vec![create("i")], &ctx).unwrap_err();
     assert_eq!(rule(err), "not_rebuildable");
@@ -1158,12 +1171,16 @@ fn a_rebuildable_document_admits_only_observations_and_the_cursor() {
     )
     .unwrap();
 
-    let mut plain = Document::create(CoreDomain, "doc", HistoryPolicy::None);
+    let mut plain = Graph::create(CoreRules, "doc", HistoryPolicy::None);
     core_commit(&mut plain, &Target::Current, vec![create("i")], &ctx).unwrap();
-    let err =
-        Document::open_rebuildable(CoreDomain, plain.doms().clone(), HistoryPolicy::None, &ctx)
-            .err()
-            .unwrap();
+    let err = Graph::open_rebuildable(
+        CoreRules,
+        plain.graph_data().clone(),
+        HistoryPolicy::None,
+        &ctx,
+    )
+    .err()
+    .unwrap();
     assert_eq!(rule(err), "not_rebuildable");
 }
 
@@ -1217,8 +1234,8 @@ fn to(type_name: &str, name: &str) -> Value {
     json!({"type": type_name, "key": {"name": name}})
 }
 
-fn keyed_id(doc: &Document<CoreDomain>, type_name: &str, name: &str) -> String {
-    doc.doms()
+fn keyed_id(doc: &Graph<CoreRules>, type_name: &str, name: &str) -> String {
+    doc.graph_data()
         .nodes()
         .values()
         .find(|node| node.type_name == type_name && node.payload["name"] == json!(name))
@@ -1226,8 +1243,8 @@ fn keyed_id(doc: &Document<CoreDomain>, type_name: &str, name: &str) -> String {
         .unwrap()
 }
 
-fn lineage(doc: &Document<CoreDomain>, id: &str) -> Option<String> {
-    doc.doms().get(id).unwrap().hierarchies["lineage"]
+fn lineage(doc: &Graph<CoreRules>, id: &str) -> Option<String> {
+    doc.graph_data().get(id).unwrap().hierarchies["lineage"]
         .parent
         .clone()
 }
@@ -1251,7 +1268,7 @@ fn unknown_target(refusal: Refusal) -> (String, String) {
 #[test]
 fn keyed_targets_resolve_at_declared_reference_positions_only() {
     let ctx = targets_registry().context();
-    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let mut doc = Graph::create(CoreRules, "doc", HistoryPolicy::Full);
     let member = wire_upsert(json!({
         "type": "member", "key": {"name": "m"},
         "hierarchies": {"lineage": {"parent": to("host", "h1")}},
@@ -1276,7 +1293,7 @@ fn keyed_targets_resolve_at_declared_reference_positions_only() {
         keyed_id(&doc, "host", "h2"),
         keyed_id(&doc, "member", "m"),
     );
-    let payload = &doc.doms().get(&m).unwrap().payload;
+    let payload = &doc.graph_data().get(&m).unwrap().payload;
     assert_eq!(payload["one"], json!(h1));
     assert_eq!(payload["many"], json!([h1, h2]));
     assert_eq!(payload["either"], json!({"ref": h2}));
@@ -1287,7 +1304,7 @@ fn keyed_targets_resolve_at_declared_reference_positions_only() {
     assert_eq!(lineage(&doc, &m), Some(h1.clone()));
     // Unnamed hierarchies are roots, as for any created node.
     assert_eq!(
-        doc.doms().get(&m).unwrap().hierarchies["group"].parent,
+        doc.graph_data().get(&m).unwrap().hierarchies["group"].parent,
         None
     );
     // Replaying the batch, targets and links included, changes nothing.
@@ -1307,18 +1324,21 @@ fn keyed_targets_resolve_at_declared_reference_positions_only() {
         &ctx,
     )
     .unwrap();
-    assert!(doc.doms().get(&m).is_none(), "one: cascade took the member");
+    assert!(
+        doc.graph_data().get(&m).is_none(),
+        "one: cascade took the member"
+    );
 }
 
 #[test]
 fn an_absent_target_refuses_unknown_target_at_its_edit_and_path() {
     let ctx = targets_registry().context();
-    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let mut doc = Graph::create(CoreRules, "doc", HistoryPolicy::Full);
     let member = |payload: Value, hierarchies: Value| {
         wire_upsert(json!({"type": "member", "key": {"name": "m"},
                            "payload": payload, "hierarchies": hierarchies}))
     };
-    let refused = |doc: &mut Document<CoreDomain>, edits| {
+    let refused = |doc: &mut Graph<CoreRules>, edits| {
         let before = doc.revision();
         let error = core_commit(doc, &Target::Current, edits, &ctx).unwrap_err();
         assert_eq!(doc.revision(), before);
@@ -1379,7 +1399,7 @@ fn an_absent_target_refuses_unknown_target_at_its_edit_and_path() {
 #[test]
 fn upsert_relinks_named_hierarchies_and_keeps_the_rest() {
     let ctx = targets_registry().context();
-    let mut doc = Document::create(CoreDomain, "doc", HistoryPolicy::Full);
+    let mut doc = Graph::create(CoreRules, "doc", HistoryPolicy::Full);
     let member = |hierarchies: Value| {
         wire_upsert(json!({"type": "member", "key": {"name": "m"},
                            "payload": {"name": "m"}, "hierarchies": hierarchies}))

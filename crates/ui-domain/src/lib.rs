@@ -1,27 +1,27 @@
-//! The `ui` domain (wire v2 §4): the UI document a generic host such as
+//! The `ui` domain (wire v2 §4): the UI graph a generic host such as
 //! loggia renders. Seven node types under one ordered `tree` hierarchy, the
-//! `ui.apply_batch` edit kinds, and the pane law as a whole-document rule.
+//! `ui.apply_batch` edit kinds, and the pane law as a whole-graph rule.
 //!
-//! The document holds structure, identity (`leaf.binding`) and plugin-owned
+//! The graph holds structure, identity (`leaf.binding`) and plugin-owned
 //! leaf state. Frames, widths, scroll, focus and selection are host state
 //! keyed by node id and never reach it. Like the nonvisual domain it keeps no
-//! document state: revision, session, history and persistence are the
-//! Document guard's and the runtime's.
+//! graph state: revision, session, history and persistence are the
+//! Graph guard's and the runtime's.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use cardo_core::doms::Placements;
-use cardo_core::doms::{Candidate, Link, Node, path_segments};
+use cardo_core::graph_data::Placements;
+use cardo_core::graph_data::{Candidate, Link, Node, path_segments};
 use cardo_core::schema::{
     ArraySchema, BooleanSchema, EnumSchema, JsonSchema, NumberSchema, ObjectSchema, StringSchema,
     Targets,
 };
 use cardo_core::{
-    Context, CoreEdit, Document, Domain, EditKindDeclaration, ErrorDeclaration,
-    HierarchyDeclaration, HierarchyOnDelete, NodeEdits, NodeTypeDeclaration, NodeTypeHints,
-    OperationDeclaration, OperationEffect, OperationFences, OperationKind, ProviderDeclarations,
-    Refusal, Schema, SortKey, Violation, decode_batch, decode_core_edit,
+    Context, CoreEdit, EditKindDeclaration, ErrorDeclaration, Graph, HierarchyDeclaration,
+    HierarchyOnDelete, NodeEdits, NodeTypeDeclaration, NodeTypeHints, OperationDeclaration,
+    OperationEffect, OperationFences, OperationKind, ProviderDeclarations, Refusal, Rules, Schema,
+    SortKey, Violation, decode_batch, decode_core_edit,
 };
 use cardo_runtime::core_adapter::{OperationBinding, OperationResult};
 use im::OrdMap;
@@ -32,8 +32,8 @@ use serde_json::{Map, Value, json};
 pub const PROVIDER: &str = "ui";
 /// The one hierarchy: who is under whom, in authored order.
 pub const TREE: &str = "tree";
-/// The document id cardo-ui serves.
-pub const DOCUMENT: &str = "ui";
+/// The graph id cardo-ui serves.
+pub const GRAPH: &str = "ui";
 /// The node types, in declaration order.
 pub const NODE_TYPES: &[&str] = &[
     "window",
@@ -47,7 +47,7 @@ pub const NODE_TYPES: &[&str] = &[
 /// Slot placements; the pane law allows one slot of each per workspace.
 pub const PLACEMENTS: &[&str] = &["left", "main", "right", "bottom"];
 
-/// Closed edit kinds over the UI document.
+/// Closed edit kinds over the UI graph.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiEdit {
     Create {
@@ -87,7 +87,7 @@ pub enum UiEdit {
 
 /// The `ui` domain: it applies edits to a candidate and holds the pane law.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct UiDomain;
+pub struct UiRules;
 
 fn unknown_node(id: &str) -> Refusal {
     Refusal::invalid("ui.unknown_node", format!("no node {id:?}"))
@@ -106,7 +106,7 @@ fn tree_link(parent: &Option<String>, order: &Option<String>) -> Result<Link, Re
     })
 }
 
-impl Domain for UiDomain {
+impl Rules for UiRules {
     type Edit = UiEdit;
 
     fn apply(
@@ -711,7 +711,7 @@ fn operations() -> Vec<OperationDeclaration> {
         input: object(vec![("edits", array(wire_edit))], &["edits"]),
         output: object(vec![], &[]),
         effect: OperationEffect::Write,
-        fences: OperationFences::Document,
+        fences: OperationFences::Graph,
         description: "apply a batch of ui edits to the UI document".into(),
     }]
 }
@@ -740,8 +740,8 @@ pub fn contribution() -> ProviderDeclarations {
 
 /// The runtime binding for `ui.apply_batch`. Reads are the kernel's
 /// `document.inspect` (and, in wire v2, `document.query`).
-pub fn bindings()
--> Vec<OperationBinding<Document<UiDomain>, Context, OperationResult<UiEdit>, Refusal>> {
+pub fn bindings() -> Vec<OperationBinding<Graph<UiRules>, Context, OperationResult<UiEdit>, Refusal>>
+{
     vec![OperationBinding {
         name: "ui.apply_batch".into(),
         provider: PROVIDER.into(),

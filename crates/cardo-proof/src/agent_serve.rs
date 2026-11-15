@@ -4,14 +4,14 @@
 //!
 //! It composes a `cardo_agent::HostExecutor` over the nonvisual domain:
 //! - `proof.kernel_write`, route host: puts one node per action into the
-//!   per-commit document `effects` (the node id is the receipt) and
+//!   per-commit graph `effects` (the node id is the receipt) and
 //!   reconciles by `ReceiptLookup` on that node;
 //! - `proof.scratch_write` and `proof.scratch_write_concurrent`, route
 //!   delegated: the caller writes `scratch/<action id>` itself; no
 //!   reconciliation, serial and concurrent dispatch respectively.
 //!
 //! State lives beside the socket in `PATH.state/` and survives a SIGKILL, so
-//! a restarted serve reopens the same journal and document. An input
+//! a restarted serve reopens the same journal and graph. An input
 //! `pause` of `admission`, `provider` or `projection` holds that action at
 //! the named point forever, which is where the suite SIGKILLs it: after
 //! `Proposed`, mid-provider after the effect under `Running`, and after
@@ -29,7 +29,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const DOCUMENT: &str = "effects";
+const GRAPH: &str = "effects";
 const WORKSPACE: &str = "workspace:proof";
 
 fn binding() -> ProviderBinding {
@@ -187,7 +187,7 @@ impl CapabilityProvider for KernelWrite {
             &self.client,
             None,
             "nonvisual.apply_batch",
-            json!({"document_id": DOCUMENT, "target": "current", "edits": [
+            json!({"document_id": GRAPH, "target": "current", "edits": [
                 {"kind": "nonvisual.put", "id": node, "family": "memo", "value": key}]}),
         ) {
             cardo_runtime::service::CommandOutcome::Succeeded { .. } => {}
@@ -220,8 +220,8 @@ impl CapabilityProvider for KernelWrite {
             .snapshot()
             .map_err(|failure| HostError::new(failure.code, failure.message))?;
         let found = snapshot
-            .documents
-            .get(DOCUMENT)
+            .graphs
+            .get(GRAPH)
             .and_then(|readback| readback.authored.as_ref().ok())
             .and_then(|authored| authored.get("nodes"))
             .and_then(Value::as_array)
@@ -274,11 +274,11 @@ pub fn serve(socket: &Path) {
     let state = socket.with_extension("state");
     std::fs::create_dir_all(state.join("scratch")).expect("create state dir");
     let (_owner, client) = start_runtime(None, false);
-    let document = state.join("effects.cardo.json");
-    let mut open = json!({"document_id": DOCUMENT,
-        "durability": {"mode": "per_commit", "path": document}});
-    if document.exists() {
-        open["source"] = json!(document);
+    let graph = state.join("effects.cardo.json");
+    let mut open = json!({"document_id": GRAPH,
+        "durability": {"mode": "per_commit", "path": graph}});
+    if graph.exists() {
+        open["source"] = json!(graph);
     }
     expect_ok(send(&client, None, "document.open", open));
 

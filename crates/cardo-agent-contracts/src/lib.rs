@@ -1,4 +1,4 @@
-//! Domain-neutral values and interfaces for the resident-agent host.
+//! App-neutral values and interfaces for the resident-agent host.
 //!
 //! This crate deliberately exposes no Codex, Arris, GUI, rendering, or
 //! provider-implementation types.
@@ -486,7 +486,7 @@ pub trait CapabilityCatalog: Send + Sync {
     fn list(&self) -> HostResult<Vec<CapabilityDescriptor>>;
     fn get(&self, id: &CapabilityId) -> HostResult<Option<CapabilityDescriptor>>;
 }
-pub trait DomainContext: Send + Sync {
+pub trait AppContext: Send + Sync {
     fn capture(&self, caller: &CallerContext, limit: u64) -> HostResult<Observation>;
 }
 pub trait Admission: Send + Sync {

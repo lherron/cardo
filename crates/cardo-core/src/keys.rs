@@ -1,8 +1,8 @@
-//! The per-document natural-key index (spec §2.11): `(type, key values)` to
+//! The per-graph natural-key index (spec §2.11): `(type, key values)` to
 //! the node ids holding that key. It is built against one registry
 //! generation, because the declarations say which types are keyed.
 
-use crate::doms::Node;
+use crate::graph_data::Node;
 use crate::registry::Context;
 use crate::{Refusal, Violation};
 use im::{OrdMap, OrdSet};

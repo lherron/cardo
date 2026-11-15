@@ -3,7 +3,7 @@
 //! `serve --ledger`'s file. `cardo-proof seats --ledger PATH …` is the product
 //! writing them from another process, each state change in one transaction
 //! with the ledger row that names it. `serve --ledger` projects them into any
-//! document through a `LedgerIngest` binding of `proofseat.project`, an
+//! graph through a `LedgerIngest` binding of `proofseat.project`, an
 //! in-process worker (B1, S5).
 //!
 //! A row names a seat, or a seat and a runtime, and the projector re-reads
@@ -27,7 +27,7 @@ use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::ingest::{Applied, BootstrapPage, LedgerIngest, Projector, ProjectorError};
 use cardo_store::ledger::{Ledger, LedgerRow};
 use cardo_store::{Mode, schema};
-use nonvisual_domain::NonvisualDomain;
+use nonvisual_domain::NonvisualRules;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -115,7 +115,7 @@ pub fn file_clock(path: PathBuf) -> Clock {
 
 /// Registers `proofseat.project`'s in-process worker over the seat model at
 /// `path`. The live set is read at `clock`'s now.
-pub fn register(adapter: &mut CoreAdapter<NonvisualDomain>, path: &Path, clock: Clock) {
+pub fn register(adapter: &mut CoreAdapter<NonvisualRules>, path: &Path, clock: Clock) {
     drop(open(path));
     let at = path.to_path_buf();
     let source = Arc::new(
@@ -430,7 +430,7 @@ pub fn command(path: &Path, args: &[&str]) {
             append("runtime.changed", &[("seat", name), ("runtime", id)]);
             1
         }
-        // One row: the seat's runtimes leave the document through their
+        // One row: the seat's runtimes leave the graph through their
         // `seat_ref` reference's on_delete: cascade, not a row each.
         ["remove", name] => {
             tx.execute("DELETE FROM proof_runtimes WHERE seat = ?1", params![name])
