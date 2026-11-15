@@ -94,12 +94,16 @@ class Suite:
         (self.work / 'call_program.py').write_text(CALL_PROGRAM)
         (self.work / 'probe_program.py').write_text('''import json, os, sys, time
 
+def publish(path, value):
+    # Whole or not at all: the suite waits for the file to exist, then reads it.
+    with open(path + '.tmp', 'w') as f: json.dump(value, f)
+    os.replace(path + '.tmp', path)
+
 def main(p):
-    with open(p.config['record'], 'w') as f: json.dump(p.config, f)
+    publish(p.config['record'], p.config)
     with open(p.config['record'] + '.runs', 'a') as f: f.write(json.dumps({'pid': os.getpid(), 'config': p.config}) + '\\n')
     import cardo
-    with open(p.config['record'] + '.runtime', 'w') as f:
-        json.dump({'package': cardo.__file__, 'path': sys.path}, f)
+    publish(p.config['record'] + '.runtime', {'package': cardo.__file__, 'path': sys.path})
     mode = p.config['mode']
     if mode == 'exit': return
     if mode == 'noise':
