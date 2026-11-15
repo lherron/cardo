@@ -103,6 +103,9 @@ pub enum PersistenceIntent {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KernelCommand {
+    /// Attribution label, never identity or admission authority.
+    #[serde(default)]
+    pub caller: Option<String>,
     pub operation: String,
     pub arguments: Value,
     pub persistence: Option<PersistenceIntent>,
@@ -272,6 +275,9 @@ pub struct JobReadback {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeKind {
+    CallStarted,
+    CallProgress,
+    CallEnded,
     #[serde(rename = "DocumentReplaced")]
     GraphReplaced,
     AuthoredCommitted,
@@ -348,6 +354,13 @@ pub fn event_body(change: &ServiceChange) -> Option<Value> {
             name.extend(character.to_lowercase());
             name
         });
+    if matches!(
+        change.change.kind,
+        ChangeKind::CallStarted | ChangeKind::CallProgress | ChangeKind::CallEnded
+    ) && let Some(Value::Object(detail)) = map.remove("detail")
+    {
+        map.extend(detail);
+    }
     map.insert("kind".into(), json!(kind));
     map.insert("cursor".into(), json!(change.seq));
     map.insert("cause".into(), json!(change.cause));

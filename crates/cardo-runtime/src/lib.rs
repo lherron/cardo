@@ -14,7 +14,8 @@ pub mod ledger;
 pub mod operation;
 pub mod perf;
 mod query;
-mod redproof;
+#[doc(hidden)]
+pub mod redproof;
 pub mod wire;
 pub mod wire3;
 

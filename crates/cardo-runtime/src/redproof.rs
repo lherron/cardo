@@ -4,13 +4,13 @@
 //! feature every check is a constant `false`.
 
 #[cfg(feature = "redproof")]
-pub(crate) fn broken(name: &str) -> bool {
+pub fn broken(name: &str) -> bool {
     std::env::var("CARDO_RUNTIME_BREAK")
         .is_ok_and(|breaks| breaks.split(',').any(|active| active.trim() == name))
 }
 
 #[cfg(not(feature = "redproof"))]
 #[inline(always)]
-pub(crate) fn broken(_name: &str) -> bool {
+pub fn broken(_name: &str) -> bool {
     false
 }

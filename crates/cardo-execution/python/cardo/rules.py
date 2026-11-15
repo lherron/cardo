@@ -24,17 +24,19 @@ class Violation:
     fix: str
 
 
-def load(base):
+def load(base, *, sources=None):
     from cardo.handlers import _violation
     path = Path(base) / "rules.py"
-    if not path.is_file():
+    if sources is not None and sources["rules"] is None:
+        return None, []
+    if sources is None and not path.is_file():
         return None, []
     try:
         spec = importlib.util.spec_from_file_location("cardo_directory_rules", path)
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         # Compile bytes directly: a hot edit must never reuse cached bytecode.
-        exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
+        exec(compile(sources["rules"] if sources is not None else path.read_bytes(), str(path), "exec"), module.__dict__)
         validate = getattr(module, "validate", None)
         if not callable(validate):
             raise TypeError("rules.py must define validate(graph, changes)")

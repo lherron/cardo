@@ -46,6 +46,7 @@ It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fe
 | `keyed_cascade` | §25 | none |
 | `keyed_relink` | §26 | none |
 | `perf` | §27 | `no_span` |
+| `long_operations` | §28.1 | `long_serial`, `long_timeout_restarts_handler`, `long_cancel_leaves_process` (host) |
 | `held_answers` | §28 | `held` |
 | `resources` | §29 | `resources` |
 
@@ -526,6 +527,21 @@ Spans cardo-runtime records: `op.<operation>` per wire request, named by the pro
 - Outstanding calls may be addressed to different owners. When the connection ends with calls outstanding (EOF, a failed write, `session.shutdown`), the wire cancels each with `KernelClient::cancel` and discards their replies. An outstanding call whose owner is retired or lost is answered with whatever its reply channel yields.
 
 **Class assertions.** On cardo-proof the operation is `nvext.wait {hold_ms, marker}` (`effect: read`, `holds: true`), addressed to an open graph. 1. Discovery reports it with `holds: true` and every other operation `false`. 2. On one connection, `registry.discover` sent behind an outstanding `nvext.wait {hold_ms: 2000}` answers first, and the held answer follows no sooner than 2 s after it was sent. 3. Three `graph.query` calls pipelined behind an outstanding wait answer in order. 4. Hanging up with a wait outstanding settles its command `cancelled` within 1 s, not after the hold. 5. On the routed fixture, a request naming owner `b` is answered behind owner `a`'s outstanding held call, and discovery's `errors` has no `calls_outstanding`. N/A where no operation declares `holds`. Break: `--mode held` withholds every line that follows a holding request until its answer has passed (red on "the fast call answers before the held call").
+
+### 28.1 Independent long operations (class `long_operations`)
+
+A command declared `long: true` also declares `holds: true` and `timeout`, a positive finite number of seconds. It is either unfenced (`fences_on: none`) or a graph read. A long graph write refuses `long_write` with a fix directing it to a short write through `ctx.app`; a missing or invalid timeout refuses `invalid_timeout`.
+
+Each Python call starts a separate process from its directory's interpreter and captured source generation. It exits and is reaped before the call ends. Its deadline or `call.cancel` kills only this process: the directory's short handler and its programs retain their processes. A reload leaves the call on its captured generation. `kernel.unload` and `kernel.stop` cancel the affected calls. Disconnect cancels that connection's held calls and preserves an uncertain durable claim when work was taken. Rust long handlers have an independent thread and must honour the supplied cancellation signal; cardo waits for the thread to return.
+
+- `call.list {}` answers `{calls: [{call, op, directory, elapsed_ms, timeout}]}` for calls still running.
+- `call.cancel {call: CALL}` waits for the worker to end, then answers `{call, cancelled: true}`. An unknown id refuses `call_unknown`.
+- `call.started {call, op, caller}`, `call.progress {call, value}` and `call.ended {call, outcome}` appear on the event stream with its usual cursor and incarnation. `caller` is the request's attribution label, or `unknown`. Progress is an ephemeral event, not a durable output record. Running-call state changes before its event is announced. `outcome` is `succeeded` or the terminal refusal code.
+- `call_cancelled` and `call_timeout` carry `details: {call, effect}`. `effect` is `none` before the handler is taken and `unknown` after, unless a Rust handler explicitly sets it. A killed Python long call is `unknown`.
+- `limits.long_calls` in the directory's `app.json` bounds its independent calls, default 8; an extra call refuses `long_calls_full` before dispatch. Rust's parts and App opening use `Limits::long_calls`, also default 8.
+- Idempotency is the same durable claim as §16: a live repeat refuses `idempotency_in_flight`; a repeat after the owning kernel died refuses `idempotency_uncertain`. A finished call replays its stored result. Calls are never resumed after kernel restart.
+
+`conformance/long_suite.py` grades real per-call Python processes and a parts-composed Rust owner. The red reference build activates the three named host breaks through `CARDO_RUNTIME_BREAK`; each must fail its lifecycle or ordering assertion, rather than startup.
 
 ## 29. Resources (class `resources`)
 

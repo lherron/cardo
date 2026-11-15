@@ -627,6 +627,11 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             &op2,
             args,
             request.cause,
+            request
+                .caller
+                .as_ref()
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             Some(&mut pending),
             false,
         );

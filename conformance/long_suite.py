@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Long-call conformance on real per-call processes and a parts-composed owner.
+All synchronization is through replies and events; timeouts are operation declarations.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+
+from harness import Red, check
+
+SOURCE = '''from cardo import operation
+import os, threading
+@operation("longpy.block", graph=None, long=True, timeout=2)
+def block(ctx) -> dict:
+    """Wait until cancelled, reporting this call's process."""
+    ctx.progress({"pid":os.getpid()})
+    threading.Event().wait()
+@operation("longpy.timeout", graph=None, long=True, timeout=0.2)
+def timeout(ctx) -> dict:
+    """Wait past the operation deadline."""
+    ctx.progress({"pid":os.getpid()})
+    threading.Event().wait()
+@operation("longpy.ping", graph=None, effect="read")
+def ping() -> dict:
+    """Read the shared handler process identity."""
+    return {"pid":os.getpid()}
+'''
+
+class Wire:
+    def __init__(self, path):
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.connect(str(path))
+        self.file = self.socket.makefile('rwb', buffering=0)
+        self.next = 0
+    def send(self, op, args=None):
+        self.next += 1
+        self.file.write((json.dumps({'id':self.next,'op':op,'args':args or {},'caller':'long-suite'})+'\n').encode())
+        return self.next
+    def recv(self):
+        line = self.file.readline()
+        check(bool(line), 'connection stayed open')
+        return json.loads(line)
+    def call(self, op, args=None):
+        id = self.send(op, args)
+        reply = self.recv()
+        check(reply.get('id') == id, 'reply correlation', reply)
+        return reply
+    def result(self, op, args=None):
+        reply = self.call(op,args)
+        check(reply.get('ok'), f'{op} succeeds', reply)
+        return reply['result']
+    def close(self):
+        self.file.close(); self.socket.close()
+
+class Host:
+    def __init__(self, binary, root, mode=None):
+        self.root = Path(root); self.root.mkdir(parents=True)
+        self.dir = self.root/'src'; (self.dir/'operations').mkdir(parents=True)
+        (self.dir/'app.json').write_text('{"name":"longpy","limits":{"long_calls":1}}')
+        (self.dir/'operations/calls.py').write_text(SOURCE)
+        self.log = open(self.root/'host.log','w+')
+        self.pids = set()
+        self.connections = []
+        env = {**os.environ}
+        if mode: env['CARDO_RUNTIME_BREAK'] = mode
+        self.process = subprocess.Popen([str(binary),'long-fixture','--root',str(self.root)],env=env,
+            stdout=subprocess.PIPE,stderr=self.log,text=True)
+        line = self.process.stdout.readline()
+        if not line:
+            self.log.seek(0); raise Red('parts host did not start: '+self.log.read())
+        self.ready = json.loads(line)
+        self.path = self.ready['socket']
+        self.wire().result('kernel.load',{'path':str(self.dir)})
+    def wire(self):
+        wire = Wire(self.path); self.connections.append(wire); return wire
+    def events(self):
+        wire = self.wire(); wire.result('events.subscribe'); return wire
+    def event(self, wire, kind, call=None):
+        while True:
+            event = wire.recv().get('event',{})
+            if event.get('kind') == kind and (call is None or event.get('call') == call):
+                if kind == 'call.progress' and event.get('value',{}).get('pid'):
+                    self.pids.add(event['value']['pid'])
+                return event
+    def stop(self):
+        # Red mode deliberately leaves a process alive; reclaim that scratch child.
+        for pid in self.pids:
+            parent = subprocess.run(['ps','-o','ppid=','-p',str(pid)], capture_output=True, text=True).stdout.strip()
+            if parent != str(self.process.pid): continue
+            try: os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+        for wire in self.connections: wire.close()
+        if self.process.poll() is None: self.process.terminate()
+        self.process.wait()
+        self.process.stdout.close(); self.log.close()
+
+def gone(pid):
+    try: os.kill(pid, 0); return False
+    except ProcessLookupError: return True
+
+def held_cancel(binary, root, mode=None):
+    host = Host(binary, root, mode)
+    try:
+        events = host.events(); wire = host.wire(); other = host.wire()
+        before = other.result('longpy.ping')['pid']
+        long_id = wire.send('longpy.block'); short_id = wire.send('longpy.ping')
+        reply = wire.recv()
+        check(reply.get('id') == short_id and reply.get('ok'), 'long-held: later request answers before held reply', reply)
+        started = host.event(events,'call.started')
+        check(started['caller'] == 'long-suite', 'call.started preserves caller attribution', started)
+        progress = host.event(events,'call.progress',started['call'])
+        pid = progress['value']['pid']
+        check(pid != before, 'long process differs from shared handler', progress)
+        running = other.result('call.list')['calls']
+        check(any(c['call'] == started['call'] for c in running),'running call is listed',running)
+        full = other.call('longpy.block')
+        check(full.get('error',{}).get('code') == 'long_calls_full','one more than long_calls refuses',full)
+        other.result('call.cancel',{'call':started['call']})
+        check(gone(pid), 'long-cancel: cancelled process is gone', {'pid':pid})
+        reply = wire.recv()
+        check(reply.get('id') == long_id and reply.get('error',{}).get('code') == 'call_cancelled' and reply['error']['details']['effect'] == 'unknown', 'cancel answers with effect unknown',reply)
+        ended = host.event(events,'call.ended',started['call'])
+        check(ended['outcome'] == 'call_cancelled','terminal event reports cancellation',ended)
+        check(other.result('longpy.ping')['pid'] == before,'cancel preserves shared handler')
+    finally: host.stop()
+
+def timeout(binary, root, mode=None):
+    host = Host(binary, root, mode)
+    try:
+        events = host.events(); wire = host.wire()
+        before = wire.result('longpy.ping')['pid']
+        wire.send('longpy.timeout')
+        started = host.event(events,'call.started'); progress = host.event(events,'call.progress',started['call'])
+        reply = wire.recv()
+        check(reply.get('error',{}).get('code') == 'call_timeout' and reply['error']['details']['effect'] == 'unknown','timeout answers with effect unknown',reply)
+        check(gone(progress['value']['pid']),'timed-out process is gone',progress)
+        after = wire.call('longpy.ping')
+        check(after.get('ok') and before == after.get('result',{}).get('pid'), 'long-timeout: timeout preserves shared handler process',{'before':before,'after':after})
+    finally: host.stop()
+
+def rust(binary, root):
+    host = Host(binary,root)
+    try:
+        wire = host.wire(); other = host.wire(); events = host.events()
+        wire.send('longrust.none')
+        started = host.event(events,'call.started'); host.event(events,'call.progress',started['call'])
+        other.result('kernel.health')
+        other.result('call.cancel',{'call':started['call']})
+        reply = wire.recv()
+        check(reply.get('error',{}).get('code') == 'call_cancelled' and reply['error']['details']['effect'] == 'none','parts Rust handler sets cancellation effect',reply)
+        reply = wire.call('longrust.timeout')
+        check(reply.get('error',{}).get('code') == 'call_timeout' and reply['error']['details']['effect'] == 'unknown','parts Rust handler honours timeout signal',reply)
+    finally: host.stop()
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',required=True);p.add_argument('--red-binary');p.add_argument('--workdir',required=True);p.add_argument('--log-dir');args=p.parse_args()
+    binary=Path(args.binary).resolve();root=Path(args.workdir)
+    for name,run in [('held-cancel',held_cancel),('timeout',timeout),('parts-rust',rust)]:
+        run(binary,root/name);print('PASS long-operations '+name,flush=True)
+    if args.red_binary:
+        for mode,run,claim in [('long_serial',held_cancel,'long-held:'),('long_cancel_leaves_process',held_cancel,'long-cancel:'),('long_timeout_restarts_handler',timeout,'long-timeout:')]:
+            try: run(Path(args.red_binary).resolve(),root/mode,mode)
+            except Red as error:
+                check(claim in str(error),'break hits its long-operation assertion',str(error))
+                if args.log_dir:
+                    Path(args.log_dir).mkdir(parents=True,exist_ok=True);(Path(args.log_dir)/(mode+'.red.log')).write_text(str(error)+'\n')
+                print('PASS long-operations break '+mode,flush=True)
+            else: raise Red('break stayed green: '+mode)
+if __name__ == '__main__':
+    try: main()
+    except Red as error: print('FAIL '+str(error),file=sys.stderr);sys.exit(1)

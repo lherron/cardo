@@ -107,6 +107,8 @@ fn demo_provider() -> ProviderDeclarations {
     );
     for name in DEMO_OPS {
         provider.operations.push(OperationDeclaration {
+            long: false,
+            timeout: None,
             idempotency: None,
             reports_catch_up: false,
             holds: false,
@@ -186,6 +188,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
     ] {
         let reply = client
             .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                caller: None,
                 operation: operation.into(),
                 arguments,
                 persistence: None,
@@ -419,6 +422,7 @@ fn restore(client: &KernelClient) {
     ] {
         let _ = client
             .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                caller: None,
                 operation: operation.into(),
                 arguments,
                 persistence: None,
@@ -617,6 +621,7 @@ fn fuzz_lines(client: &KernelClient) -> Vec<Vec<u8>> {
 fn call(client: &KernelClient, operation: &str, arguments: Value) -> Value {
     let reply = client
         .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+            caller: None,
             operation: operation.into(),
             arguments,
             persistence: None,

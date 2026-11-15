@@ -41,6 +41,8 @@ The host's, not cardo's: which programs run, what the config holds, watching a p
   - A reply line whose id is not outstanding is a violation, as any unexpected line is. That includes the `id: null` answer to a malformed request, which only a host bug can cause.
 - **Replace.** There is no replace verb. A host stops the process and starts a new one. `restarts()` returns the current count for a host that wants to carry it into `initial_restarts`.
 
+Directory long operations are a separate call lifecycle (`cardo-wire-v3.md` §28.1, design §3.10). `long=True, timeout=SECONDS` uses `cardo.long_handlers` for one process per call. Cancel or timeout kills and reaps that call's process without restarting its directory handler or any program. The per-call shell exits on its host's stdin EOF even while the function is blocked. `ctx.progress(value)` publishes the live call's progress. A long function's first parameter is `ctx`; a graph read's next parameter is the captured `Graph`. The context has `ctx.app`, a wire client of its own mount. A short handler has no such client and cannot call its own app. A program has `program.app` when its config includes the own socket.
+
 ## 3. Interpreter pin and install (Rust, cardo-execution)
 
 `cardo_execution::interpreter`. A module, not a new crate: this crate already owns the launch command, and a resolved pin is a `WorkerConfiguration`.

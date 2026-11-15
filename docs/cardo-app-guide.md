@@ -505,3 +505,24 @@ A step that refuses undoes the steps before it: the graphs it opened close, the 
 `cardo [--root ROOT] check DIR` checks `app.json`, type schemas and Python declarations without a kernel. It imports every Python file in a scratch process on the directory's current interpreter and environment (`cardo.check`), prints one refusal line per violation and exits 1 on any problem. Programs should guard their run loop with `if __name__ == "__main__"`. Checking never installs packages.
 
 **Graph rules.** Optional `rules.py` defines `validate(graph, changes)` in the directory's handler process (`cardo.rules`). Import `Graph`, `Changes` and `Violation` from `cardo`. `graph` is the full read-only candidate; `changes.created`, `changes.changed` and `changes.deleted` are sets of node ids. Return `[]` to accept, or a list of `Violation(path, rule, message, fix)` objects or dictionaries with those four string fields. Rule, message and fix must be nonempty. Rules run on loads and stages of the directory's listed graphs, including a batch's final candidate, ingest and migration candidates; they do not check the host's graphs or another directory's graphs. Undo and redo restore snapshots without running rules. A violation refuses with its rule and fix. An exception refuses `rules_failed`, a malformed result `rules_contract`, and a deadline `rules_timeout`, each naming rules.py with a fix; the graph stays unchanged. Exceptions leave the process serving; a timed-out running check kills it, and the next call starts it again. The bound includes a wait behind a handler sharing the process. A hot reload replaces rules and handlers together only when the registry accepts the new generation.
+
+### 11.3 Long operations
+
+For independent Python work, declare an unfenced operation with `long=True, timeout=SECONDS` and take `ctx` first. A graph read may also be long, taking `ctx, graph: Graph`; a graph write cannot. Each call gets its own process using the directory's interpreter and loaded code. A reload changes new calls while old calls finish on their original code.
+
+```python
+@operation("notes.fetch", graph=None, long=True, timeout=600, idempotency="request")
+def fetch(ctx, request: str) -> dict:
+    """Fetch material for the notes.
+
+    :param request: The durable identity of this fetch.
+    """
+    ctx.progress({"phase": "fetching"})
+    result = fetch_remote_material()
+    fence = ctx.app.call("graph.query", {"graph": "notes"})["fence"]
+    return ctx.app.call("notes.add", {"target": {"fence": fence}, "text": result})
+```
+
+`app.json` accepts `"limits": {"long_calls": 8}`. `cardo <mount> calls` lists running calls; `cardo <mount> cancel CALL` waits for one to stop. Timeout and cancel reclaim only the per-call process; unload and stop cancel their outstanding calls. Progress goes to the kernel event stream; durable output belongs in a ledger. The wire shapes, refusals and effect field are owned by wire v3 §28.1.
+
+Rust uses `Long::new(declaration, timeout, handler)` in `.handlers`, or `Openings::handler` when composing `cardo_app::parts`. The declaration may be unfenced or a graph read. `LongCall` provides `args`, an optional captured `snapshot`, `app` (the own `KernelClient`), `progress(value)` and `cancel`. Rust must honour `cancel.is_cancelled()` or `cancel.wait()` and return; it may call `cancel.effect(Effect::None)` when it knows no effect was taken. The kernel cannot kill a Rust thread and waits for it before announcing the call ended. `Limits::long_calls` bounds these calls.

@@ -1,0 +1,111 @@
+//! One process for one long call, independent of the directory's worker.
+use super::process::Launch;
+use crate::calls::{Calls, Ticket};
+use cardo_execution::worker::{WorkerAbort, WorkerRuntime};
+use cardo_runtime::core_adapter::{CallFactory, WorkerCall};
+use cardo_runtime::service::DispatchFailure;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub(super) fn factory(
+    launch: Launch,
+    operations: &[Value],
+    calls: Calls,
+    sources: Value,
+    limit: usize,
+    handler_abort: WorkerAbort,
+) -> CallFactory {
+    let timeouts: BTreeMap<String, Duration> = operations
+        .iter()
+        .filter(|op| op["long"] == true)
+        .filter_map(|op| {
+            Some((
+                op["name"].as_str()?.into(),
+                Duration::try_from_secs_f64(op["timeout"].as_f64()?).ok()?,
+            ))
+        })
+        .collect();
+    Arc::new(move |op, caller| {
+        let Some(timeout) = timeouts.get(op) else {
+            return Ok(None);
+        };
+        let ticket = calls.admit(&launch.name, op, caller, limit, *timeout)?;
+        Ok(Some(Box::new(Process {
+            launch: launch.clone(),
+            sources: sources.clone(),
+            handler_abort,
+            ticket,
+        })))
+    })
+}
+struct Process {
+    launch: Launch,
+    sources: Value,
+    handler_abort: WorkerAbort,
+    ticket: Arc<Ticket>,
+}
+impl WorkerCall for Process {
+    fn call_cancel(&self) -> Option<cardo_runtime::core_adapter::CallCancel> {
+        Some(self.ticket.cancel_handle())
+    }
+    fn call(
+        &mut self,
+        operation: &str,
+        input: Value,
+        _: Duration,
+    ) -> Result<Value, DispatchFailure> {
+        self.ticket.deadline();
+        let result = self.ticket.start().and_then(|()| {
+            let mut config = self.launch.worker.clone();
+            config.module = "cardo.long_handlers".into();
+            let (mut runtime, _) = WorkerRuntime::start(&config, &[]).map_err(failed)?;
+            self.ticket.bind(runtime.abort_handle());
+            let ticket = self.ticket.clone();
+            runtime.progress(move |value| ticket.progress(value));
+            let loaded = runtime
+                .call(
+                    "handlers.load",
+                    json!({"dir": self.launch.dir, "name":self.launch.name,
+                "socket":self.launch.socket,"independent":true,"sources":self.sources}),
+                )
+                .map_err(failed)?;
+            if loaded["violations"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+            {
+                return Err(DispatchFailure {
+                    code: "program_unavailable".into(),
+                    message: "the captured handler generation did not load".into(),
+                    details: loaded,
+                });
+            }
+            // The ticket's deadline/cancel kills only this process. Drop reaps
+            // it before the call is reported ended or a cancel is acknowledged.
+            runtime.call(operation, input).map_err(failed)
+        });
+        let result = self.ticket.finish(result);
+        if result.as_ref().is_err_and(|e| e.code == "call_timeout")
+            && cardo_runtime::redproof::broken("long_timeout_restarts_handler")
+        {
+            self.handler_abort.kill();
+        }
+        result
+    }
+    fn shutdown(&mut self) {}
+}
+fn failed(error: cardo_execution::ExecutionError) -> DispatchFailure {
+    DispatchFailure {
+        code: error.details["extension_code"]
+            .as_str()
+            .unwrap_or(&error.code)
+            .into(),
+        message: error.message,
+        details: error
+            .details
+            .get("extension_details")
+            .cloned()
+            .unwrap_or(error.details),
+    }
+}

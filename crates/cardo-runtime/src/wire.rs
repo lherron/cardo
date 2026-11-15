@@ -1691,6 +1691,7 @@ fn answer(
         &operation,
         arguments,
         cause,
+        None,
         Some(pending),
         true,
     );
@@ -1749,7 +1750,7 @@ pub(crate) fn dispatch(
     dialect: bool,
 ) -> (Value, bool) {
     dispatch_inner(
-        client, current, id, operation, arguments, cause, None, dialect,
+        client, current, id, operation, arguments, cause, None, None, dialect,
     )
 }
 
@@ -1763,6 +1764,7 @@ pub(crate) fn dispatch_inner(
     operation: &str,
     mut arguments: Value,
     cause: Option<Value>,
+    caller: Option<String>,
     pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
     dialect: bool,
 ) -> (Value, bool) {
@@ -1836,6 +1838,7 @@ pub(crate) fn dispatch_inner(
         map.insert("target".into(), json!("current"));
     }
     let command = KernelCommand {
+        caller,
         operation: operation.into(),
         arguments,
         persistence: None,

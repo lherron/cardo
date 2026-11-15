@@ -71,8 +71,8 @@ def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None
     `effect` is "write" or "read". `graph=None` makes it unfenced: it is
     addressed to the app, takes no graph and may act outside cardo.
     `example` is one call's arguments; `examples` a list of `{args, note?}`.
-    `long`, `idempotency` and `timeout` are the long-operation declaration
-    (§3.10), refused at load until that is built.
+    `long=True, timeout=SECONDS` runs a call independently (§3.10).
+    `idempotency` names the string input field used for durable deduplication.
     """
 
     def declare(function):
@@ -321,13 +321,17 @@ def _declare(entry, directory, base):
         bad.append(_violation(where, "invalid_effect", f"effect {entry['effect']!r} is not read or write",
                               "declare effect=\"read\" or effect=\"write\""))
     if entry["long"]:
-        bad.append(_violation(where, "not_built_yet",
-                              f"{name} is declared long=True, and long operations are not built yet",
-                              "drop long=True and keep the handler within the call deadline (long operations land with T-13557)"))
-    if entry["idempotency"] is not None or entry["timeout"] is not None:
-        bad.append(_violation(where, "not_built_yet",
-                              f"{name} declares idempotency or timeout, which come with long operations, not built yet",
-                              "drop idempotency= and timeout= until long operations land (T-13557)"))
+        if entry["effect"] == "write" and entry["graph"] is not None:
+            bad.append(_violation(where, "long_write", f"{name} is a long graph write",
+                                  "declare graph=None or effect=\"read\"; call a short write through ctx.app"))
+        timeout = entry["timeout"]
+        import math
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            bad.append(_violation(where, "invalid_timeout", f"{name} needs a positive finite timeout",
+                                  "declare timeout=SECONDS with a positive number"))
+    elif entry["timeout"] is not None:
+        bad.append(_violation(where, "invalid_timeout", "timeout belongs to a long operation",
+                              "declare long=True or remove timeout"))
     unfenced = entry["graph"] is None
     if entry["graph"] is not _ON_GRAPH and not unfenced:
         bad.append(_violation(where, "invalid_graph", f"graph={entry['graph']!r} is not supported",
@@ -343,6 +347,12 @@ def _declare(entry, directory, base):
         bad.append(_violation(where, "annotation_invalid", f"{name}'s annotations do not resolve: {exc}",
                               "annotate with types the module imports"))
     parameters = list(inspect.signature(function).parameters.values())
+    if entry["long"]:
+        if not parameters:
+            bad.append(_violation(where, "context_parameter", f"{name} takes no context",
+                                  "make the first parameter ctx"))
+        else:
+            parameters = parameters[1:]
     if not unfenced:
         if not parameters or parameters[0].kind not in (parameters[0].POSITIONAL_ONLY,
                                                        parameters[0].POSITIONAL_OR_KEYWORD):
@@ -385,6 +395,10 @@ def _declare(entry, directory, base):
         "output": {"kind": "json"},
         "fences": "none" if unfenced else "graph",
     }
+    if entry["long"]:
+        declaration.update(long=True, holds=True, timeout=entry["timeout"])
+    if entry["idempotency"] is not None:
+        declaration["idempotency"] = {"field": entry["idempotency"]} if isinstance(entry["idempotency"], str) else entry["idempotency"]
     if examples:
         declaration["examples"] = examples
     return declaration, bad
@@ -401,11 +415,14 @@ class _Process:
     def load(self, args):
         directory, base = args["name"], args["dir"]
         self.socket = args.get("socket")
-        _guard(self.socket)
+        if not args.get("independent"):
+            _guard(self.socket)
         operations = os.path.join(base, "operations")
         declarations, violations = [], []
-        files = sorted(f for f in os.listdir(operations) if f.endswith(".py")) \
-            if os.path.isdir(operations) else []
+        captured = args.get("sources")
+        sources = captured["operations"] if captured is not None else None
+        files = sorted(sources) if sources is not None else (sorted(f for f in os.listdir(operations) if f.endswith(".py"))
+            if os.path.isdir(operations) else [])
         if files:
             sys.path.insert(0, operations)
         for file in files:
@@ -416,7 +433,10 @@ class _Process:
                 spec = importlib.util.spec_from_file_location(module, path)
                 loaded = importlib.util.module_from_spec(spec)
                 sys.modules[module] = loaded
-                spec.loader.exec_module(loaded)
+                # Compile the generation's captured bytes: no pycache timestamp race,
+                # and a per-call worker never imports a newer handler generation.
+                source = sources[file] if sources is not None else open(path, encoding="utf-8").read()
+                exec(compile(source, path, "exec"), loaded.__dict__)
             except BaseException as exc:  # noqa: BLE001 - one violation per file
                 del _DECLARED[before:]
                 line = traceback.extract_tb(exc.__traceback__)
@@ -438,21 +458,22 @@ class _Process:
                 self.handlers[declaration["name"]] = (entry, declaration)
                 declarations.append(declaration)
         from cardo.rules import load as load_rules
-        self.rules, bad = load_rules(base)
+        self.rules, bad = load_rules(base, sources=captured)
         violations.extend(bad)
         return {"operations": declarations, "violations": violations}
 
-    def call(self, name, args):
+    def call(self, name, args, context=None):
         entry, declaration = self.handlers[name]
         arguments = args.get("arguments") or {}
+        prefix = [context] if entry["long"] else []
         if declaration["fences"] == "none":
-            result = entry["function"](**arguments)
+            result = entry["function"](*prefix, **arguments)
             if isinstance(result, Proposal):
                 raise Refusal("handler_contract", f"{name} is unfenced and proposed edits",
                               "an unfenced handler returns a value; write a graph through a graph operation")
             return {"value": result}
         graph = Graph(args["snapshot"])
-        result = entry["function"](graph, **arguments)
+        result = entry["function"](*prefix, graph, **arguments)
         if declaration["effect"] == "read":
             if isinstance(result, Proposal):
                 raise Refusal("handler_contract", f"{name} is a read and proposed edits",
@@ -504,11 +525,37 @@ def _error(exc):
                 at, "handler_failed", message, "fix the exception the kernel log shows at that line")]}}
 
 
-def main():
+class Context:
+    """A long call's own-app client and ephemeral progress stream."""
+    def __init__(self, socket, progress):
+        from cardo import wire
+        self.app = wire.connect(socket)
+        self._progress = progress
+
+    def progress(self, value):
+        self._progress(value)
+
+
+def main(independent=False):
     from cardo import worker
     channel = worker._take_channel()
     process = _Process()
-    for line in sys.stdin:
+    lines = sys.stdin
+    if independent:
+        import queue
+        import threading
+        requests = queue.Queue()
+
+        def read_requests():
+            for line in sys.stdin:
+                requests.put(line)
+            # The owning kernel died or closed the call. No grace timer:
+            # an independent call has no useful life without its owner.
+            os._exit(0)
+
+        threading.Thread(target=read_requests, daemon=True).start()
+        lines = iter(requests.get, None)
+    for line in lines:
         line = line.strip()
         if not line:
             continue
@@ -533,7 +580,11 @@ def main():
                 from cardo.rules import validate as validate_rules
                 result = validate_rules(process.rules, args)
             elif op in process.handlers:
-                result = process.call(op, args)
+                context = None
+                if process.handlers[op][0]["long"]:
+                    context = Context(process.socket, lambda value: worker._write(channel, {
+                        "id": request_id, "progress": value}))
+                result = process.call(op, args, context)
             else:
                 worker._write(channel, {"id": request_id, "ok": False, "error": {
                     "code": "unknown_operation", "message": f"no handler for {op!r}", "details": {}}})

@@ -89,11 +89,13 @@ where
 {
     /// Whether `operation` is a declared operation of a sourced provider.
     pub(super) fn sourced_operation(&self, operation: &str) -> bool {
-        self.registry
-            .snapshot()
-            .operations()
-            .get(operation)
-            .is_some_and(|entry| self.sourced.contains(&entry.provider))
+        self.call_workers.contains_key(operation)
+            || self
+                .registry
+                .snapshot()
+                .operations()
+                .get(operation)
+                .is_some_and(|entry| self.sourced.contains(&entry.provider))
     }
 
     pub(super) fn dispatch_sourced(
@@ -103,6 +105,7 @@ where
         fence: Option<&TargetFence>,
         mut arguments: Value,
         cause: Option<Value>,
+        caller: Option<String>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let context = self.context();
         let entry = context
@@ -165,7 +168,7 @@ where
                 }})
             }
         };
-        self.worker_request(
+        let mut report = self.worker_request(
             command_id,
             &provider,
             operation,
@@ -178,7 +181,11 @@ where
                 output: declaration.output.clone(),
                 cause,
             }),
-        )
+        )?;
+        if let AdapterDisposition::Pending(work) = &mut report.disposition {
+            work.input["caller"] = json!(caller.unwrap_or_else(|| "unknown".into()));
+        }
+        Ok(report)
     }
 
     /// A sourced handler answered.

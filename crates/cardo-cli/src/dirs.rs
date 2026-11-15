@@ -128,3 +128,19 @@ pub fn install_python(argv: &[String]) -> u8 {
         }
     }
 }
+
+/// `cardo <mount> calls` and `cancel CALL`.
+pub fn calls(s: &mut Session, words: &[String]) -> Result<(), Fail> {
+    if !words.is_empty() {
+        return Err(Fail::Usage("calls takes no arguments".into()));
+    }
+    out::print(&s.read("call.list", json!({}), None)?.result);
+    Ok(())
+}
+pub fn cancel(s: &mut Session, words: &[String]) -> Result<(), Fail> {
+    let [call] = words else {
+        return Err(Fail::Usage("cancel takes one call id".into()));
+    };
+    out::print(&s.write("call.cancel", json!({"call":call}), None)?.result);
+    Ok(())
+}

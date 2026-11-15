@@ -273,6 +273,7 @@ pub fn map_backend_error(wire: Value) -> ExecutionError {
 /// This is the transferred R4 worker authority, not a second implementation:
 /// the host consumes exactly this type and no duplicate remains.
 pub struct WorkerRuntime {
+    progress: Option<Box<dyn Fn(Value) + Send>>,
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -334,6 +335,7 @@ impl WorkerRuntime {
         let ready = Instant::now();
         let (child, stdin, stdout) = spawn(configuration)?;
         let mut runtime = WorkerRuntime {
+            progress: None,
             child,
             stdin,
             stdout,
@@ -400,48 +402,59 @@ impl WorkerRuntime {
             return Err(self.poison(error));
         }
 
-        let mut response = String::new();
-        let read = match self.stdout.read_line(&mut response) {
-            Ok(read) => read,
-            Err(err) => {
+        let parsed = loop {
+            let mut response = String::new();
+            let read = match self.stdout.read_line(&mut response) {
+                Ok(read) => read,
+                Err(err) => {
+                    let error = transport_failed(
+                        "worker stdout read failed",
+                        json!({ "error": err.to_string() }),
+                    );
+                    return Err(self.poison(error));
+                }
+            };
+            if read == 0 {
+                let pid = self.child.id();
                 let error = transport_failed(
-                    "worker stdout read failed",
-                    json!({ "error": err.to_string() }),
+                    "worker exited during a call",
+                    json!({ "op": op, "pid": pid }),
                 );
                 return Err(self.poison(error));
             }
-        };
-        if read == 0 {
-            let pid = self.child.id();
-            let error = transport_failed(
-                "worker exited during a call",
-                json!({ "op": op, "pid": pid }),
-            );
-            return Err(self.poison(error));
-        }
-        self.last_transfer = TransferBytes {
-            request_bytes,
-            response_bytes: response.len(),
-        };
+            self.last_transfer = TransferBytes {
+                request_bytes,
+                response_bytes: response.len(),
+            };
 
-        let parsed: Value = match serde_json::from_str(&response) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                // A non-protocol line means the stream is no longer aligned.
-                // We cannot prove where the next response begins, so refuse
-                // rather than guess.
-                let error = transport_failed(
-                    "the worker wrote a line that is not a protocol response",
-                    json!({
-                        "error": err.to_string(),
-                        "op": op,
-                        "expected_id": id,
-                        "line_preview": response.chars().take(200).collect::<String>(),
-                        "cause": "something in the worker wrote to the protocol channel",
-                    }),
-                );
-                return Err(self.poison(error));
+            let parsed: Value = match serde_json::from_str(&response) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    // A non-protocol line means the stream is no longer aligned.
+                    // We cannot prove where the next response begins, so refuse
+                    // rather than guess.
+                    let error = transport_failed(
+                        "the worker wrote a line that is not a protocol response",
+                        json!({
+                            "error": err.to_string(),
+                            "op": op,
+                            "expected_id": id,
+                            "line_preview": response.chars().take(200).collect::<String>(),
+                            "cause": "something in the worker wrote to the protocol channel",
+                        }),
+                    );
+                    return Err(self.poison(error));
+                }
+            };
+
+            if let Some(value) = parsed.get("progress")
+                && parsed.get("id").and_then(Value::as_str) == Some(id.as_str())
+                && let Some(progress) = &self.progress
+            {
+                progress(value.clone());
+                continue;
             }
+            break parsed;
         };
 
         // Correlate. Accepting a response without checking its id is what
@@ -513,6 +526,11 @@ impl WorkerRuntime {
     /// The adapter label reported on the wire, e.g. `worker`.
     pub fn worker_label(&self) -> &'static str {
         "worker"
+    }
+
+    /// Only explicitly opted-in per-call workers accept progress frames.
+    pub fn progress(&mut self, callback: impl Fn(Value) + Send + 'static) {
+        self.progress = Some(Box::new(callback));
     }
 
     pub fn runtime_info(&mut self) -> Result<Value, ExecutionError> {

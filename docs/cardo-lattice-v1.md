@@ -302,7 +302,7 @@ A graph is state. A record of what happened (a transcript, an audit trail, outpu
 An effect is anything an app does outside its graphs: run a command, write a file, call a service. cardo has one way to do one:
 
 - It is an **unfenced operation**, long when it needs to be (§3.10).
-- It declares **`idempotency`** (wire v3 §16) when the caller must be able to ask again safely. The key is claimed before the handler runs and the outcome is stored when it ends, in the managed store. This is new: today the keys are held in memory and are lost at a restart, so an app that declares `idempotency` gets a managed store (§9.3) and its keys and outcomes are kept there. A repeat of a finished call answers the stored outcome and runs nothing. A repeat while it runs refuses `idempotency_in_flight`. A call the kernel was running when it died answers `idempotency_uncertain` on the repeat: cardo does not know whether the effect happened and does not run it again, and the caller decides.
+- It declares **`idempotency`** (wire v3 §16) when the caller must be able to ask again safely. The key is claimed before the handler runs and the outcome is stored when it ends, in the managed store. An app that declares `idempotency` gets a managed store (§9.3), where its keys and outcomes survive a restart. A repeat of a finished call answers the stored outcome and runs nothing. A repeat while it runs refuses `idempotency_in_flight`. A call the kernel was running when it died answers `idempotency_uncertain` on the repeat: cardo does not know whether the effect happened and does not run it again, and the caller decides.
 - Its record, when one must be kept, is a **ledger** (§3.11).
 
 `cardo-agent` and its effect wire are not an opening and gain nothing in this campaign. Arris and Foundry keep using those crates as they do today. At its conversion each product either moves its tool effects onto idempotent operations or keeps the crates as product code; when no product uses them they are retired.
@@ -743,7 +743,7 @@ This is the order things depend on each other, not a queue: steps that share no 
 7. Discovery as the help: descriptions, examples, the map and file kinds, the refusal shape, the card, help search.
 8. The CLI surface an app extends: generated subcommands, files, `apps` and `start`, `help`.
 9. Python handlers from a directory, for any kernel: `.dir(dir)` and the stock `cardo serve DIR`, `load` and `unload`, `@operation`, a handler process and an environment per directory, the reload contract with calls in flight finishing, `cardo check`.
-10. Long operations: a process per call, timeout, cancel, progress, `calls`.
+10. Long operations: a process per call, timeout, cancel, progress, `calls`. Built (T-13557): `cardo_app::calls`, `dir::long`, `Long`, and wire v3 §28.1; graded by `conformance/long_suite.py`.
 11. Ledgers from a directory.
 12. Changing a type: the reload check, migrations, `graphs move`. Gate 2.
 13. Live discovery for programs, in both directions.
@@ -766,7 +766,7 @@ This is the order things depend on each other, not a queue: steps that share no 
 | Embedding guide §4: cardo never opens a product's database for writing | cardo opens the one database a product asks it to manage (§9.3) | Lance, 2026-11-15 |
 | Semantics §12: automatic read recording is not built | Built for Python handlers (§3.3) | proposed here |
 | The registry: a reload checks declarations only, never stored nodes, and never writes a node | A reload checks stored nodes of each changed type. It refuses a change they fail unless the type's `schema_version` is raised, and refuses a raised version that would strand nodes unless a declared migration rewrites them; the rewrite sets payload and `schema_version` with the new generation as one commit per graph (§3.9). Semantics §8.2, undo and the cold load are unchanged. | proposed here, r9, corrected r11 |
-| Programs v1 §2: a call past its deadline kills and restarts the program, and a program runs one call at a time | Unchanged for short handlers. A long operation runs in a process of its own, and its timeout or cancel kills only that process (§3.10). A reload lets calls in flight finish (§3.6). | proposed here, r12 |
+| Programs v1 §2: a call past its deadline kills and restarts the program, and a program runs one call at a time | Unchanged for short handlers. A long operation runs in a process of its own, and its timeout or cancel kills only that process (§3.10). A reload lets calls in flight finish (§3.6). | built, T-13557 and T-13566 |
 | Embedding guide §4 and §9.3: a managed store is asked for with Rust migrations | A directory that declares a ledger gets one (§3.11) | proposed here, r12 |
 | Wire v3 §16: idempotency keys are held in memory for the life of the kernel | Kept in the managed store, so a stored outcome and an uncertain call are answered as such after a restart (§3.12) | proposed here, r12 |
 | cardo-agent v1: the effect authority for agent tool calls | Not an opening. New apps do effects as idempotent unfenced operations (§3.12); the crates stay for Arris and Foundry until their conversions | proposed here, r12 |

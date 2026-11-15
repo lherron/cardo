@@ -269,6 +269,11 @@ pub struct EditKindDeclaration {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationDeclaration {
+    /// Independent call with its own timeout, in seconds (lattice §3.10).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub long: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<f64>,
     /// The wire may answer this command after later requests (wire v2 §17).
     #[serde(default)]
     pub holds: bool,
@@ -1097,7 +1102,26 @@ impl RegistrySnapshot {
                     "only a command operation may hold its answer",
                 ));
             }
-            check_idempotency(name, &entry.declaration, &mut out);
+            let d = &entry.declaration;
+            if d.long {
+                if d.effect.is_write() && d.fences != OperationFences::None {
+                    out.push(violation(&format!("operation:{name}"), "long_write", "a long operation must be a read or unfenced; call a short write through ctx.app"));
+                }
+                if !d.holds
+                    || !d.timeout.is_some_and(|v| {
+                        std::time::Duration::try_from_secs_f64(v).is_ok_and(|d| !d.is_zero())
+                    })
+                {
+                    out.push(violation(&format!("operation:{name}"), "invalid_timeout", "a long operation requires holds: true and a positive finite timeout in seconds"));
+                }
+            } else if d.timeout.is_some() {
+                out.push(violation(
+                    &format!("operation:{name}.timeout"),
+                    "invalid_timeout",
+                    "timeout requires long: true",
+                ));
+            }
+            check_idempotency(name, d, &mut out);
         }
         if out.is_empty() {
             Ok(snapshot)

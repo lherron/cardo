@@ -26,6 +26,7 @@ mod cli_fixture;
 mod derived;
 mod fixture;
 mod ledger;
+mod long_fixture;
 mod programs;
 mod seats;
 mod serve;
@@ -117,6 +118,7 @@ fn main() {
         ["ledger", "--ledger", path, verb, value] => ledger::command(Path::new(path), verb, value),
         ["seats", "--ledger", path, args @ ..] => seats::command(Path::new(path), args),
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
+        ["long-fixture", ..] => long_fixture::run(),
         ["store-fixture", ..] => std::process::exit(store_fixture::run().0),
         ["derived-app", ..] => std::process::exit(derived::run().0),
         ["fixture-app", ..] => std::process::exit(fixture::run().0),
@@ -254,6 +256,8 @@ fn nvext_declarations() -> ProviderDeclarations {
         live_until: None,
     });
     provider.operations.push(OperationDeclaration {
+        long: false,
+        timeout: None,
         // The idempotency class (wire v2 §10) keys calls by `request_id`.
         idempotency: Some(IdempotencyDeclaration::new("request_id")),
         reports_catch_up: false,
@@ -308,6 +312,8 @@ fn nvext_declarations() -> ProviderDeclarations {
         examples: Vec::new(),
     });
     provider.operations.push(OperationDeclaration {
+        long: false,
+        timeout: None,
         name: "nvext.wait".into(),
         holds: true,
         kind: OperationKind::Command,
@@ -395,6 +401,8 @@ fn nvingest_declarations() -> ProviderDeclarations {
         live_until: None,
     });
     provider.operations.push(OperationDeclaration {
+        long: false,
+        timeout: None,
         idempotency: None,
         reports_catch_up: false,
         holds: false,
@@ -451,6 +459,7 @@ fn send(
     arguments: Value,
 ) -> CommandOutcome {
     let command = KernelCommand {
+        caller: None,
         operation: operation.into(),
         arguments,
         persistence: None,
@@ -560,6 +569,7 @@ impl Receipts {
     fn of(&self, client: &KernelClient, graph_id: &str) -> Vec<Value> {
         let barrier = client
             .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                caller: None,
                 operation: "registry.discover".into(),
                 arguments: json!({}),
                 persistence: None,

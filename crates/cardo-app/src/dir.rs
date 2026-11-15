@@ -24,6 +24,7 @@
 //! the old and is enabled by one `registry.reload`, and a changed program
 //! restarts alone.
 
+mod long;
 pub(crate) mod process;
 mod reload;
 mod rules;
@@ -187,6 +188,7 @@ pub enum Python {
 /// Everything a kernel knows about its directories.
 pub(crate) struct Dirs {
     mount: String,
+    calls: crate::calls::Calls,
     socket: Option<PathBuf>,
     graphs_dir: PathBuf,
     remembered: PathBuf,
@@ -222,10 +224,12 @@ impl Dirs {
         socket: Option<PathBuf>,
         graphs_dir: &Path,
         python: Python,
+        calls: crate::calls::Calls,
     ) -> Dirs {
         let state = graphs_dir.parent().unwrap_or(graphs_dir);
         Dirs {
             mount: mount.into(),
+            calls,
             socket,
             graphs_dir: graphs_dir.into(),
             remembered: state.join("dirs.json"),
@@ -418,6 +422,21 @@ impl Dirs {
             rules: dir.join("rules.py").is_file(),
             dir: dir.into(),
             socket: self.socket.clone(),
+            calls: self.calls.clone(),
+            limit: std::fs::read(dir.join("app.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|app| app["limits"]["long_calls"].as_u64())
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(8),
+            sources: process::sources(dir).map_err(|failure| {
+                Refused::from_failure(
+                    dir,
+                    failure,
+                    "operations",
+                    "make the handler files readable",
+                )
+            })?,
         })
         .map_err(|failure| {
             Refused::from_failure(
@@ -634,6 +653,7 @@ impl Dirs {
             // listener. Keep the locks until that first publication.
             lock(&self.pending_installs).push(held);
         }
+        self.calls.open(&name);
         Ok(name)
     }
 
@@ -808,12 +828,14 @@ impl Dirs {
                 ),
             ));
         };
+        self.calls.seal(name);
         // 1. Short calls in flight finish, each within its own deadline,
         // and their completions reach the owner before the disable below;
         // new ones refuse.
         if let Some(process) = &process {
             process.drain();
         }
+        self.calls.close(Some(name));
         // 2. Its programs stop.
         let mut programs = lock(&self.loaded)
             .get_mut(name)
@@ -858,6 +880,7 @@ impl Dirs {
 
     /// Stops every directory's programs and handler process, at shutdown.
     pub(crate) fn stop_all(&self) {
+        self.calls.close(None);
         // The watcher first, so no reload starts while the kernel stops.
         drop(lock(&self.live).take());
         let mut loaded = lock(&self.loaded);
@@ -1154,17 +1177,24 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
                             );
                         }
                     }
-                    "long_calls" => push(
-                        &at,
-                        "not_built_yet",
-                        "long_calls comes with long operations, not built yet".into(),
-                        "leave long_calls out until long operations land (T-13557)",
-                    ),
+                    "long_calls" => {
+                        if !value
+                            .as_u64()
+                            .is_some_and(|n| n > 0 && usize::try_from(n).is_ok())
+                        {
+                            push(
+                                &at,
+                                "invalid_field",
+                                "long_calls is not a positive whole number".into(),
+                                "write a positive whole number, for example 8",
+                            );
+                        }
+                    }
                     _ => push(
                         &at,
                         "unknown_field",
                         format!("limits has no field {key:?}"),
-                        "limits takes batch_seconds",
+                        "limits takes batch_seconds and long_calls",
                     ),
                 }
             }

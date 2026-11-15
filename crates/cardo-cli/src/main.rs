@@ -66,6 +66,7 @@ streams:
   diff --since RECEIPT|REVISION
 the kernel:
   status | reload | stop [--timeout S] | restart [--timeout S]
+  calls | cancel CALL                 running long calls and cancellation
   load DIR | unload NAME              a directory of types, handlers and programs
   log [--lines N] [--for SECONDS] | perf | conform
 
@@ -189,6 +190,8 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "diff" => stream::diff,
         "load" => dirs::load,
         "unload" => dirs::unload,
+        "calls" => dirs::calls,
+        "cancel" => dirs::cancel,
         "--help" | "-h" => generated::run,
         word if generated::is_base_verb(word) => {
             return Err(Fail::Usage(format!(

@@ -417,6 +417,8 @@ fn declare(
     examples: Vec<OperationExample>,
 ) -> OperationDeclaration {
     OperationDeclaration {
+        long: false,
+        timeout: None,
         idempotency: None,
         reports_catch_up: false,
         holds: false,

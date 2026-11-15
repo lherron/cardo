@@ -125,6 +125,9 @@ def main():
     legs += [("durable-idempotency", [sys.executable, os.path.join(HERE, "store_suite.py"),
         "--binary", proof, "--red-binary", os.path.join(args.bin_dir, "cardo-proof-redproof"),
         "--workdir", os.path.join(args.work, "store"), "--log-dir", os.path.join(red, "store")], [])]
+    legs += [("long-operations", [sys.executable, os.path.join(HERE, "long_suite.py"),
+        "--binary", proof, "--red-binary", os.path.join(args.bin_dir, "cardo-proof-redproof"),
+        "--workdir", os.path.join(args.work, "long"), "--log-dir", os.path.join(red, "long")], [])]
     status = 0
     try:
         deadline = time.monotonic() + 20

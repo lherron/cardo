@@ -104,6 +104,8 @@ fn host() -> (RuntimeOwner, KernelClient) {
         .expect("binding");
     let mut provider = ProviderDeclarations::new("demo", "1");
     provider.operations.push(OperationDeclaration {
+        long: false,
+        timeout: None,
         idempotency: None,
         reports_catch_up: false,
         holds: false,
@@ -167,6 +169,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
 
 fn command(operation: &str, arguments: Value) -> Request {
     Request::Command(CommandRequest::Unguarded(KernelCommand {
+        caller: None,
         operation: operation.into(),
         arguments,
         persistence: None,

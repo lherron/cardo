@@ -40,6 +40,14 @@ pub trait WorkerCall: Send {
         input: Value,
         timeout: Duration,
     ) -> Result<Value, DispatchFailure>;
+    /// Captured without taking the serial worker lock at dispatch time.
+    fn fork_factory(&self) -> Option<CallFactory> {
+        None
+    }
+    /// Independent work supplies a cancellation signal before its thread starts.
+    fn call_cancel(&self) -> Option<CallCancel> {
+        None
+    }
     fn shutdown(&mut self);
     fn abort_handle(&self) -> Option<WorkerAbort> {
         None
@@ -59,6 +67,9 @@ pub trait WorkerCall: Send {
 pub enum Announcement {
     /// `registry.reloaded`.
     RegistryReloaded,
+    CallStarted,
+    CallProgress,
+    CallEnded,
     /// `program.restarted`.
     ProgramRestarted,
 }
@@ -139,6 +150,7 @@ where
     worker_source: Option<WorkerSource>,
     graph_validator: Option<cardo_core::graph::GraphValidator>,
     registry_changed: Option<Arc<dyn Fn(&str, bool) + Send + Sync>>,
+    call_workers: BTreeMap<String, WorkerInstance>,
     /// Providers whose worker came from the source.
     sourced: BTreeSet<String>,
     workers: BTreeMap<String, WorkerInstance>,
@@ -150,6 +162,7 @@ where
     explicit_graphs: BTreeSet<String>,
     active_call: Arc<Mutex<BTreeMap<CommandId, (WorkerAbort, Arc<AtomicBool>)>>>,
     pending: BTreeMap<WorkId, Pending<D::Edit>>,
+    call_cancels: Arc<Mutex<BTreeMap<CommandId, CallCancel>>>,
     lanes: WriteLanes<LaneWork>,
     completion: Option<Sender<WorkCompletion>>,
     ingest: Bindings,
@@ -204,7 +217,14 @@ struct SourceBinding {
 /// Makes an in-process worker (projections v1 §1, B1).
 type WorkerFactory = Arc<dyn Fn() -> Box<dyn WorkerCall> + Send + Sync>;
 
+/// Makes an independent worker for one operation, or selects the serial worker.
+pub type CallFactory =
+    Arc<dyn Fn(&str, &str) -> Result<Option<Box<dyn WorkerCall>>, DispatchFailure> + Send + Sync>;
+
+pub type CallCancel = Arc<dyn Fn() -> DispatchFailure + Send + Sync>;
+
 struct WorkerInstance {
+    fork: Option<CallFactory>,
     call: Arc<Mutex<Box<dyn WorkerCall>>>,
     /// `None` for an in-process worker, which no one can kill.
     abort: Option<WorkerAbort>,
@@ -330,6 +350,7 @@ where
             worker_source: None,
             graph_validator: None,
             registry_changed: None,
+            call_workers: BTreeMap::new(),
             sourced: BTreeSet::new(),
             source_workers: BTreeMap::new(),
             sources: BTreeMap::new(),
@@ -339,6 +360,7 @@ where
             explicit_graphs: BTreeSet::new(),
             active_call: Arc::new(Mutex::new(BTreeMap::new())),
             pending: BTreeMap::new(),
+            call_cancels: Arc::default(),
             lanes: WriteLanes::default(),
             completion: None,
             ingest: Bindings::default(),
@@ -423,6 +445,18 @@ where
         self.worker_configs.remove(&provider);
         self.in_process.insert(provider, Arc::new(factory));
     }
+    /// An independent operation, using sourced snapshot and result semantics.
+    pub fn call_worker(&mut self, operation: String, call: Box<dyn WorkerCall>) {
+        self.call_workers.insert(
+            operation,
+            WorkerInstance {
+                fork: call.fork_factory(),
+                abort: call.abort_handle(),
+                call: Arc::new(Mutex::new(call)),
+            },
+        );
+    }
+
     /// Workers for providers enabled at run time, asked for by provider
     /// name at `registry.enable` and `registry.reload` when no configured
     /// or in-process worker serves it. Such a provider's calls hold no
@@ -447,6 +481,7 @@ where
         self.sourced.remove(provider);
         if let Some(factory) = self.in_process.get(provider) {
             return Ok(Some(WorkerInstance {
+                fork: None,
                 call: Arc::new(Mutex::new(factory())),
                 abort: None,
             }));
@@ -461,6 +496,7 @@ where
             };
             self.sourced.insert(provider.into());
             return Ok(Some(WorkerInstance {
+                fork: call.fork_factory(),
                 abort: call.abort_handle(),
                 call: Arc::new(Mutex::new(call)),
             }));
@@ -471,6 +507,7 @@ where
             details: error.details,
         })?;
         Ok(Some(WorkerInstance {
+            fork: None,
             abort: Some(worker.abort_handle()),
             call: Arc::new(Mutex::new(Box::new(worker))),
         }))
@@ -812,7 +849,7 @@ where
         input: Value,
         pending: Pending<D::Edit>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        if !self.workers.contains_key(provider) {
+        if !self.workers.contains_key(provider) && !self.call_workers.contains_key(operation) {
             return Err(failure("worker_unknown", provider));
         }
         let work = WorkRequest {
@@ -1149,6 +1186,7 @@ where
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let KernelCommand {
+            caller,
             operation,
             mut arguments,
             persistence: _,
@@ -1286,6 +1324,7 @@ where
                     self.bindings
                         .get(&operation.name)
                         .is_none_or(|binding| binding.provider != provider)
+                        && !self.call_workers.contains_key(&operation.name)
                 });
                 // Start before publishing the new generation. A failed start
                 // leaves the old declarations and worker intact.
@@ -1481,6 +1520,7 @@ where
                             fence.as_ref(),
                             arguments,
                             cause,
+                            caller,
                         );
                     }
                 }
@@ -1714,7 +1754,10 @@ where
             .snapshot()
             .operations()
             .get(&command.operation)
-            .is_some_and(|entry| entry.declaration.holds)
+            .is_some_and(|entry| {
+                entry.declaration.holds
+                    && !(entry.declaration.long && crate::redproof::broken("long_serial"))
+            })
     }
     fn idempotency(&self, command: &KernelCommand) -> Option<IdempotencyKey> {
         let snapshot = self.registry.snapshot();
@@ -1751,12 +1794,43 @@ where
             .expect("internal operation")
             .to_owned();
         let input = work.input["input"].clone();
-        let worker = self
-            .workers
-            .get(provider)
-            .expect("checked worker")
-            .call
-            .clone();
+        let instance = self
+            .call_workers
+            .get(&operation)
+            .or_else(|| self.workers.get(provider))
+            .expect("checked worker");
+        let worker = instance.call.clone();
+        let independent = instance
+            .fork
+            .as_ref()
+            .map(|fork| {
+                fork(
+                    &operation,
+                    work.input["caller"].as_str().unwrap_or("unknown"),
+                )
+            })
+            .transpose();
+        let independent = match independent {
+            Ok(value) => value.flatten(),
+            Err(error) => {
+                self.pending.remove(&work.work_id);
+                return Err(ExecutorFailure {
+                    code: error.code,
+                    message: error.message,
+                });
+            }
+        };
+
+        let call_cancels = self.call_cancels.clone();
+        let worker = independent.map_or(worker, |call| {
+            if let Some(cancel) = call.call_cancel() {
+                call_cancels
+                    .lock()
+                    .expect("call cancels")
+                    .insert(work.command_id, cancel);
+            }
+            Arc::new(Mutex::new(call))
+        });
         let active = self.active_call.clone();
         // A batch's call is bounded by what is left of its deadline too.
         let timeout = work.input["timeout_ms"]
@@ -1838,6 +1912,10 @@ where
         &mut self,
         completion: WorkCompletion,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        self.call_cancels
+            .lock()
+            .expect("call cancels")
+            .remove(&completion.command_id);
         // A parked command resumes through dispatch, which owns its lane.
         let lane = if self.lanes.is_parked(&completion.work_id) {
             None
@@ -1878,6 +1956,19 @@ where
             }
         } else if let Some(pending) = self.pending.remove(&work_id) {
             if let Pending::Sourced(sourced) = &pending {
+                if let Some(cancel) = self
+                    .call_cancels
+                    .lock()
+                    .expect("call cancels")
+                    .remove(&sourced.command_id)
+                {
+                    return Ok(AdapterCancelReport {
+                        disposition: AdapterCancelDisposition::AlreadyTerminal {
+                            outcome: CommandOutcome::Refused { failure: cancel() },
+                        },
+                        changes: vec![],
+                    });
+                }
                 let active = self.active_call.lock().expect("active call lock");
                 if let Some((abort, cancelled)) = active.get(&sourced.command_id) {
                     cancelled.store(true, Ordering::SeqCst);
@@ -1911,6 +2002,9 @@ where
         while let Ok((kind, detail)) = self.announced.1.try_recv() {
             let kind = match kind {
                 Announcement::RegistryReloaded => ChangeKind::RegistryReloaded,
+                Announcement::CallStarted => ChangeKind::CallStarted,
+                Announcement::CallProgress => ChangeKind::CallProgress,
+                Announcement::CallEnded => ChangeKind::CallEnded,
                 Announcement::ProgramRestarted => ChangeKind::ProgramRestarted,
             };
             let generation = detail["generation"].as_u64();

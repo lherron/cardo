@@ -856,6 +856,8 @@ fn operations() -> Vec<OperationDeclaration> {
     )
     .described("One edit.");
     vec![OperationDeclaration {
+        long: false,
+        timeout: None,
         idempotency: None,
         reports_catch_up: false,
         holds: false,

@@ -107,3 +107,5 @@ Start refuses an already live mount and waits up to 60 seconds for a fresh servi
 - `cardo <mount> unload NAME` sends `kernel.unload {name}` and prints `{unloaded, closed}` once the directory's call in flight has answered.
 - `cardo install-python LIB PYTHON` is the install step `just install-cli` runs: cardo's Python package and the pin, `LIB/runtime.json`, that `cardo serve` starts handler processes and programs from (programs v1 §3).
 
+
+`cardo <mount> calls` lists independent long calls (`call.list`); `cardo <mount> cancel CALL` cancels one and waits for its process or cooperative Rust thread to end (`call.cancel`). Wire v3 §28.1 owns their shapes and refusal codes.

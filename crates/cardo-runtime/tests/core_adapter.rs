@@ -71,6 +71,7 @@ fn object(fields: &[(&str, Schema)]) -> Schema {
 }
 fn command(operation: &str, arguments: Value) -> Request {
     Request::Command(CommandRequest::Unguarded(KernelCommand {
+        caller: None,
         operation: operation.into(),
         arguments,
         persistence: None,
@@ -210,6 +211,8 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     });
     provider.operations = vec![
         OperationDeclaration {
+            long: false,
+            timeout: None,
             idempotency: None,
             reports_catch_up: false,
             holds: false,
@@ -225,6 +228,8 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            long: false,
+            timeout: None,
             idempotency: None,
             reports_catch_up: false,
             holds: false,
@@ -243,6 +248,8 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            long: false,
+            timeout: None,
             idempotency: None,
             reports_catch_up: false,
             holds: false,
@@ -258,6 +265,8 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            long: false,
+            timeout: None,
             idempotency: None,
             reports_catch_up: false,
             holds: false,
@@ -276,6 +285,8 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     value(call(&client, "registry.enable", provider.to_json()));
     let mut crash = ProviderDeclarations::new("crash", "1");
     crash.operations.push(OperationDeclaration {
+        long: false,
+        timeout: None,
         idempotency: None,
         reports_catch_up: false,
         holds: false,
@@ -293,6 +304,8 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     value(call(&client, "registry.enable", crash.to_json()));
     let mut cancel_provider = ProviderDeclarations::new("cancel", "1");
     cancel_provider.operations.push(OperationDeclaration {
+        long: false,
+        timeout: None,
         idempotency: None,
         reports_catch_up: false,
         holds: false,
@@ -365,6 +378,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             Request::Command(CommandRequest::Guarded {
                 fence: stale.clone(),
                 command: KernelCommand {
+                    caller: None,
                     operation: "demo.native".into(),
                     arguments: json!({}),
                     persistence: None,
@@ -380,6 +394,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             Request::Command(CommandRequest::Guarded {
                 fence: stale,
                 command: KernelCommand {
+                    caller: None,
                     operation: "demo.native".into(),
                     arguments: json!({"document_id":"two"}),
                     persistence: None,
@@ -662,6 +677,8 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
     });
     provider.operations = vec![
         OperationDeclaration {
+            long: false,
+            timeout: None,
             idempotency: None,
             reports_catch_up: false,
             holds: false,
@@ -677,6 +694,8 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            long: false,
+            timeout: None,
             idempotency: None,
             reports_catch_up: false,
             holds: false,
@@ -695,6 +714,8 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            long: false,
+            timeout: None,
             idempotency: None,
             reports_catch_up: false,
             holds: false,
@@ -809,6 +830,7 @@ fn parked_lane_keeps_other_graph_live_and_reloads_refuse() {
                 reads: None,
             },
             command: KernelCommand {
+                caller: None,
                 operation: "demo.native".into(),
                 arguments: json!({}),
                 persistence: None,

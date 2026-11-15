@@ -990,7 +990,7 @@ pub(crate) fn operation(provider: &str, d: &OperationDeclaration) -> Value {
         "name": d.name, "provider": provider, "kind": tag(d.kind),
         "fences_on": tag(d.fences), "effect": tag(d.effect), "description": d.description,
         "input": d.input, "output": d.output, "idempotency": d.idempotency,
-        "reports_catch_up": d.reports_catch_up, "holds": d.holds, "examples": d.examples,
+        "long": d.long, "timeout": d.timeout, "reports_catch_up": d.reports_catch_up, "holds": d.holds, "examples": d.examples,
     })
 }
 

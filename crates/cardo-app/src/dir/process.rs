@@ -17,7 +17,7 @@
 
 use cardo_execution::codes;
 use cardo_execution::worker::{WorkerConfiguration, WorkerRuntime};
-use cardo_runtime::core_adapter::WorkerCall;
+use cardo_runtime::core_adapter::{CallFactory, WorkerCall};
 use cardo_runtime::service::DispatchFailure;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -36,10 +36,14 @@ pub(crate) struct Launch {
     /// The kernel's own socket: a handler that connects to it is refused
     /// `reentrant_call`.
     pub(crate) socket: Option<PathBuf>,
+    pub(crate) sources: Value,
+    pub(crate) calls: crate::calls::Calls,
+    pub(crate) limit: usize,
 }
 
 pub(crate) struct HandlerProcess {
     launch: Launch,
+    fork: CallFactory,
     runtime: Mutex<Option<WorkerRuntime>>,
     busy: Mutex<bool>,
     available: Condvar,
@@ -69,8 +73,17 @@ impl HandlerProcess {
     /// Starts the process and loads the directory's handlers.
     pub(crate) fn start(launch: Launch) -> Result<(Arc<HandlerProcess>, Loaded), DispatchFailure> {
         let (runtime, loaded) = spawn(&launch)?;
+        let fork = super::long::factory(
+            launch.clone(),
+            &loaded.operations,
+            launch.calls.clone(),
+            launch.sources.clone(),
+            launch.limit,
+            runtime.abort_handle(),
+        );
         let process = HandlerProcess {
             launch,
+            fork,
             runtime: Mutex::new(Some(runtime)),
             busy: Mutex::new(false),
             available: Condvar::new(),
@@ -244,11 +257,13 @@ impl HandlerProcess {
                     *slot = None;
                 }
                 if timed_out {
-                    return Err(refusal(
+                    let mut failed = refusal(
                         codes::CALL_TIMEOUT,
                         &format!("{operation} passed its {} ms deadline", timeout.as_millis()),
                         "make the handler answer within the call deadline; its process was restarted",
-                    ));
+                    );
+                    failed.details["effect"] = json!("unknown");
+                    return Err(failed);
                 }
                 if error.is_transport_failure() {
                     return Err(refusal(
@@ -266,11 +281,16 @@ impl HandlerProcess {
                     .filter(|code| !code.is_empty())
                     .unwrap_or(&error.code)
                     .to_string();
-                let details = match error.details.get("extension_details") {
+                let mut details = match error.details.get("extension_details") {
                     Some(details) if details.is_object() => details.clone(),
                     _ => json!({"violations": [{"path": "", "rule": code, "message": error.message,
                         "fix": "read the kernel log for the handler's traceback"}]}),
                 };
+                if matches!(code.as_str(), "call_cancelled" | "call_timeout")
+                    && details.get("effect").is_none()
+                {
+                    details["effect"] = json!("unknown");
+                }
                 Err(DispatchFailure {
                     code,
                     message: error.message,
@@ -298,7 +318,7 @@ fn spawn(launch: &Launch) -> Result<(WorkerRuntime, Loaded), DispatchFailure> {
     let answer = runtime
         .call(
             "handlers.load",
-            json!({"dir": launch.dir, "name": launch.name, "socket": launch.socket}),
+            json!({"dir": launch.dir, "name": launch.name, "socket": launch.socket, "sources":launch.sources}),
         )
         .map_err(|error| {
             unavailable(format!(
@@ -342,6 +362,9 @@ impl Call {
 }
 
 impl WorkerCall for Call {
+    fn fork_factory(&self) -> Option<CallFactory> {
+        Some(self.process.fork.clone())
+    }
     fn call(
         &mut self,
         operation: &str,
@@ -373,4 +396,34 @@ pub(crate) fn has_python(dir: &Path) -> bool {
                 .flatten()
                 .any(|entry| entry.path().extension().is_some_and(|ext| ext == "py"))
         })
+}
+
+/// Capture the exact handler generation before either process imports it.
+pub(super) fn sources(dir: &Path) -> Result<Value, DispatchFailure> {
+    let mut sources = serde_json::Map::new();
+    for file in super::sorted_files(&dir.join("operations"), "py") {
+        let text = std::fs::read_to_string(&file).map_err(|e| {
+            refusal(
+                "handler_source_unreadable",
+                &e.to_string(),
+                "make the handler file readable UTF-8",
+            )
+        })?;
+        sources.insert(
+            file.file_name().unwrap().to_string_lossy().into_owned(),
+            json!(text),
+        );
+    }
+    let rules = if dir.join("rules.py").is_file() {
+        Some(std::fs::read_to_string(dir.join("rules.py")).map_err(|e| {
+            refusal(
+                "handler_source_unreadable",
+                &e.to_string(),
+                "make rules.py readable UTF-8",
+            )
+        })?)
+    } else {
+        None
+    };
+    Ok(json!({"operations":sources,"rules":rules}))
 }

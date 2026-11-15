@@ -78,6 +78,7 @@ impl Unfenced {
 pub enum Handler<R: Rules> {
     Graph(GraphHandler<R>),
     Unfenced(Unfenced),
+    Long(crate::Long),
 }
 
 impl<R: Rules> From<GraphHandler<R>> for Handler<R> {
@@ -89,6 +90,12 @@ impl<R: Rules> From<GraphHandler<R>> for Handler<R> {
 impl<R: Rules> From<Unfenced> for Handler<R> {
     fn from(unfenced: Unfenced) -> Self {
         Handler::Unfenced(unfenced)
+    }
+}
+
+impl<R: Rules> From<crate::Long> for Handler<R> {
+    fn from(handler: crate::Long) -> Self {
+        Handler::Long(handler)
     }
 }
 
@@ -184,6 +191,7 @@ where
     pub(crate) providers: Vec<Value>,
     pub(crate) bindings: Vec<GraphHandler<R>>,
     pub(crate) unfenced: Vec<Unfenced>,
+    pub(crate) long: Vec<crate::Long>,
     pub(crate) graphs: Vec<GraphSpec>,
     pub(crate) dirs: Vec<PathBuf>,
     pub(crate) migrations: Vec<(String, Migration)>,
@@ -252,6 +260,7 @@ where
             providers: Vec::new(),
             bindings: Vec::new(),
             unfenced: Vec::new(),
+            long: Vec::new(),
             graphs: Vec::new(),
             dirs: Vec::new(),
             migrations: Vec::new(),
@@ -296,6 +305,7 @@ where
             providers: self.providers,
             bindings: Vec::new(),
             unfenced: self.unfenced,
+            long: self.long,
             graphs: self.graphs,
             dirs: self.dirs,
             migrations: self.migrations,
@@ -329,6 +339,7 @@ where
         match handler {
             Handler::Graph(binding) => self.bindings.push(binding),
             Handler::Unfenced(unfenced) => self.unfenced.push(unfenced),
+            Handler::Long(long) => self.long.push(long),
         }
     }
 
@@ -533,6 +544,54 @@ impl Kernel {
         if let Some(failure) = openings.errors.first().cloned() {
             return Err(failure);
         }
+        let mut long_names = BTreeSet::new();
+        for long in &openings.long {
+            long.validate()?;
+            if !long_names.insert(long.declaration.name.clone())
+                || openings
+                    .unfenced
+                    .iter()
+                    .any(|h| h.declaration.name == long.declaration.name)
+                || openings
+                    .bindings
+                    .iter()
+                    .any(|h| h.name == long.declaration.name)
+            {
+                return Err(Failure::new(
+                    "duplicate_operation",
+                    format!("{} has more than one handler", long.declaration.name),
+                    "give each operation exactly one handler",
+                ));
+            }
+            let name = &long.declaration.name;
+            let provider = name.split('.').next().unwrap_or(name);
+            if let Some(p) = openings
+                .providers
+                .iter_mut()
+                .find(|p| p["provider"] == provider)
+            {
+                if p["operations"].is_null() {
+                    p["operations"] = json!([]);
+                }
+                let Some(ops) = p["operations"].as_array_mut() else {
+                    return Err(Failure::new(
+                        "invalid_provider",
+                        "provider operations is not an array",
+                        "declare operations as an array",
+                    ));
+                };
+                if let Some(op) = ops.iter_mut().find(|op| op["name"] == *name) {
+                    *op = serde_json::to_value(&long.declaration).unwrap();
+                } else {
+                    ops.push(serde_json::to_value(&long.declaration).unwrap());
+                }
+            } else {
+                openings.providers.push(
+                    json!({"provider":provider,"version":"1.0.0","operations":[long.declaration]}),
+                );
+            }
+        }
+        let calls = crate::calls::Calls::default();
         let (stop_tx, stop_requests) = crossbeam_channel::unbounded();
         check_described(&openings.providers, &openings.unfenced)?;
         check_unfenced(&openings.unfenced)?;
@@ -597,6 +656,7 @@ impl Kernel {
                 keys: Mutex::new(keys()),
                 store: store.clone(),
                 dirs: None,
+                calls: calls.clone(),
             };
             return Ok(Kernel {
                 router: Arc::new(router),
@@ -628,6 +688,7 @@ impl Kernel {
                 .python
                 .take()
                 .unwrap_or_else(|| Python::Installed(crate::process::program())),
+            calls.clone(),
         ));
         if formats.len() > 1 {
             return Err(Failure::new(
@@ -663,6 +724,18 @@ impl Kernel {
                     )
                 })?;
         }
+        calls.connect(adapter.announcer());
+        let long_client = Arc::new(OnceLock::new());
+        for long in &openings.long {
+            adapter.call_worker(
+                long.declaration.name.clone(),
+                long.worker(
+                    calls.clone(),
+                    long_client.clone(),
+                    openings.limits.long_calls,
+                ),
+            );
+        }
         adapter.worker_source(dirs.source());
         adapter.graph_validator(dirs.rules(openings.limits.worker_call));
         adapter.registry_changed(dirs.rules_changed());
@@ -683,6 +756,7 @@ impl Kernel {
             keys(),
         );
         let client = owner.client(ClientRole::Tui);
+        let _ = long_client.set(client.clone());
         let fail = |owner: RuntimeOwner, failure: Failure| {
             let _ = owner.join();
             Err(failure)
@@ -823,6 +897,7 @@ impl Kernel {
             keys: Mutex::new(keys()),
             store: store.clone(),
             dirs: Some(dirs.clone()),
+            calls: calls.clone(),
         };
         Ok(Kernel {
             router: Arc::new(router),
@@ -943,6 +1018,7 @@ impl Kernel {
             dirs,
             ..
         } = self;
+        router.calls.close(None);
         // Directory programs stop before the owner (§9.1); handler
         // processes are the owner's workers and stop with it.
         if let Some(dirs) = &dirs {
@@ -1114,6 +1190,7 @@ pub(crate) struct AppRouter {
     keys: Mutex<Keys>,
     store: Option<cardo_store::Store>,
     dirs: Option<Arc<Dirs>>,
+    calls: crate::calls::Calls,
 }
 
 const KERNEL_PROVIDER: &str = "kernel";
@@ -1129,6 +1206,8 @@ fn kernel_operations() -> Vec<OperationDeclaration> {
     let reload = json!({"kind": "object", "fields": {"name": {"kind": "string",
         "description": "One loaded directory's name; every loaded directory when left out."}}});
     let mut operations: Vec<OperationDeclaration> = [
+        ("call.list", empty.clone(), "list the independent calls running"),
+        ("call.cancel", json!({"kind":"object","required":["call"],"fields":{"call":{"kind":"string","description":"The running call id."}}}), "cancel a running independent call and wait for its worker to exit"),
         (
             "kernel.load",
             load,
@@ -1148,7 +1227,7 @@ fn kernel_operations() -> Vec<OperationDeclaration> {
     .into_iter()
     .map(|(name, input, description)| {
         serde_json::from_value(json!({"name": name, "input": input, "output": {"kind": "json"},
-            "fences": "none", "effect": "write", "description": description}))
+            "fences": "none", "effect": if name == "call.list" { "read" } else { "write" }, "description": description}))
         .expect("a kernel operation declaration")
     })
     .collect();
@@ -1431,7 +1510,7 @@ impl OwnerRouter for AppRouter {
     }
 
     fn host_provider(&self, name: &str) -> String {
-        if name.starts_with("kernel.") {
+        if name.starts_with("kernel.") || name.starts_with("call.") {
             return KERNEL_PROVIDER.into();
         }
         if let Some(unfenced) = self.unfenced(name) {
@@ -1450,6 +1529,8 @@ impl OwnerRouter for AppRouter {
         args: &Value,
     ) -> Result<Value, wire::Refusal> {
         match name {
+            "call.list" => return Ok(self.calls.list()),
+            "call.cancel" => return self.calls.cancel(args["call"].as_str().unwrap_or("")),
             "kernel.status" => return Ok(self.status()),
             "kernel.health" => return Ok(self.health()),
             "kernel.stop" => return Ok(json!({"stopping": true})),
@@ -1486,6 +1567,7 @@ impl OwnerRouter for AppRouter {
 
     fn host_answered(&self, conn: ConnectionId, name: &str) {
         if name == "kernel.stop" {
+            self.calls.close(None);
             let _ = self.stop.send("kernel.stop".into());
         } else if let Owners::Routed(router) = &self.owners {
             router.host_answered(conn, name);

@@ -73,16 +73,22 @@ impl Effect {
     }
 }
 
+/// Cancellation and deadline effect: untaken work is safe to repeat;
+/// taken work is uncertain unless the Rust handler explicitly reports it.
+pub fn call_effect(started: bool, declared: Option<Effect>) -> Effect {
+    declared.unwrap_or(if started {
+        Effect::Unknown
+    } else {
+        Effect::None
+    })
+}
+
 /// The effect of a graph handler or rules panic on the owner. A graph call
 /// may already have committed a separate store transaction. The managed
 /// handle tracks write attempts through this call's clones, including clones
 /// moved to another thread; such a call's effect is unknown.
 pub fn graph_call_effect() -> Effect {
-    if cardo_store::managed::call_wrote() {
-        Effect::Unknown
-    } else {
-        Effect::None
-    }
+    call_effect(cardo_store::managed::call_wrote(), None)
 }
 
 /// Whether this thread is inside the boundary now.

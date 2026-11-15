@@ -33,6 +33,7 @@ pub use crate::record::{
     lock_path, record_path,
 };
 pub use crate::service::{Failure, Health, ServiceHealth, ServiceState};
+pub use crate::{Cancel, Long, LongCall};
 use cardo_runtime::service::*;
 use crossbeam_channel::Sender;
 use serde_json::{Value, json};
@@ -112,6 +113,8 @@ pub struct Limits {
     pub ring_bytes: usize,
     /// The bound on one blocking extension-worker call.
     pub worker_call: Duration,
+    /// Simultaneous independent Rust calls.
+    pub long_calls: usize,
     /// The deadline of one `graph.batch`, from its first call to its
     /// commit, in whole seconds (design §5.7; discovery's
     /// `batch_seconds_max`).
@@ -129,6 +132,7 @@ impl Default for Limits {
             ring_events: DEFAULT_RING_EVENTS,
             ring_bytes: DEFAULT_RING_BYTES,
             worker_call: Duration::from_secs(3),
+            long_calls: 8,
             batch_seconds: cardo_runtime::core_adapter::batch::DEFAULT_SECONDS,
         }
     }
@@ -166,6 +170,7 @@ pub enum Failed {
 /// success value; anything else is a [`Failed`] holding what came back.
 pub fn send(client: &KernelClient, operation: &str, arguments: Value) -> Result<Value, Failed> {
     let command = KernelCommand {
+        caller: None,
         operation: operation.into(),
         arguments,
         persistence: None,
