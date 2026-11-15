@@ -153,6 +153,7 @@ pub struct ProofRouter {
     attached: std::sync::Mutex<std::collections::BTreeMap<wire::ConnectionId, (String, String)>>,
     retire: Box<dyn Fn(&str) + Send + Sync>,
     protocol3: bool,
+    graph_root: Option<std::path::PathBuf>,
 }
 
 impl wire::OwnerRouter for ProofRouter {
@@ -255,13 +256,17 @@ impl wire::OwnerRouter for ProofRouter {
                 details: json!({}),
             })?;
         if revive {
-            let (owner, client) = start_runtime_with(
+            let (owner, client) = crate::start_runtime_with_graphs(
                 Some(&self.worker_dir),
                 true,
                 Default::default(),
                 None,
                 None,
                 cardo_runtime::clock::system(),
+                self.graph_root
+                    .as_ref()
+                    .map(|root| root.join(name).join("graphs"))
+                    .as_deref(),
             );
             enable(&client, self.protocol3);
             self.owners
@@ -292,18 +297,32 @@ impl ProofRouter {
         protocol3: bool,
         retire: impl Fn(&str) + Send + Sync + 'static,
     ) -> ProofRouter {
-        let start = || {
-            start_runtime_with(
+        Self::new_managed(worker_dir, default, protocol3, retire, None)
+    }
+
+    pub fn new_managed(
+        worker_dir: std::path::PathBuf,
+        default: bool,
+        protocol3: bool,
+        retire: impl Fn(&str) + Send + Sync + 'static,
+        graph_root: Option<std::path::PathBuf>,
+    ) -> ProofRouter {
+        let start = |name: &str| {
+            crate::start_runtime_with_graphs(
                 Some(&worker_dir),
                 true,
                 Default::default(),
                 None,
                 None,
                 cardo_runtime::clock::system(),
+                graph_root
+                    .as_ref()
+                    .map(|root| root.join(name).join("graphs"))
+                    .as_deref(),
             )
         };
-        let (a, ca) = start();
-        let (b, cb) = start();
+        let (a, ca) = start("a");
+        let (b, cb) = start("b");
         enable(&ca, protocol3);
         enable(&cb, protocol3);
         // On protocol 2, owner b deliberately speaks its own inspect dialect;
@@ -331,6 +350,7 @@ impl ProofRouter {
             attached: Default::default(),
             retire: Box::new(retire),
             protocol3,
+            graph_root,
         }
     }
 }

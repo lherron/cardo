@@ -77,7 +77,18 @@ pub fn serve() -> Exit {
         let default = !options.no_default;
         return app
             .owners(move |control| {
-                ProofRouter::new(worker_dir, default, true, move |name| control.retire(name))
+                let root = control
+                    .graphs_directory("a")
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(PathBuf::from);
+                ProofRouter::new_managed(
+                    worker_dir,
+                    default,
+                    true,
+                    move |name| control.retire(name),
+                    root,
+                )
             })
             .run();
     }

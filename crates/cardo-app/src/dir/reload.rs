@@ -55,6 +55,7 @@ pub(crate) fn hot_files(dir: &Path) -> Files {
     for (folder, extension) in [
         ("types", "json"),
         ("operations", "py"),
+        ("migrations", "py"),
         ("guides", "md"),
         ("ledgers", "json"),
     ] {
@@ -88,7 +89,7 @@ pub(crate) fn watched(relative: &Path) -> bool {
     match parts.next().as_deref() {
         None => true,
         Some("app.json" | "rules.py") => true,
-        Some("types" | "operations" | "guides" | "programs" | "ledgers") => {
+        Some("types" | "operations" | "migrations" | "guides" | "programs" | "ledgers") => {
             !parts.any(|part| part == "__pycache__")
         }
         _ => false,

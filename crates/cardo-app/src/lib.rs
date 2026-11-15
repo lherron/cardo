@@ -575,6 +575,7 @@ where
             started_at: now(),
             dirs: Vec::new(),
             graphs: Vec::new(),
+            graph_locations: Default::default(),
             state: State::Starting,
             failure: None,
             start: Start {
@@ -639,6 +640,7 @@ where
         kernel.log_dirs(logger.component(&format!("{mount}.dirs")));
         record.update(|r| {
             r.graphs = kernel.graphs().to_vec();
+            r.graph_locations = kernel.graph_locations();
             r.dirs = kernel.dirs();
             r.incarnation = client.as_ref().map(|c| c.host_incarnation());
         });

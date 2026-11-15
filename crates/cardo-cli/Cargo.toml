@@ -12,6 +12,7 @@ name = "cardo"
 path = "src/main.rs"
 
 [dependencies]
+cardo-core = { path = "../cardo-core" }
 cardo-app = { path = "../cardo-app" }
 cardo-runtime = { path = "../cardo-runtime" }
 cardo-execution = { path = "../cardo-execution" }

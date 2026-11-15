@@ -469,7 +469,15 @@ class _Process:
         from cardo.rules import load as load_rules
         self.rules, bad = load_rules(base, sources=captured)
         violations.extend(bad)
-        return {"operations": declarations, "violations": violations}
+        from cardo import migrations
+        try:
+            self.migrations = migrations.load(base)
+        except Exception as exc:
+            violations.append(_violation("migrations", "migration_declaration", str(exc),
+                                         "declare one payload migration per type and source version"))
+            self.migrations = {}
+        return {"operations": declarations, "violations": violations,
+                "migrations": [{"type": t, "from_version": v} for t, v in self.migrations]}
 
     def call(self, name, args, context=None):
         entry, declaration = self.handlers[name]
@@ -594,6 +602,9 @@ def main(independent=False):
             elif op == "rules.validate":
                 from cardo.rules import validate as validate_rules
                 result = validate_rules(process.rules, args)
+            elif op == "handlers.migrate":
+                from cardo.migrations import call
+                result = call(process.migrations, args)
             elif op in process.handlers:
                 context = None
                 entry = process.handlers[op][0]

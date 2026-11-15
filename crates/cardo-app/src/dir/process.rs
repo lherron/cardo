@@ -45,6 +45,7 @@ pub(crate) struct Launch {
 pub(crate) struct HandlerProcess {
     launch: Launch,
     fork: CallFactory,
+    migrations: Vec<Value>,
     runtime: Mutex<Option<WorkerRuntime>>,
     busy: Mutex<bool>,
     available: Condvar,
@@ -67,6 +68,7 @@ impl Drop for Turn<'_> {
 /// The declarations a fresh process loaded.
 pub(crate) struct Loaded {
     pub(crate) operations: Vec<Value>,
+    pub(crate) migrations: Vec<Value>,
     pub(crate) violations: Vec<Value>,
 }
 
@@ -85,6 +87,7 @@ impl HandlerProcess {
         let process = HandlerProcess {
             launch,
             fork,
+            migrations: loaded.migrations.clone(),
             runtime: Mutex::new(Some(runtime)),
             busy: Mutex::new(false),
             available: Condvar::new(),
@@ -145,6 +148,29 @@ impl HandlerProcess {
         if *in_flight == 0 {
             self.idle.notify_all();
         }
+    }
+
+    pub(crate) fn migrate(
+        &self,
+        type_name: &str,
+        from: u64,
+        payload: Value,
+        timeout: Duration,
+    ) -> Option<Result<Value, DispatchFailure>> {
+        if !self
+            .migrations
+            .iter()
+            .any(|m| m["type"] == type_name && m["from_version"] == from)
+        {
+            return None;
+        }
+        // This is called by the owner during a registry transaction, not
+        // an admitted operation; no in-flight completion is owed.
+        Some(self.call_inner(
+            "handlers.migrate",
+            json!({"type": type_name, "from_version": from, "payload": payload}),
+            timeout,
+        ))
     }
 
     pub(crate) fn pid(&self) -> Option<u32> {
@@ -332,6 +358,7 @@ fn spawn(launch: &Launch) -> Result<(WorkerRuntime, Loaded), DispatchFailure> {
         runtime,
         Loaded {
             operations: list("operations"),
+            migrations: list("migrations"),
             violations: list("violations"),
         },
     ))
@@ -366,6 +393,16 @@ impl WorkerCall for Call {
     fn fork_factory(&self) -> Option<CallFactory> {
         Some(self.process.fork.clone())
     }
+    fn migrate(
+        &mut self,
+        type_name: &str,
+        from: u64,
+        payload: Value,
+        timeout: Duration,
+    ) -> Option<Result<Value, DispatchFailure>> {
+        self.process.migrate(type_name, from, payload, timeout)
+    }
+
     fn call(
         &mut self,
         operation: &str,
@@ -391,12 +428,13 @@ impl WorkerCall for Call {
 /// `operations/*.py` under `dir`, so a directory with no Python starts no
 /// process.
 pub(crate) fn has_python(dir: &Path) -> bool {
-    dir.join("rules.py").is_file()
-        || std::fs::read_dir(dir.join("operations")).is_ok_and(|entries| {
+    dir.join("rules.py").is_file() || ["operations", "migrations"].iter().any(|part| {
+        std::fs::read_dir(dir.join(part)).is_ok_and(|entries| {
             entries
                 .flatten()
                 .any(|entry| entry.path().extension().is_some_and(|ext| ext == "py"))
         })
+    })
 }
 
 /// Capture the exact handler generation before either process imports it.

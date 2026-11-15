@@ -93,6 +93,7 @@ name = "cardo-cli"
 version = "0.1.0"
 dependencies = [
  "cardo-app",
+ "cardo-core",
  "cardo-execution",
  "cardo-runtime",
  "libc",

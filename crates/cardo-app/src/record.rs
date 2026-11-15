@@ -80,6 +80,8 @@ pub struct Record {
     pub started_at: String,
     pub dirs: Vec<Dir>,
     pub graphs: Vec<String>,
+    #[serde(default)]
+    pub graph_locations: std::collections::BTreeMap<String, PathBuf>,
     pub state: State,
     pub failure: Option<RecordFailure>,
     pub start: Start,

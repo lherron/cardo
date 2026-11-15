@@ -163,10 +163,33 @@ fn start_runtime_with(
     seat_model: Option<&Path>,
     clock: cardo_runtime::clock::Clock,
 ) -> (RuntimeOwner, KernelClient) {
+    start_runtime_with_graphs(
+        worker_dir,
+        ingest,
+        sources,
+        subscriptions,
+        seat_model,
+        clock,
+        None,
+    )
+}
+
+fn start_runtime_with_graphs(
+    worker_dir: Option<&Path>,
+    ingest: bool,
+    sources: cardo_runtime::ledger::LedgerSources,
+    subscriptions: Option<cardo_store::subscribe::SubscriptionRegistry>,
+    seat_model: Option<&Path>,
+    clock: cardo_runtime::clock::Clock,
+    graphs: Option<&Path>,
+) -> (RuntimeOwner, KernelClient) {
     let mut adapter =
         CoreAdapter::<NonvisualRules>::new(|| NonvisualRules, decode_edits, CALL_TIMEOUT)
             .with_format(Format::new("nonvisual", 1))
             .with_clock(clock.clone());
+    if let Some(graphs) = graphs {
+        adapter.graphs_directory(graphs);
+    }
     for binding in bindings() {
         adapter
             .bind(binding.into_binding())

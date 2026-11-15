@@ -29,7 +29,7 @@ use cardo_runtime::wire::{self, ConnectionId, Current, OwnerInfo, OwnerRouter, R
 use cardo_runtime::wire3;
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -491,17 +491,29 @@ pub struct Setup {
 pub struct OwnerControl {
     handle: Arc<OnceLock<RoutedHandle>>,
     keys: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync>,
+    graphs: PathBuf,
 }
 impl Default for OwnerControl {
     fn default() -> Self {
         Self {
             handle: Arc::default(),
             keys: Arc::new(|| None),
+            graphs: PathBuf::new(),
         }
     }
 }
 
 impl OwnerControl {
+    /// Default offline-addressable storage for one routed owner.
+    pub fn graphs_directory(&self, owner: &str) -> PathBuf {
+        self.graphs
+            .parent()
+            .unwrap_or(&self.graphs)
+            .join("owners")
+            .join(owner)
+            .join("graphs")
+    }
+
     /// Pass this table to RuntimeOwner::start_with_keys for each routed owner.
     /// It shares the app database with unfenced calls, opening it on demand.
     pub fn idempotency_keys(&self) -> Keys {
@@ -628,6 +640,7 @@ impl Kernel {
         let control = OwnerControl {
             handle: Arc::default(),
             keys: open.clone(),
+            graphs: setup.graphs.clone(),
         };
         let unfenced = openings.unfenced;
         if let Some(make) = openings.owners {
@@ -744,9 +757,22 @@ impl Kernel {
                 ),
             );
         }
+        adapter.graphs_directory(setup.graphs.clone());
         adapter.worker_source(dirs.source());
         adapter.graph_validator(dirs.rules(openings.limits.worker_call));
         adapter.registry_changed(dirs.rules_changed());
+        for (type_name, migrate) in openings.migrations {
+            adapter.migration(
+                &type_name,
+                Arc::new(move |payload| {
+                    migrate(payload).map_err(|e| DispatchFailure {
+                        code: e.code,
+                        message: e.message,
+                        details: json!({"fix": e.fix}),
+                    })
+                }),
+            );
+        }
         adapter.ledger_sources(openings.ledger_sources.clone());
         if let Some(store) = &store {
             adapter.subscriptions(store.subscriptions().clone());
@@ -974,6 +1000,19 @@ impl Kernel {
 
     /// Members merged into `kernel.status`'s answer (the record, for an
     /// `App`).
+    pub fn graph_locations(&self) -> BTreeMap<String, PathBuf> {
+        let mut paths = BTreeMap::new();
+        for owner in self.router.list().into_iter().filter(|o| o.started) {
+            if let Ok(client) = self.router.select(&owner.name, None, ConnectionId::HOST)
+                && let Ok(discovery) = send(&client, "registry.discover", json!({}))
+                && let Some(path) = discovery["graphs_directory"].as_str()
+            {
+                paths.insert(owner.name, PathBuf::from(path));
+            }
+        }
+        paths
+    }
+
     pub fn set_status(&self, status: Value) {
         *self
             .router
@@ -1299,6 +1338,7 @@ impl AppRouter {
             status["incarnation"] = json!(client.host_incarnation());
             if let Ok(discovery) = send(&client, "registry.discover", json!({})) {
                 status["generation"] = discovery["generation"].clone();
+                status["unavailable"] = discovery["unavailable"].clone();
             }
         }
         if let Value::Object(extra) = &*self

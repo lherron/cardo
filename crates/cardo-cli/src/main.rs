@@ -15,6 +15,7 @@ mod batch;
 mod deps;
 mod dirs;
 mod generated;
+mod graphs;
 mod help;
 mod life;
 mod new;
@@ -41,6 +42,7 @@ cardo [--root DIR] <app>[:instance] start [ARGS]
 cardo new DIR                         scaffold a declared app (new --help)
 cardo serve DIR [--root DIR] [--instance NAME] [--socket PATH]
 cardo [--root DIR] check DIR | deps install DIR
+cardo [--root DIR] graphs move FROM[@OWNER]/GRAPH TO[@OWNER]
 cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …
 
 reads (each prints a fence token):
@@ -137,6 +139,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "ls" => return read::ls(&root, rest),
         "apps" => return apps::list(&root, rest),
         "deps" => return deps::install(&root, rest),
+        "graphs" => return graphs::run(&root, rest),
         "check" => return deps::check(&root, rest),
         "new" => return new::new(rest),
         "help" => return help::help(&root, rest),

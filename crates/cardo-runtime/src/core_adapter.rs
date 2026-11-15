@@ -3,7 +3,9 @@
 
 pub mod batch;
 pub mod discovery;
+mod graph_files;
 mod ingest;
+pub mod migrations;
 mod node_verbs;
 pub mod resources;
 mod sourced;
@@ -49,6 +51,17 @@ pub trait WorkerCall: Send {
         None
     }
     fn shutdown(&mut self);
+    /// Pure internal rewrite, absent from operation discovery and wire dispatch.
+    fn migrate(
+        &mut self,
+        _type_name: &str,
+        _from: u64,
+        _payload: Value,
+        _timeout: Duration,
+    ) -> Option<Result<Value, DispatchFailure>> {
+        None
+    }
+
     fn abort_handle(&self) -> Option<WorkerAbort> {
         None
     }
@@ -139,8 +152,11 @@ where
     D::Edit: Send,
 {
     graphs: BTreeMap<String, Graph<D>>,
+    graph_files: BTreeMap<String, Vec<std::fs::File>>,
+    graphs_directory: Option<PathBuf>,
     derived: Option<Box<dyn crate::derived::DerivedWork<D>>>,
     registry: Registry,
+    migrations: BTreeMap<String, migrations::Migration>,
     rules: Arc<dyn Fn() -> D + Send + Sync>,
     decode_edits: Arc<dyn Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync>,
     bindings: OperationBindings<Graph<D>, Context, OperationResult<D::Edit>, Refusal>,
@@ -336,7 +352,10 @@ where
     ) -> Self {
         Self {
             graphs: BTreeMap::new(),
+            graph_files: BTreeMap::new(),
+            graphs_directory: None,
             derived: None,
+            migrations: BTreeMap::new(),
             registry: Registry::with_base(vec![discovery::base_declarations(
                 ingest::cursor_declarations(),
             )])
@@ -633,6 +652,8 @@ where
             self.subscriptions.is_some(),
         );
         discovery["sources"] = self.ledger_sources.discovery(&discovery["ring"]);
+        discovery["unavailable"] = self.unavailable();
+        discovery["graphs_directory"] = json!(self.graphs_directory);
         if let Some(registry) = &self.subscriptions {
             discovery["subscriptions"] = subscriptions::discovery(registry, self.live_subscribers);
         }
@@ -1242,7 +1263,9 @@ where
                         ));
                     }
                 }
+                let held_files = self.lock_graph_files(&args)?;
                 let policy = args.history.unwrap_or(HistoryPolicy::Full);
+                let mut migration_stage = None;
                 let mut graph = if let Some(source) = &args.source {
                     let format = self
                         .format
@@ -1255,13 +1278,9 @@ where
                             "file and open argument differ",
                         ));
                     }
-                    let mut graph = if args.rebuildable {
-                        Graph::create_rebuildable((self.rules)(), &args.graph_id, policy)
-                    } else {
-                        Graph::create((self.rules)(), &args.graph_id, policy)
-                    };
-                    graph.set_validator(self.graph_validator.clone());
-                    graph.load(graph_data, &self.context()).map_err(refused)?;
+                    let (graph, stage) =
+                        self.open_saved_graph(graph_data, policy, args.rebuildable)?;
+                    migration_stage = stage;
                     graph
                 } else if args.rebuildable {
                     Graph::create_rebuildable((self.rules)(), &args.graph_id, policy)
@@ -1285,6 +1304,15 @@ where
                     }
                     Durability::None => {}
                 }
+                if let Some(stage) = migration_stage {
+                    let receipt = graph.commit(stage, &self.context()).map_err(refused)?;
+                    changes.push(Self::change(
+                        ChangeKind::Receipt,
+                        Some(&graph),
+                        Some(json!(receipt)),
+                        None,
+                    ));
+                }
                 let value = json!(graph.fence());
                 changes.push(Self::change(
                     ChangeKind::GraphOpened,
@@ -1296,6 +1324,7 @@ where
                     self.ingest_only.insert(args.graph_id.clone());
                 }
                 let graph_id = args.graph_id.clone();
+                self.graph_files.insert(args.graph_id.clone(), held_files);
                 self.graphs.insert(args.graph_id, graph);
                 self.update_bootstrapping(&graph_id, &mut changes);
                 value
@@ -1310,6 +1339,7 @@ where
                     .graphs
                     .remove(&args.graph_id)
                     .ok_or_else(|| failure("document_unknown", &args.graph_id))?;
+                self.graph_files.remove(&args.graph_id);
                 self.explicit_paths.remove(&args.graph_id);
                 self.explicit_graphs.remove(&args.graph_id);
                 self.ingest_only.remove(&args.graph_id);
@@ -1355,12 +1385,20 @@ where
                     }
                     return Err(failure("worker_configuration_missing", &provider));
                 }
+                let mut proposed = self.registry.clone();
                 let snapshot = if operation == "registry.enable" {
-                    self.registry.enable(declarations)
+                    proposed.enable(declarations)
                 } else {
-                    self.registry.reload(declarations)
+                    proposed.reload(declarations)
                 }
                 .map_err(|error| activation_rooted(refused(error), &arguments))?;
+                let migrated = self.prepare_migrations(
+                    &proposed.context(),
+                    (operation == "registry.reload").then_some(provider.as_str()),
+                    replacement.as_ref(),
+                )?;
+                self.commit_migrations(migrated, &proposed.context(), &mut changes)?;
+                self.registry = proposed;
                 if let Some(changed) = &self.registry_changed {
                     changed(&provider, true);
                 }
