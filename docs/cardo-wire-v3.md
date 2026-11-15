@@ -75,7 +75,7 @@ Runtime requests emit `rpc.request` JSON lines through the host's configured run
 
 Hosts declare their own caller before starting workers with `cardo_runtime::declare_component("component-name")`. Cardo's worker and source commands then replace an inherited `PRAESIDIUM_CALLER` with that name. Other host child launches use `cardo_runtime::component_command(program)`. Client caller resolution follows component, `PRAESIDIUM_CALLER`, `ASP_HANDLE`, then `tty`/`unknown`.
 
-**Class assertions.** A success echoes the caller's `id` verbatim and is `{id, ok, result[, receipt]}`. An unparseable line answers `malformed_request` with `id: null` and an error of exactly `{code, message, details}`, and the session continues; an unknown request field and a missing `op` answer `malformed_request`; an unknown operation answers `unknown_operation` with a message. `owner.list` answers `{owners: [{name, …}], default}`; a request naming a listed owner is served, and one naming no listed owner refuses `owner_unknown` with `details.owners` equal to the live names. Break: `--mode envelope` answers an unparseable line with id `"0"` instead of `null`.
+**Class assertions.** A success echoes the caller's `id` verbatim and is `{id, ok, result, generation[, receipt]}` for a resolved owner. Owner-bound refusals also carry `generation`; ownerless replies omit it. An unparseable line answers `malformed_request` with `id: null` and an error of exactly `{code, message, details}`, and the session continues; an unknown request field and a missing `op` answer `malformed_request`; an unknown operation answers `unknown_operation` with a message. `owner.list` answers `{owners: [{name, …}], default}`; a request naming a listed owner is served, and one naming no listed owner refuses `owner_unknown` with `details.owners` equal to the live names. Break: `--mode envelope` answers an unparseable line with id `"0"` instead of `null`.
 
 ## 2. Owners are named on every request (class `owners`)
 
@@ -298,6 +298,8 @@ A batch commits whole or not at all. The suite sends a batch whose second edit i
 **Class assertions** are the rules above. Break: `--mode persistence` rewrites a saved file's revision after the kernel wrote it.
 
 ## 9. Registry generation (class `generation`)
+
+Owner-bound replies carry top-level `generation`, observed after the answer, including refusals and held replies. A live Python client whose reply moves it reads `registry.discover {since}` before its next call (lattice v1 §7). Replies without a resolved owner (for example malformed input or `owner_required`) cannot name a registry generation.
 
 Disabling a provider removes its declarations from discovery; enabling it again restores them. Each change answers a generation strictly higher than the one before. `registry.enable` and `registry.reload` (a provider's declarations) and `registry.disable {provider}` take no fence (`invalid_target`) and answer `{generation}`. A declaration's operation spells `fences` as `graph` or `none` (§1). Break: `--mode generation` answers every registry change with generation 1.
 

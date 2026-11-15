@@ -1311,8 +1311,12 @@ def envelope(run):
         response = wire.line(json.dumps({"id": request_id, "op": p.discover_op, "args": {}}))
         check(response.get("id") == request_id and response.get("ok") is True,
               "a success echoes the caller's id verbatim", response)
-        check(set(response) <= {"id", "ok", "result", "receipt"} and "result" in response,
-              "a success line is {id, ok, result[, receipt]}", sorted(response))
+        allowed = {"id", "ok", "result", "receipt"} | ({"generation"} if V.v3 else set())
+        check(set(response) <= allowed and "result" in response,
+              "a success line is {id, ok, result[, receipt, generation]}", sorted(response))
+        if V.v3:
+            check(type(response.get("generation")) is int and response["generation"] == response["result"]["generation"],
+                  "an owner-bound success carries its registry generation", response)
     response = wire.line("this is not json")
     check(response.get("ok") is False and response.get("id") is None,
           "an unparseable line answers ok:false with id null", response)
@@ -1331,6 +1335,9 @@ def envelope(run):
     error = wire.refused("no.such.operation", {}, p.codes["unknown_operation"], "an unknown operation")
     check(isinstance(error.get("message"), str) and error["message"], "a refusal carries a message", error)
     if V.v3:
+        response = wire.line(json.dumps({"id": "e-generation", "op": "no.such.operation", "args": {}}))
+        check(type(response.get("generation")) is int,
+              "an owner-bound refusal carries its registry generation", response)
         _envelope_owner(run)
 
 

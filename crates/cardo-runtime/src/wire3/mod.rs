@@ -511,6 +511,9 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 continue;
             }
         };
+        let send = |log: &mut RequestLog, reply: &Value, op: Option<&str>| {
+            send(log, &with_generation(reply.clone(), &endpoint.client), op)
+        };
         if op == "registry.discover" {
             first = false;
             let answer = discover(owners, &name, &endpoint, &request);
@@ -645,7 +648,10 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 request_log: log,
                 started: std::time::Instant::now() - started.elapsed().wall,
                 operation: op,
-                finish: Box::new(move |answer| names::reply_out(&op2, answer)),
+                finish: {
+                    let client = endpoint.client.clone();
+                    Box::new(move |answer| with_generation(names::reply_out(&op2, answer), &client))
+                },
             });
             continue;
         }
@@ -729,7 +735,20 @@ fn host(
         Ok(value) => json!({"id": request.id, "ok": true, "result": value}),
         Err(failure) => refused(request.id.clone(), failure),
     };
-    names::reply_out("", answer)
+    let answer = names::reply_out("", answer);
+    match endpoint {
+        Some(endpoint) => with_generation(answer, &endpoint.client),
+        None => answer,
+    }
+}
+
+/// The generation observed after answering: clients refresh their catalogue
+/// before their next call when this moves (lattice v1 §7).
+fn with_generation(mut reply: Value, client: &KernelClient) -> Value {
+    if let Ok(snapshot) = client.snapshot() {
+        reply["generation"] = json!(snapshot.registry_generation);
+    }
+    reply
 }
 
 fn discover(owners: &Owners, name: &str, endpoint: &Endpoint, request: &Request) -> Value {
