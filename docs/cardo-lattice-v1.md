@@ -684,7 +684,7 @@ Known gaps this version does not close, named so that nothing is built around th
 
 ## 14. Build order
 
-One task at a time, in this order. Each leaves `just check` and `just conformance` green, with protocol 2 still served until step 17.
+This is the order things depend on each other, not a queue: steps that share no files and do not build on each other run side by side, and the campaign's tasks (P-01117) say which. Each task leaves `just check` and `just conformance` green, with protocol 2 still served until step 17.
 
 1. Rename document to graph in the kept crates. Done.
 2. The protocol 3 wire, as a fresh module beside protocol 2.
