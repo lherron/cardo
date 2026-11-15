@@ -67,6 +67,10 @@ pub fn run() -> Exit {
         include_str!("derived_worker.py"),
     )
     .expect("write worker");
+    // `.dir()` loads it as a directory (design §3.8), which is named by
+    // its app.json; the derived service is handed the same path.
+    std::fs::write(directory.join("app.json"), r#"{"name": "evaluation"}"#)
+        .expect("write app.json");
     std::fs::write(
         directory.join("evaluation.py"),
         "def evaluate(): return 1\n",
