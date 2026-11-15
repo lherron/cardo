@@ -716,10 +716,12 @@ where
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let context = self.context();
         let origin = Origin::new(operation, "runtime").with_cause(cause);
-        let stage = self
-            .graph(id)?
-            .stage(&target, edits, origin, &context)
-            .map_err(refused)?;
+        let graph = self.graph(id)?;
+        // Rules run on the candidate inside the panic boundary (guard.rs).
+        let stage =
+            crate::guard::guarded(operation, || graph.stage(&target, edits, origin, &context))
+                .map_err(|panic| panic.refusal(operation, crate::guard::graph_call_effect()))?
+                .map_err(refused)?;
         self.commit_stage(command_id, id, stage, Some(value))
     }
     /// Only ingest writes an `ingest_only` graph (projections v1 §5).
@@ -1242,14 +1244,16 @@ where
                     let doc = self.graph(&id)?;
                     let edits =
                         node_verbs::edits(&operation, arguments, doc.graph_data(), &context)?;
-                    let stage = doc
-                        .stage_core(
+                    let stage = crate::guard::guarded(&operation, || {
+                        doc.stage_core(
                             &target,
                             edits,
                             Origin::new(&operation, "runtime").with_cause(cause),
                             &context,
                         )
-                        .map_err(refused)?;
+                    })
+                    .map_err(|panic| panic.refusal(&operation, crate::guard::graph_call_effect()))?
+                    .map_err(refused)?;
                     return self.commit_stage(command_id, &id, stage, None);
                 } else if operation == "document.undo" || operation == "document.redo" {
                     if matches!(target, Target::Fence(Fence::NodeScoped(_))) {
@@ -1305,8 +1309,15 @@ where
                             .get_mut(&id)
                             .ok_or_else(|| failure("document_not_open", &id))?;
                         let wire_edits = arguments.get("edits").cloned().unwrap_or_default();
-                        let result = (binding.handler)(graph, &context, arguments)
-                            .map_err(|error| rooted(refused(error), &wire_edits))?;
+                        // The handler reads the committed graph and returns
+                        // edits; a panic in it stages nothing (guard.rs).
+                        let result = crate::guard::guarded(&operation, || {
+                            (binding.handler)(graph, &context, arguments)
+                        })
+                        .map_err(|panic| {
+                            panic.refusal(&operation, crate::guard::graph_call_effect())
+                        })?
+                        .map_err(|error| rooted(refused(error), &wire_edits))?;
                         entry
                             .declaration
                             .output

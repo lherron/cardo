@@ -65,6 +65,11 @@ pub struct OwnerInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConnectionId(pub(crate) u64);
 
+impl ConnectionId {
+    /// The id a host uses for a call it makes itself, never a socket's.
+    pub const HOST: ConnectionId = ConnectionId(u64::MAX);
+}
+
 /// A router refusal, including host-supplied recovery details.
 pub type Refusal = DispatchFailure;
 
@@ -97,6 +102,16 @@ pub trait OwnerRouter: Send + Sync {
     fn host_op(&self, _conn: ConnectionId, name: &str, _args: &Value) -> Result<Value, Refusal> {
         Err(refusal("unknown_operation", name, json!({})))
     }
+    /// The provider discovery names for one host operation; protocol 3
+    /// only. [`provider_name`](Self::provider_name) unless a router serves
+    /// host operations of several providers.
+    fn host_provider(&self, _name: &str) -> String {
+        self.provider_name().into()
+    }
+    /// Called once a host operation's answer has been written to its
+    /// connection; protocol 3 only. A host operation whose effect must
+    /// follow its answer (`kernel.stop`, `cardo-app`) acts here.
+    fn host_answered(&self, _conn: ConnectionId, _name: &str) {}
     /// Recovery details for `owner_required`, or `{}` when absent.
     fn selection_required(&self) -> Option<Value> {
         None

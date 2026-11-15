@@ -6,6 +6,9 @@
 //! uncertain) are never pruned, and a done row is dropped `horizon` after it
 //! settled. A refused or unavailable command committed nothing, so it
 //! releases its key and the next claim performs.
+//!
+//! Public for `cardo-app`, which claims an unfenced Rust handler's declared
+//! key in a table of this type on its wire router (design §9.1, r18).
 
 use crate::service::{CommandId, CommandOutcome};
 use std::collections::HashMap;
@@ -20,7 +23,7 @@ pub struct IdempotencyKey {
 }
 
 /// What [`Keys::claim`] found.
-pub(crate) enum Claim {
+pub enum Claim {
     /// The key is now held by the claiming command.
     Perform,
     InFlight,
@@ -47,18 +50,13 @@ impl Row {
 const SWEEP: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
-pub(crate) struct Keys {
+pub struct Keys {
     rows: HashMap<(String, String), Row>,
     next_sweep: Option<Instant>,
 }
 
 impl Keys {
-    pub(crate) fn claim(
-        &mut self,
-        key: &IdempotencyKey,
-        command: CommandId,
-        now: Instant,
-    ) -> Claim {
+    pub fn claim(&mut self, key: &IdempotencyKey, command: CommandId, now: Instant) -> Claim {
         if self.next_sweep.is_none_or(|at| at <= now) {
             self.rows.retain(|_, row| !row.expired(now));
             self.next_sweep = Some(now + SWEEP);
@@ -78,7 +76,7 @@ impl Keys {
     }
 
     /// Settles the row `command` claimed with its terminal outcome.
-    pub(crate) fn settle(
+    pub fn settle(
         &mut self,
         key: &IdempotencyKey,
         command: CommandId,

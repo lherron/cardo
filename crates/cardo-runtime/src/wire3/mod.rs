@@ -255,13 +255,21 @@ impl Owners {
                 ));
             }
             entries.push(crate::core_adapter::discovery::operation(
-                router.provider_name(),
+                &router.host_provider(&declaration.name),
                 declaration,
             ));
         }
-        if !operations.is_empty() {
+        let hosts: BTreeSet<String> = operations
+            .iter()
+            .map(|declaration| router.host_provider(&declaration.name))
+            .collect();
+        if !hosts.is_empty() {
             let providers = catalog["providers"].as_array_mut().expect("providers");
-            providers.push(json!({"name": router.provider_name(), "version": "1"}));
+            for name in hosts {
+                if !providers.iter().any(|provider| provider["name"] == name) {
+                    providers.push(json!({"name": name, "version": "1"}));
+                }
+            }
             providers.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         }
         Ok(catalog)
@@ -290,6 +298,12 @@ impl Owners {
     fn release(&self, conn: ConnectionId) {
         if let Kind::Routed { router, .. } = &self.kind {
             router.release(conn);
+        }
+    }
+
+    fn answered(&self, conn: ConnectionId, op: &str) {
+        if let Kind::Routed { router, .. } = &self.kind {
+            router.host_answered(conn, op);
         }
     }
 }
@@ -477,6 +491,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             if send(&mut log, &answer, Some(&op)).is_err() {
                 break;
             }
+            owners.answered(conn, &op);
             continue;
         }
         // A detach names only this connection, so it needs no owner.

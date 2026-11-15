@@ -1,6 +1,7 @@
 //! The wire library's `"current"` hook, over a real Unix socket.
 
-use cardo_core::graph::{CoreEdit, CoreRules};
+use cardo_core::graph::{CoreEdit, CoreRules, Rules};
+use cardo_core::graph_data::{Candidate, Changes, GraphData};
 use cardo_core::schema::{ObjectSchema, Schema};
 use cardo_core::{Format, OperationDeclaration, OperationKind, ProviderDeclarations};
 use cardo_runtime::core_adapter::{CoreAdapter, OperationBinding, OperationResult};
@@ -13,7 +14,41 @@ use std::io::{BufRead, BufReader, Write};
 use std::num::NonZeroUsize;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Set by `demo.panic`'s handler: the next commit panics in its receipt
+/// hook, which runs inside commit, outside the handler panic boundary
+/// (`cardo_runtime::guard`), so the owner's panic must end the process.
+static PANIC_AT_COMMIT: AtomicBool = AtomicBool::new(false);
+
+/// Core edits; a receipt hook that panics once `PANIC_AT_COMMIT` is set.
+#[derive(Clone, Copy)]
+struct DemoRules;
+
+impl Rules for DemoRules {
+    type Edit = CoreEdit;
+    fn apply(
+        &self,
+        candidate: &mut Candidate,
+        edits: &[CoreEdit],
+        context: &cardo_core::Context,
+    ) -> Result<(), cardo_core::Refusal> {
+        CoreRules.apply(candidate, edits, context)
+    }
+    fn receipt_summary(
+        &self,
+        _edits: &[CoreEdit],
+        _before: &GraphData,
+        _candidate: &Candidate,
+        _changes: &Changes,
+    ) -> Option<Value> {
+        if PANIC_AT_COMMIT.load(Ordering::SeqCst) {
+            panic!("injected owner panic");
+        }
+        None
+    }
+}
 
 struct NoWork;
 impl WorkExecutor for NoWork {
@@ -99,12 +134,12 @@ fn demo_provider() -> ProviderDeclarations {
 }
 
 /// A runtime with `demo.hooked` and `demo.plain`, both reads of the
-/// graph's revision, `demo.panic`, whose handler panics on the owner
-/// thread, and `demo.feed`, an ingest op with no worker; graph `one` is
-/// open.
+/// graph's revision, `demo.panic`, whose commit panics on the owner thread
+/// outside the handler boundary, and `demo.feed`, an ingest op with no
+/// worker; graph `one` is open.
 fn host() -> (RuntimeOwner, KernelClient) {
-    let mut adapter = CoreAdapter::<CoreRules>::new(
-        || CoreRules,
+    let mut adapter = CoreAdapter::<DemoRules>::new(
+        || DemoRules,
         |_| Ok(Vec::<CoreEdit>::new()),
         Duration::from_millis(50),
     )
@@ -117,7 +152,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
                 declaration: (),
                 handler: Box::new(move |doc, _, _| {
                     if name == "demo.panic" {
-                        panic!("injected owner panic");
+                        PANIC_AT_COMMIT.store(true, Ordering::SeqCst);
                     }
                     Ok(OperationResult::write(
                         json!({"revision": doc.revision()}),
