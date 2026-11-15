@@ -347,7 +347,12 @@ def _declare(entry, directory, base):
         bad.append(_violation(where, "annotation_invalid", f"{name}'s annotations do not resolve: {exc}",
                               "annotate with types the module imports"))
     parameters = list(inspect.signature(function).parameters.values())
-    if entry["long"]:
+    context = bool(parameters and parameters[0].name == "ctx")
+    if context and not unfenced and not entry["long"]:
+        bad.append(_violation(where, "ledger_in_write", "a short graph handler is given no ledger context",
+                              "use an unfenced handler, long operation or program to append; a write handler returns one graph commit"))
+    entry["context"] = entry["long"] or (unfenced and context)
+    if entry["context"]:
         if not parameters:
             bad.append(_violation(where, "context_parameter", f"{name} takes no context",
                                   "make the first parameter ctx"))
@@ -413,10 +418,12 @@ class _Process:
         self.handlers = {}
         self.rules = None
         self.socket = None
+        self.ledgers = None
 
     def load(self, args):
         directory, base = args["name"], args["dir"]
         self.socket = args.get("socket")
+        self.ledgers = args.get("ledgers")
         if not args.get("independent"):
             _guard(self.socket)
         operations = os.path.join(base, "operations")
@@ -467,7 +474,7 @@ class _Process:
     def call(self, name, args, context=None):
         entry, declaration = self.handlers[name]
         arguments = args.get("arguments") or {}
-        prefix = [context] if entry["long"] else []
+        prefix = [context] if entry.get("context") else []
         if declaration["fences"] == "none":
             result = entry["function"](*prefix, **arguments)
             if isinstance(result, Proposal):
@@ -529,10 +536,16 @@ def _error(exc):
 
 class Context:
     """A long call's own-app client and ephemeral progress stream."""
-    def __init__(self, socket, progress):
-        from cardo import mount
-        self.app = mount(socket=socket)
+    def __init__(self, socket, progress, ledgers=None):
+        if socket:
+            from cardo import mount
+            self.app = mount(socket=socket)
         self._progress = progress
+        self._ledgers = ledgers
+
+    def ledger(self, name):
+        from cardo.ledgers import Ledger
+        return Ledger(self._ledgers, name)
 
     def progress(self, value):
         self._progress(value)
@@ -583,9 +596,11 @@ def main(independent=False):
                 result = validate_rules(process.rules, args)
             elif op in process.handlers:
                 context = None
-                if process.handlers[op][0]["long"]:
-                    context = Context(process.socket, lambda value: worker._write(channel, {
-                        "id": request_id, "progress": value}))
+                entry = process.handlers[op][0]
+                if entry.get("context"):
+                    context = Context(process.socket if entry["long"] else None,
+                        lambda value: worker._write(channel, {"id": request_id, "progress": value}),
+                        process.ledgers)
                 result = process.call(op, args, context)
             else:
                 worker._write(channel, {"id": request_id, "ok": False, "error": {

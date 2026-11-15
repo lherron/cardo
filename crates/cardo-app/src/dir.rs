@@ -24,6 +24,7 @@
 //! the old and is enabled by one `registry.reload`, and a changed program
 //! restarts alone.
 
+pub(crate) mod ledger;
 mod long;
 pub(crate) mod process;
 mod programs;
@@ -189,6 +190,7 @@ pub enum Python {
 /// Everything a kernel knows about its directories.
 pub(crate) struct Dirs {
     mount: String,
+    ledgers: ledger::Ledgers,
     calls: crate::calls::Calls,
     socket: Option<PathBuf>,
     graphs_dir: PathBuf,
@@ -227,10 +229,12 @@ impl Dirs {
         graphs_dir: &Path,
         python: Python,
         calls: crate::calls::Calls,
+        ledgers: ledger::Ledgers,
     ) -> Dirs {
         let state = graphs_dir.parent().unwrap_or(graphs_dir);
         Dirs {
             mount: mount.into(),
+            ledgers,
             calls,
             socket,
             graphs_dir: graphs_dir.into(),
@@ -430,6 +434,7 @@ impl Dirs {
             rules: dir.join("rules.py").is_file(),
             dir: dir.into(),
             socket: self.socket.clone(),
+            ledgers: self.ledgers.config(name),
             calls: self.calls.clone(),
             limit: std::fs::read(dir.join("app.json"))
                 .ok()
@@ -546,6 +551,7 @@ impl Dirs {
         let hot = reload::hot_files(&dir);
         let mut checked = check(&dir)?;
         let name = checked.name.clone();
+        self.ledgers.check(&dir, &checked.ledgers)?;
         let held = crate::environment::lock(&self.root, &name, false)
             .map_err(|v| Refused::new(&dir, vec![v]))?;
         if dir.join("requirements.txt").exists() {
@@ -628,6 +634,17 @@ impl Dirs {
                 }
             }
         }
+        self.ledgers
+            .activate(&name, &checked.ledgers)
+            .map_err(|e| {
+                Refused::one(
+                    &dir,
+                    "ledgers",
+                    "ledger_unavailable",
+                    e.to_string(),
+                    "check the managed store and retry the load".into(),
+                )
+            })?;
         let programs = self.start_programs(client, &name, &dir);
         let operations = checked
             .operations
@@ -794,7 +811,7 @@ impl Dirs {
         let pin = self.interpreter(dir).ok()?;
         let programs = dir.join("programs");
         let config = json!({"socket": self.socket, "mount": self.mount, "dir": dir,
-                            "directory": name, "program": stem});
+                            "directory": name, "program": stem, "ledgers":self.ledgers.config(name)});
         let process = ProgramProcess::start(ProgramSpec {
             contributions: Some(programs::contribute(
                 client.clone(),
@@ -896,6 +913,7 @@ impl Dirs {
                 closed.push(graph.clone());
             }
         }
+        self.ledgers.remove(name);
         // 5. It is forgotten.
         if let Some(loaded) = lock(&self.loaded).remove(name) {
             self.unwatch_path(&loaded.path);
@@ -988,6 +1006,7 @@ struct Checked {
     graphs: Vec<Value>,
     guides: Vec<Value>,
     operations: Vec<Value>,
+    ledgers: Vec<Value>,
 }
 
 impl Checked {
@@ -1245,14 +1264,20 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
             "write \"python\": {\"minimum\": \"3.11\"}",
         );
     }
-    if dir.join("ledgers").is_dir() {
-        push(
-            "ledgers/",
-            "not_built_yet",
-            "ledgers from a directory are not built yet".into(),
-            "remove ledgers/ until T-13558 lands",
-        );
-    }
+    let ledgers = match ledger::declarations(dir, &name) {
+        Ok(ledgers) => ledgers,
+        Err(refused) => {
+            for v in refused.violations {
+                push(
+                    v["path"].as_str().unwrap_or(""),
+                    v["rule"].as_str().unwrap_or(""),
+                    v["message"].as_str().unwrap_or("").into(),
+                    v["fix"].as_str().unwrap_or("fix the ledger declaration"),
+                );
+            }
+            Vec::new()
+        }
+    };
     // types/*.json: one type, or {node_types, node_families, hierarchies}.
     let mut types = Vec::new();
     let mut hierarchies = Vec::new();
@@ -1362,6 +1387,7 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
         graphs,
         guides,
         operations: Vec::new(),
+        ledgers,
     })
 }
 

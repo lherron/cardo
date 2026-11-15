@@ -689,6 +689,14 @@ impl Kernel {
                 .take()
                 .unwrap_or_else(|| Python::Installed(crate::process::program())),
             calls.clone(),
+            crate::dir::ledger::Ledgers::new(open.clone(), openings.ledger_sources.clone())
+                .map_err(|e| {
+                    Failure::new(
+                        "ledger_start_failed",
+                        e.to_string(),
+                        "check local socket permissions",
+                    )
+                })?,
         ));
         if formats.len() > 1 {
             return Err(Failure::new(

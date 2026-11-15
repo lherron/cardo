@@ -36,6 +36,7 @@ pub(crate) struct Launch {
     /// The kernel's own socket: a handler that connects to it is refused
     /// `reentrant_call`.
     pub(crate) socket: Option<PathBuf>,
+    pub(crate) ledgers: Value,
     pub(crate) sources: Value,
     pub(crate) calls: crate::calls::Calls,
     pub(crate) limit: usize,
@@ -318,7 +319,7 @@ fn spawn(launch: &Launch) -> Result<(WorkerRuntime, Loaded), DispatchFailure> {
     let answer = runtime
         .call(
             "handlers.load",
-            json!({"dir": launch.dir, "name": launch.name, "socket": launch.socket, "sources":launch.sources}),
+            json!({"dir": launch.dir, "name": launch.name, "socket": launch.socket, "sources":launch.sources,"ledgers":launch.ledgers}),
         )
         .map_err(|error| {
             unavailable(format!(

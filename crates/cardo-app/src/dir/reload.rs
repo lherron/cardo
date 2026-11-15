@@ -52,7 +52,12 @@ pub(crate) fn hot_files(dir: &Path) -> Files {
             files.insert(name.into(), bytes);
         }
     }
-    for (folder, extension) in [("types", "json"), ("operations", "py"), ("guides", "md")] {
+    for (folder, extension) in [
+        ("types", "json"),
+        ("operations", "py"),
+        ("guides", "md"),
+        ("ledgers", "json"),
+    ] {
         for file in super::sorted_files(&dir.join(folder), extension) {
             if let (Some(name), Ok(bytes)) = (file.file_name(), std::fs::read(&file)) {
                 files.insert(format!("{folder}/{}", name.to_string_lossy()), bytes);
@@ -83,7 +88,7 @@ pub(crate) fn watched(relative: &Path) -> bool {
     match parts.next().as_deref() {
         None => true,
         Some("app.json" | "rules.py") => true,
-        Some("types" | "operations" | "guides" | "programs") => {
+        Some("types" | "operations" | "guides" | "programs" | "ledgers") => {
             !parts.any(|part| part == "__pycache__")
         }
         _ => false,
@@ -326,6 +331,7 @@ impl Dirs {
                 ),
             ));
         }
+        self.ledgers.check(dir, &checked.ledgers)?;
         // 2. Its environment is still the one it loaded with (§3.7). A
         // directory with no Python and no requirements has none.
         if process::has_python(dir) || dir.join("requirements.txt").exists() {
@@ -382,6 +388,15 @@ impl Dirs {
                 });
             }
         };
+        self.ledgers.activate(name, &checked.ledgers).map_err(|e| {
+            Refused::one(
+                dir,
+                "ledgers",
+                "ledger_unavailable",
+                e.to_string(),
+                "check the managed store and retry reload".into(),
+            )
+        })?;
         // The new generation serves. The old process finishes its calls.
         let (old, entries, graphs) = {
             let mut loaded = lock(&self.loaded);

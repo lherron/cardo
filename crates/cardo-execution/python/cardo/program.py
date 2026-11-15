@@ -25,6 +25,10 @@ class Program:
         self._last_alive = float('-inf')
         self._app = None
 
+    def ledger(self, name):
+        from cardo.ledgers import Ledger
+        return Ledger(self.config.get("ledgers"), name)
+
     @property
     def stopping(self):
         return self._stop.is_set()
