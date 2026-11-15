@@ -12,7 +12,7 @@ from cardo.schema import json_schema, validate
 
 
 def _root(root):
-    return Path(root) if root is not None else Path.home() / 'praesidium/var'
+    return Path(root or os.environ.get('CARDO_RUN_ROOT') or Path.home() / 'praesidium/var')
 
 
 def mounts(*, root=None):
@@ -62,7 +62,7 @@ class _Ops:
         def invoke(**arguments):
             return self._client.call(name, arguments)
         invoke.__name__ = name.replace('.', '_')
-        invoke.__doc__ = declaration.get('description', '')
+        invoke.__doc__ = declaration.get('description', '') + '\n\nArguments:\n' + json.dumps(declaration.get('input', {}), indent=2) + '\n\nExamples:\n' + json.dumps(declaration.get('examples', []), indent=2)
         return invoke
 
     def __getattr__(self, name):
@@ -84,9 +84,10 @@ class Client(wire.Client):
     generation). last_reply retains it as well. target is passed in args,
     exactly as on the wire. Reuse a read's fence only on that same app.
     """
-    def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None):
-        super().__init__(wire._Opener(str(socket)), program=program, timeout=timeout, client=client, caller=caller)
+    def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None, graph=None, transcript=None):
+        super().__init__(wire._Opener(str(socket)), program=program, timeout=timeout, client=client, caller=caller, transcript=transcript or os.environ.get('CARDO_RUN_TRANSCRIPT'))
         self.owner = owner
+        self.graph = graph
         self.discovery = {}
         self.operations = {}
         self._retired = {}
@@ -168,10 +169,18 @@ class Client(wire.Client):
         self._refresh()
         arguments = dict(args or {})
         declaration = self.operations.get(op)
+        if declaration is not None and declaration.get('fences_on') == 'graph':
+            fence = arguments.pop('fence', None)
+            if fence is not None:
+                arguments['target'] = {'fence': fence}
+            if 'graph' not in arguments:
+                arguments['graph'] = self._graph()
         if declaration is not None:
             checked = dict(arguments)
             if declaration.get('fences_on') == 'graph':
                 checked.pop('target', None)
+                if 'graph' not in declaration['input'].get('fields', {}):
+                    checked.pop('graph', None)
             validate(checked, json_schema(declaration['input']))
         # Unknown operations reach the kernel: its fix can name a replacement.
         return self._raw(op, arguments, timeout)
@@ -179,19 +188,58 @@ class Client(wire.Client):
     def call(self, op, args=None, timeout=None):
         return self.reply(op, args, timeout).get('result')
 
-    def query(self, graph, type=None, where=None, fields=None, order=None, limit=None, timeout=None):
-        """Read all graph.query pages, retaining the fence of that read."""
-        args = {'graph': graph}
-        for key, value in (('type', type), ('where', where), ('fields', fields), ('order', order), ('limit', limit)):
-            if value is not None:
-                args[key] = value
-        rows = []
-        while True:
-            result = self.call('graph.query', args, timeout)
-            rows.extend(result.get('rows', []))
-            if not result.get('next'):
-                return wire.Rows(rows, result['fence'])
-            args['after'] = result['next']
+    def _graph(self, graph=None):
+        graph = graph or self.graph
+        if graph is None:
+            graphs = self.call('resync')['graphs']
+            if len(graphs) != 1:
+                raise ValueError('select one graph with mount("name/graph") or graph=NAME')
+            graph = next(iter(graphs))
+        return graph
+
+    def query(self, type=None, where=None, *, graph=None):
+        """The handler Graph read API: Nodes in id order, with this read's fence.
+
+        Uses the same snapshot predicates as a handler; .rows is the same
+        sequence and .fence can be passed to batch or a fenced operation.
+        """
+        from cardo.handlers import Graph
+        snapshot, fence = self._snapshot(graph)
+        return Nodes(Graph(snapshot).query(type, where), fence)
+
+    def _snapshot(self, graph=None):
+        graph = self._graph(graph)
+        result = self.call('graph.inspect', {'graph': graph})
+        fence = {'kind': 'whole_graph', 'graph': graph, 'session': result['session'],
+                 'revision': result['revision']}
+        snapshot = {'fence': dict(fence, document_id=graph), 'nodes': result['nodes']}
+        return snapshot, fence
+
+    def get(self, id, *, graph=None):
+        """The node id or None, with the same Node shape as Graph.get."""
+        from cardo.handlers import Graph
+        snapshot, _ = self._snapshot(graph)
+        return Graph(snapshot).get(id)
+
+    def ids(self, n, *, graph=None):
+        """Reserve n node ids before queuing calls that refer to them."""
+        graph = self._graph(graph)
+        _, fence = self._snapshot(graph)
+        return self.call('ids.provision', {'graph': graph, 'count': n, 'target': {'fence': fence}})['ids']
+
+    def batch(self, *, fence, graph=None):
+        """Queue calls; a clean block exit sends one graph.batch request."""
+        from cardo.batch import Batch
+        return Batch(self, fence, graph)
+
+    def card(self):
+        return self.call('registry.discover', {'card': True})
+
+    def describe(self, name):
+        self._refresh()
+        if name in self.operations or name in self._retired:
+            return self.call('registry.discover', {'operation': name})
+        return self.call('registry.discover', {'type': name})
 
     def open_watch(self, graph, type=None, where=None, fields=None):
         """A protocol 3 query subscription on its own connection."""
@@ -218,6 +266,8 @@ def mount(name=None, *, root=None, socket=None, owner=None, program=None, **opti
     name may be mount@owner; several owners without a default require owner.
     root selects a scratch registry, default ~/praesidium/var.
     """
+    if name is not None and '/' in name:
+        name, options['graph'] = name.split('/', 1)
     if name is not None and '@' in name:
         name, owner = name.split('@', 1)
     if socket is None:
@@ -228,3 +278,31 @@ def mount(name=None, *, root=None, socket=None, owner=None, program=None, **opti
             raise wire.Refused('move the kernel to protocol 3, or use its matching client', code='protocol_mismatch')
         socket = record['socket']
     return Client(socket, owner=owner, program=program, **options)
+
+
+class Nodes(list):
+    """A sequence of handler Nodes, with the fence of the read."""
+    def __init__(self, rows, fence):
+        super().__init__(rows)
+        self.fence = fence
+
+    @property
+    def rows(self):
+        return self
+
+
+def search(words, *, root=None):
+    """Search the CLI's live generation-aware index, with identical results."""
+    import subprocess
+    import shutil
+    cli = os.environ.get('CARDO_RUN_CLI') or shutil.which('cardo')
+    if cli is None:
+        raise RuntimeError('cardo search needs the cardo CLI on PATH')
+    terms = words.split() if isinstance(words, str) else list(words)
+    reply = subprocess.run([cli, '--root', str(_root(root)), 'help', 'search', *terms],
+                           capture_output=True, text=True, check=False)
+    result = json.loads(reply.stdout)
+    if reply.returncode:
+        error = result.get('error', {})
+        raise wire.Refused(error.get('message', reply.stderr), error.get('details'), code=error.get('code'))
+    return result

@@ -109,3 +109,11 @@ Start refuses an already live mount and waits up to 60 seconds for a fresh servi
 
 
 `cardo <mount> calls` lists independent long calls (`call.list`); `cardo <mount> cancel CALL` cancels one and waits for its process or cooperative Rust thread to end (`call.cancel`). Wire v3 §28.1 owns their shapes and refusal codes.
+
+## Code mode
+
+`cardo run [SCRIPT | -] [--timeout SECONDS] [--max-output BYTES]` runs the pinned
+Python interpreter as the operator. Defaults are 120 seconds and 64 KiB of
+stdout. Exit 1 is an uncaught refusal, 3 a timeout, 4 another exception.
+Scripts, full output, and wire transcripts are retained for the last 50 runs
+under `<root>/run/cardo/runs/`. See [the code-mode guide](cardo-code-mode.md).

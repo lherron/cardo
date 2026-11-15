@@ -28,6 +28,8 @@ fn text() -> bool {
 /// Why a command did not end with exit 0.
 #[derive(Debug)]
 pub enum Fail {
+    /// The script runner already printed its output and diagnostics.
+    Script(u8),
     /// The kernel or the CLI refused: an error object `{code, message, details}`.
     Refused(Value),
     /// The command line is wrong; the message goes to stderr.
@@ -45,6 +47,7 @@ impl Fail {
     /// Prints what the failure carries and answers the exit code.
     pub fn report(self) -> u8 {
         match self {
+            Fail::Script(code) => code,
             Fail::Refused(error) => {
                 print(&json!({"ok": false, "error": error}));
                 refusal_lines(&error);

@@ -22,6 +22,7 @@ mod new;
 mod out;
 mod read;
 mod registry;
+mod run;
 mod session;
 mod stream;
 mod token;
@@ -39,6 +40,7 @@ const USAGE: &str = "\
 cardo [--root DIR] [--text] help [search WORDS]
 cardo [--root DIR] [--text] ls [--all] | apps
 cardo [--root DIR] <app>[:instance] start [ARGS]
+cardo run [SCRIPT|-] [--timeout S] [--max-output BYTES]  run Python once
 cardo new DIR                         scaffold a declared app (new --help)
 cardo serve DIR [--root DIR] [--instance NAME] [--socket PATH]
 cardo [--root DIR] check DIR | deps install DIR
@@ -72,7 +74,7 @@ the kernel:
   load DIR | unload NAME              a directory of types, handlers and programs
   log [--lines N] [--for SECONDS] | perf | conform
 
-exit: 0 ok, 1 refused, 2 usage, 3 time bound, 7 outcome unknown, 75 no such live mount";
+exit: 0 ok, 1 refused, 2 usage, 3 time bound, 4 script exception, 7 outcome unknown, 75 no such live mount";
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -142,6 +144,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "graphs" => return graphs::run(&root, rest),
         "check" => return deps::check(&root, rest),
         "new" => return new::new(rest),
+        "run" => return run::run(&root, rest),
         "help" => return help::help(&root, rest),
         word if RESERVED_NAMES.contains(&word) => {
             return Err(Fail::Usage(format!(
