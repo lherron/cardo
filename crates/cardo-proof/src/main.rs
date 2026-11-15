@@ -27,6 +27,7 @@ mod ledger;
 mod programs;
 mod seats;
 mod serve;
+mod store_fixture;
 mod terminal;
 
 use cardo_app::parts::{Idle, Limits, NoWork};
@@ -113,6 +114,7 @@ fn main() {
         ["ledger", "--ledger", path, verb, value] => ledger::command(Path::new(path), verb, value),
         ["seats", "--ledger", path, args @ ..] => seats::command(Path::new(path), args),
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
+        ["store-fixture", ..] => std::process::exit(store_fixture::run().0),
         ["fixture-app", ..] => std::process::exit(fixture::run().0),
         ["registry", rest @ ..] => fixture::registry(rest),
         _ => {

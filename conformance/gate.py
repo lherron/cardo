@@ -117,6 +117,9 @@ def main():
                      "--workdir", os.path.join(args.work, "programs"),
                      "--prove-red", "--log-dir", args.program_red_logs], []),
     ]
+    legs += [("durable-idempotency", [sys.executable, os.path.join(HERE, "store_suite.py"),
+        "--binary", proof, "--red-binary", os.path.join(args.bin_dir, "cardo-proof-redproof"),
+        "--workdir", os.path.join(args.work, "store"), "--log-dir", os.path.join(red, "store")], [])]
     status = 0
     try:
         deadline = time.monotonic() + 20
