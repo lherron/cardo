@@ -2,6 +2,12 @@
 
 Rulings that the code cannot express. Each entry says who ruled and when.
 
+**What cardo is for: the lattice every Praesidium project is built on.** Ruled by Lance, 2026-11-15. cardo is the scaffold for every other Praesidium project, and Praesidium is the latticework those projects form on it. Three goals follow, and a change to cardo is judged against them:
+
+1. **Agent-native.** An agent learns and operates any cardo app from the app's own runtime discovery, without reading product source.
+2. **Easily mounted.** Standing up a new app does not require a Rust crate.
+3. **Shared base.** An operator who knows one cardo app knows the base of every other: a second mount adds only that app's own types and operations to what the operator must hold.
+
 **Platform or library: cardo is a library each product embeds.** Ruled by Lance, 2026-10-29 and 2026-10-30. The survey of each consumer that led to these rulings is in git history (`c268848` and earlier pins).
 
 ## 0. Result in brief
