@@ -3,6 +3,16 @@ kind: contract
 status: active
 owner: cardo
 title: Wire v2 held operations answered by id
+protocol_3_successor:
+  record: cardo.lattice-v1
+  task: T-13535
+  submission: EN-54093
+  revision: 1281508
+  scope: >-
+    Lattice section 3.10 uses held answers for isolated long operations
+    and adds call.cancel. This record retains its protocol-2 meaning,
+    including its lack of a wire cancellation verb. The successor is
+    design approval, not an implementation grade.
 decision: APPROVE
 decided_by: daedalus
 decided_at: 2026-11-15

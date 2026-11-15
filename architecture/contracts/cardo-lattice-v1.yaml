@@ -10,11 +10,11 @@ task: T-13535
 task_slug: lattice-rewrite-spec
 
 approved_source:
-  draft: r11
+  draft: r13
   contract: docs/cardo-lattice-v1.md
-  normative_sections: "0-19"
-  submission: EN-54089
-  repository_revision_reviewed: 4fa0908
+  normative_sections: "0-21"
+  submission: EN-54093
+  repository_revision_reviewed: 1281508
 
 previous_approval:
   draft: r2
@@ -25,15 +25,102 @@ previous_approval:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the canonical r11 lattice v1 design at 4fa0908. It supersedes
+  Approves the canonical r13 lattice v1 design at 1281508. It supersedes
   earlier lattice approval boundaries where the submitted revisions change
   them, including Lance's decisions carried in r6-r10. Those revisions had
-  no separate Daedalus approval; the complete r11 proposal now does. Earlier
+  no separate Daedalus approval; the complete r13 proposal now does. Earlier
   amendments below retain their historical scopes and evidence. This is
   design approval, not an implementation grade. The pinned canonical source
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: r13-long-operations-and-ledgers
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-15
+    task: T-13535
+    submission: EN-54093
+    draft: r13, revised after rejection EN-54092
+    source: docs/cardo-lattice-v1.md
+    repository_revision_reviewed: 1281508
+    normative_sections: "3.3, 3.6, 3.10-3.12, 7 and corresponding 5.2/13/14/15/20/21 changes"
+    scope: >-
+      Adds isolated long operations, reload draining, directory ledgers,
+      durable operation idempotency and app.tools. Other approved r11
+      boundaries remain, including the graph/store transaction separation.
+    boundaries:
+      - >-
+        Short handlers remain serial in one app handler process and never
+        call their own app. They receive no own-mount client; other attempts
+        refuse reentrant_call immediately. Only long operations and programs
+        receive ctx.app. Ledger-append plus graph-write composition runs from
+        one of those separate processes, not a short unfenced handler.
+      - >-
+        Only unfenced and read operations may be long. Python calls each
+        have a separate process, a declared timeout, a held answer, a call id,
+        lifecycle/progress events and cancellation. Limits bound concurrency;
+        timeout or cancel ends that call process, not the app's shared
+        program. Kernel stop cancels all long calls. Rust long handlers use
+        a separate thread and must honor their cancel signal. Long writes
+        holding a write lane and restart resumption are unsupported.
+      - >-
+        Hot reload directs new calls to a fresh process and drains the old
+        process within each call's deadline; warm restart also waits for
+        calls. Long calls finish on their starting code. Existing stale-
+        generation stage rejection remains in force under section 3.5.
+      - >-
+        A directory ledger declaration supplies the managed store if absent
+        and a named cardo-store ledger source. Appends validate row schemas;
+        graph write handlers never append. Ledger schemas may gain optional
+        fields; other changes require a new ledger. Rows remain in their
+        instance database and do not move with graphs.
+      - >-
+        Effects are unfenced operations, optionally long, with declared
+        idempotency for safe repeats. Declaring idempotency supplies the
+        managed store; keys and outcomes persist there. Completed calls
+        replay their stored outcome, live duplicates refuse in-flight, and
+        calls interrupted by kernel death refuse uncertain after restart
+        without performing again. This explicitly extends the current
+        incarnation-bound in-memory wire class. Cardo-agent remains product
+        code for current consumers rather than a new App opening.
+      - >-
+        App.tools returns declared operation names, descriptions and JSON
+        Schema inputs. The corresponding CLI tool-definition verb remains
+        deferred. Task-owned conformance classes and break modes grade these
+        additions; the six product gates are unchanged.
+    review_disposition:
+      F1: >-
+        Resolved by the immediate short-handler self-call refusal and by
+        placing append-plus-write composition in a separate long-operation
+        or program process, leaving the short-handler queue free.
+      commentary: >-
+        Sections 3.12 and 15 now identify managed-store key durability as a
+        new amendment, not behavior already supplied by wire section 16.
+    law_disposition: >-
+      Amends cardo.lattice-v1 with r12's additions as corrected in r13.
+      Extends the protocol-3 successor of cardo.wire-v2-idempotency with
+      managed-store durability and restart uncertainty, and the successor
+      of cardo.wire-v2-held-answers with long-call cancellation. Protocol-2
+      contracts retain their meanings. Directory ledger/idempotency
+      declarations extend the managed-store activation boundary of
+      cardo.subscriptions-v1; its transaction and cursor rules remain.
+      No additional invariant or accepted-risk record is created.
+    verification:
+      method: Canonical revisions, submitted diff, active contracts and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-54091
+        - EN-54092
+        - EN-54093
+        - "docs/cardo-lattice-v1.md at b43b9e5 and 1281508"
+        - "crates/cardo-execution/python/cardo/program.py:69-88"
+        - "crates/cardo-execution/python/cardo/worker.py:130-139"
+        - "crates/cardo-runtime/src/keys.rs:49-76, 92-107"
+        - "crates/cardo-runtime/src/service/mod.rs:727"
+        - "crates/cardo-runtime/src/wire.rs:1847-1852"
+        - "crates/cardo-store/src/idempotency.rs:109-142, 171-212"
+        - "crates/cardo-store/src/ledger/reference.rs:53-76, 441-464"
   - id: r11-growth-and-joining
     decision: APPROVE
     decided_by: daedalus
@@ -365,7 +452,7 @@ boundaries:
     decorator. Exited programs retain their declarations and answer
     program_unavailable until back. Live consumers refresh discovery on
     generation changes. Cross-app writes take their fences from the
-    destination app. Tool definitions, stubs and static generation are
+    destination app. CLI tool definitions, stubs and static generation are
     deferred or removed by the submitted section 13/18 decisions.
   - >-
     Apps add typed operations without shadowing base operations, changing
@@ -376,6 +463,30 @@ boundaries:
     parts remain public and are graded on policies the product composes.
     The optional managed store follows the r4 amendment; store writes and
     graph commits remain separate transactions.
+    Directory ledger and operation-idempotency declarations also supply a
+    managed store under sections 3.11-3.12. A graph write handler never
+    appends to a ledger. Short handlers never call their own mount and
+    attempts refuse reentrant_call immediately. A long operation or program
+    performs append-plus-write composition from its own process.
+  - >-
+    Long operations hold no write lane: they are unfenced or read-only.
+    Each Python call has a separate process and declared timeout, uses the
+    held-answer wire class, and exposes call identity, events, progress and
+    cancellation. Concurrency is bounded; cancelling or timing out a call
+    ends only its process. Rust long handlers use separate threads and
+    honor cancellation cooperatively. Reloads drain old calls within their
+    deadlines while admitting new calls to the new code; existing stage
+    generation checks still apply. Kernel stop cancels long calls; no
+    long-call resumption across restart is offered.
+  - >-
+    Effects are unfenced operations. Declared idempotency keys and outcomes
+    live in the managed store, extending the current in-memory wire class.
+    Finished calls replay their stored outcome, live duplicates refuse
+    in-flight, and kernel-interrupted calls refuse uncertain after restart
+    rather than executing again. Directory ledgers provide durable
+    append/read/follow; their rows stay with the instance database. App.tools
+    exposes declared operations as JSON Schema tool definitions; CLI tool
+    definitions remain deferred.
   - >-
     Python dependencies are installed explicitly into one environment per
     app at its final path, while every instance is stopped. Kernels only
@@ -428,6 +539,15 @@ law_disposition:
     - >-
       cardo.programs-v1: section 7 replaces the hand-kept program.serve
       operation table with startup declarations and adds live discovery.
+      Sections 3.6 and 3.10 add reload draining and isolated long-call
+      execution; short handlers retain serial execution and deadlines.
+    - >-
+      cardo.wire-v2-idempotency: sections 3.12 and 15 replace incarnation-
+      bounded in-memory keys with managed-store durability and restart
+      uncertainty for the submitted protocol-3 operation contract.
+    - >-
+      cardo.wire-v2-held-answers: long operations use held answers and
+      add the call.cancel built-in under section 3.10.
   other_amendments:
     - >-
       Lance's section 15 decisions narrow the application-host prohibition
@@ -440,6 +560,10 @@ law_disposition:
       Section 3.9 adds stored-node admission checks and declared version
       migrations to registry reload. Core section 8.2 unavailable content,
       verbatim undo and cold-load admission retain their existing meanings.
+    - >-
+      Sections 3.11-3.12 extend the managed-store opening to directory
+      ledger and idempotency declarations. Cardo-subscriptions-v1's ledger,
+      cursor and graph/store transaction boundaries remain unchanged.
   preserved: >-
     Protocol 2 kernels and their existing contracts are unchanged. Other
     routing, isolation and core-semantic boundaries remain in force except
@@ -484,10 +608,17 @@ review_disposition:
     their intended destinations. Section 12 gate 4 exercises the cited path.
 
 verification:
-  method: Canonical r11, revision diff, active contracts and source reading.
+  method: Canonical r13, revision diff, active contracts and source reading.
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
+    - EN-54092
+    - EN-54093
+    - "docs/cardo-lattice-v1.md at 1281508"
+    - "crates/cardo-execution/python/cardo/program.py:69-88"
+    - "crates/cardo-execution/python/cardo/worker.py:130-139"
+    - "crates/cardo-runtime/src/keys.rs:49-76, 92-107"
+    - "crates/cardo-runtime/src/wire.rs:1847-1852"
     - EN-54088
     - EN-54089
     - "docs/cardo-lattice-v1.md at 4fa0908"
