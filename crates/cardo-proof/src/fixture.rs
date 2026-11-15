@@ -22,6 +22,12 @@
 //! unmapped. `--bad-current` maps `fixture.mark` to a graph the app does
 //! not open, which refuses the start. `--undescribed` adds an operation
 //! whose input field has no description, which the start refuses.
+//!
+//! Fenced graph writes on `gate` for queued batches (T-13568, design
+//! §5.7): `fixture.copy {from, id}` reads node `from` and creates a
+//! `fixture.item` `id` with its `n` plus one, refusing `node_missing` when
+//! `from` is absent; `fixture.nap {ms}` sleeps, then writes nothing;
+//! `fixture.boom {}` panics. `--batch-seconds N` sets `batch_seconds_max`.
 
 use cardo_app::args::default_root;
 use cardo_app::{
@@ -39,8 +45,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const USAGE: &str =
-    "fixture-app NAME [--graph] [--optional NAME]... [--essential NAME]... [--fail-start NAME]";
+const USAGE: &str = "fixture-app NAME [--graph] [--batch-seconds N] [--optional NAME]... \
+     [--essential NAME]... [--fail-start NAME]";
 
 /// Core edits, and a panic in validation when a node's payload says so.
 #[derive(Clone, Copy)]
@@ -273,6 +279,48 @@ fn refuse() -> GraphHandler<PanicRules> {
     })
 }
 
+/// `fixture.copy`: a Rust handler that reads what an earlier call made.
+fn copy() -> GraphHandler<PanicRules> {
+    GraphHandler::new("fixture.copy", "fixture", |view, _, arguments| {
+        let from = arguments["from"].as_str().unwrap_or_default();
+        let Some(node) = view.graph().graph_data().get(from) else {
+            return Err(Refusal::invalid_fix(
+                "node_missing",
+                "from",
+                format!("gate holds no node {from}"),
+                format!("create node {from} before copying it"),
+            ));
+        };
+        let n = node.payload["n"].as_i64().unwrap_or(0) + 1;
+        let edits = vec![CoreEdit::PutById {
+            id: arguments["id"].as_str().unwrap_or_default().into(),
+            type_name: "fixture.item".into(),
+            payload: json!({"n": n}),
+            domain: json!({}),
+        }];
+        Ok(OperationResult::write(
+            json!({"copied": from, "n": n}),
+            edits,
+        ))
+    })
+}
+
+/// `fixture.nap {ms}` sleeps on the owner, then writes nothing.
+fn nap() -> GraphHandler<PanicRules> {
+    GraphHandler::new("fixture.nap", "fixture", |_, _, arguments| {
+        let ms = arguments["ms"].as_u64().unwrap_or(0);
+        std::thread::sleep(Duration::from_millis(ms));
+        Ok(OperationResult::write(json!({"slept_ms": ms}), vec![]))
+    })
+}
+
+/// `fixture.boom {}` panics.
+fn boom() -> GraphHandler<PanicRules> {
+    GraphHandler::new("fixture.boom", "fixture", |_, _, _| {
+        panic!("fixture.boom was asked to panic")
+    })
+}
+
 fn provider() -> Value {
     let mark_input = json!({"kind": "object", "fields": {
         "name": {"kind": "string", "description": "The mark's name, its natural key."},
@@ -296,6 +344,19 @@ fn provider() -> Value {
             {"name": "fixture.mark", "fences": "none", "input": mark_input,
              "output": {"kind": "json"}},
             {"name": "fixture.mark_unmapped", "fences": "none", "input": mark_input,
+             "output": {"kind": "json"}},
+            {"name": "fixture.copy", "description": "copy node from to a new item id with n + 1",
+             "input": {"kind": "object", "fields": {
+                "from": {"kind": "string", "description": "The node to read."},
+                "id": {"kind": "string", "description": "The new item's id."}},
+                "required": ["from", "id"]},
+             "output": {"kind": "json"}},
+            {"name": "fixture.nap", "description": "sleep on the owner, then write nothing",
+             "input": {"kind": "object", "fields": {
+                "ms": {"kind": "integer", "minimum": 0, "description": "How long to sleep, in ms."}},
+                "required": ["ms"]},
+             "output": {"kind": "json"}},
+            {"name": "fixture.boom", "description": "panic", "input": {"kind": "object", "fields": {}},
              "output": {"kind": "json"}}]})
 }
 
@@ -323,10 +384,11 @@ pub fn run() -> Exit {
             remaining.push(word.clone());
         }
     }
-    let (app, (graph, undescribed, bad_current, services, existing)) =
+    let (app, (graph, undescribed, bad_current, services, existing, batch_seconds)) =
         App::with_argv(name, USAGE, &remaining, |rest| {
             let (mut graph, mut undescribed, mut bad_current, mut services, mut existing) =
                 (false, false, false, Vec::new(), false);
+            let mut batch_seconds = None;
             let mut words = rest.iter();
             while let Some(word) = words.next() {
                 match (word.as_str(), words.clone().next()) {
@@ -337,6 +399,14 @@ pub fn run() -> Exit {
                     }
                     ("--undescribed", _) => undescribed = true,
                     ("--bad-current", _) => bad_current = true,
+                    ("--batch-seconds", Some(seconds)) => {
+                        batch_seconds = Some(
+                            seconds
+                                .parse::<u64>()
+                                .map_err(|_| "--batch-seconds takes whole seconds".to_string())?,
+                        );
+                        words.next();
+                    }
                     ("--optional" | "--essential" | "--fail-start", Some(service)) => {
                         services.push((word.clone(), service.clone()));
                         words.next();
@@ -344,7 +414,14 @@ pub fn run() -> Exit {
                     _ => return Err(format!("unknown argument {word:?}")),
                 }
             }
-            Ok((graph, undescribed, bad_current, services, existing))
+            Ok((
+                graph,
+                undescribed,
+                bad_current,
+                services,
+                existing,
+                batch_seconds,
+            ))
         });
     let flags: Flags = Arc::default();
     let calls = Arc::new(AtomicU64::new(0));
@@ -371,12 +448,21 @@ pub fn run() -> Exit {
                 refuse(),
                 mark("fixture.mark"),
                 mark("fixture.mark_unmapped"),
+                copy(),
+                nap(),
+                boom(),
             ])
             .graph({
                 let spec = GraphSpec::new("gate", Format::new("fixture", 1));
                 if existing { spec.existing() } else { spec }
             })
             .current(move |op| (op == "fixture.mark").then(|| target.to_string()));
+    }
+    if let Some(batch_seconds) = batch_seconds {
+        app = app.limits(cardo_app::Limits {
+            batch_seconds,
+            ..cardo_app::Limits::default()
+        });
     }
     for (kind, service) in services {
         let fail = Arc::new(AtomicBool::new(false));
