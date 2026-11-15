@@ -487,8 +487,18 @@ struct HistoryEntry {
     changes: Changes,
 }
 
+/// Optional graph-owned rules. `None` delegates to the Rust rules; `Some`
+/// replaces their whole-graph validation for this graph. The callback runs
+/// synchronously in the write lane and must enforce its own extension bound.
+pub type GraphValidator = Arc<
+    dyn Fn(&WholeGraphFence, &Nodes, &Changes, &Context) -> Option<Result<(), Refusal>>
+        + Send
+        + Sync,
+>;
+
 pub struct Graph<D: Rules> {
     rules: D,
+    validator: Option<GraphValidator>,
     graph_data: GraphData,
     session: String,
     policy: HistoryPolicy,
@@ -504,6 +514,7 @@ impl<D: Rules> Graph<D> {
     pub fn create(rules: D, graph_id: impl Into<String>, policy: HistoryPolicy) -> Self {
         Self {
             rules,
+            validator: None,
             graph_data: GraphData::new(graph_id),
             session: mint_session(),
             policy,
@@ -559,12 +570,38 @@ impl<D: Rules> Graph<D> {
         graph_data.validate_loaded(context)?;
         graph_data.index_keys(context)?;
         self.check_rebuildable(graph_data.nodes(), graph_data.nodes().keys(), context)?;
-        self.rules.validate(graph_data.nodes(), context)?;
+        self.validate_nodes(graph_data.nodes(), &Changes::default(), context, false)?;
         self.graph_data = graph_data;
         self.session = mint_session();
         self.undo.clear();
         self.redo.clear();
         Ok(())
+    }
+
+    /// Install graph-owned validation before loading or staging any state.
+    pub fn set_validator(&mut self, validator: Option<GraphValidator>) {
+        self.validator = validator;
+    }
+
+    fn validate_nodes(
+        &self,
+        nodes: &Nodes,
+        changes: &Changes,
+        context: &Context,
+        staged: bool,
+    ) -> Result<(), Refusal> {
+        if let Some(result) = self
+            .validator
+            .as_ref()
+            .and_then(|check| check(&self.fence(), nodes, changes, context))
+        {
+            return result;
+        }
+        if staged {
+            self.rules.validate_staged(nodes, changes, context)
+        } else {
+            self.rules.validate(nodes, context)
+        }
     }
 
     pub fn set_store(&mut self, store: Option<Box<dyn CommitStore>>) {
@@ -759,8 +796,7 @@ impl<D: Rules> Graph<D> {
             changes.created.iter().chain(&changes.changed),
             context,
         )?;
-        self.rules
-            .validate_staged(candidate.nodes(), candidate.changes(), context)?;
+        self.validate_nodes(candidate.nodes(), candidate.changes(), context, true)?;
         let changes = candidate.changes();
         let extension_checks = changes
             .created
@@ -854,6 +890,7 @@ impl<D: Rules> Graph<D> {
     pub fn batch_view(&self, batch: &Batch<D::Edit>, rules: D) -> Graph<D> {
         Graph {
             rules,
+            validator: self.validator.clone(),
             graph_data: self.graph_data.with_candidate(&batch.candidate),
             session: self.session.clone(),
             policy: self.policy,
@@ -897,8 +934,7 @@ impl<D: Rules> Graph<D> {
             changes.created.iter().chain(&changes.changed),
             context,
         )?;
-        self.rules
-            .validate_staged(candidate.nodes(), candidate.changes(), context)?;
+        self.validate_nodes(candidate.nodes(), candidate.changes(), context, true)?;
         let changes = candidate.changes();
         let extension_checks = changes
             .created

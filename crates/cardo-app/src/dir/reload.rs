@@ -47,8 +47,10 @@ pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 /// compared at each reload by the environment check (§3.7).
 pub(crate) fn hot_files(dir: &Path) -> Files {
     let mut files = Files::new();
-    if let Ok(bytes) = std::fs::read(dir.join("app.json")) {
-        files.insert("app.json".into(), bytes);
+    for name in ["app.json", "rules.py"] {
+        if let Ok(bytes) = std::fs::read(dir.join(name)) {
+            files.insert(name.into(), bytes);
+        }
     }
     for (folder, extension) in [("types", "json"), ("operations", "py"), ("guides", "md")] {
         for file in super::sorted_files(&dir.join(folder), extension) {
@@ -80,7 +82,7 @@ pub(crate) fn watched(relative: &Path) -> bool {
         .map(|c| c.as_os_str().to_string_lossy());
     match parts.next().as_deref() {
         None => true,
-        Some("app.json") => true,
+        Some("app.json" | "rules.py") => true,
         Some("types" | "operations" | "guides" | "programs") => {
             !parts.any(|part| part == "__pycache__")
         }
@@ -335,7 +337,7 @@ impl Dirs {
         let mut violations = taken.declarations(&checked);
         let mut process = None;
         if process::has_python(dir) {
-            let (started, loaded) = self.start_process(name, dir)?;
+            let (started, loaded) = self.start_process(name, dir, &checked.graphs)?;
             violations.extend(loaded.violations);
             violations.extend(taken.operations(&loaded.operations));
             checked.operations = loaded.operations;
@@ -356,6 +358,7 @@ impl Dirs {
         }
         let answer = send(client, "registry.reload", checked.provider());
         lock(&self.staged).remove(name);
+        lock(&self.staged_rules).remove(name);
         let generation = match answer {
             Ok(answer) => answer["generation"].clone(),
             Err(failed) => {

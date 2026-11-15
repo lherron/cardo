@@ -395,6 +395,7 @@ def _declare(entry, directory, base):
 class _Process:
     def __init__(self):
         self.handlers = {}
+        self.rules = None
         self.socket = None
 
     def load(self, args):
@@ -436,6 +437,9 @@ class _Process:
                     continue
                 self.handlers[declaration["name"]] = (entry, declaration)
                 declarations.append(declaration)
+        from cardo.rules import load as load_rules
+        self.rules, bad = load_rules(base)
+        violations.extend(bad)
         return {"operations": declarations, "violations": violations}
 
     def call(self, name, args):
@@ -525,6 +529,9 @@ def main():
                 return 0
             elif op == "handlers.load":
                 result = process.load(args)
+            elif op == "rules.validate":
+                from cardo.rules import validate as validate_rules
+                result = validate_rules(process.rules, args)
             elif op in process.handlers:
                 result = process.call(op, args)
             else:

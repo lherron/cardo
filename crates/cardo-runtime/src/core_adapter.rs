@@ -137,6 +137,8 @@ where
     in_process: BTreeMap<String, WorkerFactory>,
     /// Workers found at run time by provider (`sourced.rs`).
     worker_source: Option<WorkerSource>,
+    graph_validator: Option<cardo_core::graph::GraphValidator>,
+    registry_changed: Option<Arc<dyn Fn(&str, bool) + Send + Sync>>,
     /// Providers whose worker came from the source.
     sourced: BTreeSet<String>,
     workers: BTreeMap<String, WorkerInstance>,
@@ -326,6 +328,8 @@ where
             worker_configs: BTreeMap::new(),
             in_process: BTreeMap::new(),
             worker_source: None,
+            graph_validator: None,
+            registry_changed: None,
             sourced: BTreeSet::new(),
             source_workers: BTreeMap::new(),
             sources: BTreeMap::new(),
@@ -426,6 +430,18 @@ where
     /// reads (`sourced.rs`). cardo-app's directory loader is the source.
     pub fn worker_source(&mut self, source: WorkerSource) {
         self.worker_source = Some(source);
+    }
+    /// Publish companion state only after a registry mutation succeeds, in
+    /// the owner lane. The boolean is false for disable.
+    pub fn registry_changed(&mut self, changed: Arc<dyn Fn(&str, bool) + Send + Sync>) {
+        self.registry_changed = Some(changed);
+    }
+    /// Graph-owned whole-graph rules, enforced by Graph on loads and stages.
+    pub fn graph_validator(&mut self, validator: cardo_core::graph::GraphValidator) {
+        for graph in self.graphs.values_mut() {
+            graph.set_validator(Some(validator.clone()));
+        }
+        self.graph_validator = Some(validator);
     }
     fn start_worker(&mut self, provider: &str) -> Result<Option<WorkerInstance>, DispatchFailure> {
         self.sourced.remove(provider);
@@ -1182,17 +1198,20 @@ where
                             "file and open argument differ",
                         ));
                     }
-                    if args.rebuildable {
-                        Graph::open_rebuildable((self.rules)(), graph_data, policy, &self.context())
+                    let mut graph = if args.rebuildable {
+                        Graph::create_rebuildable((self.rules)(), &args.graph_id, policy)
                     } else {
-                        Graph::open((self.rules)(), graph_data, policy, &self.context())
-                    }
-                    .map_err(refused)?
+                        Graph::create((self.rules)(), &args.graph_id, policy)
+                    };
+                    graph.set_validator(self.graph_validator.clone());
+                    graph.load(graph_data, &self.context()).map_err(refused)?;
+                    graph
                 } else if args.rebuildable {
                     Graph::create_rebuildable((self.rules)(), &args.graph_id, policy)
                 } else {
                     Graph::create((self.rules)(), &args.graph_id, policy)
                 };
+                graph.set_validator(self.graph_validator.clone());
                 match args.durability {
                     Durability::ExplicitSave { path } => {
                         self.explicit_graphs.insert(args.graph_id.clone());
@@ -1284,6 +1303,9 @@ where
                     self.registry.reload(declarations)
                 }
                 .map_err(|error| activation_rooted(refused(error), &arguments))?;
+                if let Some(changed) = &self.registry_changed {
+                    changed(&provider, true);
+                }
                 if let Some(replacement) = replacement
                     && let Some(old) = self.workers.insert(provider.clone(), replacement)
                 {
@@ -1323,6 +1345,9 @@ where
                 let args: Disable = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
                 let snapshot = self.registry.disable(&args.provider).map_err(refused)?;
+                if let Some(changed) = &self.registry_changed {
+                    changed(&args.provider, false);
+                }
                 self.sourced.remove(&args.provider);
                 if let Some(old) = self.workers.remove(&args.provider) {
                     Self::retire_worker(old);

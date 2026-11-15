@@ -26,6 +26,7 @@
 
 pub(crate) mod process;
 mod reload;
+mod rules;
 mod validation;
 pub(crate) use validation::validate;
 mod watch;
@@ -195,6 +196,8 @@ pub(crate) struct Dirs {
     pin: Mutex<Option<Pin>>,
     /// Handler processes waiting for `registry.enable` to take them.
     staged: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
+    staged_rules: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
+    rule_processes: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     loaded: Mutex<BTreeMap<String, Loaded>>,
     /// One load or unload at a time.
     changing: Mutex<()>,
@@ -231,6 +234,8 @@ impl Dirs {
             pending_installs: Mutex::default(),
             pin: Mutex::new(None),
             staged: Arc::default(),
+            rule_processes: Arc::default(),
+            staged_rules: Arc::default(),
             loaded: Mutex::default(),
             changing: Mutex::default(),
             host_operations: Mutex::default(),
@@ -244,8 +249,10 @@ impl Dirs {
     /// The owner's worker source: a directory's staged handler process.
     pub(crate) fn source(&self) -> WorkerSource {
         let staged = self.staged.clone();
+        let rules = self.staged_rules.clone();
         Arc::new(move |provider: &str| {
             let process = lock(&staged).remove(provider)?;
+            lock(&rules).insert(provider.into(), process.clone());
             Some(Box::new(process::Call::new(process))
                 as Box<dyn cardo_runtime::core_adapter::WorkerCall>)
         })
@@ -398,11 +405,17 @@ impl Dirs {
         &self,
         name: &str,
         dir: &Path,
+        graphs: &[Value],
     ) -> Result<(Arc<HandlerProcess>, process::Loaded), Refused> {
         let pin = self.interpreter(dir)?;
         HandlerProcess::start(Launch {
             worker: pin.worker("cardo.handlers", &[]),
             name: name.into(),
+            graphs: graphs
+                .iter()
+                .filter_map(|g| g["graph"].as_str().map(str::to_owned))
+                .collect(),
+            rules: dir.join("rules.py").is_file(),
             dir: dir.into(),
             socket: self.socket.clone(),
         })
@@ -525,7 +538,7 @@ impl Dirs {
         // The handler process, when the directory has Python.
         let mut process = None;
         if process::has_python(&dir) {
-            let (started, loaded) = self.start_process(&name, &dir)?;
+            let (started, loaded) = self.start_process(&name, &dir, &checked.graphs)?;
             let mut violations = loaded.violations;
             violations.extend(taken.operations(&loaded.operations));
             violations.append(&mut collisions);
@@ -552,6 +565,7 @@ impl Dirs {
         }
         let enabled = send(client, "registry.enable", provider);
         lock(&self.staged).remove(&name);
+        lock(&self.staged_rules).remove(&name);
         if let Err(failed) = enabled {
             let refused = match failed {
                 crate::parts::Failed::Outcome(cardo_runtime::service::RequestOutcome::Command(
@@ -582,6 +596,7 @@ impl Dirs {
                         let _ = send(client, "document.close", json!({"document_id": done}));
                     }
                     let _ = send(client, "registry.disable", json!({"provider": name}));
+                    lock(&self.rule_processes).remove(&name);
                     return Err(fail(refused, &process));
                 }
             }
@@ -821,6 +836,7 @@ impl Dirs {
                 "read the kernel log, then unload again".into(),
             ));
         }
+        lock(&self.rule_processes).remove(name);
         if let Some(process) = &process {
             process.stop();
         }
@@ -1171,16 +1187,6 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
             "python takes only minimum".into(),
             "write \"python\": {\"minimum\": \"3.11\"}",
         );
-    }
-    for (file, task) in [("rules.py", "T-13545")] {
-        if dir.join(file).exists() {
-            push(
-                file,
-                "not_built_yet",
-                format!("{file} is not built yet"),
-                &format!("remove {file} until {task} lands"),
-            );
-        }
     }
     if dir.join("ledgers").is_dir() {
         push(

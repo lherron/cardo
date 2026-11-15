@@ -20,7 +20,7 @@ def main():
         result = _Process().load({"dir": str(base), "name": sys.argv[2]})
         for index, path in enumerate(sorted(base.rglob("*.py"))):
             relative = path.relative_to(base)
-            if "__pycache__" in relative.parts or (relative.parts[0] == "operations" and len(relative.parts) == 2):
+            if relative == Path("rules.py") or "__pycache__" in relative.parts or (relative.parts[0] == "operations" and len(relative.parts) == 2):
                 continue
             try:
                 # ProgramProcess puts the entry's directory on PYTHONPATH.

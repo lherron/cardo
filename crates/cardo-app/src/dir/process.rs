@@ -23,13 +23,15 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the process is started with and loads.
 #[derive(Clone)]
 pub(crate) struct Launch {
     pub(crate) worker: WorkerConfiguration,
     pub(crate) name: String,
+    pub(crate) graphs: Vec<String>,
+    pub(crate) rules: bool,
     pub(crate) dir: PathBuf,
     /// The kernel's own socket: a handler that connects to it is refused
     /// `reentrant_call`.
@@ -39,11 +41,22 @@ pub(crate) struct Launch {
 pub(crate) struct HandlerProcess {
     launch: Launch,
     runtime: Mutex<Option<WorkerRuntime>>,
+    busy: Mutex<bool>,
+    available: Condvar,
     /// Calls admitted whose completion has not yet reached the owner.
     in_flight: Mutex<usize>,
     idle: Condvar,
     draining: AtomicBool,
     retired: AtomicBool,
+}
+
+/// Release the process slot on every return path, including a failed call.
+struct Turn<'a>(&'a HandlerProcess);
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.0.busy.lock().unwrap_or_else(|p| p.into_inner()) = false;
+        self.0.available.notify_one();
+    }
 }
 
 /// The declarations a fresh process loaded.
@@ -59,12 +72,31 @@ impl HandlerProcess {
         let process = HandlerProcess {
             launch,
             runtime: Mutex::new(Some(runtime)),
+            busy: Mutex::new(false),
+            available: Condvar::new(),
             in_flight: Mutex::new(0),
             idle: Condvar::new(),
             draining: AtomicBool::new(false),
             retired: AtomicBool::new(false),
         };
         Ok((Arc::new(process), loaded))
+    }
+
+    pub(crate) fn rule_graphs(&self) -> &[String] {
+        if self.launch.rules {
+            &self.launch.graphs
+        } else {
+            &[]
+        }
+    }
+
+    /// A graph rule shares the directory process and the extension bound.
+    pub(crate) fn validate(
+        &self,
+        input: Value,
+        timeout: Duration,
+    ) -> Result<Value, DispatchFailure> {
+        self.call_inner("rules.validate", input, timeout)
     }
 
     /// Refuses new calls, then waits until every admitted call's
@@ -148,6 +180,28 @@ impl HandlerProcess {
         input: Value,
         timeout: Duration,
     ) -> Result<Value, DispatchFailure> {
+        // A rule queues behind the directory's handler, but that wait is
+        // part of its extension-check bound, not an unbounded mutex wait.
+        let deadline = Instant::now() + timeout;
+        let mut busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        while *busy {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(refusal(
+                    codes::CALL_TIMEOUT,
+                    "handler process is occupied past the call deadline",
+                    "keep rules.py and short handlers within the extension deadline",
+                ));
+            };
+            busy = self
+                .available
+                .wait_timeout(busy, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        *busy = true;
+        drop(busy);
+        let _turn = Turn(self);
+        let timeout = deadline.saturating_duration_since(Instant::now());
         let mut slot = self
             .runtime
             .lock()
@@ -313,9 +367,10 @@ impl WorkerCall for Call {
 /// `operations/*.py` under `dir`, so a directory with no Python starts no
 /// process.
 pub(crate) fn has_python(dir: &Path) -> bool {
-    std::fs::read_dir(dir.join("operations")).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|entry| entry.path().extension().is_some_and(|ext| ext == "py"))
-    })
+    dir.join("rules.py").is_file()
+        || std::fs::read_dir(dir.join("operations")).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "py"))
+        })
 }

@@ -664,6 +664,8 @@ impl Kernel {
                 })?;
         }
         adapter.worker_source(dirs.source());
+        adapter.graph_validator(dirs.rules(openings.limits.worker_call));
+        adapter.registry_changed(dirs.rules_changed());
         adapter.ledger_sources(openings.ledger_sources.clone());
         if let Some(store) = &store {
             adapter.subscriptions(store.subscriptions().clone());
