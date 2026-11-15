@@ -862,10 +862,11 @@ A node type may declare that a host can attach to its nodes: the contract's reso
 
 A product composes one attacher per attachable type with `CoreAdapter::attacher`; `core_adapter/resources.rs` finds the node, checks its type and frames the answer.
 
-**Descriptors.** The declared transport is `tmux-attach` on every kernel, and the answer's `transport` repeats it. The descriptor itself has two shapes, and a host reads `descriptor.transport` to tell them apart:
+**Descriptors.** The declared transport is `tmux-attach` on every kernel, and the answer's `transport` repeats it. The descriptor is the attacher's own, so the set of shapes is open: a host reads `descriptor.transport` to tell them apart and refuses one it does not know. Three are answered today:
 
 - **tmux** (no `transport` key): `{socket, target, mode, argv?, label?}`. `target` is `<session>:<window>`, neither part empty; a bare session would land on whatever window is active. `argv`, when present, is an absolute executable `tmux` path, an attach verb, `-S` equal to `socket` and `-t` equal to `target`, with none of the suite's `FORBIDDEN_TOKENS` (detaching other clients, killing, setting options, respawning). A host validates it and never builds its own target. cardo-proof's probe type `wiresuite.terminal` (provider `wiresuite-terminal`, fence `[generation]`) answers this shape for a window on a tmux server the suite starts, with `-r` in read-only mode.
 - **hrc-pty**: `{transport: "hrcpty", socket?, mode, argv, label?, bindingFence}`, HRC's own descriptor. `argv` is an `hrc-pty attach --socket <sock>` command that carries `--read-only` in read-only mode. It does not validate as the tmux shape. The praesidium kernel's `seat` (fence `[hostSessionId, generation, runtimeId]`) answers it for an hrc-pty seat, and Foundry's `work.seat` forwards it from HRC.
+- **hrc-stream**: `{transport: "hrc-stream", node, argv}`, HRC's descriptor for a seat whose terminal is on another node. `node` names that node, and `argv` is an `hrc-pty attach --seat <scope> --lane <lane>` command that carries `--read-only` in read-only mode. The praesidium kernel forwards it from the local HRC unchanged, so a remote seat attaches and is not refused. cardo's suite does not grade this shape; HRC's own remote-attach acceptance does.
 
 **Class `resources`** (in `wire_suite.py`). It runs where discovery declares an attachable type and is N/A elsewhere, derived like the client-write classes.
 
@@ -884,5 +885,5 @@ Break: `--mode resources` drops the window suffix from every `resource.attach` a
 
 **Explicitly unsupported.**
 - `canvas-stream` or any frame transport. No kernel serves frames.
-- A descriptor for a terminal on another node. The reason `remote` exists so a kernel can refuse one.
+- A tmux or hrc-pty descriptor for a terminal on another node: those two shapes name a local socket. A kernel that cannot reach another node's terminal refuses `resource_unavailable` with reason `remote`; one that can answers the hrc-stream shape.
 - A second resource kind (web view, PDF, image).
