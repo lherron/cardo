@@ -76,8 +76,8 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     {{rbuild}} --mac --pull {{mac_debug}}/cardo-proof cargo build --locked -p cardo-proof --features redproof
     mkdir -p target/debug
     cp -cf {{mac_debug}}/cardo-proof target/debug/cardo-proof-redproof
-    {{rbuild}} --mac --pull {{mac_debug}}/cardo-proof --pull {{mac_debug}}/cardo-ui --pull {{mac_debug}}/cardo-ui-p2 cargo build --locked -p cardo-proof -p cardo-ui
-    cp -cf {{mac_debug}}/cardo-proof {{mac_debug}}/cardo-ui {{mac_debug}}/cardo-ui-p2 target/debug/
+    {{rbuild}} --mac --pull {{mac_debug}}/cardo --pull {{mac_debug}}/cardo-proof --pull {{mac_debug}}/cardo-ui --pull {{mac_debug}}/cardo-ui-p2 cargo build --locked -p cardo-cli -p cardo-proof -p cardo-ui
+    cp -cf {{mac_debug}}/cardo {{mac_debug}}/cardo-proof {{mac_debug}}/cardo-ui {{mac_debug}}/cardo-ui-p2 target/debug/
     export CARDO_PROOF_PYTHON="${CARDO_PROOF_PYTHON:-$(command -v python3)}"
     export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
     work=$(mktemp -d /tmp/cardo-wire.XXXXXX)
