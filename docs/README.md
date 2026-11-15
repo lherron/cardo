@@ -22,6 +22,7 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 | [cardo-programs-v1.md](cardo-programs-v1.md) | spec | `crates/cardo-execution/src/program.rs`, `crates/cardo-execution/src/supervisor.rs`, `crates/cardo-execution/src/interpreter.rs`, `crates/cardo-execution/python/cardo/**` | `conformance/program_suite.py` |
 | [cardo-agent-v1.md](cardo-agent-v1.md) | spec | `crates/cardo-agent/**`, `crates/cardo-agent-contracts/**` | `conformance/agent_effect_suite.py` |
 | [cardo-ecosystem-contract-v1.md](cardo-ecosystem-contract-v1.md) | spec | `crates/cardo-runtime/src/wire.rs`, `crates/ui-domain/**` | `conformance/wire_suite.py`, `conformance/praesidium_live.py` |
+| [cardo-lattice-v1.md](cardo-lattice-v1.md) | spec | `crates/cardo-runtime/src/wire3/**` | `conformance/wire_suite.py` |
 
 - `cardo-core-semantics-v1.md`: Graphs, the Registry, fences, stage and commit, the write lane, history, receipts, durability.
 - `cardo-wire-v1.md`: The base socket contract and the per-product projections.
@@ -33,6 +34,7 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 - `cardo-programs-v1.md`: Hosting Python programs and the `cardo` Python package.
 - `cardo-agent-v1.md`: The effect authority for agent tool calls.
 - `cardo-ecosystem-contract-v1.md`: Vocabulary shared by kernels and hosts, the three kinds of verb, who the kernels and the host are.
+- `cardo-lattice-v1.md`: The lattice design: apps extend cardo, the one `cardo` CLI, discovery as the help, the reload contract, code mode, the protocol version. Most of it is not built yet; §14 is the build order and says what is.
 
 ## Guide and decisions
 

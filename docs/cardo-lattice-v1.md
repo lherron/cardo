@@ -1,0 +1,596 @@
+# cardo lattice v1: apps extend cardo, one CLI, discovery as the help
+
+Status: r8, 2026-11-15. This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r6 to r8 carry no Daedalus approval and the approval record does not cover them.
+
+Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
+
+## 0. What this is for
+
+**RULED (2026-11-15, `docs/decisions.md`):** cardo is the lattice every other Praesidium project is built on. A change to cardo is judged against three goals:
+
+1. **Agent-native.** An agent learns and operates any cardo app from the app's own runtime discovery, without reading product source.
+2. **Easily mounted.** Standing up a new app does not require a Rust crate.
+3. **Shared base.** A second mount adds only that app's own types and operations to what an operator must hold.
+
+Programs grow on cardo organically. An app is not designed whole and then mounted: it starts as one type or one handler in a directory, is operable at once, and gains operations, rules, programs and, if it needs them, Rust, without being remounted or relearned (§3.2, §3.5, §9). Every section below is judged by whether it keeps that growth cheap.
+
+What is true today, measured on 2026-11-15:
+
+- Ten products link cardo on eight different git revs, against the one-collective-rev ruling.
+- Mounting costs a Rust crate and between about 110 lines (agent-spaces' `raspd`) and about 18,000 lines (Arris) of glue.
+- Four of the ten products write their own `DispatchAdapter` instead of composing `CoreAdapter`.
+- Each product ships its own CLI. cardo ships none.
+- An operator using Arris never calls a cardo verb. Arris sends its own verbs, keeps a hand-written operation table for its help, carries its refusals as JSON inside cardo's message string, and shifts revisions by one. cardo's conformance suite holds an alias table so that Arris passes.
+
+This spec does not change core semantics: fences, stage and commit, the registry, the write lane, history, receipts and persistence stay as `cardo-core-semantics-v1.md` states them, under the new names of §1.
+
+### 0.1 The six product claims
+
+Each is a gate in §12. Nothing else in this spec is gated. They are in the order the campaign can prove them (§14).
+
+1. A `cardo` CLI and a kernel one minor protocol version apart work together; a major version apart refuse with one line that says which side to move.
+2. An agent adds an operation to a running app and calls it, without a restart.
+3. An agent makes a change of several operations to an app in one script and one step: one commit, and only what the script prints comes back.
+4. An operator drives Arris end to end (create, edit, undo, deliver) through the `cardo` CLI alone.
+5. An operator who knows one app operates a second with only that app's card added to its context.
+6. An agent that has never seen cardo stands up a new app from a directory, with no Rust and no build, and operates it.
+
+## 1. Vocabulary
+
+**RULED (2026-11-15):** "document" is renamed **graph**. The name cardo stays.
+
+| Term | Meaning | Replaces |
+|---|---|---|
+| **extend** | What an app does to cardo: cardo runs the lifecycle and the app fills openings. Replaces "embed". | "embed" |
+| **lattice** | What cardo is: the structure programs grow on. Like a bone scaffold, it offers openings (a type, an operation, a handler file, a feed), a program starts small in one and grows, and the lattice stays and carries it. Praesidium is the latticework. Used in prose only; nothing in code or on the wire is named lattice. | — |
+| **app** | A set of declarations and programs with one name. An app runs as one or more instances. | "product", "domain" as a noun for the whole |
+| **instance** | One running copy of an app, with its own kernel, socket, lock and saved state. An app that runs once has one unnamed instance; an app that runs several names each (`arris:roadmap`, `foundry:cardo`). | — |
+| **kernel** | The running process that serves one instance of an app on one socket. | unchanged |
+| **graph** | A set of typed nodes joined by declared references, under one fence. | "document", `doms` |
+| **node**, **type**, **hierarchy**, **fence**, **receipt**, **revision**, **generation**, **operation** | Unchanged. | — |
+| **provider** | Anyone who contributes declarations to the registry: the base provider `cardo`, an app's own, a program's. | "domain" (as contributor), "extension" |
+| **rules** | An app's whole-graph validation, in Rust (`Rules`, today's `Domain` trait) or Python (§3.4). | `Domain` |
+| **handler** | The code behind one operation. | "operation binding" |
+| **program** | A Python child a kernel supervises. It may serve handlers, validate, ingest, or run its own loop. | "worker", "extension", "source" as separate ideas |
+| **feed** | A declared link from a source to a graph through an ingest operation. | "ingest binding" |
+| **address** | `{app, graph, id}` held as payload in another graph. | "binding" in the ecosystem contract |
+| **owner** | One thread inside a kernel that owns a set of graphs. A kernel has one or several (wire v2 §15). Graph names are unique within an owner, not within a kernel. | unchanged |
+| **mount** | The name an operator addresses: `<app>` for an app's only instance, `<app>:<instance>` otherwise. It is bound to a live kernel socket, in the operator's CLI or in a viewer. | unchanged |
+| **viewer** | A process that mounts kernels and draws them for a person. Loggia is one. | "host" |
+| **opening**, **service** | An opening is a named place an app puts its own code or declarations (§9.2). A service is the opening for a product's own threads. | "embedding" |
+| **card** | The compact description of one app that an operator loads (§6.3). | — |
+
+"Host" is retired as a noun because it meant both the `cardo-host` crate and Loggia. The crate becomes `cardo-app` (§9).
+
+On the wire, every `document.*` operation becomes `graph.*`, `document_id` becomes `graph`, the fence kind `whole_document` becomes `whole_graph`, and `fences_on: "document"` becomes `"graph"`. This is the protocol's major version 3 (§10). There are no aliases: a kernel speaks 3 or it speaks 2.
+
+## 2. Process model
+
+- **One instance is one kernel process**, with one socket and one single-instance lock. Instances crash, restart, reload and change cardo version independently. A declared app (§3) served from its directory is one instance unless it is started with `--instance`.
+- **One kernel serves many graphs.** The directory is the app, not the graph.
+- **Python runs in children.** Each program is a child the kernel spawns, supervises and kills on a missed deadline (`cardo-programs-v1.md`). A program can never corrupt kernel state: it proposes, and the kernel commits.
+- **The `cardo` CLI is a short-lived client.** It reads the kernel registry (§4), connects to one socket and exits. No process sits between an operator and a kernel.
+- **An app with Rust runs in its own binary and process.** A product with in-process state (Arris's window, HRC's daemon, a game engine) builds a binary whose `main` is `cardo_app::App…run()` (§9). cardo runs its lifecycle; its own code runs in the openings, in the same process. An operator cannot tell it from an app with no Rust.
+
+**RULED (2026-10-29), kept:** cardo is not a platform process. Nothing in this spec routes, brokers or proxies requests.
+
+**Amended (Lance agreed 2026-11-15):** `docs/decisions.md` §6 rejected a cardo application host that loads product domains as plugins. That entry now applies only to products with in-process state. An app with none is served by the generic kernel of §3.
+
+### 2.1 Staying up
+
+`cardo serve DIR` runs in the foreground. `cardo supervise` is one small process, started by launchd, that reads a list of app directories from `~/praesidium/var/state/cardo/apps.json` and keeps one `cardo serve` running for each: start, read the ready line, restart with the backoff `cardo-execution`'s `Supervisor` already has, stop on SIGTERM. It never opens a kernel socket. `cardo up DIR` and `cardo down NAME` edit the list. A viewer or a product that starts its own kernel does not use it.
+
+## 3. The declared app
+
+### 3.1 The directory
+
+```
+my-app/
+  app.json              name, version, graphs, feeds, limits
+  types/*.json          node types, families, hierarchies
+  operations/*.py       handlers, one or more per file
+  rules.py              optional whole-graph rules
+  programs/*.py         optional long-running programs
+  guides/*.md           optional prose, served through discovery (§6.4)
+  requirements.txt      optional third-party Python packages (§3.7)
+```
+
+`app.json` is a closed object:
+
+```json
+{
+  "name": "notes",
+  "version": "0.1.0",
+  "protocol": 3,
+  "graphs": [{"graph": "main", "durability": "per_commit", "history": {"bounded": 200}}],
+  "feeds": [],
+  "python": {"minimum": "3.11"}
+}
+```
+
+The directory is source only. Everything a running instance writes (saved graphs, environments, logs) is under the root, in `state/<app>/` and its siblings (§9.1), so a directory can be checked in, copied and served by several instances.
+
+`name` is the app's name, and the mount name of its only instance. It may not be one of the CLI's top-level commands (§5.2); such a name refuses the start `name_reserved`. A graph listed here is opened at start and restored from the instance's state directory when its file exists. An app may also open graphs at run time with `graph.open`.
+
+### 3.2 What `cardo serve DIR` composes
+
+The generic kernel is an `App` (§9) with no Rust opening filled: core edits only, and one program process for the app's Python. It:
+
+1. reads and checks the directory, refusing with one line per violation, in the refusal shape of §6.2;
+2. enables one provider, named after the app, from `types/` and from the operations the Python declares (§3.3);
+3. opens the listed graphs;
+4. writes its registry record and prints the ready line.
+
+Every type a declared app declares admits the generic `node.*` verbs unless it sets `edits: "handlers_only"`. So an app with types and no Python is already operable: create, patch, link, remove, query, watch, undo.
+
+### 3.3 Handlers
+
+A handler is a Python function with a decorator. The decorator's arguments and the function's signature are the declaration:
+
+```python
+from cardo import operation, Graph
+
+@operation("notes.archive", effect="write",
+           example={"older_than_days": 30})
+def archive(graph: Graph, older_than_days: int = 30) -> dict:
+    """Archive every note older than the given number of days.
+
+    :param older_than_days: Notes last changed more than this many days ago are archived.
+    """
+    old = graph.query("note", where={"age_days": {"gt": older_than_days}})
+    return graph.propose([{"patch": {"id": n.id, "payload": {"archived": True}}} for n in old],
+                         value={"archived": len(old)})
+```
+
+- The input schema comes from the parameters and their annotations, the description from the docstring, and each parameter's description from a `:param name:` line. A parameter with no annotation, or with no `:param` line, refuses the load (§6.1 requires a description for every argument).
+- A write handler receives a read-only snapshot and returns proposed edits, exactly as an extension operation does today (semantics §6.2). Its reads are recorded and become the node-scoped fence of its proposal. This builds the automatic read recording that semantics §12 lists as not built, for handlers only.
+- A read handler (`effect="read"`) returns a value and proposes nothing.
+- An unfenced handler (`graph=None` in the decorator) is addressed to the app, not to a graph, and may act outside cardo: call another system, or write the app's store when it has one (§9.3).
+- A handler never holds kernel state between calls. State lives in a graph or in the app's own store.
+
+### 3.4 Rules
+
+`rules.py` may define `def validate(graph: Graph, changes: Changes) -> list[Violation]`. It runs in the program process for every stage that changes the graph, in the write lane, with the timeout extension checks have today. A violation refuses the batch with the violation's `path`, `rule`, `message` and `fix`. An app with no `rules.py` has schema and structural checks only.
+
+This is slower than Rust rules: one process round trip per commit. That is the accepted cost of having no build. An app that needs faster rules fills the Rust rules opening (§9).
+
+### 3.5 Hot modification
+
+This is the hot level of the reload contract (§3.6). The kernel watches `types/`, `operations/`, `rules.py` and `guides/`. On a change it loads the new declarations in a fresh program process and issues one `registry.reload`. A change under `programs/` is the warm level, and restarts only that program. `requirements.txt` is not watched; it is compared at each reload, and a difference refuses the reload (§3.7).
+
+For a hot change:
+
+- A load that fails, or a reload the registry refuses, leaves the running generation serving. The refusal is written to the kernel's log and returned by `cardo <app> status`, with a fix line per violation.
+- A load that succeeds raises the generation. Stages in flight at the old generation refuse `registry_generation_moved`, as today.
+- A type whose schema changed in a way existing nodes fail becomes unavailable content for those nodes (semantics §8.2). Nothing is migrated.
+- `cardo <app> reload` forces the same path. `cardo dev DIR` is `cardo serve DIR` with the reload outcome also printed to the terminal.
+
+### 3.6 The reload contract, for every kernel
+
+§3.5 is one level of a contract that every kernel follows, with or without Rust. A change reaches a running app at one of three levels, and each looks the same to a client whatever the app:
+
+| Level | What changed | What happens | What a client sees |
+|---|---|---|---|
+| **Hot** | Declarations, Python handlers, guides in a loaded directory | Fresh program process, one `registry.reload` | Same pid and incarnation; `generation` rises; stages at the old generation refuse `registry_generation_moved` |
+| **Warm** | A long-running program's file | The kernel stops that program and starts it again (programs v1 §2) | Its operations answer `program_unavailable` until it is back; everything else is untouched |
+| **Cold** | Rust: rules, Rust handlers, the kernel itself; a new Python environment (§3.7) | The process restarts (`cardo <mount> restart`, §5.2) | A new `incarnation`; fences answer `stale_session`; subscriptions end and are taken again (wire v2 §3.5) |
+
+Rules that hold at every level:
+
+- **A failed change leaves the old thing serving.** A load that fails keeps the running generation; a program that fails to start keeps its operations declared and unavailable; a kernel that fails to start is not live, and its registry record says why (below).
+- **One trigger and one report.** The kernel watches what it loaded, and `cardo <mount> reload` forces the hot and warm paths. A cold change is `cardo <mount> restart`. `cardo <mount> status` answers, for the last change at each level: when, the outcome, and a fix line per violation. Each change also emits one event (`registry.reloaded`, `program.restarted`, or the new incarnation's `kernel.started`) on the kernel's event stream, with the generation or incarnation it produced.
+- **A cold failure is reported from the registry record, because there is no kernel to ask.** Only the holder of the single-instance lock ever writes the record. The builder takes the lock first; a start that does not get it writes nothing, says so on stderr and exits 75, so a duplicate start cannot disturb a serving kernel's record. With the lock held, the builder writes the record before anything else, with `state: "starting"`, and rewrites it as `"serving"` at the ready line or as `"failed"` with `failure: {at, code, message, fix, log}` when start refuses. A record whose pid is gone while still `"starting"` is a start that died without reporting; `log` names where its stderr went. `cardo <mount> status` on a mount that is not live reads the record, prints that state and failure, and exits 75. No event is emitted for a failed cold start, since no stream exists; the next kernel that does serve carries `previous_start: {state, at, code}` in its `kernel.started` event. Liveness is unchanged: a record is live only when its pid holds the lock (§4), so a `"starting"` or `"failed"` record never routes a request.
+- **Saved state is never touched by a reload.** A graph keeps its nodes; a node whose type no longer checks becomes unavailable content (semantics §8.2).
+- **Every app gets this from `run`.** Python loaded through `.dir(dir)` follows the contract with no product code. Python a product starts some other way (its own worker configuration) does not, and moving it under `.dir(dir)` is part of that product's conversion.
+- **Rust is never hot.** There is no dynamic loading of native code into a kernel (§13). An app that wants a part to be hot keeps that part in Python.
+
+A viewer's own hot reload (Loggia's plugins, islands and native-hot surfaces) is the viewer's and is outside this contract.
+
+The conformance suite grades the hot and warm levels on the reference app and the cold level through the existing restart class, each with a break mode: a failed load that replaces the generation, a restarted program whose operations vanish from discovery, a restart that keeps the old incarnation, and a start refused before serving whose record does not say `failed` with a fix line.
+
+### 3.7 Python dependencies
+
+**RULED (Lance, 2026-11-15):** installing packages is an explicit step. A kernel never builds or deletes an environment; it only reads one at start.
+
+cardo's own Python package is standard library only. An app that needs other packages lists them in `requirements.txt` in its directory, in pip's format. This holds for any loaded directory, with or without Rust.
+
+- **Install.** `cardo deps install DIR` builds a virtual environment for the app that directory belongs to, at `<root>/state/<app>/venv/<n>/`, numbered upward, from the app's pinned interpreter (programs v1 §3): `python -m venv`, then `pip install -r`. It is built in the place it will always live and never renamed or moved, because the scripts pip installs name their interpreter by absolute path. On success it stores a copy of `requirements.txt` beside the environment and points `venv/current` at it. On failure it removes what it built, leaves `current` alone, and exits 1 with pip's last lines. Two installs for one app run one after the other, on a lock the install command holds.
+- **Start.** A kernel whose directory has a `requirements.txt` reads `venv/current` and compares the stored copy with the file. If they match, every program and handler process of that kernel starts from that environment's interpreter, with cardo's package directory first on the path, and the registry record carries `venv: <n>`. If they differ, or there is no environment, start is refused `dependencies_not_installed` with the fix line `cardo deps install DIR`, reported as any failed cold start (§3.6). A directory with no `requirements.txt` runs on the pinned interpreter as today.
+- **A kernel keeps the environment it started on.** Handler and program files still reload hot. A changed `requirements.txt` does not: the reload is refused `dependencies_not_installed` with the same fix line, and the running generation keeps serving on its environment. Picking up new packages is a cold change: `cardo deps install DIR`, then `cardo <mount> restart`.
+- **Instances share safely.** Several kernels of one app read the same environments, and none of them writes there.
+- **Prune.** `cardo deps prune DIR` deletes every environment of that app that is neither `current` nor named by a live registry record. Nothing else ever deletes one.
+- **Not cardo's.** Pinning and lock files are the app's. cardo resolves nothing, mirrors nothing and shares no environment between apps. Reaching a package index is the node's concern.
+
+## 4. The kernel registry
+
+Every kernel keeps one record. It writes the record as its first act after taking the single-instance lock, with `state: "starting"`, rewrites it as `"serving"` at the ready line or `"failed"` when start refuses (§3.6), and removes it on a clean exit:
+
+`~/praesidium/var/run/cardo/kernels/<name>.json`
+
+```json
+{"name": "notes", "socket": "/…/notes/kernel.sock", "pid": 4411,
+ "protocol": {"major": 3, "minor": 0}, "cardo": "<git sha>",
+ "incarnation": "…", "started_at": "…", "dir": "/…/my-app", "graphs": ["main"],
+ "state": "serving", "failure": null, "venv": null}
+```
+
+- `name` is the mount, and is unique on a node. A second kernel with a live record's name refuses to start, exit 75, as the single-instance lock does today. An app that runs several instances names each (`arris:<stem>`, `foundry:<project>`); the part before the colon is the app.
+- The record also carries `start: {by, argv, cwd}`, where `by` is `start`, `supervise` or `foreground`, so that `cardo <mount> restart` knows how the kernel was started (§5.2).
+- A record is live when its pid holds the lock beside its socket. A reader checks that and ignores a stale record; the next start replaces it.
+- `cardo-app` writes and keeps the record, so every app gets it without code of its own. Arris's private serve registry is retired by its conversion (§11).
+- The registry is per node. Reaching another node's kernels is the transport's job (ssh, HRC federation), as the ecosystem contract already says.
+
+## 5. The `cardo` CLI
+
+### 5.1 Rules
+
+- **Every command names its mount.** There is no current app, no `cardo use`, and no environment variable that selects one. `cardo <mount> <verb> …`.
+- **The full address is `<mount>[@<owner>][/<graph>]`** (§5.4). `@<owner>` is required when the kernel has several owners and no default; `/<graph>` is required when the addressed owner serves more than one graph.
+- **Output is one JSON object on stdout**, the wire's result, with `--text` for a table. Exit codes: 0 ok, 1 refused (the refusal on stdout), 2 usage, 3 a wait, watch or run ended on its time bound, 4 a script run by `cardo run` raised (§5.7), 7 outcome unknown (the reply to a write was lost), 75 no such live mount.
+- **A fence comes from a read.** Every read prints a `fence` token. A write takes `--fence TOKEN`; the token carries the mount, graph, session and either the revision or the reads. A token from another mount or graph is refused `fence_mismatch` by the CLI before anything is sent. There is no flag that means "whatever is current".
+- **The CLI holds no app code.** Every app-specific word it prints comes from that kernel's discovery at that moment.
+
+### 5.2 Verbs
+
+This table is the whole command surface. A top-level command (one with no mount) is a reserved name: no app may be named it (§3.1). A verb that follows a mount is a base verb: no generated subcommand may take its name (§5.5).
+
+| Verb | Does |
+|---|---|
+| `cardo ls` | Live mounts: name, app, graphs, protocol, uptime |
+| `cardo help [search WORDS]` | The base card (§6.3); search across every live mount and the base |
+| `cardo <m> card` | The app's card |
+| `cardo <m> describe NAME` | One operation or type in full, with its example |
+| `cardo <m> query TYPE [--where …] [--fields …]` | `graph.query`; prints rows and a fence |
+| `cardo <m> get ID` | One node and a node-scoped fence |
+| `cardo <m> op NAME [ARGS-JSON] [--fence T]` | Any declared operation, in the raw form |
+| `cardo <m> <operation words> [--flag value …]` | Any declared operation, as a generated subcommand (§5.5) |
+| `cardo <m> batch FILE --fence T` | Several operations as one commit (§5.7) |
+| `cardo <m> set`, `patch`, `link`, `unlink`, `remove` | The generic node verbs |
+| `cardo <m> undo`, `redo` | With a fence |
+| `cardo <m> watch TYPE [--where …] --for SECONDS` | Diffs as JSON lines, ending after the bound with a cursor to resume from |
+| `cardo <m> wait TYPE [--where …] --until EXPR --timeout SECONDS` | Block until a row of that type matches. `EXPR` is `field=value[,value]`, `gone`, or `any`. It reads current state first, so a condition already true answers at once, then follows `query.subscribe`. Exit 0 with the matching row and a fence; exit 3 on timeout. It sees the state at the moment of each call and every change while it is waiting. It does not see a condition that became true and false again between two calls, and makes no claim to: `wait` is for a state that holds, and a caller that must see every event follows a ledger (next row). No new wire operation. |
+| `cardo <m> follow SOURCE [--filter …] [--after CURSOR] --for SECONDS` | The rows of a ledger source (wire v2 §3.7) as JSON lines, ending with the durable cursor to resume from. Resuming from that cursor skips and repeats nothing. For an app that declares no ledger source it refuses `source_unknown`. |
+| `cardo <m> diff --since RECEIPT\|REVISION` | What changed, from the ring or the app's ledger |
+| `cardo <m> status` | Generation, last change at each reload level, programs, feeds, bootstrapping; for a mount that is not live, its record's state and failure |
+| `cardo <m> reload` | Force the hot and warm reload paths (§3.6) |
+| `cardo <m> stop` | Ask the kernel to shut down in order (§9.1) and wait until its lock is released. Sends the built-in `kernel.stop`. |
+| `cardo <m> restart` | Stop, then start again from the record's `start` (§4). A kernel started by `cardo <app> start` is run again with the same arguments; one under `cardo supervise` is stopped and the supervisor starts it; one running in the foreground of a terminal refuses `restart_unsupported`, with the fix line to stop it and run it again there. Waits for `serving`, and prints the failure and its fix line if the record reads `failed`. |
+| `cardo <m> help [TOPIC]` | The app's guides (§6.1) |
+| `cardo <m> tools` | Tool definitions generated from discovery |
+| `cardo <m> log [--for SECONDS]`, `perf` | The kernel's log lines and `perf.snapshot` |
+| `cardo apps` | Installed apps beside live ones (§5.5) |
+| `cardo <app> start [ARGS]` | Run an installed app's binary and wait for `serving` (§5.5) |
+| `cardo new DIR`, `cardo dev DIR`, `cardo serve DIR` | Scaffold, serve with reload output, serve |
+| `cardo check DIR` | Validate a directory with no kernel running: `app.json`, types, and every Python file loaded in a scratch process on the app's interpreter and current environment. Prints one refusal line per violation and exits 1, including `dependencies_not_installed` when `requirements.txt` differs from the installed environment. |
+| `cardo deps install DIR`, `cardo deps prune DIR` | Build the app's virtual environment from `requirements.txt`; delete environments no live kernel started on (§3.7) |
+| `cardo <m> dir` | The directory or directories this kernel loads Python and types from |
+| `cardo python [SCRIPT] [ARGS]`, `cardo <m> python [SCRIPT]` | The pinned interpreter with the `cardo` package: a prompt, or a script. With a mount, `app` is that mount (§5.6). |
+| `cardo up DIR`, `cardo down NAME` | Edit the supervised list (§2.1) |
+| `cardo run [SCRIPT]`, `cardo stubs`, `cardo tools --code` | Code mode (§5.7) |
+| `cardo <m> conform` | Run the wire suite against the mount |
+
+The same surface is offered as agent tools: `cardo <m> tools` prints tool definitions generated from discovery (today's `CoreAdapter::agent_tools`), so a harness that prefers tools to a shell gets the identical operations.
+
+### 5.3 What a product CLI keeps
+
+Nothing it must keep. Operations are reached as generated subcommands, and starting the product's process is `cardo <app> start` (§5.5). A product may keep a binary name as an alias.
+
+### 5.4 Owners are named on every request
+
+Wire v2 §15 selects an owner per connection with `owner.select`, and the selection ends with the connection. A CLI command is one connection, so a selection made by one command is gone before the next, and two owners may each serve a graph of the same name. Protocol 3 therefore replaces the per-connection selection with a per-request one:
+
+- **The request envelope gains an optional top-level `owner`**, beside `id`, `op`, `args`, `cause`, `client` and `caller`. The wire routes that request to that owner. A subscribe carries it once, and the stream stays with that owner.
+- **`owner.select` is removed.** No connection holds a selection, so nothing is lost on disconnect and a long-lived client and a one-shot client address an owner the same way. `owner.list` stays and is answered by the wire.
+- **With no `owner`:** a kernel with one owner, or with a default owner, routes to it. A kernel with several and no default refuses `owner_required`, with the live owner names in `details` and a fix line that shows the address to use. Arris's multi-frame board is this case.
+- **An unknown owner** refuses `owner_unknown`, with the same details.
+- **A fence token names its owner.** The CLI refuses a token whose mount, owner or graph differs from the command's (`fence_mismatch`), before anything is sent.
+- **Discovery is per owner**, as today: `cardo <mount>@<owner> card` is that owner's card. Owners of one kernel that share a provider set share one card body, and `cardo <mount> card` on a multi-owner kernel answers the owner list with one line each.
+- **`cardo ls` lists owners.** For each live kernel it calls `owner.list` and prints one row per owner, `arris:roadmap@frame-2`, so every destination an operator can address is on screen. The registry record does not list owners, because they come and go while the kernel runs.
+
+This supersedes the selection half of contract `cardo.wire-v2-owner-routing` for protocol 3 (§15). Its routing rules, that an owner's graphs and discovery are its own and that owners are isolated, are unchanged.
+
+### 5.5 An app extends the CLI through its declarations
+
+The CLI holds no app code, and an app still gets a CLI surface of its own. Everything below is generated from what the app declares; nothing is installed into `cardo`.
+
+- **Every operation is a subcommand.** `cardo <mount> <operation> [--flag value …]`: the operation name with dots as spaces (`scenario.add_node` is `cardo arris:roadmap scenario add-node`). A first segment equal to the app's name is dropped (`notes.archive` is `cardo notes archive`), unless what remains would begin with a base verb of §5.2, in which case the full name is kept (`notes.status` is `cardo notes notes status`). The rule depends only on the operation's own name, so adding an operation never renames another's command. A `cli` name that begins with a base verb is refused at enable. Flags are the top-level fields of the input schema, typed from it: a boolean is a switch, an array repeats, an object or map takes JSON. `--help` on any level prints the description, the flags with their descriptions, and the declared examples in this form. `cardo <mount> op NAME JSON` stays as the raw form.
+- **Declared shape hints.** An operation declaration may carry `cli: {name?, positional?: [field], group?}`: a shorter command name, which fields are positional, and the group it is listed under in `cardo <mount> --help`. Like presentation hints they are closed and advisory, checked at `registry.enable` (a name collision or an unknown field is `activation_refused`), and they change nothing on the wire.
+- **Files in and out.** Two schema kinds, `file_in` (in an input schema) and `file_out` (in an output schema), each declaring the forms it supports: `forms: ["bytes"]`, `["path"]` or both. The client picks the form per call, and the rule is the same in both directions:
+  - **Path** means a path on the kernel's filesystem. The CLI uses it only for a mount it found in this node's registry, where the kernel's filesystem is its own: it sends `{"path": <absolute>}` for a `file_in`, and for a `file_out` asks `{"as": "path"}` and then copies or moves the returned file to `--out`.
+  - **Bytes** means the content travels on the wire, base64 in the JSON value: `{"bytes": …}` in, `{"as": "bytes"}` asked and `{"bytes": …}` returned, which the CLI writes to `--out`. The CLI uses it for any mount it reached over a transport, and for a local mount when the declaration has no path form. Discovery declares `file_bytes_max` (32 MiB by default); a file over it refuses `file_too_large` in either direction.
+  - A call that needs a form the declaration does not support refuses `file_form_unsupported` before the handler runs, with a fix line naming the forms that work. So an operation that returns only a path, called over a transport, refuses plainly and never answers with a path the client cannot read.
+  This is what lets `import-svg IN.svg` and `render --out page.png` be operations.
+- **Composites are operations.** A command that does several things (Arris's deliver: save, reopen, render, compare) is one operation the kernel serves, so every client gets it. The CLI never runs an app's recipe.
+- **Starting an app is a cardo command.** An app's install writes one record, `<root>/state/cardo/apps/<app>.json`: `{app, binary, start: {args, instance_from}, description}`. `cardo <app> start [ARGS]` runs that binary with the standard arguments and waits for its registry record to say `serving`; `cardo apps` lists installed apps beside live ones. So `cardo arris start diagram.arris.json --gui` replaces `arris serve diagram.arris.json --gui`, and a product needs no CLI of its own. A product may still ship a binary name that is a thin alias for `cardo <app> …`.
+- **Help is the app's.** `cardo <mount> help [TOPIC]` prints the app's guides (§6.1), and `cardo help search` already covers them.
+
+Not offered: code an app ships that runs inside the `cardo` process, and per-app output formatting beyond `--text`'s table. An app that wants a richer client writes one; it is a convenience, and §8 still requires that everything be reachable without it.
+
+### 5.6 Python as an operator path
+
+An operator may drive any app from Python, as a client:
+
+```python
+import cardo
+app = cardo.mount("arris:roadmap")            # or run under `cardo arris:roadmap python`
+rows = app.query("box")                        # rows and a fence, as the CLI prints
+app.ops.scenario_add_node(id="q", name="Queue", fence=rows.fence)
+```
+
+- **It is the same door.** A script reaches exactly what `cardo <mount> …` reaches: declared operations, through the wire, under the same fences and refusals. It can do nothing the CLI cannot; it adds loops, conditions and batches. `cardo.mount` is §7's client, so its operations, argument checks and refusal classes come from discovery.
+- **It runs outside the kernel.** `cardo python` starts the pinned interpreter in the operator's shell. Nothing an operator writes this way is loaded into an app.
+- **No code is sent to a kernel.** There is no `eval` operation and no way to run an operator's Python inside a kernel or a program process. An operator who wants logic to run inside the app writes a handler file (§3.3): it is declared, discoverable, reloadable, and there for the next operator.
+- **A script is never required.** §8 holds: an app whose operator must import an app-specific library to get work done fails conformance. An app's Python helpers, if it ships any, are a convenience over its declared operations.
+
+### 5.7 Code mode
+
+**RULED (Lance, 2026-11-15):** cardo supports code mode, with queued batches. An agent writes one Python script against the apps it is operating; the script runs in one step; only what it prints returns to the agent. §5.6 is the base: the script is a client, outside every kernel. This section adds what makes one script worth one step.
+
+**One-shot runs.** `cardo run [SCRIPT | -] [--timeout SECONDS] [--max-output BYTES]` runs a script on the pinned interpreter with the `cardo` package.
+- Standard output is returned up to the cap (64 KiB by default). Past it the output is cut with a line that says so, and the whole of it is in the run's directory.
+- Exit codes: 0; 1 when the script ended on an uncaught refusal, printed as the usual one line with its fix; 3 on the time bound (120 s by default); 4 on any other uncaught exception, with the last lines of the traceback.
+- Each run has a directory under `<root>/run/cardo/runs/`, holding the script, its full output and the wire transcript (`cardo.wire`'s existing transcript), so a failed run can be read afterwards. cardo keeps the last 50.
+- `cardo tools --code` prints one tool definition, "run this Python against cardo", whose description is the base card plus how to discover from inside a script. A harness may offer it beside or instead of the per-operation tools.
+
+**Discovery from inside the script.** `cardo.mounts()`; `app.card()`; `app.describe(name)`; `cardo.search(words)`, the same index as `cardo help search`; and `help(app.ops.NAME)`, since every operation's description, arguments and examples are its docstring.
+
+**The API as files.** `cardo stubs [--out DIR]` writes one Python file per operation group for each live mount, with signatures and docstrings and the card as the directory's README, by default under `<root>/run/cardo/api/<mount>/`. Each file's header carries the generation it was written from. They are for reading and searching; `cardo.mount` never imports them.
+
+**Several apps.** A script may mount any number of apps. Nothing is atomic across two apps or two graphs (§13).
+
+**Queued batches.** Without a batch, each operation is its own commit. A script groups operations on one graph into one commit:
+
+```python
+ids = app.ids(2)                                   # ids.provision, so later calls can name new nodes
+with app.batch(fence=rows.fence) as b:
+    b.ops.scenario_add_node(id=ids[0], name="Queue")
+    b.ops.scenario_add_node(id=ids[1], name="Worker")
+    done = b.ops.scenario_layout(page="fit")
+print(done.value)                                  # results exist after the block
+```
+
+- Inside the block a call sends nothing and returns a placeholder. Leaving the block sends one request. An exception inside the block sends nothing.
+- On the wire it is one new built-in, `graph.batch {graph, target, calls: [{op, args}]}`. A call may be a generic node verb or any operation its provider declares with `fences_on: "graph"`, `effect: "write"`, `kind: "command"`, on that one graph. An operation that declares `idempotency` or `holds`, an unfenced one, an ingest one, or a read refuses the batch `batch_call_unsupported` with the call's index.
+- The kernel applies the calls in order to one candidate. Each handler, Rust or Python, sees the candidate as the calls before it left it, so "add, then lay out" works. Schema and structural checks run as each call's edits are applied; the app's rules run once, on the final candidate. The write lane is held from the first call to the commit, as it is for one extension operation today (semantics §4.3).
+- It is atomic: one revision, one receipt, one undo step, or nothing. A refusal from any call refuses the batch, with that call's refusal under `details.call: {index, op}`.
+- One fence covers the batch, whole-graph or node-scoped. The reply carries `results`, one per call in order, and the placeholders take their values from it.
+- At most 1,000 calls; more refuses `batch_too_large`.
+- One deadline covers the whole batch, from its first call to the commit: 30 seconds by default, declared in discovery as `batch_seconds_max`. A batch that passes it refuses `batch_timeout` with the index of the call that was running, commits nothing and releases the write lane.
+- `cardo <m> batch FILE --fence TOKEN` sends the same request from a file of calls, one JSON object per line, so a batch needs no Python (§8).
+
+**One read API.** The object a script reads through (`app.query`, `app.get`) and the `Graph` a handler receives (§3.3) have the same read methods with the same results. A script that proved useful becomes a handler by moving its body under `@operation` and returning `graph.propose(...)` where it called a batch. That is the intended path from a one-off to part of the app.
+
+Not offered: a sandbox for scripts (they are the operator's own process on the operator's node); a stage held open that a script can read from before it commits (removed 2026-09-25; a batch's later calls see its earlier ones on the kernel, and that is the whole of it); code sent to a kernel.
+
+## 6. Discovery as the help
+
+### 6.1 Additions to discovery
+
+- **Per-field prose.** Every schema node may carry `description`. A provider's operation whose input has a field with no description is refused at `registry.enable` (`activation_refused`, rule `undescribed_argument`).
+- **Examples.** An operation declaration may carry `examples: [{args, note?}]`. Each is checked against the input schema at enable.
+- **An open map kind.** `{"kind": "map", "values": <schema>}`: string keys, values of one schema. It closes the gap that makes Arris declare its arguments as opaque `json`.
+- **Narrow reads.** `registry.discover {operation: NAME}` or `{type: NAME}` answers one entry. `{since: GENERATION}` answers the entries added, changed and removed since that generation, or the whole when the kernel no longer knows. `{card: true}` answers the card (§6.3).
+- **Guides.** `registry.discover {guide: NAME}` answers one file from `guides/`; the card lists their names and first lines.
+
+### 6.2 One refusal shape
+
+A refusal is `{code, message, details: {violations: [{path, rule, message, fix}]}}`, as wire v2 §8 has it, with two changes:
+
+- `fix` is a required string for every violation a provider raises: one sentence that says what to send instead. cardo's own refusals all gain one. A provider violation with no `fix` is a `provider_contract_violation` in the kernel's log and is answered with `fix: ""`.
+- A product code is a code in discovery's `errors`, declared by its provider. A provider may not put structured data in `message`.
+
+The CLI prints a refusal as one line, `code: path: message -- fix: …`, and the JSON beside it.
+
+### 6.3 The card
+
+The card is what an operator loads to operate an app. It is generated, never written by hand:
+
+```
+notes 0.1.0 · protocol 3.0 · generation 4 · graphs: main
+types      note(title, body, archived) key: title · tag(name)
+operations notes.archive(older_than_days=30) write   Archive every note older than the given number of days.
+           notes.export(format) read                  …
+guides     getting-started: How to file and find notes
+errors     notes.too_long, notes.unknown_tag
+```
+
+- One line per type, operation and guide. Built-ins and base errors are not repeated: they are on the base card.
+- The base card (`cardo help`) states, once, everything that is the same in every app: addressing, fences from reads, the generic verbs, the refusal shape, undo, watch, exit codes.
+- **Budget.** The base card is at most 1,500 tokens. An app's card is at most 40 tokens per declared operation and type plus 100. A card over budget is served with each description cut to its first sentence, and says on its first line that it was cut.
+
+`cardo help search` indexes the base card, every live mount's discovery and guides, with SQLite FTS5. It is rebuilt per mount when that mount's generation moves. No embedding model is used.
+
+## 7. Programs and runtime discovery
+
+Today `cardo.generate` writes a static module of operations at build time. Discovery becomes live in both directions.
+
+- **Consuming.** `app = cardo.mount("foundry")` finds the kernel in the registry, reads discovery and returns a client whose operations are attributes: `app.ops.watch_set(recipe="verify")`. Arguments are checked against the schema before sending; a refusal raises the class named for its code, built from discovery's `errors`. Every reply carries the generation; when it moves, the client reads `discover {since}` before its next call. An operation that has gone raises `unknown_operation` with the fix line naming its replacement when the provider declared one.
+- **Contributing.** A program declares what it serves with the same `@operation` decorator as §3.3. When it starts, the shell sends its declarations to the kernel, which enables them as a provider named `<app>.<program>`. When the program exits, its operations stay declared and answer `program_unavailable` until it is back. `program.serve({op: handler})` with a hand-kept table is removed.
+- **Peers.** `cardo.mounts()` lists the registry. A program may mount any other app the way an operator does, which is how one app's program acts across the lattice. It holds no fence across apps: a write to another app takes a fence from a read of that app.
+- **Static generation stays** for a product that wants a checked-in module, as an output of the same reader.
+
+## 8. What an app may not do
+
+These are what made Arris's surface its own. A kernel that does any of them fails conformance:
+
+- Serve an operation that discovery does not declare with a typed input.
+- Rename, alias or shadow a base operation. An app adds operations; it never replaces `graph.undo` with its own.
+- Report a revision, session or fence that differs from core's.
+- Put structured data in a refusal's `message`.
+- Require a client library to be operable. A client library may exist for convenience; `cardo <m> op` must reach everything.
+
+The one existing exception, an owner's own `graph.inspect` (wire v2 §1, "owner dialect"), is removed.
+
+## 9. Apps extend cardo: `cardo-app`
+
+**RULED (Lance, 2026-11-15):** an app extends cardo; it does not embed it. cardo owns the app's lifecycle, and a product fills named openings. The product still compiles into its own binary and runs in its own process (the 2026-10-29 ruling stands), so its window, daemon or engine shares memory with its kernel. What changes is who is in charge: a policy that cardo runs is free to every app, and a policy a product must wire in is one it can skip.
+
+`cardo-host` is replaced by the crate `cardo-app`.
+
+```rust
+fn main() -> cardo_app::Exit {
+    cardo_app::App::new("foundry")
+        .rules(FoundryRules)            // Rust rules
+        .handlers(handlers())           // Rust handlers
+        .dir("app/")                    // types, Python handlers, programs, guides (§3)
+        .store(migrations())            // a managed store (§9.3)
+        .graph(open_spec)               // zero or more
+        .service(Watches::new)          // the product's own threads (§9.2)
+        .run()
+}
+```
+
+There is one kind of app. A declared app (§3) is an app that fills no Rust opening, so the stock `cardo serve DIR` is `App::new(name).dir(DIR).run()` and nothing else.
+
+### 9.1 What `run` does, so that no app writes it
+
+In order: parse the standard arguments (`--socket`, `--root`, `--instance`); take the single-instance lock; write the registry record (§3.6, §4); set up logging at the standard location and format; start the owner; enable providers; run store migrations; open graphs; load the directory; start services in declaration order; bind the wire; print the ready line. On SIGTERM, SIGINT, `kernel.stop` or a service asking to stop: stop the wire, stop services in reverse order, stop programs, stop the owner, remove the record, exit, all under one watchdog. A panic on the owner or in an essential service ends the process with the reason in the record.
+
+Free to every app, with no product code:
+
+| Area | Provided |
+|---|---|
+| Process | lock, ready line, signals, ordered shutdown, watchdog, panic policy, exit codes |
+| Being found | registry record with start state, protocol version, instance naming (`<app>:<instance>`), `stop` and `restart` |
+| Being operated | the protocol 3 wire, per-request owners, discovery, the card, guides, generated agent tools |
+| Changing live | the reload contract (§3.6) and its status |
+| Being observed | log location and format, `rpc.request` lines, `perf.snapshot`, `status`, a `health` operation that reports each service, program and feed |
+| State | graphs with undo, queries, subscriptions and crash-safe saves; the managed store |
+| Python | interpreter pin, the `cardo` package, program supervision |
+| Testing | `cardo_app::test::start(app)` runs the whole app in-process on a scratch root; `cardo <mount> conform` |
+
+Paths come from one root, `~/praesidium/var` by default and `--root` otherwise: `run/cardo/kernels/`, `run/<app>/`, `state/<app>/`, `logs/<app>/`. Saved graphs are `state/<app>/<instance>/graphs/`; an app's Python environments are `state/<app>/venv/`, shared by its instances (§3.7). An app names no path of its own for these.
+
+### 9.2 The openings
+
+| Opening | A product supplies | Notes |
+|---|---|---|
+| Types, hierarchies | declarations, in Rust or in `types/*.json` | |
+| Rules | `impl Rules` | whole-graph validation on the owner thread |
+| Handlers | Rust functions, or Python in the directory | one handler per operation; a duplicate refuses |
+| Programs, feeds | files in the directory, or Rust sources | supervised by cardo |
+| Store | a list of migrations | §9.3 |
+| Resources | an attacher for attachable types | wire v2 §18 |
+| Owners | a router, for an app with several owners | §5.4 |
+| **Service** | `impl Service { start(ctx), stop() }` | a product thread or set of threads with a lifecycle: a watcher, an HTTP listener, a simulation |
+| **Main-thread service** | a function that takes the main thread | at most one; for a window toolkit that must own it. cardo's own work runs on other threads. Its return is a request to stop. |
+| **Executor** | `impl WorkExecutor` | for an app that decides when derived work runs (Arris's evaluation, a simulation step) |
+
+A service receives a context: an in-process kernel client, the store handle, the app's paths, a logger and the stop signal. A service is `essential` (the default: its failure stops the app) or `optional` (its failure is logged, shown by `health`, and the app keeps serving). A service that wants tokio starts its own runtime; `cardo-app` offers the `cardo-runtime-tokio` adapters to it and takes no tokio dependency itself.
+
+The kernel is always essential. An app that keeps running while its kernel is down is not supported at this layer; such a product composes the parts (§9.4), as HRC and raspd do (§11).
+
+### 9.3 The managed store
+
+`.store(migrations)` gives the app one SQLite database at `state/<app>/<instance>.db`. cardo opens it with the workspace's pinned SQLite, applies `cardo-store`'s schema and then the product's migrations in order, and hands handlers and services a handle. Cursors, idempotency keys, durable timers, the reference ledger and cursored subscriptions are then available bound to that database with no further setup.
+
+- A handler's store write and a graph commit are still two transactions (embedding guide §4). That rule does not change.
+- A product may leave the opening empty and open its own database as today. It then gets none of the above for free.
+- Readers outside the process follow projections v1 §6–§7, unchanged.
+
+This amends the rule that cardo never opens a product's database for writing: cardo opens the one database the product asked it to manage, and no other.
+
+### 9.4 Dropping down
+
+The pieces `run` is made of are public in `cardo_app::parts`: the lock, the record, the wire handle, the owner. A product that cannot give cardo its lifecycle composes them itself. It inherits nothing, so the conformance suite grades it on every policy an `App` would have given it: the registry record and its states, the reload contract, the standard operations (`status`, `health`, `perf.snapshot`), §8's surface rules, the log line shape. A product either inherits a policy or proves it.
+
+The task that builds `cardo-app` first reads why four products bypassed `CoreAdapter` and records it. A reason the openings do not answer is a flaw in the openings; dropping down is for a product that needs it, not for one the framework failed.
+
+## 10. Protocol version
+
+**Amended (Lance agreed 2026-11-15):** the one-collective-rev ruling (`docs/decisions.md` §5.4) is replaced. Kernels are separate processes, so the wire is the contract between them, and library revs float.
+
+- Discovery and the registry record carry `protocol: {major, minor}`. This spec is 3.0.
+- 3.0 is open while this campaign builds it: every wire item in this spec is part of 3.0, whichever task lands it. It freezes at the tag `protocol-3.0`, cut when the first product conversion lands (§14). From then on an addition is a minor.
+- A minor version adds: operations, optional fields, error codes. A client ignores what it does not know. A major version changes or removes.
+- The CLI and `cardo.mount` refuse a kernel whose major differs, with one line: which side is older and the command that moves it.
+- Within one product, every cardo crate still names one rev, because the crates share types.
+- Each product's conformance profile and fakes move into that product's repo, and the product runs cardo's suite at the rev it pins. cardo keeps the profiles of its own reference apps. `conformance/wire_suite.py` loses the Foundry, aspd and Arris profiles and Arris's alias table.
+- cardo tags a release per protocol minor. A product pins a tag.
+
+## 11. What changes for each product
+
+Each is that product's own spec and task, owned by its Mable seat. This spec fixes only what cardo requires of them. Every product moves to protocol 3, writes the registry record and passes the surface rules of §8. A product either **extends** (its `main` is `App…run()`, §9) or **embeds** (it keeps its lifecycle and composes `cardo_app::parts`, §9.4, and is graded on every policy it did not inherit). The table of dispositions, with confidence and owner seats, is `product-dispositions.md` in T-13535's artifact directory; it is provisional until the bypass study (§9.4) and each product's seat confirm.
+
+- **Arris: extends.** Its verbs become declared operations with typed arguments; `history.undo` and its kin are dropped for the base verbs; refusals take §6.2's shape; the revision shift goes. Layout, findings, fix and deliver become operations its kernel serves, so they are reachable without `arris_client`. Its serve registry, attach resolution and help index are replaced by §4 and §6. Boards stay Arris's: a board is an Arris graph of frames.
+- **jobhunt: extends, first.** At about 150 lines it is the first conversion, straight after `cardo-app` (§14), because a real product is the test of the openings. Later a candidate to become a declared app.
+- **The praesidium kernel and `prae`: extends.** `prae` stays: it is the platform's agent surface and carries identity and authority that the generic CLI does not.
+- **Foundry: extends.** Today one process serves one socket per project; whether its projects become owners or instances is Foundry's call.
+- **seraxis, signal-pipeline: extend**, on low confidence; neither has been read. signal-pipeline may instead become a declared app.
+- **HRC: embeds.** Its kernel is a side surface on a daemon that must keep serving when the kernel fails to start.
+- **raspd (agent-spaces): embeds.** An observation surface inside the aspd daemon, off its request path.
+- **Loggia: a viewer, and open.** It finds kernels from the registry of §4 as well as from its config. Its host verbs become unfenced operations on a mount of its own, replacing the separate control socket of the ecosystem contract §3.3. Loggia is Swift, so it cannot be an `App`; how it serves that mount is Loggia's spec, and nothing in this campaign depends on it.
+
+## 12. Gates
+
+One per claim of §0.1. Each is a script in the artifact directory of the task that proves it (§14), with its result beside it, run against the installed binaries. Each has a falsification run.
+
+1. **Version skew.** CLI 3.1 against kernel 3.0 and the reverse both work; 3 against 2 refuses with the fix line. The skewed kernels are test fixtures.
+2. **Hot add.** An operation file is written into the directory a running kernel loads (the reference app); `cardo <m> card` lists it and `cardo <m> op` answers, with the kernel's pid unchanged. Falsified by a file with an unannotated parameter, which must leave the old generation serving.
+3. **One script, one step.** One `cardo run` script against the reference app adds two nodes and calls an operation that reads both, in one batch. Passes when the graph moved by exactly one revision with one receipt, one `undo` removes all of it, and what came back is only what the script printed. Falsified by the same script with a second call that refuses: the revision must not move.
+4. **Arris through cardo.** Create, three edits, undo, deliver, using only `cardo arris:<stem> …`; then, on a board with two frames and no default, an edit to each frame by `@<owner>`, each in its own CLI invocation, and a command with no owner refused `owner_required`. Runs after Arris's conversion. The owner half also runs against cardo's routed reference app when the CLI lands, where two owners each hold a graph of the same name.
+5. **Second mount.** A fresh agent that has operated one app is given a second, unfamiliar one. Passes when the tokens it reads to complete a task there are within that app's card budget plus one `describe`. Falsified by a fixture app that breaks §8 by serving an operation its discovery does not declare.
+6. **Mount without Rust.** A fresh agent with only `cardo help` is asked to build a small tracker app and file three records. Passes when it does, with no `cargo` invocation in its transcript. Falsified by removing the base card.
+
+Latency is recorded in each result and never gated.
+
+The first conversion (jobhunt) is evidence, not a gate: its report records the lines of glue removed and every policy of §9.1 it got with no code of its own, and any opening it had to work around is a flaw in §9.2 to fix before the next conversion.
+
+## 13. Explicitly unsupported
+
+- An app that keeps serving while its kernel is down (§9.2).
+- Rust loaded into the stock `cardo serve` binary. An app that needs Rust builds its own binary on `cardo-app`.
+- Python in the kernel process, or a language other than Python for programs.
+- Migration of saved graphs when a type's schema changes.
+- A transaction that spans two graphs or two apps, including a batch.
+- A stage held open across requests. A queued batch (§5.7) is one request.
+- Authentication or authorization on the wire. Trust is the transport's.
+- A central daemon, router or shared kernel for several apps.
+- Aliases between protocol 2 and 3, and feature flags.
+- A card or help text written by hand.
+- Per-operation capability scoping for handlers. Handlers are trusted local code (semantics R4).
+
+## 14. Build order
+
+One task at a time, in this order. Each leaves `just check` and `just conformance` green, with protocol 2 still served until step 14.
+
+1. Rename document to graph in the kept crates. Done.
+2. The protocol 3 wire, as a fresh module beside protocol 2.
+3. `cardo-app`: lifecycle, openings, the registry record. cardo's two reference apps move, and the bypass study is recorded (§9.4).
+4. The first conversion: jobhunt, by its own seat (§11, §12).
+5. The managed store opening.
+6. The `cardo` CLI, core: addressing, the base verbs, fences, `stop` and `restart`, the protocol check. Gate 1, and the owner half of gate 4.
+7. Discovery as the help: descriptions, examples, the map and file kinds, `cli` hints, the refusal shape, the card, help search.
+8. The CLI surface an app extends: generated subcommands, files, `apps` and `start`, `help`.
+9. Python handlers from a directory, for any kernel: `.dir(dir)`, `@operation`, the reload contract, dependencies, `cardo check`. Gate 2.
+10. Live discovery for programs, in both directions.
+11. Code mode. Gate 3.
+12. Product conversions, Arris first. Gates 4 and 5. The tag `protocol-3.0` is cut at the first of them.
+13. Retire protocol 2 from cardo and move product profiles out.
+14. The declared app: `cardo serve DIR` with no Rust. Gate 6.
+15. `cardo supervise`. Deferred.
+
+## 15. Rulings this spec amends
+
+| Ruling | Change | Agreed |
+|---|---|---|
+| `docs/decisions.md` §6: no application host | Applies only to products with in-process state | Lance, 2026-11-15 |
+| `docs/decisions.md` §5.4: one collective cardo rev | Replaced by the protocol version and tagged releases (§10) | Lance, 2026-11-15 |
+| Ecosystem contract §3.3: host verbs are not graph operations | Loggia's become unfenced operations on its mount | Lance, 2026-11-15 |
+| Wire v2 §1: an owner may serve its own `document.inspect` | Removed (§8) | proposed here |
+| Contract `cardo.wire-v2-owner-routing`: an owner is selected per connection with `owner.select` | In protocol 3 the owner is named on each request and `owner.select` is removed (§5.4). Protocol 2 kernels are unchanged. | proposed here |
+| `docs/decisions.md`: cardo is a library each product embeds | An app extends cardo: cardo owns the lifecycle and the product fills openings, in its own binary and process (§9) | Lance, 2026-11-15 |
+| Embedding guide §4: cardo never opens a product's database for writing | cardo opens the one database a product asks it to manage (§9.3) | Lance, 2026-11-15 |
+| Semantics §12: automatic read recording is not built | Built for Python handlers (§3.3) | proposed here |
+
+## 16. What r8 changed
+
+Five changes of substance, each mable's recommendation taken on Lance's go-ahead of 2026-11-15:
+
+1. The product claims and gates are re-cut to six, in campaign order, and now cover code mode (§0.1, §12).
+2. One small product, jobhunt, converts straight after `cardo-app`, before the CLI (§11, §14).
+3. Top-level commands and base verbs are reserved, and a generated subcommand's name depends only on its own operation name (§3.1, §5.2, §5.5).
+4. `cardo <mount> stop` and `restart`, with the built-in `kernel.stop` and a `start` member in the registry record (§4, §5.2).
+5. One deadline for a whole queued batch (§5.7).
+
+Consistency fixes: "instance" is a term, and an app has one or more (§1, §2, §4); an app directory is source only and all state is under the root (§3.1, §9.1); the registry record is written first and removed on a clean exit (§4, §9.1); the handler example describes its argument (§3.3); hot reload names what is watched and where `requirements.txt` is compared (§3.5); §11 follows the dispositions and names Loggia as open; §5 is in order and §5.2 lists every command; protocol 3.0 has a freeze point (§10); the build order is the campaign's (§14).
