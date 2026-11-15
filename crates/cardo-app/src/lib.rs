@@ -180,6 +180,18 @@ impl App<CoreRules> {
         parse: impl FnOnce(&[String]) -> Result<T, String>,
     ) -> (Self, T) {
         let argv: Vec<String> = std::env::args().collect();
+        Self::with_argv(name, usage, &argv[1..], parse)
+    }
+
+    /// Like [`App::with_arguments`], with the arguments remaining after
+    /// the binary's own parsing. `argv` excludes the executable and anything
+    /// already consumed. The record retains the original process invocation.
+    pub fn with_argv<T>(
+        name: &str,
+        usage: &str,
+        argv: &[String],
+        parse: impl FnOnce(&[String]) -> Result<T, String>,
+    ) -> (Self, T) {
         let usage_exit = |problem: &str| -> ! {
             eprintln!("{name}: {problem}");
             eprintln!(
@@ -189,11 +201,11 @@ impl App<CoreRules> {
             );
             std::process::exit(Exit::USAGE.0);
         };
-        let (args, rest) = Args::parse(&argv[1..]).unwrap_or_else(|problem| usage_exit(&problem));
+        let (args, rest) = Args::parse(argv).unwrap_or_else(|problem| usage_exit(&problem));
         let parsed = parse(&rest).unwrap_or_else(|problem| usage_exit(&problem));
         let mut app = App::new(name);
         app.args = Some(args);
-        app.argv = argv;
+        app.argv = std::env::args().collect();
         (app, parsed)
     }
 }

@@ -160,6 +160,8 @@ let (app, options) = App::with_arguments("arris", "[FILE] [--gui] [--empty]", pa
 let app = app.graph(GraphSpec::new(&options.stem, Format::new("arris", 1)));
 ```
 
+If the binary has already consumed arguments (for example `serve --protocol 3`), call `App::with_argv(name, usage, &remaining, parse)` instead. `remaining` excludes the executable and the consumed arguments. It removes the standard arguments once and passes only the rest to the product parser. `with_arguments` always reads the original process arguments; both entry points retain the original invocation in the registry record for restart.
+
 ### 3.8 The registry record
 
 `run` keeps one record per instance (design §4), written only by the lock holder (`cardo_app::record::Record`): `name` (the mount), `app`, `instance`, `socket`, `pid`, `protocol: {major, minor}`, `cardo` (the cardo commit `cardo-app` was built at), `incarnation` (the owner's `host_incarnation`, null while starting), `started_at`, `dirs`, `graphs`, `state` (`starting`, `serving`, `failed`), `failure: {at, code, message, fix, log}` or null, and `start: {by, argv, cwd}` (`by` is `foreground` or `start`).

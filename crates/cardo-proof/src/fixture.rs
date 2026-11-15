@@ -23,7 +23,7 @@
 //! not open, which refuses the start. `--undescribed` adds an operation
 //! whose input field has no description, which the start refuses.
 
-use cardo_app::args::{Args, default_root};
+use cardo_app::args::default_root;
 use cardo_app::{
     App, Call, Context, Exit, Failure, GraphHandler, GraphSpec, OperationResult, Service, Unfenced,
 };
@@ -308,37 +308,47 @@ pub fn run() -> Exit {
         );
         Exit::USAGE
     };
-    let (args, rest) = match Args::parse(&argv[2..]) {
-        Ok(parsed) => parsed,
-        Err(problem) => return usage(&problem),
-    };
-    let mut words = rest.iter();
-    let Some(name) = words.next() else {
+    let Some(name) = argv.get(2) else {
         return usage("name the app");
     };
-    let (mut graph, mut undescribed, mut bad_current, mut services) =
-        (false, false, false, Vec::new());
-    let mut existing = false;
-    while let Some(word) = words.next() {
-        match (word.as_str(), words.clone().next()) {
-            ("--graph", _) => graph = true,
-            ("--existing", _) => {
-                graph = true;
-                existing = true;
+    // The binary consumes its protocol selector before the product parser.
+    let mut remaining = Vec::new();
+    let mut raw = argv[3..].iter();
+    while let Some(word) = raw.next() {
+        if word == "--protocol" {
+            if raw.next().map(String::as_str) != Some("3") {
+                return usage("the fixture serves protocol 3 only");
             }
-            ("--undescribed", _) => undescribed = true,
-            ("--bad-current", _) => bad_current = true,
-            ("--optional" | "--essential" | "--fail-start", Some(service)) => {
-                services.push((word.clone(), service.clone()));
-                words.next();
-            }
-            _ => return usage(&format!("unknown argument {word:?}")),
+        } else {
+            remaining.push(word.clone());
         }
     }
+    let (app, (graph, undescribed, bad_current, services, existing)) =
+        App::with_argv(name, USAGE, &remaining, |rest| {
+            let (mut graph, mut undescribed, mut bad_current, mut services, mut existing) =
+                (false, false, false, Vec::new(), false);
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                match (word.as_str(), words.clone().next()) {
+                    ("--graph", _) => graph = true,
+                    ("--existing", _) => {
+                        graph = true;
+                        existing = true;
+                    }
+                    ("--undescribed", _) => undescribed = true,
+                    ("--bad-current", _) => bad_current = true,
+                    ("--optional" | "--essential" | "--fail-start", Some(service)) => {
+                        services.push((word.clone(), service.clone()));
+                        words.next();
+                    }
+                    _ => return Err(format!("unknown argument {word:?}")),
+                }
+            }
+            Ok((graph, undescribed, bad_current, services, existing))
+        });
     let flags: Flags = Arc::default();
     let calls = Arc::new(AtomicU64::new(0));
-    let mut app = App::new(name)
-        .args(args)
+    let mut app = app
         .rules(|| PanicRules, cardo_app::decode_core_edits)
         .handlers(unfenced(flags.clone(), calls));
     if undescribed {
