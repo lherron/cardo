@@ -25,6 +25,89 @@ scope: >-
   publication at the destination; rewriting it as implementation lands does
   not itself amend this approval.
 
+amendments:
+  - id: r3-common-reload
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-15
+    task: T-13535
+    submission: EN-54055
+    draft: r3, revised after EN-54054
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13535/cardo-lattice-v1.md
+    normative_sections: "3.6; section 4 state/failure fields and offline status exception"
+    repository_revision_reviewed: d7a05774f68d746f7e68ca21500fafd3d130a019
+    scope: >-
+      Adds the common hot/warm/cold reload contract for declared and embedded
+      kernels. Other r2 boundaries remain in force. This amendment does not
+      rule on the accompanying concept prose, declared-app candidate list
+      or Lance's build resequencing, and does not grade implementation.
+    boundaries:
+      - >-
+        Hot changes replace loaded declarations, Python handlers and guides
+        through a fresh program and one registry.reload, retaining pid and
+        incarnation and moving generation. Warm changes restart a long-running
+        program, retaining its declared operations as program_unavailable
+        until it returns. Cold changes restart the process, change incarnation
+        and session, and end subscriptions. Rust is never hot-loaded.
+      - >-
+        The builder owns file watching and the common reload/status/report
+        surface for what it loads through programs(dir). Products move their
+        separately started Python under that boundary during conversion.
+        Saved graph state is not migrated by reload. Viewers' own plugin,
+        island and native-hot reload remains outside this contract.
+      - >-
+        Only the single-instance lock holder writes the kernel registry
+        record. The builder acquires the lock before publication. A start
+        denied the lock writes nothing to the registry, reports on stderr
+        and exits 75, preserving the incumbent's record.
+      - >-
+        With the lock held, the builder first publishes state starting,
+        then serving at readiness or failed with failure {at, code, message,
+        fix, log} when startup refuses. A starting record whose pid is gone
+        reports an unreported startup death with its stderr log location.
+        Starting and failed records never route requests. Offline CLI status
+        reads the record and reports its state/failure while retaining exit
+        75. This is the exception to the live-only routing lookup.
+      - >-
+        Status reports the last change at each level, its time and outcome,
+        and fixes for violations. Change events are registry.reloaded,
+        program.restarted and kernel.started. Failed cold starts emit no
+        event because no stream exists; the next serving kernel includes
+        previous_start {state, at, code} in its kernel.started event.
+    acceptance:
+      source: Approved artifact section 3.6
+      scope: >-
+        Hot and warm conformance cases run on the reference app; cold uses
+        the existing restart class. Submitted break modes cover a failed
+        load replacing the generation, restarted-program operations vanishing
+        from discovery, a restart retaining the old incarnation, and a
+        refused startup lacking a failed record with a fix line.
+    review_disposition:
+      F1: >-
+        Resolved by persistent startup state, the offline status read path,
+        and the explicit absence of a failed-cold-start stream event.
+      F2: >-
+        Resolved by exclusive record publication after lock acquisition;
+        a duplicate refused at the lock cannot replace the incumbent record.
+    verification:
+      method: Revised proposal, active contract and lock/supervision/restart source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-54051
+        - EN-54052
+        - EN-54053
+        - EN-54054
+        - EN-54055
+        - "crates/cardo-host/src/lib.rs:154-218"
+        - "crates/cardo-execution/src/program.rs:59-81"
+        - "crates/cardo-execution/src/supervisor.rs:219-249"
+        - "docs/cardo-wire-v2.md:241-254"
+    law_disposition: >-
+      Amends cardo.lattice-v1 with section 3.6 and its startup-record/reporting
+      exceptions. Retains the approved r2 scope and protocol 2 boundaries.
+      No additional accepted-risk record is created.
+
 boundaries:
   - >-
     One app directory is one independent kernel process and socket. A
