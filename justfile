@@ -33,6 +33,8 @@ install-cli prefix=(env_var('HOME') / ".cargo"):
     install -d {{prefix}}/bin {{prefix}}/lib/cardo/conformance
     install -m 0755 {{mac_release}}/cardo {{prefix}}/bin/cardo
     install -m 0644 conformance/*.py {{prefix}}/lib/cardo/conformance/
+    # The suite reads its version from the workspace manifest above it.
+    install -m 0644 Cargo.toml {{prefix}}/lib/cardo/Cargo.toml
 
 # Install the end-to-end proof driver (T-08887); run it as `cardo-proof [--out DIR]`.
 install-proof prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
