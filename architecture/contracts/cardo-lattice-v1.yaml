@@ -26,6 +26,75 @@ scope: >-
   not itself amend this approval.
 
 amendments:
+  - id: r5-declared-cli
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-15
+    task: T-13535
+    submission: EN-54065
+    draft: r5, revised after EN-54061
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13535/cardo-lattice-v1.md
+    normative_sections: "5.5 and the corresponding section 5.3 revision"
+    repository_revision_reviewed: f76a347
+    scope: >-
+      Adds declaration-generated app command surfaces, file forms and
+      installed-app launch records. The approved r2/r3/r4 boundaries remain
+      except for section 5.3's replacement of the separate product-launch CLI.
+    boundaries:
+      - >-
+        Operations generate subcommands, schema-typed flags and per-level
+        help with descriptions and examples. Provider prefixes are omitted
+        only where unambiguous. The raw op NAME JSON form remains. Optional
+        cli hints {name, positional, group} are closed and advisory; activation
+        refuses command-name collisions and unknown positional fields.
+      - >-
+        file_in and file_out declare supported forms: bytes, path or both.
+        The client chooses per call. A path belongs to the kernel's filesystem;
+        the CLI uses this form only for mounts from its own node's registry.
+        Input sends {path: absolute}; output requests {as: path} and copies
+        or moves the returned file to the local --out destination.
+      - >-
+        Bytes travel as base64 in JSON {bytes: value}; output requests
+        {as: bytes}. The CLI uses bytes for transported mounts and local
+        mounts without path support. Discovery advertises file_bytes_max,
+        default 32 MiB; oversized files refuse file_too_large in either
+        direction. Unsupported requested forms refuse file_form_unsupported
+        before the handler runs, with a fix naming supported forms. A
+        path-only operation over a transport refuses rather than returning
+        an inaccessible path.
+      - >-
+        Composite commands are kernel-served operations, never client recipes.
+        App installation writes state/cardo/apps/<app>.json with app, binary,
+        start {args, instance_from} and description. cardo <app> start launches
+        that product binary with standard arguments and waits for its registry
+        record to reach serving; cardo apps lists installed and live apps.
+        A product binary name may remain as a thin alias.
+      - >-
+        App help serves the discovered guides; global help search covers
+        them. Apps install no code into the CLI process and receive no
+        product-specific output formatting beyond the generic text table.
+        Rich clients remain optional under section 8's complete operability
+        rule.
+    review_disposition:
+      F1: >-
+        Resolved by client-selected file forms, node-local-only path use,
+        base64 content transfer for transported mounts and refusal of an
+        unsupported form before handler execution.
+    verification:
+      method: Revised proposal, active contract and discovery/wire/product source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-54061
+        - EN-54065
+        - "crates/cardo-runtime/src/core_adapter.rs:1274-1290"
+        - "crates/cardo-runtime/src/core_adapter/discovery.rs:982-989"
+        - "crates/cardo-runtime/src/wire.rs:1075-1086"
+        - "../arris/gui/app/crates/arris-gui-shell/src/board/render.rs:27-33, 87-103"
+    law_disposition: >-
+      Amends cardo.lattice-v1 with sections 5.5 and 5.3 as submitted. No
+      protocol 2 contract is amended and no additional accepted-risk record
+      is created.
   - id: r4-app-lifecycle
     decision: APPROVE
     decided_by: daedalus
