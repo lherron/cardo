@@ -127,6 +127,7 @@ pub struct GraphSpec {
     pub app_written: bool,
     pub existing: bool,
     pub file: Option<PathBuf>,
+    pub initial: Option<Value>,
 }
 
 impl GraphSpec {
@@ -142,6 +143,7 @@ impl GraphSpec {
             app_written: false,
             existing: false,
             file: None,
+            initial: None,
         }
     }
 
@@ -161,6 +163,18 @@ impl GraphSpec {
     pub fn at(mut self, file: impl AsRef<Path>) -> GraphSpec {
         let file = file.as_ref();
         self.file = Some(std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf()));
+        self
+    }
+
+    /// What a new graph holds. `document` is the content of a saved file in
+    /// this graph's format, and is used only when the graph's file is
+    /// absent: the graph then opens as if that file had been there, with
+    /// the same format, schema and rule checks as a restore, before the
+    /// kernel serves and with no commit of its own. An existing file is
+    /// restored and `document` ignored. Nothing is written to the graph's
+    /// file until the first save or commit.
+    pub fn initial(mut self, document: Value) -> GraphSpec {
+        self.initial = Some(document);
         self
     }
 
@@ -979,11 +993,40 @@ impl Kernel {
                 open["ingest_only"] = json!(spec.ingest_only);
             }
             let restore = !matches!(spec.durability, Durability::None) && path.exists();
+            // A new graph's initial document is opened as a file would be,
+            // from a scratch copy that is removed once the graph is open.
+            let mut scratch = None;
             if restore {
                 open["source"] = json!(path);
+            } else if let Some(initial) = &spec.initial {
+                let file = setup.graphs.join(format!(".{}.initial.json", spec.graph));
+                let written = std::fs::create_dir_all(&setup.graphs)
+                    .and_then(|()| std::fs::write(&file, initial.to_string()));
+                if let Err(error) = written {
+                    return fail(
+                        owner,
+                        Failure::new(
+                            "graph_open",
+                            format!(
+                                "graph {}: its initial document could not be staged at {}: {error}",
+                                spec.graph,
+                                file.display()
+                            ),
+                            format!("make {} writable, then start again", setup.graphs.display()),
+                        ),
+                    );
+                }
+                open["source"] = json!(file);
+                scratch = Some(file);
             }
-            if let Err(failed) = send(&client, "document.open", open) {
-                let fix = if restore {
+            let opened = send(&client, "document.open", open);
+            if let Some(file) = &scratch {
+                let _ = std::fs::remove_file(file);
+            }
+            if let Err(failed) = opened {
+                let fix = if scratch.is_some() {
+                    "fix the initial document the app gives this graph".into()
+                } else if restore {
                     format!(
                         "repair or move aside the saved graph at {}, then start again",
                         path.display()

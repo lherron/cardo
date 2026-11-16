@@ -17,7 +17,7 @@ pub fn run() -> Exit {
     // `--file PATH [--existing]` adds a graph kept in a file of the caller's.
     let (app, file) = App::with_arguments(
         "conversion-fixture",
-        "conversion-fixture [--file PATH [--existing]]",
+        "conversion-fixture [--file PATH [--initial DOC] [--existing]]",
         |rest| {
             Ok(rest
                 .iter()
@@ -27,6 +27,20 @@ pub fn run() -> Exit {
                     let spec = GraphSpec::new("file", Format::new("conversion", 1))
                         .durability(cardo_app::Durability::ExplicitSave)
                         .at(path);
+                    // `--initial DOC`: a saved-format document for a new graph.
+                    let spec = match rest
+                        .iter()
+                        .position(|a| a == "--initial")
+                        .and_then(|i| rest.get(i + 1))
+                    {
+                        Some(doc) => spec.initial(
+                            serde_json::from_str(
+                                &std::fs::read_to_string(doc).expect("--initial is readable"),
+                            )
+                            .expect("--initial is JSON"),
+                        ),
+                        None => spec,
+                    };
                     if rest.iter().any(|a| a == "--existing") {
                         spec.existing()
                     } else {
