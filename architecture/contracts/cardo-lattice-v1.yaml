@@ -25,7 +25,8 @@ previous_approval:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the canonical r30 lattice v1 design at ff2025c. Section 38 and
+  Approves the canonical r30 lattice v1 design at ff2025c, as amended by
+  the Python operation schema declaration approval below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -43,6 +44,74 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: python-operation-schemas-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-16
+    task: T-13661
+    task_slug: python-operation-schemas
+    submission: EN-55898
+    draft: revision 1
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13661/spec.md
+    repository_revision_reviewed: e596865ae534eb15822c8ff1123a639460af83de
+    normative_sections: "Public API; Acceptance and delivery"
+    scope: >-
+      Approves the submitted amendment to section 3.3: optional inputs and
+      output decorator arguments expose existing cardo schemas for Python
+      directory and program operations. This is design approval, not an
+      implementation grade. Protocol remains 3.2.
+    boundaries:
+      - >-
+        inputs maps ordinary signature parameters to complete field schemas;
+        output declares the returned value, including Proposal.value for a
+        write. No registry fields or schema kinds are added. ctx and the
+        graph parameter remain outside input fields. Unknown parameter names,
+        non-mapping inputs and non-object schemas refuse activation with a
+        declaration-specific violation and fix.
+      - >-
+        Supported annotations and parameter prose remain mandatory. Only a
+        Python default controls requiredness and the annotation controls
+        top-level nullability. Each override is deep-copied and its top-level
+        description comes from its parameter prose. Nested schema content is
+        preserved. Unspecified inputs retain inference; omitted output stays
+        opaque json. Return annotations are not inferred.
+      - >-
+        Input compatibility recursively follows today's inferred shape:
+        inferred json allows any kind; other kinds match, array items and
+        map values recurse, and explicit enum values are a subset of the
+        annotation's Literal values. Constraints and descriptions are not
+        compared. Existing kernel schema admission and execution checks retain
+        authority; no second Python schema validator is introduced.
+      - >-
+        Directory and program declarations share the decorator and declaration
+        function. Calls omitting the new arguments preserve existing declarations
+        and signature/default behavior. Global prose requirements, wire/core
+        semantics and graph commit authority are unchanged.
+    law_disposition: >-
+      Amends cardo.lattice-v1 section 3.3 with the submitted public Python
+      declaration opening only. Other contracts and accepted risks are unchanged.
+    acceptance:
+      source: "T-13661 spec.md revision 1, Acceptance and delivery"
+      gates: >-
+        Requester-run real App/stock serve, Python worker and installed CLI
+        red/green acceptance covers nested schema discovery and execution,
+        output refusal before graph publication including later batch failure,
+        signature/default/null behavior, admission failures, dictionary reuse,
+        inferred-handler compatibility and program declarations. Results and
+        logs remain in the task artifacts; existing conformance is preserved.
+    verification:
+      method: Submitted spec, active contracts, supplied reproduction and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-55898
+        - "T-13660/schema-gap.json at e596865: nested item prose absent and output opaque"
+        - "crates/cardo-execution/python/cardo/handlers.py:74-95, 262-296, 381-426"
+        - "crates/cardo-execution/python/cardo/program.py:95-126"
+        - "crates/cardo-core/src/schema.rs:99-131, 202-216, 737-782"
+        - "crates/cardo-app/src/dir/validation.rs:63-99"
+        - "crates/cardo-runtime/src/core_adapter/sourced.rs:215-232"
+        - "crates/cardo-runtime/src/core_adapter/batch.rs:492-520, 533-565, 591-624"
   - id: r30-envelope-target
     decision: APPROVE
     decided_by: daedalus
