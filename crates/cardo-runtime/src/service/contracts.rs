@@ -101,8 +101,29 @@ pub enum PersistenceIntent {
     Copy { destination: String },
     Load { source: String },
 }
+/// Process-only connection state. The wire owns its lifetime; commands may
+/// borrow it while executing. Its single opaque slot holds optional work
+/// that an adapter may discard at any time. Nothing here is wire input.
+#[derive(Clone, Default)]
+pub struct ConnectionContext {
+    pub(crate) state: Arc<std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>>,
+}
+impl std::fmt::Debug for ConnectionContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionContext").finish_non_exhaustive()
+    }
+}
+impl PartialEq for ConnectionContext {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KernelCommand {
+    /// Transport context, never accepted from or serialized onto the wire.
+    #[serde(skip)]
+    pub connection: Option<ConnectionContext>,
     /// Opaque per-call identity, admitted by a protocol 3 host or passed through.
     #[serde(default)]
     pub caller: Option<Value>,

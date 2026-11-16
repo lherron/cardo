@@ -170,6 +170,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
 
 fn command(operation: &str, arguments: Value) -> Request {
     Request::Command(CommandRequest::Unguarded(KernelCommand {
+        connection: None,
         caller: None,
         operation: operation.into(),
         arguments,

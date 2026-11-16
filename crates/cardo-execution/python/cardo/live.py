@@ -228,7 +228,7 @@ class Client(wire.Client):
         return self.call('ids.provision', {'graph': graph, 'count': n, 'target': {'fence': fence}})['ids']
 
     def batch(self, *, fence, graph=None, live=False):
-        """Queue calls; a clean block exit sends one graph.batch request."""
+        """Commit calls once; live=True previews each call and returns its value."""
         from cardo.batch import Batch
         return Batch(self, fence, graph, live=live)
 

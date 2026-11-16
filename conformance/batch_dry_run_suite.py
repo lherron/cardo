@@ -146,13 +146,111 @@ def label(graph: Graph, source: str) -> dict:
         log.close()
 
 
+def cache_scenario(bindir, package, gates=(3, 4, 5, 6)):
+    sys.path.insert(0, str(package))
+    import cardo
+    from cardo.wire import Refused
+    results = {}
+    for gate in gates:
+        answers = []
+        for disabled in ((False, True) if gate != 6 else (False,)):
+            root = Path(tempfile.mkdtemp(prefix='cbc-', dir='/tmp'))
+            log = open(root / 'host.log', 'w')
+            host = subprocess.Popen([str(bindir / 'cardo-proof'), 'batch-fixture', '--root', str(root),
+                                     *(['--cache-off'] if disabled else [])],
+                                    stdout=subprocess.PIPE, stderr=log, text=True)
+            client = None
+            try:
+                assert select.select([host.stdout], [], [], 120)[0], 'HARNESS: cache fixture startup deadline'
+                line = host.stdout.readline()
+                assert line, 'HARNESS: cache fixture startup: ' + (root / 'host.log').read_text()
+                assert json.loads(line)['status'] == 'serving', line
+                client = cardo.mount('batch-fixture/items', root=root)
+                fence = client.query().fence
+                def call(name, **args):
+                    return {'op': 'batch-fixture.put', 'args': {'name': name, **args}}
+                def batch(calls, dry=True):
+                    return client.reply('graph.batch', {'graph': 'items', 'target': {'fence': fence},
+                        'calls': calls, 'dry_run': dry})['result']
+                def count():
+                    return client.call('batch-fixture.count')
+                if gate == 3:
+                    calls = [call('a', reserve=True), call('b'), call('c')]
+                    sequence = [batch(calls[:n]) for n in (1, 2, 3)]
+                    sequence.append(batch(calls, False))
+                    if not disabled:
+                        assert count() == {'a': 1, 'b': 1, 'c': 1}, 'gate 3: each handler runs once per new call'
+                    # Compare refusals on a fresh fence, including a repeated
+                    # refusing preview: a refused request keeps no candidate.
+                    fence = client.query().fence
+                    for _ in range(2):
+                        try:
+                            batch([call('refusal', refuse=True)])
+                        except Refused as error:
+                            sequence.append({'code': error.code, 'message': error.message, 'details': error.details})
+                        else:
+                            raise AssertionError('gate 3: refusing dry run refuses')
+                    assert count()['refusal'] == 2, 'gate 3: refusing previews keep nothing'
+                    answers.append(sequence)
+                elif gate == 4:
+                    other = cardo.mount('batch-fixture/items', root=root)
+                    try:
+                        batch([call('stale')])
+                        other.reply('graph.batch', {'graph': 'items', 'target': {'fence': fence},
+                            'calls': [call('writer')]})
+                        try:
+                            batch([call('stale'), call('later')])
+                        except Refused as error:
+                            assert error.code == 'stale_revision', 'gate 4: cached and disabled stale fences refuse'
+                        else:
+                            raise AssertionError('gate 4: cached and disabled stale fences refuse')
+                        answers.append('stale_revision')
+                    finally:
+                        other.close()
+                elif gate == 5:
+                    first = batch([call('minted')])
+                    minted = first['changed']['created'][0]['id']
+                    reserved = client.call('ids.provision', {'graph': 'items', 'count': 1, 'prefix': 'batch-fixture.item', 'target': {'fence': fence}})['ids']
+                    assert reserved == [minted], 'HARNESS: provision reserves the preview id'
+                    second = batch([call('minted')])
+                    assert count()['minted'] == 2 and second['changed']['created'][0]['id'] != minted, 'gate 5: ids.provision invalidates the prefix'
+                    answers.append(second)
+                else:
+                    batch([call('slow-a', sleep_ms=1500)])
+                    try:
+                        batch([call('slow-a', sleep_ms=1500), call('slow-b', sleep_ms=1000)])
+                    except Refused as error:
+                        assert error.code == 'batch_timeout' and error.details['call']['index'] == 1, 'gate 6: resumed deadline charges prefix time'
+                    else:
+                        raise AssertionError('gate 6: resumed deadline charges prefix time')
+                    assert count() == {'slow-a': 1, 'slow-b': 1}, 'gate 6: timeout resumes the kept prefix'
+                    assert client.query().fence == fence, 'gate 6: timeout commits nothing'
+            finally:
+                if client:
+                    client.close()
+                host.terminate()
+                host.wait(timeout=15)
+                log.close()
+        if gate != 6:
+            assert answers[0] == answers[1], f'gate {gate}: cached and disabled answers agree'
+        results[str(gate)] = 'PASS'
+        print(f'PASS gate {gate}', flush=True)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bin-dir', type=Path, required=True)
     parser.add_argument('--package', type=Path, required=True)
     parser.add_argument('--gate', type=int, action='append')
     args = parser.parse_args()
-    scenario(args.bin_dir.resolve(), args.package.resolve(), args.gate or (1, 2, 4))
+    gates = args.gate or (1, 2, 3, 4, 5, 6)
+    plain = [gate for gate in gates if gate in (1, 2, 4)]
+    cached = [gate for gate in gates if gate in (3, 4, 5, 6)]
+    if plain:
+        scenario(args.bin_dir.resolve(), args.package.resolve(), plain)
+    if cached:
+        cache_scenario(args.bin_dir.resolve(), args.package.resolve(), cached)
 
 
 if __name__ == '__main__':

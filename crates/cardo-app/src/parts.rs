@@ -120,6 +120,9 @@ pub struct Limits {
     /// commit, in whole seconds (design §5.7; discovery's
     /// `batch_seconds_max`).
     pub batch_seconds: u64,
+    /// Optional prefix reuse; disable only in kernels under test. Not a
+    /// production configuration or wire flag.
+    pub batch_cache: bool,
     /// Wall and CPU bounds for the existing ingest slow-run warning.
     pub ingest_slow_run: Duration,
     pub ingest_slow_cpu: Duration,
@@ -138,6 +141,7 @@ impl Default for Limits {
             worker_call: Duration::from_secs(3),
             long_calls: 8,
             batch_seconds: cardo_runtime::core_adapter::batch::DEFAULT_SECONDS,
+            batch_cache: true,
             ingest_slow_run: Duration::from_millis(250),
             ingest_slow_cpu: Duration::from_millis(100),
         }
@@ -176,6 +180,7 @@ pub enum Failed {
 /// success value; anything else is a [`Failed`] holding what came back.
 pub fn send(client: &KernelClient, operation: &str, arguments: Value) -> Result<Value, Failed> {
     let command = KernelCommand {
+        connection: None,
         caller: None,
         operation: operation.into(),
         arguments,

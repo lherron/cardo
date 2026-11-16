@@ -246,6 +246,7 @@ impl GraphData {
             issued: self.issued.clone(),
             next_id: self.next_id,
             minted: BTreeSet::new(),
+            reserved_next_id: self.next_id,
             keys: self.keys.clone(),
             unindexed: BTreeSet::new(),
         }
@@ -342,6 +343,17 @@ impl GraphData {
         }
         self.next_id = self.next_id.max(view.next_id);
         candidate.next_id = candidate.next_id.max(view.next_id);
+        candidate.reserved_next_id = candidate.reserved_next_id.max(view.next_id);
+    }
+    /// Publish handler reservations from a resumed batch, excluding ids
+    /// minted by edits (those are issued by install, which checks them).
+    pub(crate) fn publish_candidate_ids(&mut self, candidate: &Candidate) {
+        for id in candidate.issued.iter() {
+            if !candidate.minted.contains(id) {
+                self.issued.insert(id.clone());
+            }
+        }
+        self.next_id = self.next_id.max(candidate.reserved_next_id);
     }
     /// Undo and redo: restore captured nodes verbatim as a new revision.
     pub(crate) fn restore(&mut self, nodes: OrdMap<String, Arc<Node>>) {
@@ -385,6 +397,8 @@ pub struct Candidate {
     issued: OrdSet<String>,
     next_id: u64,
     minted: BTreeSet<String>,
+    /// Allocator progress from handler reservations, excluding staged mints.
+    reserved_next_id: u64,
     keys: KeyIndex,
     /// Ids changed since the key index was last synced.
     unindexed: BTreeSet<String>,

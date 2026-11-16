@@ -67,7 +67,10 @@ without committing. Dry runs use the same fence, limits and final rules as
 a commit and release the lane after each request. Handlers are functions of
 the candidate and arguments; no transaction spans requests. A concurrent
 commit makes the original fence stale. Provision ids before the block when
-you need them to survive interleaved provisioning.
+you need them to survive interleaved provisioning. The kernel may reuse a
+successful prefix on this connection; callers must also work when it replays.
+A reused prefix carries its elapsed time into the next request's deadline.
+The cache holds no lane and disappears when the connection closes.
 
 Rust and Python write handlers see the candidate left by earlier calls.
 Directory proposals use the same core-edit decoder as independent handler

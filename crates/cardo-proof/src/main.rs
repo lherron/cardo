@@ -22,6 +22,7 @@
 
 mod agent_serve;
 mod app;
+mod batch_fixture;
 mod caller_fixture;
 mod cli_fixture;
 mod conversion_fixture;
@@ -77,6 +78,7 @@ fn main() {
         .as_slice()
     {
         ["feed-fixture", ..] => std::process::exit(feed_fixture::run().0),
+        ["batch-fixture", ..] => std::process::exit(batch_fixture::run().0),
         ["conversion-fixture", ..] => std::process::exit(conversion_fixture::run().0),
         ["cli-fixture", ..] => std::process::exit(cli_fixture::run().0),
         ["install-python", lib, executable] => programs::install(lib, executable),
@@ -491,6 +493,7 @@ fn send(
     arguments: Value,
 ) -> CommandOutcome {
     let command = KernelCommand {
+        connection: None,
         caller: None,
         operation: operation.into(),
         arguments,
@@ -601,6 +604,7 @@ impl Receipts {
     fn of(&self, client: &KernelClient, graph_id: &str) -> Vec<Value> {
         let barrier = client
             .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                connection: None,
                 caller: None,
                 operation: "registry.discover".into(),
                 arguments: json!({}),

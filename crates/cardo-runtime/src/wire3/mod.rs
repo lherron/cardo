@@ -454,6 +454,7 @@ enum Ended {
 
 pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owners) {
     let conn = ConnectionId(owners.next.fetch_add(1, Ordering::Relaxed));
+    let connection = crate::service::ConnectionContext::default();
     let _release = Release { owners, conn };
     let mut reader = BufReader::new(stream.clone());
     let writer = Arc::new(Mutex::new(stream));
@@ -470,6 +471,9 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         }
         let mut log = RequestLog::new(&String::from_utf8_lossy(&line));
         let send = |log: &mut RequestLog, reply: &Value, op: Option<&str>| {
+            if op == Some("graph.batch") && reply["ok"] == false {
+                *connection.state.lock().expect("connection state") = None;
+            }
             let completed = (reply.get("error").is_some()
                 || matches!(op, Some("kernel.health" | "kernel.status")))
             .then(|| {
@@ -692,7 +696,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 Ok(())
             }
         };
-        let (answer, _) = wire::dispatch_admitted(
+        let (answer, _) = wire::dispatch_connected(
             &endpoint.client,
             Some(&current),
             request.id,
@@ -703,6 +707,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             Some(&mut pending),
             false,
             Some(&admit),
+            Some(connection.clone()),
         );
         if let Some((id, submitted)) = pending {
             held.submit(HeldCall {

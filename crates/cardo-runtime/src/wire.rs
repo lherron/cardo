@@ -1867,12 +1867,31 @@ pub(crate) fn dispatch_admitted(
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
     id: Value,
     operation: &str,
+    arguments: Value,
+    cause: Option<Value>,
+    caller: Option<Value>,
+    pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
+    dialect: bool,
+    admission: Option<&dyn Fn(&str) -> Result<(), Refusal>>,
+) -> (Value, bool) {
+    dispatch_connected(
+        client, current, id, operation, arguments, cause, caller, pending, dialect, admission, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_connected(
+    client: &KernelClient,
+    current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
+    id: Value,
+    operation: &str,
     mut arguments: Value,
     cause: Option<Value>,
     caller: Option<Value>,
     pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
     dialect: bool,
     admission: Option<&dyn Fn(&str) -> Result<(), Refusal>>,
+    connection: Option<crate::service::ConnectionContext>,
 ) -> (Value, bool) {
     // Only document.inspect may use an owner's declared dialect. Read the
     // owner's discovery each time so provider enable/reload/disable applies.
@@ -1956,6 +1975,7 @@ pub(crate) fn dispatch_admitted(
         return (json!({"id":id,"ok":false,"error":failure}), false);
     }
     let command = KernelCommand {
+        connection,
         caller,
         operation: operation.into(),
         arguments,

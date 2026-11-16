@@ -144,6 +144,7 @@ fn runtime(capacity: usize) -> RuntimeOwner {
 }
 fn command() -> Request {
     Request::Command(CommandRequest::Unguarded(KernelCommand {
+        connection: None,
         caller: None,
         operation: "test".into(),
         arguments: json!({"ok":true}),
@@ -153,6 +154,7 @@ fn command() -> Request {
 }
 fn operation(name: &str) -> Request {
     Request::Command(CommandRequest::Unguarded(KernelCommand {
+        connection: None,
         caller: None,
         operation: name.into(),
         arguments: json!({"operation":name}),
@@ -598,6 +600,7 @@ fn the_ring_evicts_by_bytes() {
 fn addressed(client: &KernelClient, operation: &str, graph: &str) -> CorrelatedReply {
     client
         .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+            connection: None,
             caller: None,
             operation: operation.into(),
             arguments: json!({ "document_id": graph }),
@@ -786,6 +789,7 @@ fn tombstones_are_origin_scoped_and_guarded_fences_refuse() {
                 reads: None,
             },
             command: KernelCommand {
+                connection: None,
                 caller: None,
                 operation: "test".into(),
                 arguments: json!({}),

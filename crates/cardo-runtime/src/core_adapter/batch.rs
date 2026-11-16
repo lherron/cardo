@@ -12,6 +12,7 @@
 //! One deadline covers the batch from its first call to its commit.
 
 use super::*;
+use crate::service::ConnectionContext;
 use std::time::Instant;
 
 /// The most calls one batch carries (`batch_too_large`).
@@ -53,6 +54,24 @@ pub(super) struct BatchRun<E> {
     seconds: u64,
     caller: Option<Value>,
     dry_run: bool,
+    connection: Option<ConnectionContext>,
+    exact_calls: Vec<Value>,
+    started: Instant,
+    spent: Duration,
+    cause: Option<Value>,
+}
+
+/// One successful preview, owned by the wire connection rather than the
+/// graph's lane. No transaction or command remains live between requests.
+struct Prefix<E> {
+    base_fence: cardo_core::WholeGraphFence,
+    graph_id: String,
+    calls: Vec<Value>,
+    batch: cardo_core::Batch<E>,
+    results: Vec<Value>,
+    spent: Duration,
+    caller: Option<Value>,
+    cause: Option<Value>,
 }
 
 impl<E> BatchRun<E> {
@@ -109,6 +128,49 @@ impl<D: Rules + Send + 'static> CoreAdapter<D>
 where
     D::Edit: Send,
 {
+    /// Invalidate every connection's kept candidate for a changed graph.
+    /// Weak references never keep a disconnected connection or its data alive.
+    pub(super) fn invalidate_batch_prefixes(&mut self, graph: Option<&str>) {
+        self.batch_connections.retain(|weak| {
+            let Some(state) = weak.upgrade() else {
+                return false;
+            };
+            let mut state = state.lock().expect("connection state");
+            if state
+                .as_ref()
+                .and_then(|value| value.downcast_ref::<Prefix<D::Edit>>())
+                .is_some_and(|prefix| graph.is_none_or(|id| prefix.graph_id == id))
+            {
+                *state = None;
+            }
+            true
+        });
+    }
+
+    pub(super) fn invalidate_batch_changes(&mut self, changes: &[AdapterChange]) {
+        for change in changes {
+            if change.kind == ChangeKind::RegistryReloaded {
+                self.invalidate_batch_prefixes(None);
+            } else if matches!(
+                change.kind,
+                ChangeKind::Receipt | ChangeKind::GraphClosed | ChangeKind::GraphOpened
+            ) && let Some(id) = change
+                .graph_id
+                .as_deref()
+                .or_else(|| change.graph.as_ref().map(|graph| graph.graph_id.as_str()))
+            {
+                self.invalidate_batch_prefixes(Some(id));
+            }
+        }
+    }
+
+    /// Disable the optional prefix optimisation for a kernel under test.
+    /// This is an in-process setting, never a wire or production config flag.
+    pub fn with_batch_cache(mut self, enabled: bool) -> Self {
+        self.batch_cache = enabled;
+        self
+    }
+
     /// The deadline of one batch, from its first call to its commit.
     pub fn with_batch_seconds(mut self, seconds: u64) -> Self {
         self.batch_seconds = seconds.max(1);
@@ -120,6 +182,7 @@ where
     }
 
     /// `document.batch {document_id, calls}` under the command's fence.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_batch(
         &mut self,
         command_id: CommandId,
@@ -127,7 +190,20 @@ where
         mut arguments: Value,
         cause: Option<Value>,
         caller: Option<Value>,
+        connection: Option<ConnectionContext>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        // Taking the slot at admission means a refusal retains nothing.
+        // Only the final successful preview can publish a replacement.
+        let cached = connection.as_ref().and_then(|connection| {
+            connection
+                .state
+                .lock()
+                .expect("connection state")
+                .take()
+                .and_then(|value| value.downcast::<Prefix<D::Edit>>().ok())
+        });
+        let cached = cached.filter(|_| self.batch_cache);
+        let connection = connection.filter(|_| self.batch_cache);
         let (id, target) = Self::target(fence.as_ref(), &mut arguments)?;
         let dry_run = match arguments
             .as_object_mut()
@@ -172,6 +248,7 @@ where
         }
         self.check_target(&id, &target)?;
         self.writable(&id)?;
+        let exact_calls = calls.clone();
         let mut parsed = Vec::with_capacity(calls.len());
         for (index, call) in calls.into_iter().enumerate() {
             let call: Call = serde_json::from_value(call).map_err(|error| {
@@ -185,22 +262,53 @@ where
             parsed.push((call, runs));
         }
         let context = self.context();
-        let origin = Origin::new(OPERATION, "runtime").with_cause(cause);
-        let batch = self
+        let origin = Origin::new(OPERATION, "runtime").with_cause(cause.clone());
+        let mut batch = self
             .graph(&id)?
             .begin_batch(&target, origin, &context)
             .map_err(refused)?;
+        let base_fence = self.graph(&id)?.fence();
+        let mut next = 0;
+        let mut results = Vec::new();
+        let mut spent = Duration::ZERO;
+        if let Some(prefix) = cached.filter(|prefix| {
+            prefix.graph_id == id
+                && prefix.base_fence == base_fence
+                && prefix.batch.target() == &target
+                && prefix.batch.generation() == context.generation()
+                && prefix.batch.candidate().base_revision() == batch.candidate().base_revision()
+                && exact_calls.starts_with(&prefix.calls)
+                && prefix.caller == caller
+                && prefix.cause == cause
+        }) {
+            next = prefix.calls.len();
+            results = prefix.results;
+            batch = prefix.batch;
+            spent = prefix.spent;
+        }
+        if !dry_run {
+            self.graphs
+                .get_mut(&id)
+                .expect("checked graph")
+                .batch_publish_ids(&batch);
+        }
         let seconds = self.batch_seconds;
+        let started = Instant::now();
         let run = BatchRun {
             graph_id: id,
             calls: parsed,
-            next: 0,
+            next,
             batch,
-            results: Vec::new(),
-            deadline: Instant::now() + Duration::from_secs(seconds),
+            results,
+            deadline: started + Duration::from_secs(seconds).saturating_sub(spent),
             seconds,
             caller,
             dry_run,
+            connection,
+            exact_calls,
+            started,
+            spent,
+            cause,
         };
         self.advance_batch(command_id, Box::new(run))
     }
@@ -328,6 +436,10 @@ where
             if Instant::now() >= run.deadline {
                 return Err(timeout(index, &op, run.seconds));
             }
+        }
+        if Instant::now() >= run.deadline {
+            let index = run.calls.len() - 1;
+            return Err(timeout(index, &run.calls[index].0.op, run.seconds));
         }
         self.commit_batch(command_id, *run)
     }
@@ -538,19 +650,56 @@ where
             batch,
             results,
             dry_run,
+            connection,
+            exact_calls,
+            started,
+            spent,
+            caller,
+            cause,
             ..
         } = run;
+        let prefix = if dry_run && connection.is_some() {
+            Some(Prefix {
+                base_fence: self.graph(&graph_id)?.fence(),
+                graph_id: graph_id.clone(),
+                calls: exact_calls,
+                batch: batch.clone(),
+                results: results.clone(),
+                spent: spent + started.elapsed(),
+                caller,
+                cause,
+            })
+        } else {
+            None
+        };
         let context = self.context();
         let graph = self.graph(&graph_id)?;
         let stage = crate::guard::guarded(OPERATION, || graph.finish_batch(batch, &context))
             .map_err(|panic| panic.refusal(OPERATION, crate::guard::graph_call_effect()))?
             .map_err(refused)?;
-        self.finish_stage(
+        let report = self.finish_stage(
             command_id,
             &graph_id,
             stage,
             Some(json!({"results": results})),
             dry_run,
-        )
+        )?;
+        // Extension checks can leave asynchronously. Dropping that preview's
+        // cache is allowed; never keep a candidate before its checks answer.
+        if matches!(
+            &report.disposition,
+            AdapterDisposition::Complete(CommandOutcome::Succeeded { .. })
+        ) && let (Some(connection), Some(mut prefix)) = (connection, prefix)
+        {
+            prefix.spent = spent + started.elapsed();
+            self.batch_connections
+                .retain(|weak| weak.strong_count() > 0);
+            let weak = Arc::downgrade(&connection.state);
+            if !self.batch_connections.iter().any(|old| old.ptr_eq(&weak)) {
+                self.batch_connections.push(weak);
+            }
+            *connection.state.lock().expect("connection state") = Some(Box::new(prefix));
+        }
+        Ok(report)
     }
 }

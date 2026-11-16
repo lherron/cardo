@@ -465,6 +465,7 @@ impl<E> Stage<E> {
 /// A queued batch being built (design `cardo-lattice-v1.md` §5.7): several
 /// calls' edits applied in order to one candidate, each call seeing what
 /// the calls before it left. Dropping it discards everything.
+#[derive(Clone)]
 pub struct Batch<E> {
     target: Target,
     fence: FenceForm,
@@ -999,6 +1000,12 @@ impl<D: Rules> Graph<D> {
     pub fn batch_adopt_candidate_ids(&self, batch: &mut Batch<D::Edit>, view: &Graph<D>) {
         let mut data = self.graph_data.with_candidate(&batch.candidate);
         data.adopt_issued(&mut batch.candidate, &view.graph_data);
+    }
+
+    /// A commit resuming a preview issues ids reserved by its handlers,
+    /// just as running those handlers in a committed batch would do.
+    pub fn batch_publish_ids(&mut self, batch: &Batch<D::Edit>) {
+        self.graph_data.publish_candidate_ids(&batch.candidate);
     }
 
     /// The batch's stage: the rebuildable check and the rules' whole-graph

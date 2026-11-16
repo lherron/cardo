@@ -1,4 +1,4 @@
-"""Queue one graph's calls; no request is sent until a clean block exit."""
+"""One graph's calls: queued, or previewed after each call with live=True."""
 from cardo.live import _Ops
 
 

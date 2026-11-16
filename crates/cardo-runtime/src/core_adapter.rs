@@ -208,6 +208,8 @@ where
     flags: BTreeMap<String, bool>,
     /// The deadline of one `graph.batch`, in seconds (design §5.7).
     batch_seconds: u64,
+    batch_cache: bool,
+    batch_connections: Vec<std::sync::Weak<Mutex<Option<Box<dyn std::any::Any + Send>>>>>,
     /// What [`Announcer`]s send, emitted at the next poll.
     announced: (
         Sender<(Announcement, Value)>,
@@ -399,6 +401,8 @@ where
             ingest_only: BTreeSet::new(),
             flags: BTreeMap::new(),
             batch_seconds: batch::DEFAULT_SECONDS,
+            batch_cache: true,
+            batch_connections: Vec::new(),
             announced: crossbeam_channel::unbounded(),
             waker: Arc::default(),
         }
@@ -630,6 +634,7 @@ where
     }
 
     fn derived_report(&mut self, report: &mut AdapterDispatchReport) {
+        self.invalidate_batch_changes(&report.changes);
         if let Some(scheduled) = self.derived_changes(&mut report.changes)
             && let AdapterDisposition::Complete(CommandOutcome::Succeeded { value }) =
                 &mut report.disposition
@@ -959,6 +964,9 @@ where
         value: Option<Value>,
         dry_run: bool,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        if !dry_run {
+            self.invalidate_batch_prefixes(Some(id));
+        }
         let checks: Vec<_> = stage.extension_checks().iter().cloned().collect();
         if !checks.is_empty() {
             return self.check_request(command_id, id.into(), stage, checks, 0, value, dry_run);
@@ -1244,12 +1252,33 @@ where
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let KernelCommand {
+            connection,
             caller,
             operation,
             mut arguments,
             persistence: _,
             cause,
         } = command;
+        if matches!(
+            operation.as_str(),
+            "registry.reload" | "registry.enable" | "registry.disable"
+        ) {
+            self.invalidate_batch_prefixes(None);
+        } else if matches!(
+            operation.as_str(),
+            "ids.provision"
+                | "document.undo"
+                | "document.redo"
+                | "document.close"
+                | "document.open"
+                | "document.load"
+        ) {
+            let id = fence
+                .as_ref()
+                .and_then(|f| f.graph_id.as_deref())
+                .or_else(|| arguments["document_id"].as_str());
+            self.invalidate_batch_prefixes(id);
+        }
         let mut changes = Vec::new();
         let value = match operation.as_str() {
             "document.open" => {
@@ -1551,7 +1580,8 @@ where
                 self.wire_discovery(protocol3)
             }
             batch::OPERATION => {
-                return self.dispatch_batch(command_id, fence, arguments, cause, caller);
+                return self
+                    .dispatch_batch(command_id, fence, arguments, cause, caller, connection);
             }
             "document.save" => {
                 if fence.is_some() {
@@ -2096,6 +2126,7 @@ where
         if let Some(service) = &mut self.derived {
             changes.extend(service.poll());
         }
+        self.invalidate_batch_changes(&changes);
         Ok(AdapterPollReport { changes })
     }
     fn inspect_discovery(&mut self) -> Result<Option<Value>, DispatchFailure> {
