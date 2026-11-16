@@ -81,17 +81,44 @@ exit: 0 ok, 1 refused, 2 usage, 3 time bound, 4 script exception, 7 outcome unkn
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    // These take the standard arguments themselves, `--root` included.
-    match argv.first().map(String::as_str) {
-        Some("serve") => return ExitCode::from(dirs::serve(&argv[1..])),
-        Some("install-python") => return ExitCode::from(dirs::install_python(&argv[1..])),
-        _ => {}
+    // These take the standard arguments themselves, `--root` included, so
+    // `cardo --root DIR serve APP` means what `cardo serve APP --root DIR`
+    // does: the globals in front of the verb are handed on behind it.
+    let verb = leading_globals(&argv);
+    if let Some(word @ ("serve" | "install-python")) = argv.get(verb).map(String::as_str) {
+        let mut rest = argv[verb + 1..].to_vec();
+        for word in &argv[..verb] {
+            match word.strip_prefix("--root=") {
+                Some(dir) => rest.extend(["--root".to_string(), dir.to_string()]),
+                None if word != "--text" => rest.push(word.clone()),
+                None => {}
+            }
+        }
+        return ExitCode::from(match word {
+            "serve" => dirs::serve(&rest),
+            _ => dirs::install_python(&rest),
+        });
     }
     let code = match run(argv) {
         Ok(()) => out::EXIT_OK,
         Err(fail) => fail.report(),
     };
     ExitCode::from(code)
+}
+
+/// How many leading words are global flags (`--root DIR`, `--root=DIR`,
+/// `--text`): the index of the first word that is not one.
+fn leading_globals(argv: &[String]) -> usize {
+    let mut at = 0;
+    while let Some(word) = argv.get(at) {
+        at += match word.as_str() {
+            "--root" => 2,
+            "--text" => 1,
+            word if word.starts_with("--root=") => 1,
+            _ => break,
+        };
+    }
+    at.min(argv.len())
 }
 
 /// Takes `--root DIR` and `--text` from anywhere in the command line.
