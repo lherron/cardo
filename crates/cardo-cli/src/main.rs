@@ -93,7 +93,19 @@ fn command_usage(command: &str) -> Option<String> {
     }
     let lines: Vec<&str> = USAGE
         .lines()
-        .filter(|line| line.starts_with("cardo ") && line.split_whitespace().any(|w| w == command))
+        .filter(|line| {
+            // Select the verb after leading optional global groups, never a
+            // word in the operands or description (an app may be named once).
+            line.strip_prefix("cardo ").is_some_and(|mut form| {
+                while form.starts_with('[') {
+                    let Some((_, rest)) = form.split_once(']') else {
+                        return false;
+                    };
+                    form = rest.trim_start();
+                }
+                form.split_whitespace().next() == Some(command)
+            })
+        })
         .collect();
     if lines.is_empty() {
         None
