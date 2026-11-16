@@ -689,7 +689,9 @@ def g4(suite, broken):
         (h.dir / 'stall').write_text('trigger')
         mark = len(records(h))
         raw.put(doc, 'trigger', {'n': -1})
-        assert eventually(lambda: seen(h, 'change', mark)), 'G4 setup: the program took the trigger diff'
+        # Setup, not a claim: under a loaded host the program has taken more
+        # than the default wait to read this diff (two sightings, T-13549).
+        assert eventually(lambda: seen(h, 'change', mark), seconds=30), 'G4 setup: the program took the trigger diff'
         refusals = raw.flood(doc, 3000)
         assert not refusals, f'G4 setup: the flood lands: {refusals[:1]}'
         mark = len(records(h))

@@ -182,6 +182,12 @@ class Profile:
     """What a target names differently. Methods build requests and read
     responses; they assert nothing."""
 
+    def carries(self, node, replacement):
+        """Whether the committed `node` shows what the later call's edit
+        `replacement` wrote (the batch class). A product whose edit does not
+        hold its new value under `payload` overrides this."""
+        return node.get("payload") == replacement["payload"]
+
     def query_fence(self, doc):
         return {**({"kind": V.WHOLE} if V.v3 else {}),
                 V.G: doc["id"], "session": doc["session"], "revision": doc["revision"]}
@@ -5947,7 +5953,7 @@ def batch(run):
           response["result"])
     doc["revision"] = receipt["revision_after"]
     node = next((row for row in _nodes(run, doc)[2].values() if identity(row) == "b-1"), {})
-    check((node.get("payload") == replacement["payload"] if replacement is not None else
+    check((p.carries(node, replacement) if replacement is not None else
            _at(node.get("payload", {}), set_path.rsplit(".", 1)[0]).get(set_path.rsplit(".", 1)[1]) == 7),
           "the committed node carries the later call's patch", node)
     if not check_history_refusal(run, doc):
