@@ -287,6 +287,13 @@ where
         self
     }
 
+    /// Lists a directory as this app's own without loading it. Own directories
+    /// use `<app>.<directory>` as provider and may declare `<app>.*` names.
+    pub fn own_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.openings.own_dir(path.into());
+        self
+    }
+
     /// The interpreter a directory's handler process and programs start
     /// from; `<prefix>/lib/<binary>/runtime.json` by default (programs v1
     /// §3), or `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE`.

@@ -192,6 +192,7 @@ pub enum Python {
 /// Everything a kernel knows about its directories.
 pub(crate) struct Dirs {
     mount: String,
+    own_dirs: Vec<PathBuf>,
     ledgers: ledger::Ledgers,
     calls: crate::calls::Calls,
     socket: Option<PathBuf>,
@@ -229,6 +230,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Dirs {
     pub(crate) fn new(
         mount: &str,
+        own_dirs: &[PathBuf],
         socket: Option<PathBuf>,
         graphs_dir: &Path,
         python: Python,
@@ -238,6 +240,7 @@ impl Dirs {
         let state = graphs_dir.parent().unwrap_or(graphs_dir);
         Dirs {
             mount: mount.into(),
+            own_dirs: own_dirs.to_vec(),
             ledgers,
             calls,
             socket,
@@ -261,6 +264,22 @@ impl Dirs {
             live: Mutex::default(),
             changes: Mutex::default(),
         }
+    }
+
+    fn own_app(&self, dir: &Path) -> Option<&str> {
+        self.own_dirs
+            .iter()
+            .any(|p| std::fs::canonicalize(p).is_ok_and(|p| p == dir))
+            .then(|| self.mount.split(':').next().unwrap_or(&self.mount))
+    }
+
+    fn check(&self, dir: &Path) -> Result<Checked, Refused> {
+        check_for(dir, self.own_app(dir))
+    }
+
+    fn provider_name(&self, name: &str, dir: &Path) -> String {
+        self.own_app(dir)
+            .map_or_else(|| name.to_owned(), |app| format!("{app}.{name}"))
     }
 
     /// The owner's worker source: a directory's staged handler process.
@@ -442,6 +461,7 @@ impl Dirs {
         HandlerProcess::start(Launch {
             worker: pin.worker("cardo.handlers", &[]),
             name: name.into(),
+            app: self.own_app(dir).map(str::to_owned),
             graphs: graphs
                 .iter()
                 .filter_map(|g| g["graph"].as_str().map(str::to_owned))
@@ -564,7 +584,8 @@ impl Dirs {
             )
         })?;
         let hot = reload::hot_files(&dir);
-        let mut checked = check(&dir)?;
+        let mut checked = self.check(&dir)?;
+        let identity = checked.identity.clone();
         let name = checked.name.clone();
         self.ledgers.check(&dir, &checked.ledgers)?;
         let held = crate::environment::lock(&self.root, &name, false)
@@ -594,11 +615,18 @@ impl Dirs {
                 started.stop();
                 return Err(Refused::new(&dir, violations));
             }
+            checked.checks = loaded.checks;
             checked.operations = loaded.operations;
             process = Some(started);
         }
         if !collisions.is_empty() {
             return Err(Refused::new(&dir, collisions));
+        }
+        if let Err(refused) = checked.check_checks(&dir) {
+            if let Some(process) = &process {
+                process.stop();
+            }
+            return Err(refused);
         }
         self.check_feeds(&dir, &checked)?;
         let fail = |refused: Refused, process: &Option<Arc<HandlerProcess>>| {
@@ -610,11 +638,11 @@ impl Dirs {
         // Enable the provider; the source hands its worker to the owner.
         let provider = checked.provider();
         if let Some(process) = &process {
-            lock(&self.staged).insert(name.clone(), process.clone());
+            lock(&self.staged).insert(identity.clone(), process.clone());
         }
         let enabled = send(client, "registry.enable", provider);
-        lock(&self.staged).remove(&name);
-        lock(&self.staged_rules).remove(&name);
+        lock(&self.staged).remove(&identity);
+        lock(&self.staged_rules).remove(&identity);
         if let Err(failed) = enabled {
             let refused = match failed {
                 crate::parts::Failed::Outcome(cardo_runtime::service::RequestOutcome::Command(
@@ -644,8 +672,8 @@ impl Dirs {
                     for done in &opened {
                         let _ = send(client, "document.close", json!({"document_id": done}));
                     }
-                    let _ = send(client, "registry.disable", json!({"provider": name}));
-                    lock(&self.rule_processes).remove(&name);
+                    let _ = send(client, "registry.disable", json!({"provider": identity}));
+                    lock(&self.rule_processes).remove(&identity);
                     return Err(fail(refused, &process));
                 }
             }
@@ -910,8 +938,9 @@ impl Dirs {
                 }
             }
         }
+        let identity = self.provider_name(name, here);
         // 3. The provider is disabled: its operations leave discovery.
-        if let Err(failed) = send(client, "registry.disable", json!({"provider": name})) {
+        if let Err(failed) = send(client, "registry.disable", json!({"provider": identity})) {
             let failure = failed.into_failure("registry.disable", "");
             return Err(Refused::unload(
                 here,
@@ -921,7 +950,7 @@ impl Dirs {
                 "read the kernel log, then unload again".into(),
             ));
         }
-        lock(&self.rule_processes).remove(name);
+        lock(&self.rule_processes).remove(&identity);
         if let Some(process) = &process {
             process.stop();
         }
@@ -1018,6 +1047,9 @@ impl Taken {
 /// A directory, read and checked.
 struct Checked {
     name: String,
+    identity: String,
+    metadata: Option<Map<String, Value>>,
+    checks: Vec<Value>,
     version: String,
     types: Vec<Value>,
     hierarchies: Vec<Value>,
@@ -1030,6 +1062,28 @@ struct Checked {
 }
 
 impl Checked {
+    fn check_checks(&self, dir: &Path) -> Result<(), Refused> {
+        let missing: Vec<Value> = self
+            .types
+            .iter()
+            .filter(|t| t["validate"] == true)
+            .filter(|t| !self.checks.iter().any(|c| c["name"] == t["name"]))
+            .map(|t| {
+                violation(
+                    &format!("type:{}", t["name"].as_str().unwrap_or("")),
+                    "check_missing",
+                    "validate: true requires a check of the type's own name",
+                    "declare that check in checks/*.py, or remove validate: true",
+                )
+            })
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(Refused::new(dir, missing))
+        }
+    }
+
     /// The provider as the owner's `registry.enable` takes it, in the
     /// owner's own spelling (`fences: document`; wire v3 §1).
     fn provider(&self) -> Value {
@@ -1044,8 +1098,14 @@ impl Checked {
                 op
             })
             .collect();
-        let mut provider = json!({"provider": self.name, "version": self.version,
+        let mut provider = json!({"provider": self.identity, "version": self.version,
             "node_types": self.types, "operations": operations});
+        if let Some(metadata) = &self.metadata {
+            provider["metadata"] = json!(metadata);
+        }
+        if !self.checks.is_empty() {
+            provider["checks"] = json!(self.checks);
+        }
         if !self.hierarchies.is_empty() {
             provider["hierarchies"] = json!(self.hierarchies);
         }
@@ -1060,12 +1120,16 @@ impl Checked {
 }
 
 const APP_FIELDS: &[&str] = &[
-    "name", "version", "protocol", "graphs", "feeds", "python", "limits",
+    "name", "version", "protocol", "graphs", "feeds", "python", "limits", "metadata",
 ];
 const GRAPH_FIELDS: &[&str] = &["graph", "durability", "history"];
 
 /// Reads `dir` and checks it as §3.1 says, one violation per problem.
 fn check(dir: &Path) -> Result<Checked, Refused> {
+    check_for(dir, None)
+}
+
+fn check_for(dir: &Path, own_app: Option<&str>) -> Result<Checked, Refused> {
     let mut bad = Vec::new();
     let mut push = |path: &str, rule: &str, message: String, fix: &str| {
         bad.push(violation(path, rule, &message, fix))
@@ -1139,6 +1203,23 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
             "name it with lowercase letters, digits, '-' and '_', starting with a letter",
         );
     }
+    let metadata = match app.get("metadata") {
+        None => None,
+        Some(Value::Object(object)) => Some(object.clone()),
+        Some(_) => {
+            push(
+                "app.json.metadata",
+                "invalid_field",
+                "metadata is not an object".into(),
+                "write metadata as a JSON object",
+            );
+            None
+        }
+    };
+    let allowed = |n: &str| {
+        n.starts_with(&format!("{name}."))
+            || own_app.is_some_and(|app| n.starts_with(&format!("{app}.")))
+    };
     let version = match app.get("version") {
         None => "0.0.0".to_string(),
         Some(Value::String(v)) => v.clone(),
@@ -1332,13 +1413,13 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
         };
         for mut t in file_types {
             let type_name = t["name"].as_str().unwrap_or("").to_string();
-            if !type_name.starts_with(&format!("{name}.")) {
+            if !allowed(&type_name) {
                 push(
                     &format!("{at}.name"),
                     "foreign_prefix",
                     format!("type {type_name:?} is not named {name}.<type>"),
                     &format!(
-                        "name it {name}.{}: every declaration in the directory carries its name",
+                        "name it {name}.{}: only the app's own directories may use the app's name",
                         type_name.rsplit('.').next().unwrap_or("thing")
                     ),
                 );
@@ -1364,12 +1445,12 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
         }
         for h in file_hierarchies.iter().chain(&file_families) {
             let n = h["name"].as_str().unwrap_or("");
-            if !n.starts_with(&format!("{name}.")) {
+            if !allowed(n) {
                 push(
                     &at,
                     "foreign_prefix",
                     format!("{n:?} is not named {name}.<name>"),
-                    "prefix it with the directory's name",
+                    "prefix it with the directory's name; only the app's own directories may use the app's name",
                 );
             }
         }
@@ -1397,6 +1478,9 @@ fn check(dir: &Path) -> Result<Checked, Refused> {
         return Err(Refused::new(dir, bad));
     }
     Ok(Checked {
+        identity: own_app.map_or_else(|| name.clone(), |app| format!("{app}.{name}")),
+        metadata,
+        checks: Vec::new(),
         name,
         version,
         types,

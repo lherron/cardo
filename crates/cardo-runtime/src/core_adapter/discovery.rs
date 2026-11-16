@@ -1107,7 +1107,13 @@ pub(super) fn project_with(
         "providers": snapshot
             .providers()
             .iter()
-            .map(|(name, version)| json!({"name": name, "version": version}))
+            .map(|(name, version)| {
+                let mut value = json!({"name": name, "version": version});
+                if let Some(metadata) = snapshot.provider_metadata().get(name) {
+                    value["metadata"] = json!(metadata);
+                }
+                value
+            })
             .collect::<Vec<_>>(),
         // Each lane is bounded on its own: one per open graph (§3.6).
         // The ring backs the live class (docs/cardo-subscriptions-v1.md §7).

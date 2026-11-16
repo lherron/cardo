@@ -12,17 +12,18 @@ pub mod registry;
 pub mod schema;
 
 pub use graph::{
-    Batch, CommitStore, CoreEdit, CoreRules, FenceForm, Graph, HistoryPolicy, Origin, Receipt,
-    ReceiptKind, Rules, Stage, decode_batch, decode_core_edit,
+    Batch, CommitStore, CoreEdit, CoreRules, FenceForm, Graph, HistoryPolicy, Origin,
+    PreparedCheck, Receipt, ReceiptKind, Rules, Stage, decode_batch, decode_core_edit,
 };
 pub use persist::{FileStore, Format};
 pub use registry::{
-    AttachTransport, Attachable, Context, EditKindDeclaration, Entry, ErrorDeclaration,
-    GuideDeclaration, HierarchyDeclaration, HierarchyOnDelete, HintSort, INGEST_CURSOR_TYPE,
-    IdempotencyDeclaration, Layer, NamedSchema, NodeEdits, NodeFamilyDeclaration,
-    NodeTypeDeclaration, NodeTypeHints, OperationDeclaration, OperationEffect, OperationExample,
-    OperationFences, OperationKind, PortDeclaration, ProviderDeclarations, RESERVED_TYPE_PREFIX,
-    Registry, RegistrySnapshot, SortDirection, SortKey, SourceDeclaration, undescribed_arguments,
+    AttachTransport, Attachable, CheckDeclaration, Context, EditKindDeclaration, Entry,
+    ErrorDeclaration, GuideDeclaration, HierarchyDeclaration, HierarchyOnDelete, HintSort,
+    INGEST_CURSOR_TYPE, IdempotencyDeclaration, Layer, NamedSchema, NodeEdits,
+    NodeFamilyDeclaration, NodeTypeDeclaration, NodeTypeHints, OperationDeclaration,
+    OperationEffect, OperationExample, OperationFences, OperationKind, PortDeclaration,
+    ProviderDeclarations, RESERVED_TYPE_PREFIX, Registry, RegistrySnapshot, SortDirection, SortKey,
+    SourceDeclaration, undescribed_arguments,
 };
 pub use schema::{Schema, Violation};
 

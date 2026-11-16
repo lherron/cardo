@@ -47,6 +47,7 @@ pub(super) fn cursor_declarations() -> ProviderDeclarations {
     let string = || Schema::String(StringSchema::default());
     let mut provider = ProviderDeclarations::new("cardo", "1");
     provider.node_types.push(NodeTypeDeclaration {
+        metadata: None,
         description: "an ingest binding's cursor, written by the runtime".into(),
         hints: Default::default(),
         edits: Default::default(),
@@ -1276,13 +1277,13 @@ where
         let context = self.context();
         let graph = self.graphs.get_mut(&key.0).expect("checked document");
         let stage = graph
-            .stage_core(
+            .stage_ingest(
                 &target,
                 vec![CoreEdit::Delete(ids)],
                 Origin::new("ingest.reset", "ingest"),
                 &context,
             )
-            .map_err(refused)?;
+            .map_err(|(error, _)| refused(error))?;
         let receipt =
             crate::perf::span("commit", || graph.commit(stage, &context)).map_err(refused)?;
         let receipt_id = receipt.receipt_id.clone();
@@ -1673,7 +1674,7 @@ fn stage_ingest<D: Rules>(
     context: &Context,
 ) -> Result<cardo_core::graph::Stage<D::Edit>, (cardo_core::Refusal, Vec<CoreEdit>)> {
     graph
-        .stage_core_retaining(target, edits, origin, context)
+        .stage_ingest(target, edits, origin, context)
         .and_then(|mut stage| {
             if !stage.extension_checks().is_empty() {
                 return Err((

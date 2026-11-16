@@ -92,6 +92,7 @@ my-app/
   app.json              name, version, graphs, feeds, limits
   types/*.json          node types, families, hierarchies
   operations/*.py       handlers, one or more per file
+  checks/*.py           optional named value predicates (3.1, §36.3)
   rules.py              optional whole-graph rules
   programs/*.py         optional long-running programs
   ledgers/*.json        optional append-only ledgers (§3.11)
@@ -172,7 +173,7 @@ This is slower than Rust rules: one process round trip per commit. That is the a
 As built (T-13566): `crates/cardo-app/src/dir/reload.rs` and `dir/watch.rs`, with `docs/cardo-app-guide.md` §11 listing each step. The watched set is `app.json`, `types/`, `operations/`, `ledgers/` and `guides/`; `rules.py` is included; `migrations/` holds retained version steps. Changed types are checked against stored nodes before the proposed generation is published (§3.9). A change is found by comparing the directory's bytes with what it last loaded, so a reload with nothing changed is a no-op that says so. A refused hot change is also a `registry.reloaded` event, with `outcome: refused` and the generation still serving.
 
 
-This is the hot level of the reload contract (§3.6). The kernel watches `app.json`, `types/`, `operations/`, `migrations/`, `ledgers/`, `rules.py` and `guides/` of each loaded directory. On a change it loads that directory's new declarations in a fresh handler process and issues one `registry.reload`. A graph, feed or ledger added to the directory is opened, started or declared by that reload; one removed is closed, stopped or no longer declared, and what it saved is kept. A change under `programs/` is the warm level, and restarts only that program. `requirements.txt` is not watched; it is compared at each reload of its directory, and a difference refuses that reload (§3.7).
+This is the hot level of the reload contract (§3.6). The kernel watches `app.json`, `types/`, `operations/`, `checks/`, `migrations/`, `ledgers/`, `rules.py` and `guides/` of each loaded directory. On a change it loads that directory's new declarations in a fresh handler process and issues one `registry.reload`. A graph, feed or ledger added to the directory is opened, started or declared by that reload; one removed is closed, stopped or no longer declared, and what it saved is kept. A change under `programs/` is the warm level, and restarts only that program. `requirements.txt` is not watched; it is compared at each reload of its directory, and a difference refuses that reload (§3.7).
 
 For a hot change:
 
@@ -1061,12 +1062,16 @@ Each runs on the installed build against a real app with a real directory, and i
 ### 36.5 Explicitly unsupported
 
 - A check that reads the graph or other nodes, that writes anything, or that calls the kernel. It has its value, the registry snapshot and its own directory's files. Cross-node rules are the graph's rules (§3.4).
+- Checks in an ingest run: a `validate: true` type is refused as before.
+- Checks for a migration's rewrite.
 - Checks on load. A saved node was checked when it was committed; opening a file runs schema and rules as today. A check whose code changes is not rerun over saved nodes.
 - An order among a stage's checks, or stopping at the first violation.
 - A directory that is not the app's own using the app's name, by any flag or declaration in the directory itself. The list is the binary's.
 - An own directory loaded into another app, or served alone, under the other app's name.
 - Any schema, size limit or interpretation of `metadata` by cardo, and any promise about its shape in discovery beyond "the object as declared".
 - Metadata on operations, hierarchies or families. No product asked.
+
+As built (T-13611): `crates/cardo-app/src/lib.rs` and `kernel.rs` expose `.own_dir(path)`; `dir.rs` and `dir/reload.rs` resolve those paths independently of loading and keep the plain directory name distinct from its persisted provider identity. `crates/cardo-core/src/registry.rs` retains provider/type metadata and named checks in immutable generations. `RegistrySnapshot::provider_metadata()` exposes provider metadata to Rust; type declarations expose `metadata`. `RegistrySnapshot::to_json()` projects the Python snapshot. `dir/process.rs`, `dir/long.rs` and `crates/cardo-runtime/src/core_adapter.rs` send it at process start and generation changes, with the operation's generation preserved. `crates/cardo-execution/python/cardo/handlers.py` exposes the deeply read-only `graph.registry`; checks receive that same mapping as their second argument. Its shape is `{generation, providers: {identity: {identity, version, metadata, types: {name: declaration}}}}`, with `{}` for absent metadata and only current declared type versions. `registry_json` makes an independent JSON copy. `cardo/checks.py` loads `from cardo import check`, `@check(name) def predicate(value, registry)` from `checks/*.py` only; `[]` accepts and `Violation(path, rule, message, fix)` or equivalent dictionaries refuse. A check declared in `operations/` refuses with a fix pointing at `checks/`. `checks/` is watched for hot reload. `Rules::checks(nodes, changes, context)` in `crates/cardo-core/src/graph.rs` returns `Vec<PreparedCheck>` with the four specified fields for ordinary stages only, excluding ingest runs and migration rewrites (Mable ruling EN-55447); the existing per-node validate path and the host-prepared checks share the precommit completion path in `core_adapter.rs`, including dry runs and batch dry runs. `core_adapter/discovery.rs` and `wire3/names.rs` publish full metadata and `check_missing`; discovery and records report 3.1. Handler PIDs are cached atomically, cleared on stop/death/retirement and observed without the worker lock, so a busy live handler no longer briefly reports null (Mable ruling EN-55441). `crates/cardo-proof/src/openings_fixture.rs` is the real Rust host for the four gates in T-13611's `accept.py`. These authoring names and the checks-only layout follow Mable's ruling EN-55433.
 
 ## T-13595 refusal and health corrections
 

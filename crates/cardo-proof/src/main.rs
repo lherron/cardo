@@ -31,6 +31,7 @@ mod feed_fixture;
 mod fixture;
 mod ledger;
 mod long_fixture;
+mod openings_fixture;
 mod programs;
 mod seats;
 mod serve;
@@ -77,6 +78,7 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["openings-fixture", ..] => std::process::exit(openings_fixture::run().0),
         ["feed-fixture", ..] => std::process::exit(feed_fixture::run().0),
         ["batch-fixture", ..] => std::process::exit(batch_fixture::run().0),
         ["conversion-fixture", ..] => std::process::exit(conversion_fixture::run().0),
@@ -269,6 +271,7 @@ fn nvext_declarations() -> ProviderDeclarations {
     };
     let mut provider = ProviderDeclarations::new("nvext", "1");
     provider.node_types.push(NodeTypeDeclaration {
+        metadata: None,
         description: "a counter the nvext worker increments".into(),
         hints: Default::default(),
         edits: Default::default(),
@@ -405,6 +408,7 @@ fn nvingest_declarations() -> ProviderDeclarations {
         domain_attributes: object(vec![("source", text())], &["source"]),
     });
     provider.node_types.push(NodeTypeDeclaration {
+        metadata: None,
         description: "one keyed fact tailed from a JSON Lines file".into(),
         hints: Default::default(),
         edits: Default::default(),

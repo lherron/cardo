@@ -22,6 +22,8 @@ import discovery_suite as discovery
 import reload_suite as reloads
 from harness import Wire, Red, check, wait_for
 
+PROTOCOL_MINOR = 1
+
 CLASSES = ('record', 'standard_ops', 'surface', 'log', 'reload')
 
 
@@ -77,7 +79,7 @@ def record(profile, process, deadline=None):
     check(value.get('socket') == str(profile.socket) and value.get('pid') == process.pid,
           'record: socket and live process pid', value)
     os.kill(value['pid'], 0)
-    check(value.get('protocol') == {'major': 3, 'minor': 0}, 'record: protocol 3', value)
+    check(value.get('protocol') == {'major': 3, 'minor': PROTOCOL_MINOR}, 'record: protocol 3', value)
     check(isinstance(value.get('cardo'), str) and re.fullmatch(r'[0-9a-f]{7,40}', value['cardo']) is not None and
           isinstance(value.get('started_at'), str) and bool(value['started_at']) and
           isinstance(value.get('graphs'), list) and value.get('state') == 'serving',
@@ -95,7 +97,7 @@ def record(profile, process, deadline=None):
 def standard_ops(profile, wire):
     status = wire.result('kernel.status')
     check(status.get('mount') == profile.mount and isinstance(status.get('pid'), int) and
-          status.get('protocol') == {'major': 3, 'minor': 0}, 'standard_ops: status identity', status)
+          status.get('protocol') == {'major': 3, 'minor': PROTOCOL_MINOR}, 'standard_ops: status identity', status)
     for field in ('owners', 'dirs', 'dirs_failed', 'services'):
         check(isinstance(status.get(field), list), 'standard_ops: status ' + field, status)
     check(isinstance(status.get('changes'), dict) and isinstance(status.get('unavailable'), dict),

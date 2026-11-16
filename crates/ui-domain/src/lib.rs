@@ -497,6 +497,7 @@ fn node_type(
     summary: &[&str],
 ) -> NodeTypeDeclaration {
     NodeTypeDeclaration {
+        metadata: None,
         name: name.into(),
         schema_version: 1,
         family: None,

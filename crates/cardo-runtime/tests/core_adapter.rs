@@ -193,6 +193,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     let client = owner.client(ClientRole::Tui);
     let mut provider = ProviderDeclarations::new("demo", "1");
     provider.node_types.push(NodeTypeDeclaration {
+        metadata: None,
         description: String::new(),
         hints: Default::default(),
         edits: Default::default(),
@@ -664,6 +665,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
     let client = owner.client(ClientRole::Tui);
     let mut provider = ProviderDeclarations::new("demo", "1");
     provider.node_types.push(NodeTypeDeclaration {
+        metadata: None,
         description: String::new(),
         hints: Default::default(),
         edits: Default::default(),

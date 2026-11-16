@@ -1,7 +1,7 @@
 //! The reload contract for a loaded directory (design `cardo-lattice-v1.md`
 //! §3.5, §3.6): the hot and the warm level.
 //!
-//! **Hot.** The hot set is `app.json`, `types/*.json`, `operations/*.py`
+//! **Hot.** The hot set is `app.json`, `types/*.json`, `operations/*.py`, `checks/*.py`
 //! and `guides/*.md`. When its bytes differ from what was last loaded or
 //! tried, the directory is checked again, its handlers load in a fresh
 //! handler process beside the one serving, and one `registry.reload`
@@ -30,7 +30,7 @@
 //! says so.
 
 use super::process::{self, HandlerProcess};
-use super::{Dirs, Program, Refused, check, lock, violation};
+use super::{Dirs, Program, Refused, lock, violation};
 use crate::log::Logger;
 use crate::parts::{Failed, send};
 use cardo_runtime::core_adapter::{Announcement, Announcer};
@@ -55,6 +55,7 @@ pub(crate) fn hot_files(dir: &Path) -> Files {
     for (folder, extension) in [
         ("types", "json"),
         ("operations", "py"),
+        ("checks", "py"),
         ("migrations", "py"),
         ("guides", "md"),
         ("ledgers", "json"),
@@ -89,9 +90,9 @@ pub(crate) fn watched(relative: &Path) -> bool {
     match parts.next().as_deref() {
         None => true,
         Some("app.json" | "rules.py") => true,
-        Some("types" | "operations" | "migrations" | "guides" | "programs" | "ledgers") => {
-            !parts.any(|part| part == "__pycache__")
-        }
+        Some(
+            "types" | "operations" | "checks" | "migrations" | "guides" | "programs" | "ledgers",
+        ) => !parts.any(|part| part == "__pycache__"),
         _ => false,
     }
 }
@@ -316,7 +317,8 @@ impl Dirs {
         dir: &Path,
     ) -> Result<Reloaded, Refused> {
         // 1. The directory is checked as a load checks it.
-        let mut checked = check(dir)?;
+        let mut checked = self.check(dir)?;
+        let identity = checked.identity.clone();
         if checked.name != name {
             return Err(Refused::one(
                 dir,
@@ -347,6 +349,7 @@ impl Dirs {
             let (started, loaded) = self.start_process(name, dir, &checked.graphs)?;
             violations.extend(loaded.violations);
             violations.extend(taken.operations(&loaded.operations));
+            checked.checks = loaded.checks;
             checked.operations = loaded.operations;
             process = Some(started);
         }
@@ -359,14 +362,18 @@ impl Dirs {
             stop(&process);
             return Err(Refused::new(dir, violations));
         }
+        if let Err(refused) = checked.check_checks(dir) {
+            stop(&process);
+            return Err(refused);
+        }
         self.check_feeds(dir, &checked)?;
         // 4. One registry.reload; the source hands the owner the new process.
         if let Some(process) = &process {
-            lock(&self.staged).insert(name.into(), process.clone());
+            lock(&self.staged).insert(identity.clone(), process.clone());
         }
         let answer = send(client, "registry.reload", checked.provider());
-        lock(&self.staged).remove(name);
-        lock(&self.staged_rules).remove(name);
+        lock(&self.staged).remove(&identity);
+        lock(&self.staged_rules).remove(&identity);
         let generation = match answer {
             Ok(answer) => answer["generation"].clone(),
             Err(failed) => {

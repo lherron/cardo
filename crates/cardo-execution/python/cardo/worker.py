@@ -55,8 +55,8 @@ def _error(request_id, code, message, details=None):
             "error": {"code": code, "message": message, "details": details or {}}}
 
 
-def _strict(payload):
-    return json.dumps(payload, allow_nan=False, separators=(",", ":"))
+def _strict(payload, *, default=None):
+    return json.dumps(payload, allow_nan=False, separators=(",", ":"), default=default)
 
 
 def error_object(exc):

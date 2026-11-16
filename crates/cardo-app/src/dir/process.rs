@@ -21,7 +21,7 @@ use cardo_runtime::core_adapter::{CallFactory, WorkerCall};
 use cardo_runtime::service::DispatchFailure;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 pub(crate) struct Launch {
     pub(crate) worker: WorkerConfiguration,
     pub(crate) name: String,
+    pub(crate) app: Option<String>,
     pub(crate) graphs: Vec<String>,
     pub(crate) rules: bool,
     pub(crate) dir: PathBuf,
@@ -47,6 +48,8 @@ pub(crate) struct HandlerProcess {
     fork: CallFactory,
     migrations: Vec<Value>,
     runtime: Mutex<Option<WorkerRuntime>>,
+    registry: Mutex<Option<Arc<cardo_core::RegistrySnapshot>>>,
+    pid: AtomicU32,
     busy: Mutex<bool>,
     available: Condvar,
     /// Calls admitted whose completion has not yet reached the owner.
@@ -68,6 +71,7 @@ impl Drop for Turn<'_> {
 /// The declarations a fresh process loaded.
 pub(crate) struct Loaded {
     pub(crate) operations: Vec<Value>,
+    pub(crate) checks: Vec<Value>,
     pub(crate) migrations: Vec<Value>,
     pub(crate) violations: Vec<Value>,
 }
@@ -88,7 +92,9 @@ impl HandlerProcess {
             launch,
             fork,
             migrations: loaded.migrations.clone(),
+            pid: AtomicU32::new(runtime.abort_handle().pid),
             runtime: Mutex::new(Some(runtime)),
+            registry: Mutex::new(None),
             busy: Mutex::new(false),
             available: Condvar::new(),
             in_flight: Mutex::new(0),
@@ -97,6 +103,24 @@ impl HandlerProcess {
             retired: AtomicBool::new(false),
         };
         Ok((Arc::new(process), loaded))
+    }
+
+    fn registry(
+        &self,
+        snapshot: Arc<cardo_core::RegistrySnapshot>,
+        timeout: Duration,
+    ) -> Result<(), DispatchFailure> {
+        let changed = self
+            .registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_none_or(|old| old.generation() != snapshot.generation());
+        if changed {
+            self.call_inner("registry.snapshot", snapshot.to_json(), timeout)?;
+            *self.registry.lock().unwrap_or_else(|p| p.into_inner()) = Some(snapshot);
+        }
+        Ok(())
     }
 
     pub(crate) fn rule_graphs(&self) -> &[String] {
@@ -132,6 +156,7 @@ impl HandlerProcess {
     /// started again.
     pub(crate) fn retire(self: &Arc<Self>) {
         self.retired.store(true, Ordering::SeqCst);
+        self.pid.store(0, Ordering::SeqCst);
         let process = self.clone();
         let _ = std::thread::Builder::new()
             .name("cardo-handler-retire".into())
@@ -174,13 +199,35 @@ impl HandlerProcess {
     }
 
     pub(crate) fn pid(&self) -> Option<u32> {
-        let runtime = self.runtime.try_lock().ok()?;
-        runtime
-            .as_ref()
-            .and_then(cardo_execution::worker::WorkerBackend::abort_pid)
+        let pid = self.pid.load(Ordering::SeqCst);
+        if pid == 0 || self.retired.load(Ordering::SeqCst) {
+            return None;
+        }
+        // Observe exit without taking the runtime lock or consuming Child's
+        // wait status. Busy live processes keep their PID; zombies do not.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if (result == 0 && info.si_signo != 0)
+            || (result < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
+        {
+            let _ = self
+                .pid
+                .compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+            None
+        } else {
+            Some(pid)
+        }
     }
 
     pub(crate) fn stop(&self) {
+        self.pid.store(0, Ordering::SeqCst);
         if let Some(mut runtime) = self
             .runtime
             .lock()
@@ -271,6 +318,21 @@ impl HandlerProcess {
                         .unwrap_or("fix the directory, then unload and load it"),
                 ));
             }
+            let mut runtime = runtime;
+            if operation != "registry.snapshot"
+                && let Some(snapshot) = self
+                    .registry
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .as_ref()
+            {
+                runtime
+                    .call("registry.snapshot", snapshot.to_json())
+                    .map_err(|e| {
+                        refusal("program_unavailable", &e.to_string(), "retry the call")
+                    })?;
+            }
+            self.pid.store(runtime.abort_handle().pid, Ordering::SeqCst);
             *slot = Some(runtime);
         }
         let runtime = slot.as_mut().expect("started above");
@@ -281,6 +343,7 @@ impl HandlerProcess {
             Err(error) => {
                 let timed_out = error.code == codes::RESOURCE_CURRENTNESS_UNAVAILABLE;
                 if timed_out || error.is_transport_failure() {
+                    self.pid.store(0, Ordering::SeqCst);
                     *slot = None;
                 }
                 if timed_out {
@@ -345,7 +408,7 @@ fn spawn(launch: &Launch) -> Result<(WorkerRuntime, Loaded), DispatchFailure> {
     let answer = runtime
         .call(
             "handlers.load",
-            json!({"dir": launch.dir, "name": launch.name, "socket": launch.socket, "sources":launch.sources,"ledgers":launch.ledgers}),
+            json!({"dir": launch.dir, "name": launch.name, "app":launch.app, "socket": launch.socket, "sources":launch.sources,"ledgers":launch.ledgers}),
         )
         .map_err(|error| {
             unavailable(format!(
@@ -358,6 +421,7 @@ fn spawn(launch: &Launch) -> Result<(WorkerRuntime, Loaded), DispatchFailure> {
         runtime,
         Loaded {
             operations: list("operations"),
+            checks: list("checks"),
             migrations: list("migrations"),
             violations: list("violations"),
         },
@@ -390,6 +454,14 @@ impl Call {
 }
 
 impl WorkerCall for Call {
+    fn registry(
+        &mut self,
+        snapshot: Arc<cardo_core::RegistrySnapshot>,
+        timeout: Duration,
+    ) -> Result<(), DispatchFailure> {
+        self.process.registry(snapshot, timeout)
+    }
+
     fn fork_factory(&self) -> Option<CallFactory> {
         Some(self.process.fork.clone())
     }
@@ -429,7 +501,7 @@ impl WorkerCall for Call {
 /// process.
 pub(crate) fn has_python(dir: &Path) -> bool {
     dir.join("rules.py").is_file()
-        || ["operations", "migrations"].iter().any(|part| {
+        || ["operations", "checks", "migrations"].iter().any(|part| {
             std::fs::read_dir(dir.join(part)).is_ok_and(|entries| {
                 entries
                     .flatten()
@@ -479,5 +551,19 @@ pub(super) fn sources(dir: &Path) -> Result<Value, DispatchFailure> {
             json!(text),
         );
     }
-    Ok(json!({"operations":sources,"rules":rules,"migrations":migrations}))
+    let mut checks = serde_json::Map::new();
+    for file in super::sorted_files(&dir.join("checks"), "py") {
+        let text = std::fs::read_to_string(&file).map_err(|e| {
+            refusal(
+                "check_source_unreadable",
+                &e.to_string(),
+                "make checks/*.py readable UTF-8",
+            )
+        })?;
+        checks.insert(
+            file.file_name().unwrap().to_string_lossy().into_owned(),
+            json!(text),
+        );
+    }
+    Ok(json!({"operations":sources,"checks":checks,"rules":rules,"migrations":migrations}))
 }

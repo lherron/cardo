@@ -34,6 +34,10 @@ const OPS: &[(&str, &str)] = &[
 /// Protocol 3's own codes for a queued batch (`graph.batch`, design §5.7).
 const BATCH_CODES: &[(&str, &str)] = &[
     (
+        "check_missing",
+        "a prepared check names a provider that is not loaded or a check it does not declare; load the provider or correct the prepared check",
+    ),
+    (
         "graph_read_only",
         "the application owns writes to this graph; send changes through the application's writer",
     ),

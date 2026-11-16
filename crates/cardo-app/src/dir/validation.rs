@@ -55,12 +55,16 @@ pub(crate) fn validate(root: &Path, dir: &Path) -> Vec<Value> {
         Ok(value) => {
             bad.extend(value["violations"].as_array().cloned().unwrap_or_default());
             if let Some(checked) = &mut checked {
+                checked.checks = value["checks"].as_array().cloned().unwrap_or_default();
                 checked.operations = value["operations"].as_array().cloned().unwrap_or_default();
             }
         }
         Err(v) => bad.push(v),
     }
     if let Some(checked) = checked {
+        if let Err(refused) = checked.check_checks(dir) {
+            bad.extend(refused.violations);
+        }
         if let Err(refused) = super::feeds::check_mappers(dir, &checked) {
             bad.extend(refused.violations);
         }

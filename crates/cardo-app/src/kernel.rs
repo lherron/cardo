@@ -222,6 +222,7 @@ where
     pub(crate) long: Vec<crate::Long>,
     pub(crate) graphs: Vec<GraphSpec>,
     pub(crate) dirs: Vec<PathBuf>,
+    pub(crate) own_dirs: Vec<PathBuf>,
     pub(crate) migrations: Vec<(String, Option<u64>, Migration)>,
     pub(crate) compose: Vec<Compose<R>>,
     pub(crate) executor: Option<Arc<dyn WorkExecutor>>,
@@ -294,6 +295,7 @@ where
             long: Vec::new(),
             graphs: Vec::new(),
             dirs: Vec::new(),
+            own_dirs: Vec::new(),
             migrations: Vec::new(),
             compose: Vec::new(),
             executor: None,
@@ -342,6 +344,7 @@ where
             long: self.long,
             graphs: self.graphs,
             dirs: self.dirs,
+            own_dirs: self.own_dirs,
             migrations: self.migrations,
             compose: Vec::new(),
             executor: self.executor,
@@ -387,6 +390,11 @@ where
     /// does not load refuses the start.
     pub fn dir(&mut self, path: PathBuf) {
         self.dirs.push(path);
+    }
+
+    /// Lists a directory as the host app's own. This does not load it.
+    pub fn own_dir(&mut self, path: PathBuf) {
+        self.own_dirs.push(path);
     }
 
     /// The interpreter directories' handler processes and programs start
@@ -771,6 +779,7 @@ impl Kernel {
         }
         let dirs = Arc::new(Dirs::new(
             &setup.mount,
+            &openings.own_dirs,
             setup.socket.clone(),
             &setup.graphs,
             openings

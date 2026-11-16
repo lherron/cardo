@@ -36,6 +36,8 @@ import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+PROTOCOL_MINOR = 1
+
 sys.path.insert(0, HERE)
 import harness  # noqa: E402
 from harness import Red, check  # noqa: E402
@@ -297,7 +299,7 @@ def card(run):
           "the card lists the provider's guide", text)
     check(not any(line.startswith(op["name"] + "(") for op in whole["operations"] if op["provider"] == "cardo"
                   for line in lines), "the card leaves the built-ins to the base card", text)
-    check("protocol 3.0" in text.splitlines()[0] and body.get("owner") in text.splitlines()[0],
+    check(f"protocol 3.{PROTOCOL_MINOR}" in text.splitlines()[0] and body.get("owner") in text.splitlines()[0],
           "the card's first line names its owner and protocol", text.splitlines()[0])
     # The base card: the same in every app, within 1,500 tokens.
     base = (discover(wire, {"card": "base"}).get("card") or {})

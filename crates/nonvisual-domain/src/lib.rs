@@ -616,6 +616,7 @@ pub fn contribution() -> ProviderDeclarations {
     declarations.node_types = RECORD_FAMILIES
         .iter()
         .map(|name| NodeTypeDeclaration {
+            metadata: None,
             description: format!("A nonvisual {name} record."),
             // The zero-hint path (contract §4), exercised on purpose.
             hints: NodeTypeHints::default(),

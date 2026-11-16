@@ -21,6 +21,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type Nodes = OrdMap<String, Arc<Node>>;
 
+/// A value check prepared by the host's Rust rules for a stage, never a load.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedCheck {
+    pub provider: String,
+    pub check: String,
+    pub value: Value,
+    pub path: String,
+}
+
+/// Which existing stage boundary prepares checks. Ingest keeps its legacy
+/// type-validate refusal, and migration never reruns named directory checks.
+#[derive(Clone, Copy, Debug)]
+enum CheckMode {
+    Ordinary,
+    Ingest,
+    Migration,
+}
+
 /// A product's Rust layer: its edit kinds and whole-graph rules.
 pub trait Rules {
     type Edit: Clone;
@@ -47,6 +66,11 @@ pub trait Rules {
         context: &Context,
     ) -> Result<(), Refusal> {
         self.validate(nodes, context)
+    }
+    /// Directory predicates for ordinary stages, excluding ingest and migration. These
+    /// run in the extension boundary before commit, including dry runs.
+    fn checks(&self, _nodes: &Nodes, _changes: &Changes, _context: &Context) -> Vec<PreparedCheck> {
+        Vec::new()
     }
     /// Optional rules facts for a successful commit receipt. The candidate
     /// has passed every check, and the receipt remains owned by Graph.
@@ -424,6 +448,9 @@ pub struct Stage<E> {
     origin: Origin,
     fence: FenceForm,
     extension_checks: BTreeSet<String>,
+    prepared_checks: Vec<PreparedCheck>,
+    checked_prepared: Vec<PreparedCheck>,
+    check_mode: CheckMode,
     /// Set by [`Graph::rebase_for_commit`]: the receipt reports `rebased`.
     rebased: bool,
     /// A queued batch's stage ([`Graph::finish_batch`]): its candidate holds
@@ -457,8 +484,12 @@ impl<E> Stage<E> {
     pub fn extension_checks(&self) -> &BTreeSet<String> {
         &self.extension_checks
     }
+    pub fn prepared_checks(&self) -> &[PreparedCheck] {
+        &self.prepared_checks
+    }
     pub fn extension_checks_passed(&mut self) {
         self.extension_checks.clear();
+        self.checked_prepared.append(&mut self.prepared_checks);
     }
 }
 
@@ -794,6 +825,7 @@ impl<D: Rules> Graph<D> {
             &mut Vec::new(),
             origin,
             context,
+            CheckMode::Ordinary,
         )
     }
 
@@ -833,7 +865,7 @@ impl<D: Rules> Graph<D> {
         let mut batch = self.begin_batch(&Target::Current, origin, context)?;
         self.batch_apply_core(&mut batch, core, context)?;
         self.batch_apply(&mut batch, Vec::new(), context)?;
-        self.finish_batch(batch, context)
+        self.finish_batch_inner(batch, context, CheckMode::Migration)
     }
 
     /// Like `stage_core`, returning the original batch on refusal. Successful
@@ -841,9 +873,32 @@ impl<D: Rules> Graph<D> {
     pub fn stage_core_retaining(
         &self,
         target: &Target,
+        core: Vec<CoreEdit>,
+        origin: Origin,
+        context: &Context,
+    ) -> Result<Stage<D::Edit>, (Refusal, Vec<CoreEdit>)> {
+        self.stage_core_with_checks(target, core, origin, context, CheckMode::Ordinary)
+    }
+
+    /// Internal ingest staging: preserve type validates for the ingest
+    /// admission guard, but do not ask the host for ordinary-stage checks.
+    pub fn stage_ingest(
+        &self,
+        target: &Target,
+        core: Vec<CoreEdit>,
+        origin: Origin,
+        context: &Context,
+    ) -> Result<Stage<D::Edit>, (Refusal, Vec<CoreEdit>)> {
+        self.stage_core_with_checks(target, core, origin, context, CheckMode::Ingest)
+    }
+
+    fn stage_core_with_checks(
+        &self,
+        target: &Target,
         mut core: Vec<CoreEdit>,
         origin: Origin,
         context: &Context,
+        check_mode: CheckMode,
     ) -> Result<Stage<D::Edit>, (Refusal, Vec<CoreEdit>)> {
         let result = self.check_target(target).and_then(|fence| {
             self.stage_live(
@@ -853,11 +908,13 @@ impl<D: Rules> Graph<D> {
                 &mut core,
                 origin,
                 context,
+                check_mode,
             )
         });
         result.map_err(|refusal| (refusal, core))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stage_live(
         &self,
         target: Target,
@@ -866,6 +923,7 @@ impl<D: Rules> Graph<D> {
         core: &mut Vec<CoreEdit>,
         origin: Origin,
         context: &Context,
+        check_mode: CheckMode,
     ) -> Result<Stage<D::Edit>, Refusal> {
         let mut candidate = self.graph_data.candidate();
         self.rules.apply(&mut candidate, &edits, context)?;
@@ -883,6 +941,11 @@ impl<D: Rules> Graph<D> {
         )?;
         self.validate_nodes(candidate.nodes(), candidate.changes(), context, true)?;
         let changes = candidate.changes();
+        let prepared_checks = if matches!(check_mode, CheckMode::Ordinary) {
+            self.rules.checks(candidate.nodes(), changes, context)
+        } else {
+            Vec::new()
+        };
         let extension_checks = changes
             .created
             .iter()
@@ -892,7 +955,15 @@ impl<D: Rules> Graph<D> {
                     context
                         .registry()
                         .node_type(&node.type_name, node.schema_version)
-                        .is_some_and(|entry| entry.declaration.validate)
+                        .is_some_and(|entry| {
+                            entry.declaration.validate
+                                && (!matches!(check_mode, CheckMode::Migration)
+                                    || !context
+                                        .registry()
+                                        .checks()
+                                        .get(&node.type_name)
+                                        .is_some_and(|c| c.provider == node.provider))
+                        })
                 })
             })
             .cloned()
@@ -909,6 +980,9 @@ impl<D: Rules> Graph<D> {
             origin,
             fence,
             extension_checks,
+            prepared_checks,
+            checked_prepared: Vec::new(),
+            check_mode,
             rebased: false,
             batched: false,
         })
@@ -1017,6 +1091,15 @@ impl<D: Rules> Graph<D> {
         batch: Batch<D::Edit>,
         context: &Context,
     ) -> Result<Stage<D::Edit>, Refusal> {
+        self.finish_batch_inner(batch, context, CheckMode::Ordinary)
+    }
+
+    fn finish_batch_inner(
+        &self,
+        batch: Batch<D::Edit>,
+        context: &Context,
+        check_mode: CheckMode,
+    ) -> Result<Stage<D::Edit>, Refusal> {
         let Batch {
             target,
             fence,
@@ -1034,6 +1117,11 @@ impl<D: Rules> Graph<D> {
         )?;
         self.validate_nodes(candidate.nodes(), candidate.changes(), context, true)?;
         let changes = candidate.changes();
+        let prepared_checks = if matches!(check_mode, CheckMode::Ordinary) {
+            self.rules.checks(candidate.nodes(), changes, context)
+        } else {
+            Vec::new()
+        };
         let extension_checks = changes
             .created
             .iter()
@@ -1043,7 +1131,15 @@ impl<D: Rules> Graph<D> {
                     context
                         .registry()
                         .node_type(&node.type_name, node.schema_version)
-                        .is_some_and(|entry| entry.declaration.validate)
+                        .is_some_and(|entry| {
+                            entry.declaration.validate
+                                && (!matches!(check_mode, CheckMode::Migration)
+                                    || !context
+                                        .registry()
+                                        .checks()
+                                        .get(&node.type_name)
+                                        .is_some_and(|c| c.provider == node.provider))
+                        })
                 })
             })
             .cloned()
@@ -1060,6 +1156,9 @@ impl<D: Rules> Graph<D> {
             origin,
             fence,
             extension_checks,
+            prepared_checks,
+            checked_prepared: Vec::new(),
+            check_mode,
             rebased: false,
             batched: true,
         })
@@ -1110,6 +1209,7 @@ impl<D: Rules> Graph<D> {
             &mut stage.core.clone(),
             stage.origin.clone(),
             context,
+            stage.check_mode,
         )?;
         let pending: BTreeSet<String> = fresh
             .extension_checks
@@ -1122,13 +1222,13 @@ impl<D: Rules> Graph<D> {
             )
             .cloned()
             .collect();
-        if !pending.is_empty() {
+        if !pending.is_empty() || fresh.prepared_checks != stage.checked_prepared {
             return Err(guard(
                 "extension_checks_pending",
                 format!("rebase changed nodes needing extension checks: {pending:?}"),
             ));
         }
-        fresh.extension_checks.clear();
+        fresh.extension_checks_passed();
         Ok(fresh)
     }
 
@@ -1140,6 +1240,7 @@ impl<D: Rules> Graph<D> {
             && stage.base_revision != self.revision()
             && stage.generation == context.generation()
             && stage.extension_checks.is_empty()
+            && stage.prepared_checks.is_empty()
     }
 
     /// The rebase step of [`commit`](Self::commit), on its own: pure, so a
@@ -1186,7 +1287,7 @@ impl<D: Rules> Graph<D> {
                 ),
             ));
         }
-        if !stage.extension_checks.is_empty() {
+        if !stage.extension_checks.is_empty() || !stage.prepared_checks.is_empty() {
             return Err(guard(
                 "extension_checks_pending",
                 format!("{:?}", stage.extension_checks),

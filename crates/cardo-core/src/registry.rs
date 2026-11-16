@@ -21,6 +21,11 @@ use std::sync::Arc;
 pub struct ProviderDeclarations {
     pub provider: String,
     pub version: String,
+    /// Opaque product data, retained in this registry generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckDeclaration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_families: Vec<NodeFamilyDeclaration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -43,6 +48,12 @@ pub struct ProviderDeclarations {
     /// `guides/` files, or a provider's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<GuideDeclaration>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckDeclaration {
+    pub name: String,
 }
 
 /// One guide: a name and its text. The card lists the name and first line.
@@ -75,6 +86,9 @@ pub struct NodeFamilyDeclaration {
 #[serde(deny_unknown_fields)]
 pub struct NodeTypeDeclaration {
     pub name: String,
+    /// Opaque product data; cardo only requires an object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Map<String, Value>>,
     /// The one schema version this snapshot interprets for the type.
     pub schema_version: u64,
     /// The node family whose domain-attribute schema applies, if any.
@@ -430,6 +444,8 @@ impl ProviderDeclarations {
         Self {
             provider: provider.into(),
             version: version.into(),
+            metadata: None,
+            checks: Vec::new(),
             node_families: Vec::new(),
             node_types: Vec::new(),
             hierarchies: Vec::new(),
@@ -485,6 +501,19 @@ impl ProviderDeclarations {
                 &format!("{path}.domain_attributes"),
                 &mut out,
             );
+        }
+        let mut checks = BTreeSet::new();
+        for check in &self.checks {
+            if check.name.trim().is_empty() {
+                blank("check", &mut out);
+            }
+            if !checks.insert(&check.name) {
+                out.push(violation(
+                    &format!("check:{}", check.name),
+                    "collision",
+                    "check is declared twice",
+                ));
+            }
         }
         for node_type in &self.node_types {
             let path = format!("node_type:{}", node_type.name);
@@ -706,6 +735,8 @@ pub enum Layer {
 pub struct RegistrySnapshot {
     generation: u64,
     providers: BTreeMap<String, String>,
+    provider_metadata: BTreeMap<String, Map<String, Value>>,
+    checks: BTreeMap<String, Entry<CheckDeclaration>>,
     node_families: BTreeMap<String, Entry<NodeFamilyDeclaration>>,
     node_types: BTreeMap<String, Entry<NodeTypeDeclaration>>,
     hierarchies: BTreeMap<String, Entry<HierarchyDeclaration>>,
@@ -735,6 +766,29 @@ impl RegistrySnapshot {
     /// Provider name to provider version.
     pub fn providers(&self) -> &BTreeMap<String, String> {
         &self.providers
+    }
+    /// Metadata keyed by the loaded provider's identity.
+    pub fn provider_metadata(&self) -> &BTreeMap<String, Map<String, Value>> {
+        &self.provider_metadata
+    }
+    pub fn checks(&self) -> &BTreeMap<String, Entry<CheckDeclaration>> {
+        &self.checks
+    }
+    /// The read-only Python registry projection, sent once per generation.
+    pub fn to_json(&self) -> Value {
+        let providers: Map<String, Value> = self.providers.iter().map(|(name, version)| {
+            let types: Map<String, Value> = self.node_types.iter()
+                .filter(|(_, entry)| &entry.provider == name)
+                .map(|(name, entry)| {
+                    let mut declaration = serde_json::to_value(&entry.declaration).expect("type declaration");
+                    declaration["metadata"] = serde_json::json!(entry.declaration.metadata.clone().unwrap_or_default());
+                    (name.clone(), declaration)
+                })
+                .collect();
+            (name.clone(), serde_json::json!({"identity":name,"version":version,
+                "metadata":self.provider_metadata.get(name).cloned().unwrap_or_default(),"types":types}))
+        }).collect();
+        serde_json::json!({"generation":self.generation,"providers":providers})
     }
     pub fn node_families(&self) -> &BTreeMap<String, Entry<NodeFamilyDeclaration>> {
         &self.node_families
@@ -915,6 +969,13 @@ impl RegistrySnapshot {
                     item,
                     &mut out,
                 );
+            }
+            if let Some(metadata) = &declarations.metadata {
+                s.provider_metadata
+                    .insert(provider.clone(), metadata.clone());
+            }
+            for item in &declarations.checks {
+                insert(&mut s.checks, "check", &item.name, provider, item, &mut out);
             }
             for item in &declarations.node_types {
                 insert(

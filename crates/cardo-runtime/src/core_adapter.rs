@@ -36,6 +36,16 @@ use std::time::Duration;
 /// One replaceable, bounded extension call. The process backend kills a timed
 /// out child; the owner discards its staged candidate on every error.
 pub trait WorkerCall: Send {
+    /// Install this call's immutable registry generation. Directory processes
+    /// send it once per generation, never as part of each operation's input.
+    fn registry(
+        &mut self,
+        _snapshot: Arc<cardo_core::RegistrySnapshot>,
+        _timeout: Duration,
+    ) -> Result<(), DispatchFailure> {
+        Ok(())
+    }
+
     fn call(
         &mut self,
         operation: &str,
@@ -248,6 +258,16 @@ struct WorkerInstance {
     abort: Option<WorkerAbort>,
 }
 
+#[derive(Clone)]
+struct StageCheck {
+    provider: String,
+    check: String,
+    value: Value,
+    path: String,
+    by_type: bool,
+    named: bool,
+}
+
 enum Pending<E> {
     Operation {
         graph_id: String,
@@ -262,7 +282,8 @@ enum Pending<E> {
     Check {
         graph_id: String,
         stage: Stage<E>,
-        checks: Vec<String>,
+        checks: Vec<StageCheck>,
+        violations: Vec<Value>,
         index: usize,
         value: Option<Value>,
         dry_run: bool,
@@ -886,6 +907,21 @@ where
         }
         Ok((id, Target::Current))
     }
+    fn publish_registry(&self) {
+        let registry = self.registry.snapshot();
+        for instance in self.workers.values() {
+            let call = instance.call.clone();
+            let registry = registry.clone();
+            let timeout = self.timeout;
+            thread::spawn(move || {
+                let _ = call
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .registry(registry, timeout);
+            });
+        }
+    }
+
     fn context(&self) -> Context {
         self.registry.context()
     }
@@ -920,27 +956,34 @@ where
         command_id: CommandId,
         graph_id: String,
         stage: Stage<D::Edit>,
-        checks: Vec<String>,
+        checks: Vec<StageCheck>,
+        violations: Vec<Value>,
         index: usize,
         value: Option<Value>,
         dry_run: bool,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        let id = &checks[index];
-        let node = stage
-            .candidate()
-            .get(id)
-            .ok_or_else(|| failure("extension_check_missing", id))?;
-        let provider = node.provider.clone();
-        let input = json!({"document_id": graph_id, "generation": stage.generation(), "node": node.as_ref()});
+        let check = &checks[index];
+        let provider = check.provider.clone();
+        let input = if check.by_type {
+            json!({"document_id": graph_id, "generation": stage.generation(), "node":check.value})
+        } else {
+            json!({"generation":stage.generation(),"check":check.check,"value":check.value})
+        };
+        let operation = if check.by_type {
+            "validate"
+        } else {
+            "checks.run"
+        };
         self.worker_request(
             command_id,
             &provider,
-            "validate",
+            operation,
             input,
             Pending::Check {
                 graph_id,
                 stage,
                 checks,
+                violations,
                 index,
                 value,
                 dry_run,
@@ -967,9 +1010,63 @@ where
         if !dry_run {
             self.invalidate_batch_prefixes(Some(id));
         }
-        let checks: Vec<_> = stage.extension_checks().iter().cloned().collect();
+        let registry = self.registry.snapshot();
+        let mut checks: Vec<StageCheck> = stage
+            .extension_checks()
+            .iter()
+            .filter_map(|id| {
+                stage.candidate().get(id).map(|node| StageCheck {
+                    provider: node.provider.clone(),
+                    check: node.type_name.clone(),
+                    value: json!(node.as_ref()),
+                    path: id.clone(),
+                    by_type: true,
+                    named: registry
+                        .checks()
+                        .get(&node.type_name)
+                        .is_some_and(|c| c.provider == node.provider),
+                })
+            })
+            .collect();
+        checks.extend(stage.prepared_checks().iter().map(|c| StageCheck {
+            provider: c.provider.clone(),
+            check: c.check.clone(),
+            value: c.value.clone(),
+            path: c.path.clone(),
+            by_type: false,
+            named: true,
+        }));
+        for check in &checks {
+            if check.named
+                && (!registry.providers().contains_key(&check.provider)
+                    || registry
+                        .checks()
+                        .get(&check.check)
+                        .is_none_or(|c| c.provider != check.provider))
+            {
+                return Err(DispatchFailure {
+                    code: "check_missing".into(),
+                    message: format!(
+                        "provider {:?} does not declare check {:?}",
+                        check.provider, check.check
+                    ),
+                    details: json!({"provider":check.provider,"check":check.check,"violations":[{
+                        "path":check.path,"rule":"check_missing","message":format!("provider {:?} does not declare check {:?}",check.provider,check.check),
+                        "fix":"load the provider declaring the check, or correct the prepared check"}]}),
+                });
+            }
+        }
         if !checks.is_empty() {
-            return self.check_request(command_id, id.into(), stage, checks, 0, value, dry_run);
+            return self.check_request(
+                command_id,
+                id.into(),
+                stage,
+                checks,
+                vec![],
+                0,
+                value,
+                dry_run,
+            );
         }
         stage.extension_checks_passed();
         if dry_run {
@@ -1154,6 +1251,7 @@ where
                 graph_id,
                 mut stage,
                 checks,
+                mut violations,
                 index,
                 value,
                 dry_run,
@@ -1165,15 +1263,44 @@ where
                     ));
                 }
                 let reply = completion.result?;
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Check {
-                    valid: bool,
-                }
-                let check: Check = serde_json::from_value(reply)
-                    .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
-                if !check.valid {
-                    return Err(failure("extension_validation_refused", &checks[index]));
+                let check = &checks[index];
+                if check.named {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct CheckViolation {
+                        path: String,
+                        rule: String,
+                        message: String,
+                        fix: String,
+                    }
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Answer {
+                        violations: Vec<CheckViolation>,
+                    }
+                    let answer: Answer = serde_json::from_value(reply)
+                        .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
+                    for v in answer.violations {
+                        let path = match (check.path.is_empty(), v.path.is_empty()) {
+                            (true, _) => v.path,
+                            (_, true) => check.path.clone(),
+                            _ => format!("{}.{}", check.path, v.path),
+                        };
+                        violations.push(
+                            json!({"path":path,"rule":v.rule,"message":v.message,"fix":v.fix}),
+                        );
+                    }
+                } else {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Check {
+                        valid: bool,
+                    }
+                    let answer: Check = serde_json::from_value(reply)
+                        .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
+                    if !answer.valid {
+                        return Err(failure("extension_validation_refused", &check.path));
+                    }
                 }
                 if index + 1 < checks.len() {
                     return self.check_request(
@@ -1181,10 +1308,18 @@ where
                         graph_id,
                         stage,
                         checks,
+                        violations,
                         index + 1,
                         value,
                         dry_run,
                     );
+                }
+                if !violations.is_empty() {
+                    return Err(DispatchFailure {
+                        code: "extension_validation_refused".into(),
+                        message: "the stage failed its checks".into(),
+                        details: json!({"violations":violations}),
+                    });
                 }
                 stage.extension_checks_passed();
                 self.finish_stage(completion.command_id, &graph_id, stage, value, dry_run)
@@ -1465,6 +1600,7 @@ where
                 {
                     Self::retire_worker(old);
                 }
+                self.publish_registry();
                 changes.push(Self::change(
                     ChangeKind::RegistryChanged,
                     None,
@@ -1507,6 +1643,7 @@ where
                     Self::retire_worker(old);
                 }
                 self.stop_provider_sources(&args.provider);
+                self.publish_registry();
                 changes.push(Self::change(
                     ChangeKind::RegistryChanged,
                     None,
@@ -1940,6 +2077,7 @@ where
             }
             Arc::new(Mutex::new(call))
         });
+        let registry = self.registry.snapshot();
         let active = self.active_call.clone();
         // A batch's call is bounded by what is left of its deadline too.
         let timeout = work.input["timeout_ms"]
@@ -1958,7 +2096,18 @@ where
                         .expect("active call lock")
                         .insert(work.command_id, (abort, cancelled.clone()));
                 }
-                let mut result = worker.call(&operation, input, timeout);
+                let started = std::time::Instant::now();
+                let mut result = worker.registry(registry, timeout).and_then(|()| {
+                    let left = timeout.saturating_sub(started.elapsed());
+                    if left.is_zero() {
+                        Err(failure(
+                            "call_timeout",
+                            "registry update exhausted the extension call deadline",
+                        ))
+                    } else {
+                        worker.call(&operation, input, left)
+                    }
+                });
                 if cancelled.load(Ordering::SeqCst) {
                     result = Err(failure("cancelled", "worker call cancelled"));
                 }

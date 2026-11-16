@@ -410,6 +410,7 @@ fn references_are_found_by_declaration_and_by_value() {
 
 fn node_type(name: &str, payload: Schema) -> NodeTypeDeclaration {
     NodeTypeDeclaration {
+        metadata: None,
         description: String::new(),
         hints: Default::default(),
         edits: Default::default(),

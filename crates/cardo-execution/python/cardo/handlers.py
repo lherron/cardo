@@ -134,7 +134,8 @@ class Graph:
     node it read that another client changes before the commit refuses the
     call `stale_read`."""
 
-    def __init__(self, snapshot):
+    def __init__(self, snapshot, registry=None):
+        self.registry = registry if registry is not None else _freeze({"generation":0,"providers":{}})
         fence = snapshot["fence"]
         self.name = fence["document_id"]
         self.session = fence["session"]
@@ -310,16 +311,16 @@ def _violation(path, rule, message, fix):
     return {"path": path, "rule": rule, "message": message, "fix": fix}
 
 
-def _declare(entry, directory, base):
+def _declare(entry, directory, base, app=None):
     """One operation's declaration, or its violations."""
     name, function = entry["name"], entry["function"]
     where = f"{os.path.relpath(entry['file'], base) if entry['file'] else 'operations'}:{function.__name__}"
     bad = []
-    if not isinstance(name, str) or not name.startswith(directory + "."):
+    if not isinstance(name, str) or not any(name.startswith(prefix + ".") for prefix in (directory, app) if prefix):
         bad.append(_violation(where, "foreign_prefix",
                               f"operation {name!r} is not named {directory}.<operation>",
                               f"name it {directory}.{function.__name__}: every declaration in the "
-                              f"directory carries its name {directory!r}"))
+                              f"directory carries its name {directory!r}; only the app's own directories may use the app's name"))
     if entry["effect"] not in ("read", "write"):
         bad.append(_violation(where, "invalid_effect", f"effect {entry['effect']!r} is not read or write",
                               "declare effect=\"read\" or effect=\"write\""))
@@ -414,9 +415,37 @@ def _declare(entry, directory, base):
 
 # --- The handler process --------------------------------------------------
 
+def _freeze(value):
+    if isinstance(value, dict):
+        return types.MappingProxyType({k: _freeze(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze(v) for v in value)
+    return value
+
+
+def _registry_json_default(value):
+    # MappingProxyType supplies the read-only API but JSON's encoder handles
+    # only dicts. Preserve its usual checks, including circular references.
+    if isinstance(value, types.MappingProxyType):
+        return dict(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def registry_json(value):
+    """Return an independent JSON copy of a deeply read-only registry value."""
+    from collections.abc import Mapping
+    if isinstance(value, Mapping):
+        return {k: registry_json(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [registry_json(v) for v in value]
+    return value
+
+
 class _Process:
     def __init__(self):
         self.handlers = {}
+        self.checks = {}
+        self.registry = _freeze({"generation":0,"providers":{}})
         self.rules = None
         self.socket = None
         self.ledgers = None
@@ -429,6 +458,7 @@ class _Process:
             _guard(self.socket)
         operations = os.path.join(base, "operations")
         declarations, violations = [], []
+        from cardo.checks import _DECLARED as declared_checks
         captured = args.get("sources")
         sources = captured["operations"] if captured is not None else None
         files = sorted(sources) if sources is not None else (sorted(f for f in os.listdir(operations) if f.endswith(".py"))
@@ -438,6 +468,7 @@ class _Process:
         for file in files:
             path = os.path.join(operations, file)
             before = len(_DECLARED)
+            before_checks = len(declared_checks)
             module = f"cardo_dir_{re.sub(r'[^0-9A-Za-z_]', '_', directory)}.{file[:-3]}"
             try:
                 spec = importlib.util.spec_from_file_location(module, path)
@@ -457,8 +488,12 @@ class _Process:
                 violations.append(_violation(at, "import_failed", f"{type(exc).__name__}: {exc}",
                                              f"fix operations/{file} so it imports, then load the directory again"))
                 continue
+            if len(declared_checks) > before_checks:
+                violations.append(_violation(f"operations/{file}", "check_location",
+                    "checks belong in checks/*.py", "move the @check declaration from operations/ into checks/"))
+                del declared_checks[before_checks:]
             for entry in _DECLARED[before:]:
-                declaration, bad = _declare(entry, directory, base)
+                declaration, bad = _declare(entry, directory, base, args.get("app"))
                 violations.extend(bad)
                 if declaration["name"] in self.handlers:
                     violations.append(_violation(f"operations/{file}", "duplicate_operation",
@@ -467,6 +502,9 @@ class _Process:
                     continue
                 self.handlers[declaration["name"]] = (entry, declaration)
                 declarations.append(declaration)
+        from cardo.checks import load as load_checks
+        self.checks, bad = load_checks(base, directory, args.get("app"), captured)
+        violations.extend(bad)
         from cardo.rules import load as load_rules
         self.rules, bad = load_rules(base, sources=captured)
         violations.extend(bad)
@@ -477,7 +515,7 @@ class _Process:
             violations.append(_violation("migrations", "migration_declaration", str(exc),
                                          "declare one payload migration per type and source version"))
             self.migrations = {}
-        return {"operations": declarations, "violations": violations,
+        return {"operations": declarations, "checks": [{"name": n} for n in self.checks], "violations": violations,
                 "migrations": [{"type": t, "from_version": v} for t, v in self.migrations]}
 
     def call(self, name, args, context=None):
@@ -493,7 +531,7 @@ class _Process:
                 raise Refusal("handler_contract", f"{name} is unfenced and proposed edits",
                               "an unfenced handler returns a value; write a graph through a graph operation")
             return {"value": result}
-        graph = Graph(args["snapshot"])
+        graph = Graph(args["snapshot"], self.registry)
         graph_parameter = next(p for p in inspect.signature(entry["function"]).parameters
                                if p != "ctx")
         result = _invoke(entry["function"], {graph_parameter: graph, **arguments})
@@ -616,6 +654,16 @@ def main(independent=False):
                 return 0
             elif op == "handlers.load":
                 result = process.load(args)
+            elif op == "registry.snapshot":
+                process.registry = _freeze(args)
+                result = {"generation": args["generation"]}
+            elif op in ("checks.run", "validate"):
+                from cardo.checks import run
+                name = args["check"] if op == "checks.run" else args["node"]["type"]
+                value = args["value"] if op == "checks.run" else args["node"]
+                if name not in process.checks:
+                    raise Refusal("check_missing", f"check {name!r} is not declared", "load the provider declaring the check")
+                result = run(process.checks[name], value, process.registry)
             elif op == "rules.validate":
                 from cardo.rules import validate as validate_rules
                 result = validate_rules(process.rules, args)
@@ -636,7 +684,7 @@ def main(independent=False):
                     "code": "unknown_operation", "message": f"no handler for {op!r}", "details": {}}})
                 continue
             try:
-                text = worker._strict({"id": request_id, "ok": True, "result": result})
+                text = worker._strict({"id": request_id, "ok": True, "result": result}, default=_registry_json_default)
             except (TypeError, ValueError) as exc:
                 raise Refusal("handler_contract", f"the result is not strict JSON: {exc}",
                               "return only JSON values: dicts, lists, strings, numbers, booleans and None") from exc

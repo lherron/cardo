@@ -37,6 +37,7 @@ pub(super) fn factory(
             sources: sources.clone(),
             handler_abort,
             ticket,
+            registry: None,
         })))
     })
 }
@@ -45,8 +46,18 @@ struct Process {
     sources: Value,
     handler_abort: WorkerAbort,
     ticket: Arc<Ticket>,
+    registry: Option<Arc<cardo_core::RegistrySnapshot>>,
 }
 impl WorkerCall for Process {
+    fn registry(
+        &mut self,
+        snapshot: Arc<cardo_core::RegistrySnapshot>,
+        _: Duration,
+    ) -> Result<(), DispatchFailure> {
+        self.registry = Some(snapshot);
+        Ok(())
+    }
+
     fn call_cancel(&self) -> Option<cardo_runtime::core_adapter::CallCancel> {
         Some(self.ticket.cancel_handle())
     }
@@ -67,7 +78,7 @@ impl WorkerCall for Process {
             let loaded = runtime
                 .call(
                     "handlers.load",
-                    json!({"dir": self.launch.dir, "name":self.launch.name,
+                    json!({"dir": self.launch.dir, "name":self.launch.name,"app":self.launch.app,
                 "socket":self.launch.socket,"independent":true,"sources":self.sources,"ledgers":self.launch.ledgers}),
                 )
                 .map_err(failed)?;
@@ -80,6 +91,9 @@ impl WorkerCall for Process {
                     message: "the captured handler generation did not load".into(),
                     details: loaded,
                 });
+            }
+            if let Some(registry) = &self.registry {
+                runtime.call("registry.snapshot", registry.to_json()).map_err(failed)?;
             }
             // The ticket's deadline/cancel kills only this process. Drop reaps
             // it before the call is reported ended or a cancel is acknowledged.

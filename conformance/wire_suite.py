@@ -81,6 +81,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 ATTRIBUTION = identify("cardo-wire-suite", "cardo-wire-suite")
 
 
+PROTOCOL_MINOR = 1
+
 class Vocab:
     """The names the wire speaks on the protocol the suite grades. On
     protocol 2 every name is cardo-wire-v2.md's; on protocol 3 it is
@@ -1501,7 +1503,7 @@ def _discovery_v2(run):
           "discovery answers one object with exactly the wire v2 keys",
           sorted(result) if isinstance(result, dict) else result)
     if V.v3:
-        check(result["protocol"] == {"major": 3, "minor": 0}, "the shape marker is protocol: {major: 3, minor: 0}",
+        check(result["protocol"] == {"major": 3, "minor": PROTOCOL_MINOR}, f"the shape marker is protocol: {{major: 3, minor: {PROTOCOL_MINOR}}}",
               result["protocol"])
     else:
         check(result["wire"] == 2, "the shape marker is wire: 2", result["wire"])
