@@ -214,6 +214,27 @@ def cache_scenario(bindir, package, gates=(3, 4, 5, 6)):
                     assert reserved == [minted], 'HARNESS: provision reserves the preview id'
                     second = batch([call('minted')])
                     assert count()['minted'] == 2 and second['changed']['created'][0]['id'] != minted, 'gate 5: ids.provision invalidates the prefix'
+                    other = cardo.mount('batch-fixture/items', root=root)
+                    try:
+                        for mode in ('command', 'batch'):
+                            prior = second['changed']['created'][0]['id']
+                            before_count = count()['minted']
+                            reserving = call('refusing-writer', reserve=True,
+                                             reserve_prefix='batch-fixture.item', refuse=True)
+                            args = {'graph': 'items', 'target': {'fence': fence}}
+                            try:
+                                if mode == 'command':
+                                    other.reply(reserving['op'], dict(args, **reserving['args']))
+                                else:
+                                    other.reply('graph.batch', dict(args, calls=[reserving]))
+                            except Refused:
+                                pass
+                            else:
+                                raise AssertionError('HARNESS: reserving writer refuses')
+                            second = batch([call('minted')])
+                            assert count()['minted'] == before_count + 1 and second['changed']['created'][0]['id'] != prior, 'gate 5: failed reserving write invalidates the prefix: ' + mode
+                    finally:
+                        other.close()
                     answers.append(second)
                 else:
                     batch([call('slow-a', sleep_ms=1500)])

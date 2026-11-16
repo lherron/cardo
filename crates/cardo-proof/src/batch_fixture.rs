@@ -37,17 +37,17 @@ pub fn run() -> Exit {
                 "payload":{"kind":"object","required":["name"],"fields":{"name":{"kind":"string"}}}}],
             "operations":[{"name":"batch-fixture.put", "effect":"write", "fences":"document",
                 "input":{"kind":"object","required":["name"],"fields":{
-                    "name":{"kind":"string","description":"The natural key."},"sleep_ms":{"kind":"integer","description":"Milliseconds spent by this call."},"refuse":{"kind":"boolean","description":"Refuse the probe."},"reserve":{"kind":"boolean","description":"Reserve an id inside the handler."}}},
+                    "name":{"kind":"string","description":"The natural key."},"sleep_ms":{"kind":"integer","description":"Milliseconds spent by this call."},"refuse":{"kind":"boolean","description":"Refuse the probe."},"reserve":{"kind":"boolean","description":"Reserve an id inside the handler."},"reserve_prefix":{"kind":"string","description":"The prefix for a reserved id."}}},
                 "output":{"kind":"json"}}]}))
         .handlers::<Handler<CoreRules>>([
             GraphHandler::<CoreRules>::new("batch-fixture.put", "batch-fixture", move |graph,_,args| {
                 let name = args["name"].as_str().unwrap().to_string();
                 *counts.lock().unwrap().entry(name.clone()).or_default() += 1;
                 std::thread::sleep(Duration::from_millis(args["sleep_ms"].as_u64().unwrap_or(0)));
+                let ids = if args["reserve"] == true { graph.provision(1, args["reserve_prefix"].as_str()) } else { vec![] };
                 if args["refuse"] == true {
                     return Err(cardo_core::Refusal::invalid("probe_refused", "the probe refused"));
                 }
-                let ids = if args["reserve"] == true { graph.provision(1, None) } else { vec![] };
                 Ok(OperationResult::write(json!({"name":name,"reserved":ids}), vec![CoreEdit::Upsert {
                     type_name:"batch-fixture.item".into(), key: serde_json::from_value(json!({"name":name})).unwrap(),
                     payload:json!({"name":name}),domain:json!({}), hierarchies:Default::default(),

@@ -1264,20 +1264,17 @@ where
             "registry.reload" | "registry.enable" | "registry.disable"
         ) {
             self.invalidate_batch_prefixes(None);
-        } else if matches!(
-            operation.as_str(),
-            "ids.provision"
-                | "document.undo"
-                | "document.redo"
-                | "document.close"
-                | "document.open"
-                | "document.load"
-        ) {
+        } else if operation != batch::OPERATION {
+            // A handler can reserve ids even when its write later refuses.
+            // Drop previews before any independent graph command can touch
+            // that allocator, without depending on a receipt or revision.
             let id = fence
                 .as_ref()
                 .and_then(|f| f.graph_id.as_deref())
                 .or_else(|| arguments["document_id"].as_str());
-            self.invalidate_batch_prefixes(id);
+            if let Some(id) = id {
+                self.invalidate_batch_prefixes(Some(id));
+            }
         }
         let mut changes = Vec::new();
         let value = match operation.as_str() {

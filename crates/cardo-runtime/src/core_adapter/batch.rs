@@ -287,6 +287,9 @@ where
             spent = prefix.spent;
         }
         if !dry_run {
+            // The commit can reserve ids and then refuse. Other previews
+            // must be invalidated before even that unsuccessful attempt.
+            self.invalidate_batch_prefixes(Some(&id));
             self.graphs
                 .get_mut(&id)
                 .expect("checked graph")
