@@ -9,7 +9,7 @@ and guides/<name>-start.md. Its first graph and mount use DIR's final name.
 Name it with lowercase letters, digits, '-' or '_', starting with a letter.
 The directory must not exist. No kernel or Python process is started.
 
-Commands use the default root unless --root DIR is given; pass one to keep a practice app apart.
+Commands use the default root DEFAULT_ROOT (~/praesidium/var) unless --root DIR is given; pass one to keep a practice app apart.
 
 Next: cardo check DIR
       cardo serve DIR
@@ -20,9 +20,16 @@ The generated guide walks through create, query, patch, undo and the handler.
 Optional rules.py defines validate(graph, changes) returning [] or a list of
 Violation(path, rule, message, fix); it validates this directory's graphs.";
 
+pub fn help() -> String {
+    HELP.replace(
+        "DEFAULT_ROOT",
+        &cardo_app::args::default_root().display().to_string(),
+    )
+}
+
 pub fn new(words: &[String]) -> Result<(), Fail> {
     if matches!(words, [word] if word == "--help" || word == "-h") {
-        println!("{HELP}");
+        println!("{}", help());
         return Ok(());
     }
     let [dir] = words else {
@@ -124,7 +131,7 @@ Authoring: `cardo help types`, `cardo help operations`, `cardo help rules`.
 
 Check this directory with `cardo check DIR`, then run `cardo serve DIR`.
 Keep that process running.
-Commands use the default root unless --root DIR is given; pass one to keep a practice app apart.
+Commands use the default root DEFAULT_ROOT (~/praesidium/var) unless --root DIR is given; pass one to keep a practice app apart.
 `cardo APP card` lists the live types and operations.
 
 Every read prints a `fence` token. Replace TOKEN with that exact token, and
@@ -161,6 +168,9 @@ types, operations and guides. `cardo APP status` reports reload failures.
 "#;
     std::fs::write(
         path.join(format!("guides/{name}-start.md")),
-        guide.replace("APP", name),
+        guide.replace("APP", name).replace(
+            "DEFAULT_ROOT",
+            &cardo_app::args::default_root().display().to_string(),
+        ),
     )
 }

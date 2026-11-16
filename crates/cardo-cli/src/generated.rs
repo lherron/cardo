@@ -69,8 +69,10 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
             )));
         }
         let overview = prefix.is_empty();
+        let base_provider =
+            |entry: &Value| matches!(entry["provider"].as_str(), Some("cardo" | "kernel"));
         let commands: Vec<_> = matches.iter()
-            .filter(|(_, op)| !overview || op["provider"] != "cardo")
+            .filter(|(_, op)| !overview || !base_provider(op))
             .map(|(cmd, op)| {
             let fields = op["input"]["fields"].as_object();
             let mut flags: Vec<_> = fields.into_iter().flatten().map(|(name, schema)| json!({
@@ -101,20 +103,28 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|ty| ty["provider"] != "cardo")
+                .filter(|ty| !base_provider(ty))
                 .collect();
             let base: Vec<_> = matches
                 .iter()
-                .filter(|(_, op)| op["provider"] == "cardo")
+                .filter(|(_, op)| base_provider(op))
                 .map(|(cmd, _)| cmd.join(" "))
                 .collect();
-            let text = format!(
-                "Read cardo {address} card first, then cardo {address} describe NAME for one operation.\n{}\nBase verbs: {}",
-                serde_json::to_string(&json!({"types": types, "commands": commands}))
-                    .expect("help declarations serialize"),
-                base.join(", ")
-            );
-            out::print(&json!({"topic": "commands", "text": text}));
+            #[derive(serde::Serialize)]
+            struct MountHelp<'a> {
+                read_first: String,
+                commands: Vec<Value>,
+                types: Vec<&'a Value>,
+                base_verbs: Vec<String>,
+            }
+            out::print(&MountHelp {
+                read_first: format!(
+                    "Read cardo {address} card first, then cardo {address} describe NAME for one operation."
+                ),
+                commands,
+                types,
+                base_verbs: base,
+            });
         } else {
             out::print(&json!({"commands": commands}));
         }

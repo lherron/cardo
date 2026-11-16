@@ -133,11 +133,11 @@ pub fn refusal_lines(error: &Value) {
 }
 
 /// The command's one stdout object: JSON, or with `--text` a table.
-pub fn print(value: &Value) {
+pub fn print(value: &impl serde::Serialize) {
     let rendered = if text() {
-        render(value)
+        render(&serde_json::to_value(value).expect("CLI output serializes"))
     } else {
-        value.to_string()
+        serde_json::to_string(value).expect("CLI output serializes")
     };
     let mut stdout = std::io::stdout().lock();
     let _ = writeln!(stdout, "{rendered}");
@@ -155,6 +155,21 @@ pub fn line(value: &Value) {
 /// The `--text` form: scalar members as `key: value` lines, then the
 /// first array of objects as a table.
 fn render(value: &Value) -> String {
+    if let Some(instruction) = value["read_first"].as_str() {
+        return format!(
+            "{}\n{}\nBase verbs: {}",
+            instruction,
+            serde_json::to_string(&json!({"commands": value["commands"], "types": value["types"]}))
+                .expect("help declarations serialize"),
+            value["base_verbs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
     if value.get("topic").is_some()
         && let Some(text) = value["text"].as_str()
     {

@@ -1047,7 +1047,9 @@ paired with its check's message; Refusal is presented as its signature and an
 example. Mounted help starts its text with the card/describe path, renders the
 app's own types and operations in full, and puts generated base verbs in a
 compact final block. Examples for graph-fenced operations include `--fence TOKEN`.
-JSON stdout remains one object; `--text` renders its text directly. Scaffold help
-and the generated guide explain that commands use the default root unless
-`--root DIR` is supplied to keep practice apps apart. These are presentation
+JSON stdout remains one structured object with `read_first` first, followed by
+`commands`, `types` and a compact `base_verbs` block; `commands` remains a list.
+`--text` renders the instruction first, followed by those declarations. Scaffold help
+and the generated guide name the computed default root path and explain that
+commands use it unless `--root DIR` is supplied to keep practice apps apart. These are presentation
 rules only; discovery declarations and operation behaviour stay unchanged.

@@ -86,7 +86,7 @@ exit: 0 ok, 1 refused, 2 usage, 3 time bound, 4 script exception, 7 outcome unkn
 /// Usage is selected from the same top-level forms printed by --help.
 fn command_usage(command: &str) -> Option<String> {
     if command == "new" {
-        return Some(new::HELP.to_owned());
+        return Some(new::help());
     }
     if command == "install-python" {
         return Some("cardo install-python LIB PYTHON".into());
