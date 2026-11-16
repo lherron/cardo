@@ -161,6 +161,7 @@ def grade(profile, workdir):
             if results['record']['status'] == 'pass':
                 cell('record', removed)
             if profile.stop_supported:
+                observed = {}
                 def wire_stop():
                     child = launch(profile.start, output)
                     try:
@@ -172,13 +173,26 @@ def grade(profile, workdir):
                             check(result.get('stopping') is True, 'standard_ops: stop acknowledges', result)
                         finally:
                             wire.close()
-                        child.wait(timeout=profile.timeout)
-                        check(child.returncode == 0 and not profile.record.exists(), 'standard_ops: wire stop completes cleanly')
+                        def stopped():
+                            if profile.record.exists():
+                                return False
+                            try:
+                                probe = Wire(str(profile.socket), min(profile.timeout, 1))
+                            except (ConnectionRefusedError, FileNotFoundError):
+                                return True
+                            else:
+                                probe.close()
+                                return False
+                        wait_for(stopped, profile.timeout, 'standard_ops: wire stop closes socket and removes record')
+                        observed['host_survived_wire_stop'] = child.poll() is None
+                        if child.poll() is not None:
+                            check(child.returncode == 0, 'standard_ops: stopped host exits cleanly', child.returncode)
                     finally:
                         if child.poll() is None:
                             stop(profile, child)
                 if results['standard_ops']['status'] == 'pass':
                     cell('standard_ops', wire_stop)
+                    results['standard_ops'].update(observed)
             if profile.fail_start is None:
                 results['record']['failed_start'] = 'n/a: no failed-start hook'
             else:
@@ -214,16 +228,17 @@ def grade(profile, workdir):
     return results
 
 
-def reference_profile(binary, cli, root, parts=False):
+def reference_profile(binary, cli, root, parts=False, surface_stop=False):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     mount = 'caller-fixture'
     return Profile(
         start=[str(binary), 'caller-fixture', *(['--parts'] if parts else []),
+               *(['--surface-stop'] if surface_stop else []),
                '--root', str(root), '--socket', str(root / 's')],
         stop=lambda p: p.terminate(), root=root, mount=mount, socket=root / 's',
         log=root / 'logs' / mount / 'kernel.log', directory=root / 'src/rl',
-        stop_supported=not parts, cli=[str(cli)],
+        stop_supported=not parts or surface_stop, cli=[str(cli)],
         fail_start=[str(binary), 'caller-fixture', *(['--parts'] if parts else []),
                     '--root', str(root), '--socket', str(root / 's'), '--fail-start'])
 
@@ -294,10 +309,13 @@ def main():
     parser.add_argument('--log-dir')
     args = parser.parse_args()
     failures = 0
-    for parts in (False, True):
-        name = 'parts' if parts else 'App'
-        profile = reference_profile(Path(args.binary).resolve(), Path(args.cli).resolve(), Path(args.workdir) / name, parts)
+    for parts, surface_stop in ((False, False), (True, False), (True, True)):
+        name = 'parts-surface-stop' if surface_stop else 'parts' if parts else 'App'
+        profile = reference_profile(Path(args.binary).resolve(), Path(args.cli).resolve(), Path(args.workdir) / name, parts, surface_stop)
         results = grade(profile, Path(args.workdir) / (name + '-evidence'))
+        if surface_stop:
+            check(results['standard_ops'].get('host_survived_wire_stop') is True,
+                  'reference parts host survives stopping only its surface', results)
         for cell, result in results.items():
             print(f"{result['status'].upper()} {name} {cell}: {result['reason']}", flush=True)
             failures += result['status'] == 'fail'

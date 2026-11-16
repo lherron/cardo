@@ -50,12 +50,13 @@ fn refused_provider() -> ProviderDeclarations {
 }
 pub fn run() -> Exit {
     let argv: Vec<String> = std::env::args().collect();
+    let surface_stop = argv.iter().any(|a| a == "--surface-stop");
     let fail_start = argv.iter().any(|a| a == "--fail-start");
     if argv.iter().any(|a| a == "--parts") {
         let words: Vec<String> = argv
             .into_iter()
             .skip(2)
-            .filter(|a| a != "--parts" && a != "--fail-start")
+            .filter(|a| a != "--parts" && a != "--fail-start" && a != "--surface-stop")
             .collect();
         let (args, rest) = Args::parse(&words).unwrap();
         assert!(rest.is_empty());
@@ -73,7 +74,9 @@ pub fn run() -> Exit {
         openings.handler(long().into());
         openings.graph(GraphSpec::new("identity", Format::new("cardo", 1)));
         openings.caller(admitted);
-        openings.stop_unsupported("stop caller-fixture through its host signal");
+        if !surface_stop {
+            openings.stop_unsupported("stop caller-fixture through its host signal");
+        }
         pin(&mut openings);
         let _lock = cardo_app::parts::Lock::acquire(&socket).unwrap();
         let record_path = cardo_app::parts::record_path(&root, "caller-fixture");
@@ -132,12 +135,30 @@ pub fn run() -> Exit {
         let wire = kernel.bind(&socket).unwrap();
         logger.info("kernel.serving", json!({"mount":"caller-fixture"}));
         ready_line(&socket, json!({"parts":true}));
-        Shutdown::wait(vec![signals]);
+        let surviving_host = if surface_stop {
+            let (signal, signalled) = crossbeam_channel::bounded(1);
+            std::thread::spawn(move || {
+                Shutdown::wait(vec![signals]);
+                let _ = signal.send(());
+            });
+            let stops = kernel.stop_requests();
+            crossbeam_channel::select! {
+                recv(stops) -> _ => Some(signalled),
+                recv(signalled) -> _ => None,
+            }
+        } else {
+            Shutdown::wait(vec![signals]);
+            None
+        };
         wire.stop();
         wire.join().unwrap();
         kernel.shutdown().unwrap();
         std::fs::remove_file(record_path).unwrap();
         logger.info("kernel.stopped", json!({}));
+        if let Some(signalled) = surviving_host {
+            logger.info("host.serving_without_kernel", json!({}));
+            let _ = signalled.recv();
+        }
         return Exit(0);
     }
     let (mut app, stock) =
