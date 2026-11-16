@@ -395,6 +395,7 @@ def surface(wire):
     suite. No provider, graph, write operation, type or guide is required here.
     """
     whole = discover(wire)
+    graphs = None
     for entry in whole['operations']:
         if entry.get('provider') not in ('cardo', 'kernel'):
             check(not undescribed(entry.get('input'), 'input'), 'surface: every product input field described', entry['name'])
@@ -406,7 +407,13 @@ def surface(wire):
             check(isinstance(example, dict) and isinstance(example.get('args'), dict) and
                   example_matches(entry['input'], example['args']), 'surface: example passes its schema', entry)
         if entry.get('provider') not in ('cardo', 'kernel'):
-            response = wire.call(entry['name'], {'embed_suite_unknown_argument': True})
+            args = {'embed_suite_unknown_argument': True}
+            if entry.get('fences_on') not in (None, 'none'):
+                if graphs is None:
+                    graphs = wire.result('kernel.status').get('graphs', [])
+                if graphs:
+                    args['graph'] = graphs[0]['graph']
+            response = wire.call(entry['name'], args)
             check(response.get('ok') is False, 'surface: undeclared argument refuses', response)
             refusal_shape(response.get('error'))
         got = discover(wire, {'operation': entry['name']})
