@@ -263,6 +263,7 @@ enum Pending<E> {
         checks: Vec<String>,
         index: usize,
         value: Option<Value>,
+        dry_run: bool,
     },
     /// A queued batch waiting on one call's worker (`batch.rs`).
     Batch {
@@ -908,6 +909,7 @@ where
             shutdown_persistence: None,
         })
     }
+    #[allow(clippy::too_many_arguments)]
     fn check_request(
         &mut self,
         command_id: CommandId,
@@ -916,6 +918,7 @@ where
         checks: Vec<String>,
         index: usize,
         value: Option<Value>,
+        dry_run: bool,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let id = &checks[index];
         let node = stage
@@ -935,6 +938,7 @@ where
                 checks,
                 index,
                 value,
+                dry_run,
             },
         )
     }
@@ -942,14 +946,42 @@ where
         &mut self,
         command_id: CommandId,
         id: &str,
+        stage: Stage<D::Edit>,
+        value: Option<Value>,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        self.finish_stage(command_id, id, stage, value, false)
+    }
+    fn finish_stage(
+        &mut self,
+        command_id: CommandId,
+        id: &str,
         mut stage: Stage<D::Edit>,
         value: Option<Value>,
+        dry_run: bool,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let checks: Vec<_> = stage.extension_checks().iter().cloned().collect();
         if !checks.is_empty() {
-            return self.check_request(command_id, id.into(), stage, checks, 0, value);
+            return self.check_request(command_id, id.into(), stage, checks, 0, value, dry_run);
         }
         stage.extension_checks_passed();
+        if dry_run {
+            let candidate = stage.candidate();
+            let changes = candidate.changes();
+            let nodes = |ids: &std::collections::BTreeSet<String>| -> Vec<Value> {
+                ids.iter()
+                    .filter_map(|id| candidate.get(id))
+                    .map(|node| json!(node))
+                    .collect()
+            };
+            let mut value = value.unwrap_or_else(|| json!({}));
+            value["changed"] = json!({"created": nodes(&changes.created),
+                "changed": nodes(&changes.changed), "deleted": changes.deleted});
+            return Ok(AdapterDispatchReport {
+                disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded { value }),
+                changes: vec![],
+                shutdown_persistence: None,
+            });
+        }
         let context = self.context();
         let graph = self.graphs.get_mut(id).expect("checked document");
         let stage = rebase_guarded(graph, stage, &context)?;
@@ -1116,6 +1148,7 @@ where
                 checks,
                 index,
                 value,
+                dry_run,
             } => {
                 if stage.generation() != self.registry.generation() {
                     return Err(failure(
@@ -1142,28 +1175,11 @@ where
                         checks,
                         index + 1,
                         value,
+                        dry_run,
                     );
                 }
                 stage.extension_checks_passed();
-                let context = self.context();
-                let graph = self.graphs.get_mut(&graph_id).expect("checked document");
-                let stage = rebase_guarded(graph, stage, &context)?;
-                let receipt = crate::perf::span("commit", || graph.commit(stage, &context))
-                    .map_err(refused)?;
-                let receipt_value = json!(receipt);
-                let change = Self::change(
-                    ChangeKind::Receipt,
-                    Some(self.graph(&graph_id)?),
-                    Some(receipt_value.clone()),
-                    None,
-                );
-                Ok(AdapterDispatchReport {
-                    disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                        value: value.unwrap_or(receipt_value),
-                    }),
-                    changes: vec![change],
-                    shutdown_persistence: None,
-                })
+                self.finish_stage(completion.command_id, &graph_id, stage, value, dry_run)
             }
         }
     }
@@ -1816,6 +1832,9 @@ where
     }
     fn live_subscribers(&mut self, count: usize) {
         self.live_subscribers = count;
+    }
+    fn emits_settlement(&self, command: &KernelCommand) -> bool {
+        !(command.operation == batch::OPERATION && command.arguments["dry_run"] == true)
     }
     fn holds(&self, command: &KernelCommand) -> bool {
         self.registry

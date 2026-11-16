@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Batch dry-run acceptance against real protocol 3 directory kernels."""
+import argparse
+import json
+import os
+from pathlib import Path
+import select
+import socket
+import subprocess
+import sys
+import tempfile
+
+
+def scenario(bindir, package, gates=(1, 2, 4), installed=False):
+    sys.path.insert(0, str(package))
+    import cardo
+    from cardo.wire import Refused
+    root = Path(tempfile.mkdtemp(prefix='cbd-', dir='/tmp'))
+    directory = root / 'author'
+    (directory / 'types').mkdir(parents=True)
+    (directory / 'app.json').write_text(json.dumps({'name': 'author', 'graphs': [{'graph': 'items'}]}))
+    (directory / 'types/item.json').write_text(json.dumps({'name': 'author.item', 'description': 'An item.',
+        'payload': {'kind': 'object', 'fields': {'label': {'kind': 'string'}}, 'required': ['label']}}))
+    (directory / 'operations').mkdir()
+    (directory / 'operations/label.py').write_text('''
+from cardo import Graph, operation
+@operation('author.label')
+def label(graph: Graph, source: str) -> dict:
+    """Read and update the candidate.
+
+    :param source: The node to label.
+    """
+    node = graph.get(source)
+    return graph.propose([{'patch': {'id': source, 'set': {'label': node['label'] + '!'}}}],
+                         value={'label': node['label']})
+''')
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('CARDO_PYTHON', 'CARDO_PROOF_'))}
+    if not installed:
+        env.update(CARDO_PYTHON=sys.executable, CARDO_PYTHON_PACKAGE=str(package))
+    log = open(root / 'host.log', 'w')
+    host = subprocess.Popen([str(bindir / 'cardo'), 'serve', str(directory), '--root', str(root)],
+                            env=env, stdout=subprocess.PIPE, stderr=log, text=True)
+    clients = []
+    results = {}
+    try:
+        assert select.select([host.stdout], [], [], 120)[0], 'HARNESS: host startup deadline'
+        line = host.stdout.readline()
+        assert line, 'HARNESS: host startup: ' + (root / 'host.log').read_text()
+        assert json.loads(line)['status'] == 'serving', line
+        a = cardo.mount('author/items', root=root)
+        b = cardo.mount('author/items', root=root)
+        clients.extend([a, b])
+        def call(op, **args):
+            return {'op': op, 'args': args}
+        calls = [call('node.set', id='one', type='author.item', payload={'label': 'first'}),
+                 call('node.patch', id='one', set={'label': 'last'}),
+                 call('node.set', id='two', type='author.item', payload={'label': 'second'})]
+        def batch(client, fence, calls, dry=False):
+            return client._raw('graph.batch', {'graph': 'items', 'target': {'fence': fence},
+                                              'calls': calls, **({'dry_run': True} if dry else {})})
+        for gate in gates:
+            if gate == 1:
+                fence = a.query().fence
+                batch(a, fence, [call('node.set', id=id, type='author.item', payload={'label': id})
+                                 for id in ('existing', 'remove')])
+            before = a.query()
+            if gate == 1:
+                calls += [call('author.label', source='one'),
+                          call('node.patch', id='existing', set={'label': 'updated'}),
+                          call('node.remove', id='remove')]
+                snapshot = a.call('graph.query', {'graph': 'items'})
+                record = json.loads(next((root / 'run/cardo/kernels').glob('*.json')).read_text())
+                events = socket.socket(socket.AF_UNIX)
+                events.connect(record['socket'])
+                events.sendall((json.dumps({'id': 1, 'op': 'events.subscribe', 'args': {
+                    'graphs': ['items'], 'after': snapshot['cursor']}}) + '\n').encode())
+                stream = events.makefile('rb')
+                assert json.loads(stream.readline())['ok'], 'HARNESS: event subscription'
+                try:
+                    dry = batch(a, before.fence, calls, True)
+                except Refused as error:
+                    raise AssertionError('gate 1: dry run succeeds: ' + str(error)) from error
+                after = a.query()
+                assert after.fence == before.fence and 'receipt' not in dry, 'gate 1: dry run changes nothing'
+                observed = a.call('graph.query', {'graph': 'items'})
+                assert observed['rows'] == snapshot['rows'] and observed['fence'] == snapshot['fence'], 'gate 1: same query rows and fence'
+                assert not select.select([events], [], [], 0.1)[0], 'gate 1: dry run emits no event'
+                stream.close()
+                events.close()
+                committed = batch(a, before.fence, calls)
+                rows = a.call('graph.inspect', {'graph': 'items'})['nodes']
+                assert dry['result']['results'] == committed['result']['results'], 'gate 1: results equal commit'
+                assert dry['result']['changed'] == {'created': [n for n in rows if n['id'] in ('one', 'two')],
+                    'changed': [n for n in rows if n['id'] == 'existing'], 'deleted': ['remove']}, 'gate 1: changed equals committed difference'
+                a.call('graph.undo', {'graph': 'items', 'target': {'fence': a.query().fence}})
+                assert [n.id for n in a.query()] == [n.id for n in before], 'gate 1: dry run creates no undo step'
+                with a.batch(fence=a.query().fence, live=True) as live:
+                    live.ops.node_set(id='live', type='author.item', payload={'label': 'now'})
+                    value = live.ops.author_label(source='live')
+                    assert value == {'label': 'now'}, 'gate 1: live call answers immediately'
+                    assert live.changed['created'][0]['payload']['label'] == 'now!', 'gate 1: live changed candidate'
+                    assert a.get('live') is None, 'gate 1: live block has not committed'
+                assert a.get('live')['label'] == 'now!', 'gate 1: live block commits'
+                a.call('graph.undo', {'graph': 'items', 'target': {'fence': a.query().fence}})
+                calls = calls[:3]
+                cli = [str(bindir / 'cardo'), '--root', str(root), 'author/items']
+                queried = subprocess.run(cli + ['query'], capture_output=True, text=True, check=True)
+                token = json.loads(queried.stdout)['fence']
+                file = root / 'calls.jsonl'
+                file.write_text('\n'.join(json.dumps(c) for c in calls))
+                preview = subprocess.run(cli + ['batch', str(file), '--fence', token, '--dry-run'],
+                                         capture_output=True, text=True, check=True)
+                assert 'receipt' not in json.loads(preview.stdout), 'gate 1: CLI dry run has no receipt'
+                assert a.get('one') is None, 'gate 1: CLI dry run commits nothing'
+            elif gate == 2:
+                bad = calls[:1] + [call('node.patch', id='missing', set={'label': 'no'})]
+                errors = []
+                for dry in (True, False):
+                    try:
+                        batch(a, before.fence, bad, dry)
+                    except Refused as error:
+                        errors.append((error.code, error.message, error.details))
+                assert len(errors) == 2 and errors[0] == errors[1] and errors[0][2]['call'] == {'index': 1, 'op': 'node.patch'}, 'gate 2: dry run answers committed refusal and call'
+                assert a.query().fence == before.fence, 'gate 2: refusal changes nothing'
+            elif gate == 4:
+                try:
+                    batch(a, before.fence, calls, True)
+                except Refused as error:
+                    raise AssertionError('gate 4: first dry run succeeds: ' + str(error)) from error
+                batch(b, before.fence, calls)
+                try:
+                    batch(a, before.fence, calls, True)
+                except Refused as error:
+                    assert error.code == 'stale_revision', 'gate 4: interleaved commit refuses stale_revision'
+                else:
+                    raise AssertionError('gate 4: interleaved commit refuses stale_revision')
+                a.call('graph.undo', {'graph': 'items', 'target': {'fence': a.query().fence}})
+            results[str(gate)] = 'PASS'
+            print(f'PASS gate {gate}', flush=True)
+        return results
+    finally:
+        for client in clients:
+            client.close()
+        host.terminate()
+        host.wait(timeout=15)
+        log.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bin-dir', type=Path, required=True)
+    parser.add_argument('--package', type=Path, required=True)
+    parser.add_argument('--gate', type=int, action='append')
+    args = parser.parse_args()
+    scenario(args.bin_dir.resolve(), args.package.resolve(), args.gate or (1, 2, 4))
+
+
+if __name__ == '__main__':
+    main()

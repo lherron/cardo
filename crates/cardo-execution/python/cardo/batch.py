@@ -16,7 +16,9 @@ class Result:
 
 
 class Batch:
-    def __init__(self, client, fence, graph=None):
+    def __init__(self, client, fence, graph=None, *, live=False):
+        self.live = live
+        self.changed = None
         self.client = client
         self.fence = fence
         self.graph = graph
@@ -47,6 +49,11 @@ class Batch:
         result = Result()
         self.calls.append({'op': name, 'args': args})
         self.results.append(result)
+        if self.live:
+            reply = self.client.reply('graph.batch', {'graph': self.graph,
+                'target': {'fence': self.fence}, 'calls': self.calls, 'dry_run': True})
+            self.changed = reply['result']['changed']
+            return reply['result']['results'][-1]
         return result
 
     def __enter__(self):

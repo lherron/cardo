@@ -50,6 +50,25 @@ a refused call commits nothing and names its zero-based index under
 arguments)` also queues a call. IDs are provisioned before the batch, so a
 refused or abandoned batch may leave ID gaps.
 
+With `app.batch(fence=rows.fence, live=True)`, each call dry-runs the list
+so far and returns its value immediately. `batch.changed` holds the whole
+candidate nodes under `created` and `changed`, and ids under `deleted`.
+A clean block exit commits the calls once; an exception commits nothing.
+
+```python
+with app.batch(fence=app.query().fence, live=True) as batch:
+    answer = batch.ops.notes_create(title='Draft')
+    batch.ops.notes_archive(id=answer['id'])
+    print(batch.changed)
+```
+
+The CLI's `batch FILE --fence TOKEN --dry-run` answers the same candidate
+without committing. Dry runs use the same fence, limits and final rules as
+a commit and release the lane after each request. Handlers are functions of
+the candidate and arguments; no transaction spans requests. A concurrent
+commit makes the original fence stale. Provision ids before the block when
+you need them to survive interleaved provisioning.
+
 Rust and Python write handlers see the candidate left by earlier calls.
 Directory proposals use the same core-edit decoder as independent handler
 calls (`core_adapter::sourced::decode_edits`) and their edits join the batch

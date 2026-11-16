@@ -994,6 +994,13 @@ impl<D: Rules> Graph<D> {
             .adopt_issued(&mut batch.candidate, &view.graph_data);
     }
 
+    /// Keep ids provisioned by a dry-run handler in its candidate alone.
+    /// The committed graph's allocator is unchanged.
+    pub fn batch_adopt_candidate_ids(&self, batch: &mut Batch<D::Edit>, view: &Graph<D>) {
+        let mut data = self.graph_data.with_candidate(&batch.candidate);
+        data.adopt_issued(&mut batch.candidate, &view.graph_data);
+    }
+
     /// The batch's stage: the rebuildable check and the rules' whole-graph
     /// validation, once, on the final candidate, and the extension checks
     /// it needs. Its commit makes one revision and one undo step. It is

@@ -227,10 +227,10 @@ class Client(wire.Client):
         _, fence = self._snapshot(graph)
         return self.call('ids.provision', {'graph': graph, 'count': n, 'target': {'fence': fence}})['ids']
 
-    def batch(self, *, fence, graph=None):
+    def batch(self, *, fence, graph=None, live=False):
         """Queue calls; a clean block exit sends one graph.batch request."""
         from cardo.batch import Batch
-        return Batch(self, fence, graph)
+        return Batch(self, fence, graph, live=live)
 
     def card(self):
         return self.call('registry.discover', {'card': True})

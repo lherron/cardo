@@ -55,7 +55,7 @@ fn calls(path: &str) -> Result<Vec<Value>, Fail> {
 }
 
 pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
-    let words = Words::parse("batch", words, &["--fence"], &[])?;
+    let words = Words::parse("batch", words, &["--fence"], &["--dry-run"])?;
     let [file] = words.exactly("batch", &["FILE"])?.try_into().expect("one");
     let calls = calls(&file)?;
     let fence = words.one("--fence")?.map(Fence::decode).transpose()?;
@@ -74,6 +74,9 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     if let Some(fence) = &fence {
         fence.check(&s.addr.mount, owner.as_deref(), &graph)?;
         args["target"] = fence.target();
+    }
+    if words.has("--dry-run") {
+        args["dry_run"] = json!(true);
     }
     let reply = s.write("graph.batch", args, owner.as_deref())?;
     let mut answer = json!({"result": reply.result});

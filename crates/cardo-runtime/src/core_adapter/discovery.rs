@@ -1180,10 +1180,13 @@ pub(super) fn with_batch(discovery: &mut Value, seconds: u64) {
             super::batch::MAX_CALLS),
         "input": object(&[
             ("document_id", json!({"kind": "string", "nonblank": true})),
+            ("dry_run", described(json!({"kind": "boolean"}),
+                "validate and answer the candidate without committing anything")),
             ("calls", described(json!({"kind": "array", "items": call}),
                 "the calls, in order, as {op, args}")),
         ], &["document_id", "calls"]),
-        "output": object(&[("results", json!({"kind": "array", "items": {"kind": "json"}}))],
+        "output": object(&[("results", json!({"kind": "array", "items": {"kind": "json"}})),
+            ("changed", described(json!({"kind": "json"}), "whole created and changed candidate nodes and deleted ids, only on a dry run"))],
             &["results"]),
         "idempotency": null, "reports_catch_up": false, "holds": false, "examples": [],
     });

@@ -632,6 +632,7 @@ impl Lane {
     }
 }
 struct LiveCommand {
+    emits_settlement: bool,
     client: ClientId,
     admitted: ServiceSeq,
     reply: Sender<CorrelatedReply>,
@@ -940,6 +941,13 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         self.live.insert(
             command_id,
             LiveCommand {
+                emits_settlement: match request {
+                    Request::Command(
+                        CommandRequest::Guarded { command, .. }
+                        | CommandRequest::Unguarded(command),
+                    ) => self.adapter.emits_settlement(command),
+                    _ => true,
+                },
                 client,
                 admitted,
                 reply: reply_tx,
@@ -1767,7 +1775,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 .lock()
                 .expect("active clients lock")
                 .remove(&id);
-            if let Ok(detail) = serde_json::to_value(&outcome) {
+            if live.emits_settlement
+                && let Ok(detail) = serde_json::to_value(&outcome)
+            {
                 self.capture(
                     AdapterChange {
                         kind: ChangeKind::ResultSettled,

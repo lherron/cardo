@@ -52,6 +52,7 @@ pub(super) struct BatchRun<E> {
     deadline: Instant,
     seconds: u64,
     caller: Option<Value>,
+    dry_run: bool,
 }
 
 impl<E> BatchRun<E> {
@@ -128,6 +129,14 @@ where
         caller: Option<Value>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let (id, target) = Self::target(fence.as_ref(), &mut arguments)?;
+        let dry_run = match arguments
+            .as_object_mut()
+            .and_then(|map| map.remove("dry_run"))
+        {
+            None => false,
+            Some(Value::Bool(value)) => value,
+            Some(_) => return Err(failure("invalid_input", "dry_run is a boolean")),
+        };
         let calls = match arguments.as_object_mut().map(std::mem::take) {
             Some(mut map) => {
                 let calls = map.remove("calls");
@@ -191,6 +200,7 @@ where
             deadline: Instant::now() + Duration::from_secs(seconds),
             seconds,
             caller,
+            dry_run,
         };
         self.advance_batch(command_id, Box::new(run))
     }
@@ -359,7 +369,11 @@ where
         // returns edits; a panic in it stages nothing (guard.rs).
         let outcome =
             crate::guard::guarded(op, || (binding.handler)(&mut view, &context, arguments));
-        graph.batch_adopt_ids(&mut run.batch, &view);
+        if run.dry_run {
+            graph.batch_adopt_candidate_ids(&mut run.batch, &view);
+        } else {
+            graph.batch_adopt_ids(&mut run.batch, &view);
+        }
         let result = outcome
             .map_err(|panic| panic.refusal(op, crate::guard::graph_call_effect()))?
             .map_err(|error| rooted(refused(error), &wire_edits))?;
@@ -523,6 +537,7 @@ where
             graph_id,
             batch,
             results,
+            dry_run,
             ..
         } = run;
         let context = self.context();
@@ -530,11 +545,12 @@ where
         let stage = crate::guard::guarded(OPERATION, || graph.finish_batch(batch, &context))
             .map_err(|panic| panic.refusal(OPERATION, crate::guard::graph_call_effect()))?
             .map_err(refused)?;
-        self.commit_stage(
+        self.finish_stage(
             command_id,
             &graph_id,
             stage,
             Some(json!({"results": results})),
+            dry_run,
         )
     }
 }

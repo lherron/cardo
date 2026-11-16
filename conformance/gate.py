@@ -253,6 +253,9 @@ def main():
     legs += [("embed", [sys.executable, os.path.join(HERE, "embed_suite.py"),
         "--binary", proof, "--cli", os.path.join(args.bin_dir, "cardo"),
         "--workdir", os.path.join(args.work, "emb"), "--prove-red", "--log-dir", os.path.join(red, "embed")], [])]
+    dry_run = [sys.executable, os.path.join(HERE, "batch_dry_run_suite.py"),
+               "--bin-dir", args.bin_dir, "--package", os.path.join(HERE, "../crates/cardo-execution/python")]
+    legs += [("batch-dry-run", dry_run, [])]
     code_mode = [sys.executable, os.path.join(HERE, "code_mode_suite.py"),
                  "--bin-dir", args.bin_dir, "--package",
                  os.environ.get("CARDO_PROOF_PACKAGE_DIR", os.path.join(HERE, "../crates/cardo-execution/python"))]

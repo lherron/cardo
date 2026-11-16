@@ -59,7 +59,7 @@ reads (each prints a fence token):
   check-addresses [TYPE]             count destinations and report broken addresses
 writes (take --fence TOKEN from a read; print the fence after the commit):
   op NAME [ARGS-JSON | -] [--fence T]
-  batch FILE|- --fence T             one commit from a file of {op, args} lines
+  batch FILE|- --fence T [--dry-run]  one commit from a file of {op, args} lines
   set ID TYPE PAYLOAD-JSON [--domain JSON] [--links JSON] --fence T
   patch ID [--set path=value]… [--unset path]… --fence T
   link ID HIERARCHY PARENT [--order O] --fence T

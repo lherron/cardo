@@ -455,6 +455,12 @@ pub struct AdapterCancelReport {
     pub changes: Vec<AdapterChange>,
 }
 pub trait DispatchAdapter: Send + 'static {
+    /// Whether this command publishes a result settlement event. Candidate
+    /// previews can answer without adding anything to the event stream.
+    fn emits_settlement(&self, _command: &KernelCommand) -> bool {
+        true
+    }
+
     /// Whether this admitted command may answer after later wire requests.
     fn holds(&self, _command: &KernelCommand) -> bool {
         false
