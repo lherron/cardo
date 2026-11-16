@@ -68,7 +68,10 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
                 prefix.join(" ")
             )));
         }
-        let commands: Vec<_> = matches.iter().map(|(cmd, op)| {
+        let overview = prefix.is_empty();
+        let commands: Vec<_> = matches.iter()
+            .filter(|(_, op)| !overview || op["provider"] != "cardo")
+            .map(|(cmd, op)| {
             let fields = op["input"]["fields"].as_object();
             let mut flags: Vec<_> = fields.into_iter().flatten().map(|(name, schema)| json!({
                 "flag": flag(name), "kind": schema["kind"], "description": schema["description"],
@@ -81,14 +84,40 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
             if has_file(&op["output"]) {
                 flags.push(json!({"flag":"--out", "kind":"path", "description":"Copy the returned file to this local path."}));
             }
-            let examples: Vec<_> = op["examples"].as_array().into_iter().flatten().map(|e| json!({
-                "command": example(s, cmd, &op["input"], &e["args"]), "note": e["note"]
-            })).collect();
+            let examples: Vec<_> = op["examples"].as_array().into_iter().flatten().map(|e| {
+                    let mut command = example(s, cmd, &op["input"], &e["args"]);
+                    if op["fences_on"] == "graph" {
+                        command.push_str(" --fence TOKEN");
+                    }
+                    json!({"command": command, "note": e["note"]})
+            }).collect();
             json!({"command": format!("cardo {} {}", s.at(owner.as_deref()), cmd.join(" ")),
                 "operation": op["name"], "description": op["description"], "flags": flags,
                 "fence": op["fences_on"], "out": has_file(&op["output"]), "examples": examples})
         }).collect();
-        out::print(&json!({"commands": commands}));
+        if overview {
+            let address = s.at(s.addr.owner.as_deref());
+            let types: Vec<_> = catalog["node_types"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|ty| ty["provider"] != "cardo")
+                .collect();
+            let base: Vec<_> = matches
+                .iter()
+                .filter(|(_, op)| op["provider"] == "cardo")
+                .map(|(cmd, _)| cmd.join(" "))
+                .collect();
+            let text = format!(
+                "Read cardo {address} card first, then cardo {address} describe NAME for one operation.\n{}\nBase verbs: {}",
+                serde_json::to_string(&json!({"types": types, "commands": commands}))
+                    .expect("help declarations serialize"),
+                base.join(", ")
+            );
+            out::print(&json!({"topic": "commands", "text": text}));
+        } else {
+            out::print(&json!({"commands": commands}));
+        }
         return Ok(());
     }
     if exact.len() != 1 {

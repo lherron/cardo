@@ -13,25 +13,68 @@ from cardo import handlers, rules
 from cardo.schema import json_schema
 
 
+def prose(text):
+    """Leave instruction intact while removing internal documentation citations."""
+    text = re.sub(r'\([^()]*§[^()]*\)', '', text)
+    text = re.sub(r'\([^()]*D\d+\.[a-z][^()]*\)', '', text)
+    return re.sub(r'(?<=\S) +([:.,;])', r'\1', text)
+
+
 def api(value, name=None):
     signature = str(inspect.signature(value)).replace(repr(handlers._ON_GRAPH), '<on graph>')
-    return f'{name or value.__qualname__}{signature}\n{inspect.getdoc(value) or ""}\n'
+    return f'{name or value.__qualname__}{signature}\n{prose(inspect.getdoc(value) or "")}\n'
+
+
+def diagnostic_text(node):
+    """Render diagnostic f-strings as templates without executing their checks."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return ''.join(part.value if isinstance(part, ast.Constant)
+                       else '{' + ast.unparse(part.value) + '}' for part in node.values)
+    return '{' + ast.unparse(node) + '}'
 
 
 def fixes(function):
-    """Extract literal remedies from the checks themselves, not another guide."""
+    """Extract each check's message beside its remedy from the enforcing call."""
     tree = ast.parse(inspect.getsource(function))
     remedies = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         name = getattr(node.func, 'id', '')
-        index = -1 if name == '_violation' else 2 if name == 'Refusal' else None
-        if index is not None and len(node.args) >= 3:
-            remedy = node.args[index]
-            if isinstance(remedy, ast.Constant) and isinstance(remedy.value, str):
-                remedies.append(remedy.value)
+        indices = (2, 3) if name == '_violation' else (1, 2) if name == 'Refusal' else None
+        if indices is not None and len(node.args) > indices[1]:
+            message, remedy = (diagnostic_text(node.args[i]) for i in indices)
+            remedies.append(f'{message} -- fix: {remedy}')
     return '\n'.join(dict.fromkeys(remedies))
+
+
+def json_type(field_type, structs, source):
+    """Translate serde field types, refusing any newly unhandled declaration."""
+    generic = re.fullmatch(r'(\w+)<(.*)>', field_type)
+    if generic:
+        outer, inner = generic.groups()
+        if outer == 'Option':
+            return 'optional ' + json_type(inner, structs, source)
+        if outer == 'Box':
+            return json_type(inner, structs, source)
+        if outer == 'Vec':
+            item = json_type(inner, structs, source)
+            return 'list of ' + {'string': 'strings'}.get(item, item)
+        if outer == 'BTreeMap':
+            key, value = inner.split(', ', 1)
+            assert key == 'String', field_type
+            return 'object of name to ' + json_type(value, structs, source)
+    primitive = {'String': 'string', 'bool': 'boolean', 'f64': 'number',
+                 'u64': 'integer', 'Pattern': 'string', 'Schema': 'schema'}
+    if field_type in primitive:
+        return primitive[field_type]
+    if field_type in structs:
+        return 'object (' + ', '.join(re.findall(r'pub (\w+):', structs[field_type])) + ')'
+    enum = re.search(r'pub enum ' + field_type + r' \{(.*?)\n\}', source, re.S)
+    assert enum, field_type
+    return 'string (' + ' | '.join(v.lower() for v in re.findall(r'^    (\w+),', enum[1], re.M)) + ')'
 
 
 def types():
@@ -54,9 +97,9 @@ def types():
         for attrs, name, field_type in re.findall(r'((?:(?:    ///[^\n]*|    #\[[^\n]*)\n)*)    pub (\w+): ([^\n]+),', structs[struct]):
             renamed = re.search(r'rename = "([^"]+)"', attrs)
             name = renamed[1] if renamed else name
-            fields.append({'name': name, 'type': field_type,
+            fields.append({'name': name, 'type': json_type(field_type, structs, source),
                            'required': 'default' not in attrs,
-                           'description': ' '.join(re.findall(r'/// ?(.*)', attrs))})
+                           'description': prose(' '.join(re.findall(r'/// ?(.*)', attrs)))})
         assert len(fields) == len(re.findall(r'^    pub \w+:', structs[struct], re.M)), struct
         rows.append({'kind': kind, 'keys': fields, 'example': {'kind': kind, **examples.get(kind, {})}})
     assert len(rows) == len(re.findall(r'^    \w+\(', variants, re.M))
@@ -75,9 +118,9 @@ def types():
 
 
 def operations():
-    text = [inspect.getdoc(handlers).split('`python -m')[0].strip(),
+    text = [prose(inspect.getdoc(handlers).split('`python -m')[0].strip()),
             api(handlers.operation), api(handlers.Refusal),
-            inspect.getsource(handlers.Refusal.__init__),
+            'raise Refusal("item_missing", "No item with that id", "query the items and use an id it lists")',
             api(handlers.Graph.get), api(handlers.Graph.query), api(handlers.Graph.new_id),
             api(handlers.Graph.propose), 'ctx.caller (ctx is excluded from the input schema)', fixes(handlers._declare),
             'annotations -> schema (optional parameters are absent from required):']

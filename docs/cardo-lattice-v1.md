@@ -1038,3 +1038,16 @@ Converted at the tag, by each product seat's own report: jobhunt, signal-pipelin
 
 Built after r22 and inside this tag: the conversion fixes of §31 (T-13595), the embedder conformance suite (T-13596), the batch dry run of §32 to §34 (T-13599), the author help (T-13602).
 
+
+## T-13605 generated help presentation
+
+Offline authoring help renders schema field declarations in JSON vocabulary and
+omits internal documentation citations. Each generated diagnostic remedy is
+paired with its check's message; Refusal is presented as its signature and an
+example. Mounted help starts its text with the card/describe path, renders the
+app's own types and operations in full, and puts generated base verbs in a
+compact final block. Examples for graph-fenced operations include `--fence TOKEN`.
+JSON stdout remains one object; `--text` renders its text directly. Scaffold help
+and the generated guide explain that commands use the default root unless
+`--root DIR` is supplied to keep practice apps apart. These are presentation
+rules only; discovery declarations and operation behaviour stay unchanged.
