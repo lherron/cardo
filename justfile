@@ -41,7 +41,8 @@ install-cli prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
     install -m 0644 Cargo.toml {{prefix}}/lib/cardo/Cargo.toml
 
 # Bring this node's checkout to origin/main and reinstall the CLI (T-13600).
-# A node's Mable seat runs it when cardo's pin moves for the products; nothing
+# A node's Mable seat runs it when cardo's pin moves for the products (`just
+# node-update ~/.local` to install elsewhere; arguments are positional); nothing
 # triggers it automatically. Refuses a dirty tree and a main that has diverged.
 node-update prefix=(env_var('HOME') / ".cargo"):
     #!/usr/bin/env bash
@@ -54,7 +55,7 @@ node-update prefix=(env_var('HOME') / ".cargo"):
     git fetch origin
     git checkout main
     git merge --ff-only origin/main
-    just install-cli prefix={{prefix}}
+    just install-cli "{{prefix}}"
     echo "node-update: installed cardo $(git log -1 --oneline) at {{prefix}}/bin/cardo"
 
 # Install the end-to-end proof driver (T-08887); run it as `cardo-proof [--out DIR]`.
