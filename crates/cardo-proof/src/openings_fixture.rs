@@ -63,7 +63,7 @@ impl Rules for HostRules {
 }
 
 pub fn run() -> Exit {
-    let (app, (file, own, existing, startup, records, pin)) = App::with_arguments(
+    let (app, (file, own, existing, startup, records, pin, cache_off)) = App::with_arguments(
         "openings",
         "openings-fixture --file PATH [--own DIR] [--existing]",
         |rest| {
@@ -83,10 +83,14 @@ pub fn run() -> Exit {
                 rest.iter().any(|a| a == "--startup"),
                 value("--own-requirements"),
                 value("--python").zip(value("--package")),
+                rest.iter().any(|a| a == "--cache-off"),
             ))
         },
     );
-    let mut app = app;
+    let mut app = app.limits(cardo_app::Limits {
+        batch_cache: !cache_off,
+        ..Default::default()
+    });
     for own in own {
         app = app.own_dir(&own);
         if startup {

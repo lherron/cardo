@@ -288,6 +288,7 @@ enum Pending<E> {
         index: usize,
         value: Option<Value>,
         dry_run: bool,
+        preview: Option<batch::Preview<E>>,
     },
     /// A queued batch waiting on one call's worker (`batch.rs`).
     Batch {
@@ -970,6 +971,7 @@ where
         index: usize,
         value: Option<Value>,
         dry_run: bool,
+        preview: Option<batch::Preview<D::Edit>>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let check = &checks[index];
         let provider = check.provider.clone();
@@ -996,6 +998,7 @@ where
                 index,
                 value,
                 dry_run,
+                preview,
             },
         )
     }
@@ -1006,7 +1009,7 @@ where
         stage: Stage<D::Edit>,
         value: Option<Value>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.finish_stage(command_id, id, stage, value, false)
+        self.finish_stage(command_id, id, stage, value, false, None)
     }
     fn finish_stage(
         &mut self,
@@ -1015,6 +1018,7 @@ where
         mut stage: Stage<D::Edit>,
         value: Option<Value>,
         dry_run: bool,
+        preview: Option<batch::Preview<D::Edit>>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         if !dry_run {
             self.invalidate_batch_prefixes(Some(id));
@@ -1075,6 +1079,7 @@ where
                 0,
                 value,
                 dry_run,
+                preview,
             );
         }
         stage.extension_checks_passed();
@@ -1090,6 +1095,7 @@ where
             let mut value = value.unwrap_or_else(|| json!({}));
             value["changed"] = json!({"created": nodes(&changes.created),
                 "changed": nodes(&changes.changed), "deleted": changes.deleted});
+            self.keep_batch_preview(preview);
             return Ok(AdapterDispatchReport {
                 disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded { value }),
                 changes: vec![],
@@ -1264,6 +1270,7 @@ where
                 index,
                 value,
                 dry_run,
+                preview,
             } => {
                 if stage.generation() != self.registry.generation() {
                     return Err(failure(
@@ -1321,6 +1328,7 @@ where
                         index + 1,
                         value,
                         dry_run,
+                        preview,
                     );
                 }
                 if !violations.is_empty() {
@@ -1331,7 +1339,14 @@ where
                     });
                 }
                 stage.extension_checks_passed();
-                self.finish_stage(completion.command_id, &graph_id, stage, value, dry_run)
+                self.finish_stage(
+                    completion.command_id,
+                    &graph_id,
+                    stage,
+                    value,
+                    dry_run,
+                    preview,
+                )
             }
         }
     }

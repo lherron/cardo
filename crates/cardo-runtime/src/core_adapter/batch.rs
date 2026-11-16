@@ -74,6 +74,14 @@ struct Prefix<E> {
     cause: Option<Value>,
 }
 
+/// A provisional prefix travels with checks, never in the connection's cache.
+/// Dropping refused or cancelled work drops it too.
+pub(super) struct Preview<E> {
+    connection: ConnectionContext,
+    prefix: Prefix<E>,
+    started: Instant,
+}
+
 impl<E> BatchRun<E> {
     pub(super) fn graph_id(&self) -> &str {
         &self.graph_id
@@ -675,16 +683,20 @@ where
             cause,
             ..
         } = run;
-        let prefix = if dry_run && connection.is_some() {
-            Some(Prefix {
-                base_fence: self.graph(&graph_id)?.fence(),
-                graph_id: graph_id.clone(),
-                calls: exact_calls,
-                batch: batch.clone(),
-                results: results.clone(),
-                spent: spent + started.elapsed(),
-                caller,
-                cause,
+        let preview = if let Some(connection) = connection.filter(|_| dry_run) {
+            Some(Preview {
+                connection,
+                started,
+                prefix: Prefix {
+                    base_fence: self.graph(&graph_id)?.fence(),
+                    graph_id: graph_id.clone(),
+                    calls: exact_calls,
+                    batch: batch.clone(),
+                    results: results.clone(),
+                    spent,
+                    caller,
+                    cause,
+                },
             })
         } else {
             None
@@ -694,21 +706,26 @@ where
         let stage = crate::guard::guarded(OPERATION, || graph.finish_batch(batch, &context))
             .map_err(|panic| panic.refusal(OPERATION, crate::guard::graph_call_effect()))?
             .map_err(refused)?;
-        let report = self.finish_stage(
+        self.finish_stage(
             command_id,
             &graph_id,
             stage,
             Some(json!({"results": results})),
             dry_run,
-        )?;
-        // Extension checks can leave asynchronously. Dropping that preview's
-        // cache is allowed; never keep a candidate before its checks answer.
-        if matches!(
-            &report.disposition,
-            AdapterDisposition::Complete(CommandOutcome::Succeeded { .. })
-        ) && let (Some(connection), Some(mut prefix)) = (connection, prefix)
+            preview,
+        )
+    }
+
+    /// Publish only after the stage and all its checks succeeded. Keep a Batch,
+    /// not a checked Stage: resuming finishes a fresh stage and reruns checks.
+    pub(super) fn keep_batch_preview(&mut self, preview: Option<Preview<D::Edit>>) {
+        if let Some(Preview {
+            connection,
+            mut prefix,
+            started,
+        }) = preview
         {
-            prefix.spent = spent + started.elapsed();
+            prefix.spent += started.elapsed();
             self.batch_connections
                 .retain(|weak| weak.strong_count() > 0);
             let weak = Arc::downgrade(&connection.state);
@@ -717,6 +734,5 @@ where
             }
             *connection.state.lock().expect("connection state") = Some(Box::new(prefix));
         }
-        Ok(report)
     }
 }
