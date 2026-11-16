@@ -33,7 +33,7 @@ pub use crate::record::{
     lock_path, record_path,
 };
 pub use crate::service::{Failure, Health, ServiceHealth, ServiceState};
-pub use crate::{Cancel, Long, LongCall, REVISION};
+pub use crate::{Cancel, Feed, Long, LongCall, REVISION};
 use cardo_runtime::service::*;
 pub use cardo_runtime::wire3::{Caller, CallerRequest};
 use crossbeam_channel::Sender;
@@ -120,6 +120,9 @@ pub struct Limits {
     /// commit, in whole seconds (design §5.7; discovery's
     /// `batch_seconds_max`).
     pub batch_seconds: u64,
+    /// Wall and CPU bounds for the existing ingest slow-run warning.
+    pub ingest_slow_run: Duration,
+    pub ingest_slow_cpu: Duration,
 }
 
 impl Default for Limits {
@@ -135,6 +138,8 @@ impl Default for Limits {
             worker_call: Duration::from_secs(3),
             long_calls: 8,
             batch_seconds: cardo_runtime::core_adapter::batch::DEFAULT_SECONDS,
+            ingest_slow_run: Duration::from_millis(250),
+            ingest_slow_cpu: Duration::from_millis(100),
         }
     }
 }

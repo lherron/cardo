@@ -26,6 +26,7 @@ mod caller_fixture;
 mod cli_fixture;
 mod conversion_fixture;
 mod derived;
+mod feed_fixture;
 mod fixture;
 mod ledger;
 mod long_fixture;
@@ -75,6 +76,7 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["feed-fixture", ..] => std::process::exit(feed_fixture::run().0),
         ["conversion-fixture", ..] => std::process::exit(conversion_fixture::run().0),
         ["cli-fixture", ..] => std::process::exit(cli_fixture::run().0),
         ["install-python", lib, executable] => programs::install(lib, executable),

@@ -233,6 +233,11 @@ impl<D: Rules + Send + 'static> CoreAdapter<D>
 where
     D::Edit: Send,
 {
+    /// Retained failure history for the owning app's health view.
+    pub fn ingest_diagnostics(&self) -> crate::ingest::Diagnostics {
+        self.ingest.diagnostics()
+    }
+
     /// The seam a source supervisor or any other waker uses (ingest §4).
     pub fn ingest_waker(&self) -> IngestWaker {
         self.ingest.waker()

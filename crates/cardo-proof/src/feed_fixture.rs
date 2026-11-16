@@ -1,0 +1,143 @@
+//! Real App and parts feed hosts for the conversion acceptance.
+use cardo_app::parts::{Args, Health, Kernel, Limits, Openings, Setup};
+use cardo_app::{App, Exit, Feed, GraphSpec, Unfenced};
+use cardo_core::{Format, OperationDeclaration, ProviderDeclarations};
+use cardo_runtime::core_adapter::{WorkerCall, WorkerFactory};
+use cardo_runtime::service::DispatchFailure;
+use cardo_store::ledger::{Wake, Waker};
+use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
+
+struct Worker(Arc<AtomicBool>);
+impl WorkerCall for Worker {
+    fn call(
+        &mut self,
+        operation: &str,
+        input: Value,
+        _: Duration,
+    ) -> Result<Value, DispatchFailure> {
+        assert_eq!(operation, "feedproof.run");
+        assert_eq!(input["config"], json!({"label":"named"}));
+        std::thread::sleep(Duration::from_millis(300));
+        if self.0.load(Ordering::SeqCst) {
+            return Err(DispatchFailure {
+                code: "feed_source_failed".into(),
+                message: "the fixture source failed".into(),
+                details: json!({}),
+            });
+        }
+        Ok(
+            json!({"cursor":2,"more":false,"edits":[{"kind":"upsert","type":"feedproof.item",
+            "key":{"key":"observed"},"payload":{"key":"observed","value":2}}]}),
+        )
+    }
+    fn shutdown(&mut self) {}
+}
+fn provider() -> ProviderDeclarations {
+    serde_json::from_value(json!({"provider":"feedproof","version":"1","node_families":[{"name":"feedproof.item","domain_attributes":{"kind":"object","required":["source"],"fields":{"source":{"kind":"string"}}}}],"node_types":[{
+        "name":"feedproof.item","family":"feedproof.item","schema_version":1,"root":true,"observation":true,"natural_key":["key"],
+        "payload":{"kind":"object","required":["key","value"],"fields":{
+            "key":{"kind":"string"},"value":{"kind":"integer"}}}}],"operations":[{
+        "name":"feedproof.run","kind":"ingest","writes":["feedproof.item"],
+        "description":"Read the acceptance source.","examples":[{"args":{"label":"named"}}],
+        "input":{"kind":"object","required":["label"],"fields":{"label":{"kind":"string","description":"The source label."}}},
+        "output":{"kind":"json"}}]})).unwrap()
+}
+fn control(failed: Arc<AtomicBool>, wake: Waker) -> Unfenced {
+    let declaration: OperationDeclaration =
+        serde_json::from_value(json!({"name":"feedproof.recover",
+        "fences":"none","effect":"write","description":"Recover and wake the acceptance source.",
+        "input":{"kind":"object","fields":{}},"output":{"kind":"json"},"examples":[{"args":{}}]}))
+        .unwrap();
+    Unfenced::new(declaration, move |_| {
+        failed.store(false, Ordering::SeqCst);
+        Ok(json!({"woken":wake.notify(2)}))
+    })
+}
+pub fn run() -> Exit {
+    let failed = Arc::new(AtomicBool::new(true));
+    let worker: WorkerFactory = {
+        let failed = failed.clone();
+        Arc::new(move || Box::new(Worker(failed.clone())))
+    };
+    let (wake, source) = Wake::pair();
+    let feed = Feed::new(
+        "feed",
+        "named",
+        "feedproof.run",
+        json!({"label":"named"}),
+        Duration::from_secs(3600),
+        worker,
+    )
+    .wake(source);
+    let graph = GraphSpec::new("feed", Format::new("feedproof", 1))
+        .durability(cardo_app::Durability::None)
+        .rebuildable(true);
+    let control = control(failed, wake);
+    let limits = Limits {
+        ingest_slow_run: Duration::from_secs(5),
+        ingest_slow_cpu: Duration::from_secs(5),
+        ..Limits::default()
+    };
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.iter().any(|a| a == "--parts") {
+        let words: Vec<String> = argv
+            .into_iter()
+            .skip(2)
+            .filter(|a| a != "--parts")
+            .collect();
+        let (args, rest) = Args::parse(&words).unwrap();
+        assert!(rest.is_empty());
+        let root = args.root.unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = args.socket.unwrap_or_else(|| root.join("s"));
+        let logger = cardo_app::parts::Logger::open(
+            &root.join("logs/feed-fixture/kernel.log"),
+            "feed-fixture",
+        )
+        .unwrap();
+        let routed = logger.clone();
+        cardo_runtime::perf::configure_slow_runs(
+            Duration::from_millis(250),
+            Duration::from_millis(100),
+            Some(Arc::new(move |line| routed.raw(line))),
+        );
+        let mut openings = Openings::new();
+        openings.provider(&provider());
+        openings.graph(graph);
+        openings.handler(control.into());
+        openings.feed(feed);
+        openings.limits(limits);
+        let signals = cardo_app::process::Shutdown::on_signal();
+        let kernel = Kernel::start(
+            openings,
+            Setup {
+                mount: "feed-fixture".into(),
+                owner: "feed-fixture".into(),
+                graphs: root.join("graphs"),
+                socket: Some(socket.clone()),
+            },
+            Health::default(),
+        )
+        .unwrap();
+        let wire = kernel.bind(&socket).unwrap();
+        cardo_app::process::ready_line(&socket, json!({"parts":true}));
+        cardo_app::process::Shutdown::wait(vec![signals]);
+        wire.stop();
+        wire.join().unwrap();
+        kernel.shutdown().unwrap();
+        Exit(0)
+    } else {
+        let (app, ()) = App::with_arguments("feed-fixture", "feed-fixture", |_| Ok(()));
+        app.provider(&provider())
+            .graph(graph)
+            .handlers([control])
+            .limits(limits)
+            .feed(feed)
+            .run()
+    }
+}

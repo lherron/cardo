@@ -231,7 +231,7 @@ struct SourceBinding {
 }
 
 /// Makes an in-process worker (projections v1 §1, B1).
-type WorkerFactory = Arc<dyn Fn() -> Box<dyn WorkerCall> + Send + Sync>;
+pub type WorkerFactory = Arc<dyn Fn() -> Box<dyn WorkerCall> + Send + Sync>;
 
 /// Makes an independent worker for one operation, or selects the serial worker.
 pub type CallFactory =

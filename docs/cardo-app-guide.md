@@ -94,7 +94,7 @@ Every opening is a builder method on `App`. All of them are optional.
 | Ledger sources | `.ledger_sources(LedgerSources)` | Rust ledger sources (wire v2 §3.7), declared in discovery and served. |
 | Owner composition | `.compose(\|adapter\| …)` | What the named openings do not cover yet: Rust workers and ingest sources (`CoreAdapter::worker`, `source_worker`, `in_process_worker`), cursored subscriptions (`CoreAdapter::subscriptions`). Runs on the adapter before the owner starts. |
 | Clock | `.clock(Clock)` | Everything in the kernel that reads time reads this; the system clock by default. |
-| Limits | `.limits(Limits { … , ..Limits::default() })` | Owner queue, subscriber queues, tombstones, the idle poll, the event ring, the worker-call bound, and `batch_seconds`, the deadline of one `graph.batch` (30 s; discovery's `batch_seconds_max`, wire v3 §7.1). The defaults are what every host used before. |
+| Limits | `.limits(Limits { … , ..Limits::default() })` | Owner queue, subscriber queues, tombstones, the idle poll, the event ring, the worker-call bound, `ingest_slow_run` / `ingest_slow_cpu` (wall / CPU warning bounds), and `batch_seconds`, the deadline of one `graph.batch` (30 s; discovery's `batch_seconds_max`, wire v3 §7.1). The defaults are what every host used before. |
 | Owner name | `.owner_name(name)` | The single owner's name on the wire; the app's name by default. |
 | Services | `.service(s)`, `.optional_service(s)` | §3.4. |
 | Main thread | `.main_thread(f)` | §3.5. |
@@ -251,6 +251,10 @@ The product's database belongs to the product. cardo never opens it for writing,
 
 ### 5.1 Graph handlers
 
+A product that commits base edits from its own code uses a thin `GraphHandler`
+with `CoreRules` and `decode_core_edits`, called by its in-process client.
+The handler returns the edits; it does not send `document.batch` itself.
+
 A `GraphHandler<R>` (`crates/cardo-runtime/src/operation.rs`, re-exported by `cardo-app`) answers one operation on a graph:
 
 ```rust
@@ -270,6 +274,9 @@ GraphHandler::new("notes.rename", "notes", |view, context, args| {
 - **A graph handler runs on the owner thread.** Every command, on every graph, waits behind it. Keep it short, and never call the app's own kernel from it: a `KernelClient` request from inside one waits on itself.
 
 ### 5.2 Unfenced handlers
+
+An unfenced call cannot be cancelled and gets no disconnect signal. A handler
+that must be cancellable is a `Long`.
 
 Most product operations do not edit a graph: they read a projection, write the product's store, or do something outside. Such an operation is **unfenced** (`fences_on: "none"`) and addressed to the mount, not to a graph:
 
@@ -728,3 +735,23 @@ The current opening is `.current(|op, requested_graph| Option<String>)` on App
 and Openings. A request naming one of several graphs can return that same name;
 returning None keeps the existing refusal path. There is no operation-only shim
 on the app opening. Protocol 2's separate wire opening is unchanged.
+
+### Named Rust feeds
+
+`App::feed` and `parts::Openings::feed` take `Feed::new(graph, binding,
+operation, config, interval, worker_factory)`. The factory is the existing
+`cardo_runtime::core_adapter::WorkerFactory`; the ingest operation belongs to an
+enabled provider declaration. The graph is a declared `GraphSpec`. Cardo registers
+one in-process worker per provider and attaches each binding after opening its
+graph. Feeds in one provider share the same factory (`Arc::clone`); different
+factories for that provider refuse startup. `.wake(source.wake())` optionally
+forwards the source's coalescing `cardo_store::ledger::Wake`. The kernel stops and
+joins those forwarding threads before stopping its owner. Routed owners compose
+feeds inside their own kernels.
+
+Protocol 3 health feeds retain `last_failure: {at_ms, code, message}` (null before
+failure) and `failed_runs`, alongside the current `last_error`. Success clears
+only the current error. Each failed run writes one `ingest.failed` log line with
+its graph, binding, operation, code and message. Protocol 2 health is unchanged.
+`Limits::ingest_slow_run` (wall, 250 ms) and `Limits::ingest_slow_cpu` (CPU, 100 ms)
+configure the existing slow-run warnings; the defaults are unchanged.

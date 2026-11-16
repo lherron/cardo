@@ -19,6 +19,8 @@
 
 pub mod args;
 mod calls;
+mod feed;
+pub use feed::Feed;
 pub mod derived;
 mod dir;
 mod long;
@@ -371,6 +373,12 @@ where
     /// Derived work uses [`Self::derived`].
     pub fn executor(mut self, executor: Arc<dyn WorkExecutor>) -> Self {
         self.openings.executor(executor);
+        self
+    }
+
+    /// Attach a named Rust ingest binding when its graph opens.
+    pub fn feed(mut self, feed: Feed) -> Self {
+        self.openings.feed(feed);
         self
     }
 

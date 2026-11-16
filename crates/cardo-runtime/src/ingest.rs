@@ -256,10 +256,37 @@ pub struct Binding {
     source_retry_at: Option<Instant>,
 }
 
+/// Retained failure evidence for an app's protocol 3 health view. The legacy
+/// ingest status serialization remains unchanged.
+#[derive(Clone, Default)]
+pub struct Diagnostics {
+    failures: Arc<Mutex<BTreeMap<BindingKey, (Value, u64)>>>,
+}
+impl Diagnostics {
+    /// Add protocol 3 health evidence to the owner's binding snapshots.
+    pub fn enrich(&self, feeds: &mut Value) {
+        let failures = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+        for feed in feeds.as_array_mut().into_iter().flatten() {
+            let graph = feed["graph"]
+                .as_str()
+                .or_else(|| feed["document_id"].as_str())
+                .unwrap_or("");
+            let key = (
+                graph.to_owned(),
+                feed["binding"].as_str().unwrap_or("").to_owned(),
+            );
+            let (last, count) = failures.get(&key).cloned().unwrap_or((Value::Null, 0));
+            feed["last_failure"] = last;
+            feed["failed_runs"] = json!(count);
+        }
+    }
+}
+
 /// Every attached binding and its coalescing state.
 pub struct Bindings {
     bindings: BTreeMap<BindingKey, Binding>,
     epochs: u64,
+    diagnostics: Diagnostics,
     wakes: (Sender<BindingKey>, Receiver<BindingKey>),
     owner: Arc<Mutex<Option<crate::service::OwnerWaker>>>,
 }
@@ -269,6 +296,7 @@ impl Default for Bindings {
         Self {
             bindings: BTreeMap::new(),
             epochs: 0,
+            diagnostics: Diagnostics::default(),
             wakes: crossbeam_channel::unbounded(),
             owner: Arc::new(Mutex::new(None)),
         }
@@ -276,6 +304,10 @@ impl Default for Bindings {
 }
 
 impl Bindings {
+    pub fn diagnostics(&self) -> Diagnostics {
+        self.diagnostics.clone()
+    }
+
     pub fn waker(&self) -> IngestWaker {
         IngestWaker {
             sender: self.wakes.0.clone(),
@@ -429,10 +461,20 @@ impl Bindings {
     }
 
     pub fn detach(&mut self, key: &BindingKey) -> bool {
+        self.diagnostics
+            .failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
         self.bindings.remove(key).is_some()
     }
 
     pub fn detach_graph(&mut self, graph_id: &str) {
+        self.diagnostics
+            .failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(graph, _), _| graph != graph_id);
         self.bindings.retain(|(graph, _), _| graph != graph_id);
     }
 
@@ -590,7 +632,23 @@ impl Bindings {
             }
             Settled::Reset { .. } => true,
             Settled::Discarded { .. } => true,
-            Settled::Error { .. } => {
+            Settled::Error { code, message } => {
+                let last_failure = json!({"at_ms":now_ms(),"code":code,"message":message});
+                {
+                    let mut failures = self
+                        .diagnostics
+                        .failures
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    let history = failures.entry(key.clone()).or_insert((Value::Null, 0));
+                    history.0 = last_failure;
+                    history.1 = history.1.saturating_add(1);
+                }
+                crate::perf::emit_log(json!({
+                    "ts":crate::clock::format_rfc3339(now_ms() as i64),
+                    "level":"error", "component":"cardo-runtime", "event":"ingest.failed",
+                    "data":{"graph":key.0,"binding":key.1,"operation":binding.operation,"code":code,"message":message}
+                }));
                 binding.last_error = settled.error();
                 if dirty {
                     true

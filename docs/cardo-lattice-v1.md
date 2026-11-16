@@ -1007,3 +1007,12 @@ evidence, but protocol 2 emits exactly its prior message and details.
 A reply channel closed by a stopped or dead owner supplies no command outcome.
 Both wire protocols close that connection without writing a response. A received
 outcome of the wrong kind refuses `internal_error` with a sentence.
+
+Rust feeds in r23 have a named `Feed` opening on App and parts::Openings: graph,
+binding, declared ingest operation, config, interval, existing worker factory,
+and optional coalescing Wake. Startup registers the provider's in-process worker,
+opens the graph and attaches its binding; shutdown joins wake forwarding before
+the owner stops. A provider shares one factory across its feeds. Protocol 3 feed
+health retains last_failure {at_ms, code, message} and failed_runs after recovery;
+each failure is logged once. Limits exposes wall and CPU slow-run bounds (250 ms
+and 100 ms defaults). These health additions do not change protocol 2.

@@ -198,6 +198,7 @@ where
     pub(crate) rules: RulesFactory<R>,
     pub(crate) decode: Decoder<R>,
     pub(crate) providers: Vec<Value>,
+    pub(crate) feeds: Vec<crate::Feed>,
     pub(crate) bindings: Vec<GraphHandler<R>>,
     pub(crate) unfenced: Vec<Unfenced>,
     pub(crate) long: Vec<crate::Long>,
@@ -269,6 +270,7 @@ where
             rules: Arc::new(rules),
             decode: Arc::new(decode),
             providers: Vec::new(),
+            feeds: Vec::new(),
             bindings: Vec::new(),
             unfenced: Vec::new(),
             long: Vec::new(),
@@ -316,6 +318,7 @@ where
             rules: Arc::new(rules),
             decode: Arc::new(decode),
             providers: self.providers,
+            feeds: self.feeds,
             bindings: Vec::new(),
             unfenced: self.unfenced,
             long: self.long,
@@ -387,9 +390,12 @@ where
             .push((type_name.into(), Some(from_version), migration));
     }
 
-    /// The owner's composition beyond the named openings: Rust workers and
-    /// ingest sources (programs and feeds), cursored subscriptions. Runs on
-    /// the adapter before the owner starts.
+    /// Attach a Rust ingest binding after its declared graph opens.
+    pub fn feed(&mut self, feed: crate::Feed) {
+        self.feeds.push(feed);
+    }
+
+    /// Composition beyond the named openings, before the owner starts.
     pub fn compose(&mut self, compose: impl FnOnce(&mut CoreAdapter<R>) + Send + 'static) {
         self.compose.push(Box::new(compose));
     }
@@ -573,6 +579,7 @@ impl OwnerControl {
 /// stop the wire before [`Kernel::shutdown`].
 pub struct Kernel {
     router: Arc<AppRouter>,
+    feed_wakes: crate::feed::FeedWakes,
     owner: Option<RuntimeOwner>,
     client: Option<KernelClient>,
     control: OwnerControl,
@@ -592,6 +599,11 @@ impl Kernel {
     where
         R::Edit: Send,
     {
+        cardo_runtime::perf::configure_slow_runs(
+            openings.limits.ingest_slow_run,
+            openings.limits.ingest_slow_cpu,
+            None,
+        );
         if let Some(failure) = openings.errors.first().cloned() {
             return Err(failure);
         }
@@ -688,6 +700,7 @@ impl Kernel {
                 || !openings.graphs.is_empty()
                 || !openings.dirs.is_empty()
                 || !openings.compose.is_empty()
+                || !openings.feeds.is_empty()
                 || openings.format.is_some()
                 || openings.current.is_some()
                 || openings.executor.is_some();
@@ -706,6 +719,7 @@ impl Kernel {
                 stop_fix: openings.stop_fix,
                 app_written: BTreeSet::new(),
                 health,
+                ingest_diagnostics: None,
                 setup: setup.clone(),
                 status: Mutex::new(json!({})),
                 known_graphs: Mutex::new(BTreeMap::new()),
@@ -716,6 +730,7 @@ impl Kernel {
             };
             return Ok(Kernel {
                 router: Arc::new(router),
+                feed_wakes: crate::feed::FeedWakes::default(),
                 owner: None,
                 client: None,
                 control,
@@ -824,7 +839,58 @@ impl Kernel {
         for compose in openings.compose {
             compose(&mut adapter);
         }
+        let mut feed_workers = BTreeMap::new();
+        let mut feed_bindings = BTreeSet::new();
+        for feed in &openings.feeds {
+            if feed.binding.is_empty()
+                || feed.interval.is_zero()
+                || feed.interval.as_millis() > u64::MAX as u128
+                || !openings
+                    .graphs
+                    .iter()
+                    .any(|graph| graph.graph == feed.graph)
+                || !feed_bindings.insert((feed.graph.clone(), feed.binding.clone()))
+            {
+                return Err(Failure::new(
+                    "feed_invalid",
+                    "a feed needs a declared graph, unique binding and positive interval",
+                    "declare the feed graph, give each binding a distinct name and set a positive interval",
+                ));
+            }
+            let provider = openings
+                .providers
+                .iter()
+                .find(|provider| {
+                    provider["operations"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|op| op["name"] == feed.operation && op["kind"] == "ingest")
+                })
+                .and_then(|provider| provider["provider"].as_str())
+                .ok_or_else(|| {
+                    Failure::new(
+                        "feed_operation_missing",
+                        "a feed operation is not declared as ingest",
+                        "declare the ingest operation in the feed worker's provider",
+                    )
+                })?;
+            if let Some(previous) = feed_workers.insert(provider.to_owned(), feed.worker.clone()) {
+                if !Arc::ptr_eq(&previous, &feed.worker) {
+                    return Err(Failure::new(
+                        "feed_worker_conflict",
+                        "feeds in one provider named different worker factories",
+                        "share one worker factory with Arc::clone across the provider's feeds",
+                    ));
+                }
+            } else {
+                let factory = feed.worker.clone();
+                adapter.in_process_worker(provider, move || factory());
+            }
+        }
         adapter.derived_directories(&openings.dirs);
+        let ingest_diagnostics = adapter.ingest_diagnostics();
+        let feed_waker = adapter.ingest_waker();
         let announcer = adapter.announcer();
         let owner = RuntimeOwner::start_with_keys(
             adapter,
@@ -904,6 +970,24 @@ impl Kernel {
             }
             graphs.push(spec.graph.clone());
         }
+        for feed in &openings.feeds {
+            if let Err(failed) = send(
+                &client,
+                "ingest.attach",
+                json!({
+                    "document_id":feed.graph, "binding":feed.binding, "operation":feed.operation,
+                    "config":feed.config, "interval_ms":feed.interval.as_millis() as u64,
+                }),
+            ) {
+                return fail(
+                    owner,
+                    failed.into_failure(
+                        "a named feed did not attach",
+                        "fix the feed's operation, graph or config using the refusal details",
+                    ),
+                );
+            }
+        }
         if let Some(map) = &openings.current
             && let Err(failure) = check_current(&client, map, &graphs)
         {
@@ -978,6 +1062,7 @@ impl Kernel {
                 .map(|g| g.graph.clone())
                 .collect(),
             health,
+            ingest_diagnostics: Some(ingest_diagnostics),
             setup,
             status: Mutex::new(json!({})),
             known_graphs: Mutex::new(BTreeMap::new()),
@@ -988,6 +1073,7 @@ impl Kernel {
         };
         Ok(Kernel {
             router: Arc::new(router),
+            feed_wakes: crate::feed::FeedWakes::start(openings.feeds, feed_waker),
             owner: Some(owner),
             client: Some(client),
             control,
@@ -1113,11 +1199,13 @@ impl Kernel {
     /// Stops the owner and joins it. Stop the wire first.
     pub fn shutdown(self) -> Result<(), Failure> {
         let Kernel {
+            feed_wakes,
             owner,
             router,
             dirs,
             ..
         } = self;
+        drop(feed_wakes);
         router.calls.close(None);
         // Directory programs stop before the owner (§9.1); handler
         // processes are the owner's workers and stop with it.
@@ -1293,6 +1381,7 @@ pub(crate) struct AppRouter {
     stop_fix: Option<String>,
     app_written: BTreeSet<String>,
     health: Health,
+    ingest_diagnostics: Option<cardo_runtime::ingest::Diagnostics>,
     setup: Setup,
     status: Mutex<Value>,
     known_graphs: Mutex<BTreeMap<String, u64>>,
@@ -1445,10 +1534,13 @@ impl AppRouter {
 
     fn health(&self) -> Value {
         let services = self.health.services();
-        let feeds = self
+        let mut feeds = self
             .default_client()
             .and_then(|client| send(&client, "ingest.status", json!({})).ok())
             .map_or(json!([]), |status| status["bindings"].clone());
+        if let Some(diagnostics) = &self.ingest_diagnostics {
+            diagnostics.enrich(&mut feeds);
+        }
         let ok = services
             .iter()
             .all(|s| s.state != crate::service::ServiceState::Failed);
