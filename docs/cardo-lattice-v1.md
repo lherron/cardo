@@ -162,6 +162,29 @@ As built (T-13653): a directory proposal contains either core edits (`set`, `pat
 
 Signature nullability is independent of requiredness: `X | None` and `Optional[X]` publish X’s schema and list the field in input `nullable`; only a parameter default makes it optional. Explicit null reaches Python as `None`; omission uses the Python default, including a non-JSON sentinel (which is not published as a schema default). Existing nullable annotations now accept explicit null where they previously refused `input_schema`. Generated commands accept repeatable `--null NAME` for nullable fields and mark them in help; JSON `op`, discovery, check, client preflight and batches use the same declaration.
 
+The decorator also accepts keyword-only `inputs=None` and `output=None`.
+`inputs` maps ordinary signature parameter names to complete cardo Schema
+dictionaries; `output` describes the returned value (`Proposal.value` for a
+write). For example, `inputs={"scores": {"kind": "array", "items": {"kind":
+"number", "description": "One score."}}}, output={"kind": "integer",
+"minimum": 0}` preserves nested descriptions and constraints. Both directory
+handlers and program declarations use this opening. Omitted input fields keep
+the inferred schema; omitted output remains `{"kind":"json"}`, independent of
+the return annotation.
+
+Every parameter still needs a supported annotation and `:param` prose. The
+signature alone sets requiredness and top-level nullability, and its `:param`
+prose replaces the override's top-level description. Explicit schemas are deep
+copied, leaving nested fields, required/nullable sets, items, values and
+constraints intact. Overrides may narrow annotations: inferred json permits
+any kind; other kinds must match, array items and map values compare recursively,
+and enum values must be a subset of the annotation's Literal values. This is
+bounded shape compatibility; full schema syntax and value validation remain
+with kernel admission and execution. A non-mapping `inputs`, unknown or reserved
+parameter name, non-dictionary schema or contradictory shape refuses activation
+with a declaration violation and a fix. Overrides cannot supply a missing
+annotation or parameter description.
+
 ### 3.4 Rules
 
 `rules.py` may define `def validate(graph: Graph, changes: Changes) -> list[Violation]`. It runs in the directory's handler process for every stage that changes the graph, in the write lane, with the timeout extension checks have today. A violation refuses the batch with the violation's `path`, `rule`, `message` and `fix`. An app with no `rules.py` has schema and structural checks only.

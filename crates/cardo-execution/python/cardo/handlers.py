@@ -39,6 +39,7 @@ Standard library only.
 """
 
 import copy
+from collections.abc import Mapping
 import importlib.util
 import inspect
 import json
@@ -72,7 +73,8 @@ class Refusal(Exception):
 
 
 def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None,
-              long=False, idempotency=None, timeout=None, replaces=None):
+              long=False, idempotency=None, timeout=None, replaces=None, *,
+              inputs=None, output=None):
     """Declare `name` as an operation this function answers.
 
     `effect` is "write" or "read". `graph=None` makes it unfenced: it is
@@ -80,6 +82,13 @@ def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None
     `example` is one call's arguments; `examples` a list of `{args, note?}`.
     `long=True, timeout=SECONDS` runs a call independently (§3.10).
     `idempotency` names the string input field used for durable deduplication.
+    `inputs` maps ordinary parameter names to complete cardo schema dictionaries;
+    `output` is the returned value's schema (Proposal.value for a graph write).
+    For example, inputs={"scores": {"kind": "array", "items": {"kind": "number",
+    "description": "One score."}}}, output={"kind": "integer", "minimum": 0}.
+    Schemas are copied. Parameter prose, requiredness and nullability still come
+    from the signature and docstring; overrides may narrow the inferred shape.
+    Omitted output stays opaque json; return annotations do not infer it.
     """
 
     def declare(function):
@@ -87,6 +96,7 @@ def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None
             "name": name, "effect": effect, "graph": graph, "example": example,
             "examples": examples, "long": long, "idempotency": idempotency,
             "timeout": timeout, "replaces": list(replaces or []), "function": function,
+            "inputs": inputs, "output": output,
             "file": inspect.getsourcefile(function) or "",
         })
         function.__cardo_operation__ = name
@@ -296,6 +306,21 @@ def _schema(annotation, description):
     return schema, nullable
 
 
+def _compatible_schema(inferred, explicit):
+    """Compare annotation shape only; core owns schema syntax and values."""
+    if not isinstance(explicit, dict) or inferred["kind"] == "json":
+        return True
+    kind = explicit.get("kind")
+    if kind != inferred["kind"]:
+        return False
+    if kind in ("array", "map"):
+        child = "items" if kind == "array" else "values"
+        return _compatible_schema(inferred[child], explicit.get(child))
+    if kind == "enum" and isinstance(explicit.get("values"), list):
+        return all(value in inferred["values"] for value in explicit["values"])
+    return True
+
+
 _PARAM = re.compile(r"^\s*:param\s+(\w+)\s*:\s*(.*)$")
 
 
@@ -378,6 +403,26 @@ def _declare(entry, directory, base, app=None):
                                   "make the first parameter `graph: Graph`, or declare graph=None"))
         else:
             parameters = parameters[1:]
+    overrides = entry.get("inputs")
+    if overrides is None:
+        overrides = {}
+    elif not isinstance(overrides, Mapping):
+        bad.append(_violation(where, "invalid_inputs", f"{name} inputs is not a mapping",
+                              "pass inputs={parameter_name: schema_dictionary}"))
+        overrides = {}
+    ordinary = {p.name for p in parameters}
+    for field, override in overrides.items():
+        if field not in ordinary:
+            bad.append(_violation(where, "unknown_input", f"{name} inputs names {field!r}, which is not an ordinary parameter",
+                                  "use an ordinary signature parameter name; exclude ctx and the graph parameter"))
+        elif not isinstance(override, dict):
+            bad.append(_violation(f"{where}.{field}", "invalid_input_schema", f"{name} input {field!r} is not a schema dictionary",
+                                  "pass a complete cardo schema dictionary for this parameter"))
+    output = entry.get("output")
+    if output is not None and not isinstance(output, dict):
+        bad.append(_violation(where, "invalid_output_schema", f"{name} output is not a schema dictionary",
+                              "pass output={kind: ...} as a complete cardo schema dictionary"))
+        output = None
     fields, required, nullable_fields = {}, [], []
     for parameter in parameters:
         at = f"{where}.{parameter.name}"
@@ -401,6 +446,14 @@ def _declare(entry, directory, base, app=None):
                                   f"parameter {parameter.name!r} is annotated {hints[parameter.name]!r}",
                                   "use str, int, float, bool, list[...], dict[str, ...], dict, Literal[...] or Any"))
             continue
+        override = overrides.get(parameter.name)
+        if isinstance(override, dict):
+            if not _compatible_schema(schema, override):
+                bad.append(_violation(at, "incompatible_input_schema",
+                                      f"{name} input {parameter.name!r} contradicts its annotation shape",
+                                      "match the annotated kind, array items and map values; narrow Literal values only"))
+            schema = copy.deepcopy(override)
+            schema["description"] = text
         fields[parameter.name] = schema
         if nullable:
             nullable_fields.append(parameter.name)
@@ -412,7 +465,7 @@ def _declare(entry, directory, base, app=None):
     declaration = {
         "name": name, "effect": entry["effect"], "description": description,
         "input": {"kind": "object", "fields": fields, "required": required, "nullable": nullable_fields},
-        "output": {"kind": "json"},
+        "output": copy.deepcopy(output) if output is not None else {"kind": "json"},
         "fences": "none" if unfenced else "graph",
     }
     if entry["long"]:
