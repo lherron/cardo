@@ -9,7 +9,10 @@ directory, and the agent and program suites serve their own. A cardo wire leg
 spreads its classes over several hosts of the same build and flags
 (wire_suite.py --socket, repeated); a host still runs one class at a time.
 Each leg's output prints whole when it ends, headed by its wall time; the
-exit status is red if any leg is.
+exit status is red if any leg is. Distinct executables are launched once in
+sequence before the fan-out, avoiding simultaneous first-launch scans on
+macOS. Startup has a configurable 120-second bound and reports process exits
+and startup logs; setup failures are never conformance class results.
 """
 
 import argparse
@@ -27,11 +30,106 @@ GREEN_HOSTS, RED_HOSTS = 3, 4
 
 def connectable(path):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.1)
         try:
             probe.connect(path)
             return True
         except OSError:
             return False
+
+
+class StartupFailure(Exception):
+    """A private fixture did not start; never a conformance class result."""
+
+
+def launch_host(argv, path, log):
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    started = time.monotonic()
+    with open(log, 'w') as output:
+        process = subprocess.Popen(argv, stdout=output, stderr=subprocess.STDOUT)
+    return {'process': process, 'argv': argv, 'socket': path, 'log': log, 'started': started}
+
+
+def startup_diagnostic(host):
+    import shlex
+    try:
+        with open(host['log'], errors='replace') as output:
+            tail = output.read()[-2000:]
+    except OSError as error:
+        tail = str(error)
+    code = host['process'].poll()
+    return (f"command: {shlex.join(host['argv'])}\n"
+            f"pid={host['process'].pid} exit={code if code is not None else 'running'} "
+            f"elapsed={time.monotonic() - host['started']:.1f}s socket={host['socket']}\n"
+            f"log: {host['log']}\n{tail}")
+
+
+def wait_hosts(hosts, timeout, phase):
+    """Bound the whole phase, and report an exit immediately with its log."""
+    deadline = time.monotonic() + timeout
+    waiting = list(hosts)
+    while waiting:
+        for host in list(waiting):
+            if host['process'].poll() is not None:
+                raise StartupFailure(f'{phase}: host exited before serving\n' + startup_diagnostic(host))
+            if connectable(host['socket']):
+                waiting.remove(host)
+        if not waiting:
+            return
+        if time.monotonic() >= deadline:
+            raise StartupFailure(f'{phase}: startup deadline {timeout:g}s expired\n' +
+                                 '\n'.join(startup_diagnostic(host) for host in waiting))
+        time.sleep(0.02)
+
+
+def stop_host(host):
+    process = host['process']
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(10)
+
+
+def warm_binaries(bin_dir, work, timeout):
+    """Serial first launch avoids macOS scanning 22 cold copies at once.
+
+    These are setup fixtures only. Each still has to serve its actual socket;
+    warm-up cannot convert a failed host or a class failure into a pass.
+    """
+    commands = [('proof', 'cardo-proof', ['serve'], False),
+                ('redproof', 'cardo-proof-redproof', ['serve'], False),
+                ('ui', 'cardo-ui', [], True),
+                ('ui-p2', 'cardo-ui-p2', ['serve'], False)]
+    for label, binary, verbs, app in commands:
+        root = os.path.join(work, 'warm', label)
+        path = os.path.join(root, 'host.sock')
+        flags = ['--root', os.path.join(root, 'root')] if app else []
+        if label == 'ui-p2':
+            flags += ['--state', os.path.join(root, 'state')]
+        argv = [os.path.join(bin_dir, binary), *verbs, '--socket', path, *flags]
+        print(f'SETUP warm {binary}: starting (bound {timeout:g}s)', flush=True)
+        host = launch_host(argv, path, os.path.join(root, 'serve.log'))
+        try:
+            wait_hosts([host], timeout, 'warm ' + binary)
+            print(f"SETUP warm {binary}: serving in {time.monotonic()-host['started']:.1f}s", flush=True)
+        finally:
+            stop_host(host)
+    # The CLI is a distinct executable used by several legs after fan-out.
+    host = launch_host([os.path.join(bin_dir, 'cardo'), '--help'], None,
+                       os.path.join(work, 'warm', 'cli', 'serve.log'))
+    try:
+        try:
+            host['process'].wait(timeout)
+        except subprocess.TimeoutExpired:
+            raise StartupFailure('warm cardo: startup deadline expired\n' + startup_diagnostic(host))
+        if host['process'].returncode != 0:
+            raise StartupFailure('warm cardo: help failed\n' + startup_diagnostic(host))
+        print(f"SETUP warm cardo: answered in {time.monotonic()-host['started']:.1f}s", flush=True)
+    finally:
+        stop_host(host)
 
 
 def main():
@@ -41,7 +139,16 @@ def main():
     parser.add_argument("--wire-red-logs", required=True)
     parser.add_argument("--red-logs", required=True)
     parser.add_argument("--program-red-logs", required=True)
+    parser.add_argument("--startup-timeout", type=float, default=120,
+                        help="bounded seconds per warm-up and for the whole host fan-out (default 120)")
     args = parser.parse_args()
+    if args.startup_timeout <= 0:
+        parser.error("--startup-timeout must be positive")
+    try:
+        warm_binaries(args.bin_dir, args.work, args.startup_timeout)
+    except (StartupFailure, OSError) as error:
+        print(f"HARNESS conformance startup: {error}", flush=True)
+        return 1
     proof = os.path.join(args.bin_dir, "cardo-proof")
     ui = os.path.join(args.bin_dir, "cardo-ui")
     ui_p2 = os.path.join(args.bin_dir, "cardo-ui-p2")
@@ -58,9 +165,8 @@ def main():
             head = 2 if argv[1:2] == ["serve"] else 1
             flags = ["--state", os.path.join(directory, "state")] if argv[0] == ui_p2 else []
             flags += ["--root", os.path.join(directory, "root")] if protocol == 3 else []
-            with open(os.path.join(directory, "serve.log"), "w") as log:
-                hosts.append(subprocess.Popen([*argv[:head], "--socket", path, *flags, *argv[head:]],
-                                              stdout=log, stderr=subprocess.STDOUT))
+            hosts.append(launch_host([*argv[:head], "--socket", path, *flags, *argv[head:]],
+                                     path, os.path.join(directory, "serve.log")))
             sockets.append(path)
         return sockets
 
@@ -151,14 +257,13 @@ def main():
         "--prove-red", "--log-dir", os.path.join(red, "joints")], [])]
     status = 0
     try:
-        deadline = time.monotonic() + 20
-        waiting = [path for _, _, sockets in legs for path in sockets]
-        while waiting and time.monotonic() < deadline:
-            waiting = [path for path in waiting if not connectable(path)]
-            time.sleep(0.02)
-        if waiting:
-            print(f"HARNESS conformance: no host serves {waiting}", flush=True)
+        setup_started = time.monotonic()
+        try:
+            wait_hosts(hosts, args.startup_timeout, 'fan-out')
+        except StartupFailure as error:
+            print(f"HARNESS conformance startup: {error}", flush=True)
             return 1
+        print(f"SETUP fan-out: {len(hosts)} hosts serving in {time.monotonic()-setup_started:.1f}s", flush=True)
         started = time.monotonic()
         running = {}
         for leg, command, _ in legs:
@@ -184,13 +289,7 @@ def main():
         return 1 if status else 0
     finally:
         for host in hosts:
-            host.terminate()
-        for host in hosts:
-            try:
-                host.wait(10)
-            except subprocess.TimeoutExpired:
-                host.kill()
-                host.wait()
+            stop_host(host)
 
 
 if __name__ == "__main__":
