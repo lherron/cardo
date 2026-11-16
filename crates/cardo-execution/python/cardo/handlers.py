@@ -92,14 +92,21 @@ def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None
 
 
 class Node:
-    """One node of a snapshot, read-only. `payload` and `domain` are copies."""
+    """One node of a snapshot, read-only. `payload` and `domain` are copies.
+    `revision` is the revision that last changed it and `created_revision`
+    the one that created it; `provider` and `schema_version` are the stored
+    identity of its type."""
 
-    __slots__ = ("id", "type", "revision", "payload", "domain", "links")
+    __slots__ = ("id", "type", "revision", "payload", "domain", "links",
+                 "provider", "schema_version", "created_revision")
 
     def __init__(self, wire):
         self.id = wire["id"]
         self.type = wire["type"]
         self.revision = wire["updated_revision"]
+        self.provider = wire.get("provider")
+        self.schema_version = wire.get("schema_version")
+        self.created_revision = wire.get("created_revision")
         self.payload = copy.deepcopy(wire.get("payload") or {})
         self.domain = copy.deepcopy(wire.get("domain_attributes") or {})
         self.links = copy.deepcopy(wire.get("hierarchies") or {})
