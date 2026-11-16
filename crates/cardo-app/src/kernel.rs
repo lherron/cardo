@@ -52,6 +52,10 @@ pub struct Call<'a> {
     pub args: &'a Value,
     pub client: Option<&'a KernelClient>,
     pub store: Option<&'a cardo_store::Store>,
+    /// One immutable snapshot captured from `client`'s default owner before
+    /// this invocation. None when no default owner or registry is available.
+    /// Later registry changes cannot mutate it; no graph is required.
+    pub registry: Option<Arc<cardo_core::RegistrySnapshot>>,
 }
 
 impl Unfenced {
@@ -1695,16 +1699,28 @@ impl AppRouter {
         let client = self.default_client();
         cardo_store::managed::begin_call();
         let call_store = self.store.as_ref().map(cardo_store::Store::for_call);
-        let call = Call {
-            caller,
-            args,
-            client: client.as_ref(),
-            store: call_store.as_ref(),
-        };
-        let (answer, outcome) = match guard::guarded(name, || (unfenced.handler)(&call)) {
+        let (answer, outcome) = match guard::guarded(name, || {
+            let registry = client
+                .as_ref()
+                .map(KernelClient::inspect_registry)
+                .transpose()
+                .map_err(|failure| wire::Refusal {
+                    code: failure.code,
+                    message: failure.message,
+                    details: failure.details,
+                })?
+                .flatten();
+            let call = Call {
+                caller,
+                args,
+                client: client.as_ref(),
+                store: call_store.as_ref(),
+                registry,
+            };
+            (unfenced.handler)(&call).map_err(|failure| failure_refusal(&failure, ""))
+        }) {
             Ok(Ok(value)) => (Ok(value.clone()), CommandOutcome::Succeeded { value }),
-            Ok(Err(failure)) => {
-                let mut refusal = failure_refusal(&failure, "");
+            Ok(Err(mut refusal)) => {
                 if cardo_store::managed::call_wrote() {
                     refusal.details["effect"] = json!("unknown");
                 }

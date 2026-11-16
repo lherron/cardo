@@ -556,6 +556,13 @@ pub trait DispatchAdapter: Send + 'static {
     fn inspect_discovery(&mut self) -> Result<Option<Value>, DispatchFailure> {
         Ok(None)
     }
+    /// The exact immutable current registry, without a command or settlement.
+    /// Adapters without a registry keep the default absence.
+    fn inspect_registry(
+        &mut self,
+    ) -> Result<Option<Arc<cardo_core::RegistrySnapshot>>, DispatchFailure> {
+        Ok(None)
+    }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure>;
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure>;
 }

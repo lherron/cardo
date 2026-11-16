@@ -328,6 +328,19 @@ impl KernelClient {
             .recv()
             .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
     }
+    /// Capture the adapter's immutable current registry at this inspection's
+    /// position in the owner loop. No command admission or settlement occurs.
+    pub fn inspect_registry(
+        &self,
+    ) -> Result<Option<Arc<cardo_core::RegistrySnapshot>>, DispatchFailure> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .send(OwnerMessage::Registry { response })
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
+        received
+            .recv()
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
+    }
     pub fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
@@ -593,6 +606,9 @@ enum OwnerMessage {
     Snapshot {
         response: Sender<Result<ServiceSnapshot, DispatchFailure>>,
     },
+    Registry {
+        response: Sender<Result<Option<Arc<cardo_core::RegistrySnapshot>>, DispatchFailure>>,
+    },
     Discovery {
         response: Sender<Result<Option<serde_json::Value>, DispatchFailure>>,
     },
@@ -781,6 +797,12 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     let _ =
                         response.send(Err(refusal("owner_unavailable", "runtime owner stopped")));
                 }
+                OwnerMessage::Registry { response } => {
+                    let _ = response.send(Err(dispatch_failure(
+                        "owner_unavailable",
+                        "runtime owner stopped",
+                    )));
+                }
                 OwnerMessage::Discovery { response } => {
                     let _ = response.send(Err(dispatch_failure(
                         "owner_unavailable",
@@ -890,6 +912,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 response,
             } => {
                 let _ = response.send(self.resume(after, graphs.as_ref()));
+            }
+            OwnerMessage::Registry { response } => {
+                let _ = response.send(self.adapter.inspect_registry());
             }
             OwnerMessage::Discovery { response } => {
                 let _ = response.send(self.adapter.inspect_discovery());

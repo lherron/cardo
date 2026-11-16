@@ -6,7 +6,7 @@ use serde_json::json;
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -135,6 +135,7 @@ pub fn run() -> Exit {
             package,
         ));
     }
+    let no_graph = std::env::args().any(|arg| arg == "--no-graph");
     let spec = GraphSpec::new("world", Format::new("openings", 1))
         .at(file)
         .durability(cardo_app::Durability::ExplicitSave);
@@ -210,7 +211,82 @@ pub fn run() -> Exit {
                 "projection": registry.to_json()
             })))
         });
-    app.rules(move || HostRules(refuse_rules.clone()), decode).graph(spec).provider_json(json!({"provider":"openings","version":"1",
+    let app = app.rules(move || HostRules(refuse_rules.clone()), decode);
+    let app = if no_graph { app } else { app.graph(spec) };
+    let retained = Mutex::new(None::<Arc<cardo_core::RegistrySnapshot>>);
+    let latch = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let held = latch.clone();
+    let registry_decl = serde_json::from_value(json!({
+        "name":"openings.unfenced_registry", "effect":"read", "fences":"none",
+        "input":{"kind":"object","fields":{
+            "provider":{"kind":"string","description":"Exact provider identity to inspect."},
+            "capture":{"kind":"boolean","description":"Retain this immutable snapshot for a later call."},
+            "saved":{"kind":"boolean","description":"Inspect the retained snapshot."},
+            "hold":{"kind":"boolean","description":"Hold this invocation until the fixture latch releases it."}},"required":["provider"]},
+        "output":{"kind":"json"}
+    }))
+    .unwrap();
+    let registry = Unfenced::new(registry_decl, move |call| {
+        let snapshot = call.registry.as_ref().ok_or_else(|| {
+            cardo_app::Failure::new(
+                "no_registry",
+                "the default owner has no registry",
+                "use a core-backed app",
+            )
+        })?;
+        let selected = {
+            let mut saved = retained.lock().unwrap();
+            if call.args["capture"] == true {
+                *saved = Some(snapshot.clone());
+            }
+            if call.args["saved"] == true {
+                saved.clone().ok_or_else(|| {
+                    cardo_app::Failure::new(
+                        "no_snapshot",
+                        "capture a snapshot first",
+                        "send capture",
+                    )
+                })?
+            } else {
+                snapshot.clone()
+            }
+        };
+        let provider = call.args["provider"].as_str().unwrap();
+        let before = registry_value(&selected, provider)?;
+        if call.args["hold"] == true {
+            let (lock, ready) = &*held;
+            let mut state = lock.lock().unwrap();
+            *state = (true, false);
+            ready.notify_all();
+            let (state, _) = ready
+                .wait_timeout_while(state, std::time::Duration::from_secs(30), |s| !s.1)
+                .unwrap();
+            if !state.1 {
+                return Err(cardo_app::Failure::new(
+                    "latch_timeout",
+                    "registry latch was not released",
+                    "release the latch",
+                ));
+            }
+            return Ok(json!({"before":before, "after":registry_value(&selected, provider)?}));
+        }
+        Ok(before)
+    });
+    let latch_decl = serde_json::from_value(json!({
+        "name":"openings.registry_latch", "effect":"read", "fences":"none",
+        "input":{"kind":"object","fields":{"release":{"kind":"boolean","description":"Release the held registry invocation."}}},"output":{"kind":"json"}
+    }))
+    .unwrap();
+    let registry_latch = Unfenced::new(latch_decl, move |call| {
+        let (lock, ready) = &*latch;
+        let mut state = lock.lock().unwrap();
+        if call.args["release"] == true {
+            state.1 = true;
+            ready.notify_all();
+        }
+        Ok(json!({"entered":state.0, "released":state.1}))
+    });
+    app.provider_json(json!({"provider":"openings","version":"1",
         "node_types":[{"name":"openings.host","schema_version":1,"root":true,"edits":"generic","payload":{"kind":"object","fields":{"n":{"kind":"integer"}}}}],
         "operations":[{"name":"openings.rust_registry","effect":"read","fences":"document","input":{"kind":"object","fields":{}},"output":{"kind":"json"}},
             {"name":"openings.origin","effect":"write","fences":"document","input":{"kind":"object","fields":{
@@ -221,5 +297,31 @@ pub fn run() -> Exit {
                 "explicit":{"kind":"boolean","description":"Return an explicit empty write instead of a read value."},
                 "label":{"kind":"string","description":"The ordered result label."},
                 "refuse_rules":{"kind":"boolean","description":"Make whole-graph rules refuse the stage."}},"required":["explicit","label"]},"output":{"kind":"json"}}]}))
-        .handlers::<cardo_app::Handler<HostRules>>([Unfenced::new(stats, move |_| { let sizes=observed.lock().unwrap(); Ok(json!({"calls":sizes.len(),"sizes":*sizes})) }).into(), GraphHandler::<HostRules>::new("openings.rust_registry","openings",|_,ctx,_| Ok(cardo_app::OperationResult::read(ctx.registry().to_json()))).into(), noop.into(), origin.into()]).run()
+        .handlers::<cardo_app::Handler<HostRules>>([registry.into(), registry_latch.into(), Unfenced::new(stats, move |_| { let sizes=observed.lock().unwrap(); Ok(json!({"calls":sizes.len(),"sizes":*sizes})) }).into(), GraphHandler::<HostRules>::new("openings.rust_registry","openings",|_,ctx,_| Ok(cardo_app::OperationResult::read(ctx.registry().to_json()))).into(), noop.into(), origin.into()]).run()
+}
+
+// Resource reads belong to this fixture host, never the core snapshot API.
+fn registry_value(
+    registry: &cardo_core::RegistrySnapshot,
+    provider: &str,
+) -> Result<serde_json::Value, cardo_app::Failure> {
+    let directory = registry.provider_directory(provider);
+    let marker = directory
+        .map(|root| std::fs::read_to_string(root.join("marker.txt")))
+        .transpose()
+        .map_err(|e| {
+            cardo_app::Failure::new("resource_unavailable", e.to_string(), "supply marker.txt")
+        })?;
+    let node_types: Vec<_> = registry
+        .node_types()
+        .values()
+        .filter(|entry| entry.provider == provider)
+        .map(|entry| &entry.declaration)
+        .collect();
+    Ok(
+        json!({"registry_present":true, "provider":provider, "directory":directory,
+        "marker":marker, "generation":registry.generation(), "version":registry.providers().get(provider),
+        "metadata":registry.provider_metadata().get(provider), "node_types":node_types,
+        "projection":registry.to_json()}),
+    )
 }

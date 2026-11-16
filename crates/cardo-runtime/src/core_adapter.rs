@@ -2338,6 +2338,12 @@ where
         self.invalidate_batch_changes(&changes);
         Ok(AdapterPollReport { changes })
     }
+    fn inspect_registry(
+        &mut self,
+    ) -> Result<Option<Arc<cardo_core::RegistrySnapshot>>, DispatchFailure> {
+        Ok(Some(self.registry.snapshot()))
+    }
+
     fn inspect_discovery(&mut self) -> Result<Option<Value>, DispatchFailure> {
         let mut metadata = self.wire_discovery(true);
         metadata["unavailable"] = self.unavailable();

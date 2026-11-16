@@ -2585,3 +2585,20 @@ fn ordinary_pending_completion_carries_cause_before_terminal_reply() {
 }
 
 mod owner_wake;
+
+#[test]
+fn registry_inspection_default_bypasses_admission_without_advancing_cursor() {
+    let owner = runtime(1);
+    let client = owner.client(ClientRole::External);
+    let before = client.snapshot().unwrap().cursor;
+    let permit = client.capacity.acquire().unwrap();
+    assert!(client.capacity.acquire().is_none());
+    assert!(client.inspect_registry().unwrap().is_none());
+    assert_eq!(client.snapshot().unwrap().cursor, before);
+    drop(permit);
+    owner.join().unwrap();
+    assert_eq!(
+        client.inspect_registry().unwrap_err().code,
+        "owner_unavailable"
+    );
+}
