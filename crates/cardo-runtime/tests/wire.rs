@@ -112,7 +112,7 @@ fn demo_provider() -> ProviderDeclarations {
             timeout: None,
             idempotency: None,
             reports_catch_up: false,
-            holds: false,
+            holds: name == "demo.panic" && std::env::var_os("CARDO_OWNER_PANIC_HELD").is_some(),
             effect: Default::default(),
             fences: Default::default(),
             description: String::new(),
@@ -298,19 +298,43 @@ fn owner_panic_child() {
     };
     let (_owner, client) = host();
     let socket = std::path::Path::new(&dir).join("s.sock");
-    let server = wire::bind(client, &socket)
-        .expect("bind")
-        .with_current(|op| (op == "demo.panic").then(|| "one".to_string()));
+    let protocol3 = std::env::var("CARDO_OWNER_PANIC_PROTOCOL").as_deref() == Ok("3");
+    let server = if protocol3 {
+        cardo_runtime::wire3::bind(client, "demo", &socket).expect("bind protocol 3")
+    } else {
+        wire::bind(client, &socket)
+            .expect("bind")
+            .with_current(|op| (op == "demo.panic").then(|| "one".to_string()))
+    };
     std::thread::spawn(move || server.run());
     let mut connection = BufReader::new(UnixStream::connect(&socket).expect("connect"));
+    let args = if protocol3 {
+        writeln!(
+            connection.get_mut(),
+            "{}",
+            json!({"id":"read", "op":"graph.inspect", "args":{"graph":"one"}})
+        )
+        .unwrap();
+        let mut read = String::new();
+        connection.read_line(&mut read).unwrap();
+        let value: Value = serde_json::from_str(&read).unwrap();
+        json!({"target":{"fence":value["result"]["fence"]}})
+    } else {
+        json!({})
+    };
     writeln!(
         connection.get_mut(),
-        r#"{{"id": 1, "op": "demo.panic", "args": {{}}}}"#
+        "{}",
+        json!({"id":1, "op":"demo.panic", "args":args})
     )
     .expect("write request");
     let mut answer = String::new();
     let read = connection.read_line(&mut answer);
-    // Reaching this line means the server outlived its owner.
+    // EOF is allowed to precede fatal_on_panic's process exit during unwind.
+    // A response line is not: it would invent an outcome behind a dead owner.
+    if matches!(read, Ok(0)) {
+        std::thread::park();
+    }
     println!("the client was answered behind a dead owner: {read:?} {answer}");
 }
 

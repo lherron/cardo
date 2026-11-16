@@ -720,6 +720,9 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             });
             continue;
         }
+        if answer.is_null() {
+            break;
+        }
         let answer = names::reply_out(&op2, answer);
         if send(&mut log, &answer, Some(&op)).is_err() {
             break;

@@ -1003,3 +1003,7 @@ product details survive. Schema violations remain structured; the top message
 is a sentence. Shared producers retain legacy messages and internal schema
 evidence, but protocol 2 emits exactly its prior message and details.
 `kernel.health` names a feed binding's graph `graph` on protocol 3.
+
+A reply channel closed by a stopped or dead owner supplies no command outcome.
+Both wire protocols close that connection without writing a response. A received
+outcome of the wrong kind refuses `internal_error` with a sentence.

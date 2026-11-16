@@ -10,8 +10,8 @@
 //!
 //! Every violation leaving the wire carries a `fix` sentence (design §6.2):
 //! the one core gave, phrased from its advisory `{use}`/`{expected}` value,
-//! or the code's own advice. A provider's violation with none is answered
-//! `fix: ""` and logged as `provider_contract_violation`.
+//! or the code's own advice. A provider's violation with none is logged as
+//! `provider_contract_violation` and receives a discovery/readback remedy.
 
 use crate::perf;
 use crate::wire::{Refusal, refusal};

@@ -782,7 +782,15 @@ impl HeldCalls {
                         let _ = done.try_send(());
                         continue;
                     }
-                    let answer = (call.finish)(command_answer(call.id, reply, call.read_fence));
+                    let answer = command_answer(call.id, reply, call.read_fence);
+                    if answer.is_null() {
+                        count.fetch_sub(1, Ordering::AcqRel);
+                        let _ = done.try_send(());
+                        let _ = socket.shutdown(Shutdown::Both);
+                        failed_write = true;
+                        break;
+                    }
+                    let answer = (call.finish)(answer);
                     call.request_log.reply(&answer);
                     let sent = write_line(&mut socket, &answer);
                     drop(socket);
@@ -1122,6 +1130,9 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                 finish: Box::new(|answer| answer),
             });
             continue;
+        }
+        if answer.is_null() {
+            break;
         }
         if detach {
             held.stop();
@@ -1974,32 +1985,37 @@ fn command_answer(
     reply: Result<CorrelatedReply, crossbeam_channel::RecvError>,
     read_fence: bool,
 ) -> Value {
-    let (outcome, receipt) = match reply {
-        Ok(reply) => (Ok(reply.outcome), reply.receipt),
-        Err(error) => (Err(error), None),
-    };
+    // A closed reply channel is the owner's death/stop, not an outcome.
+    // Null is dispatch's internal no-answer marker; connection drivers close
+    // the socket before rendering or writing it.
+    let Ok(reply) = reply else { return Value::Null };
+    let (outcome, receipt) = (reply.outcome, reply.receipt);
     match outcome {
-        Ok(RequestOutcome::Command(CommandOutcome::Read { value, fence })) => {
+        RequestOutcome::Command(CommandOutcome::Read { value, fence }) => {
             let mut line = json!({"id": id, "ok": true, "result": value});
             if read_fence {
                 line["fence"] = json!(fence);
             }
             line
         }
-        Ok(RequestOutcome::Command(CommandOutcome::Succeeded { value })) => {
+        RequestOutcome::Command(CommandOutcome::Succeeded { value }) => {
             let mut line = json!({"id": id, "ok": true, "result": value});
             if let Some(receipt) = receipt {
                 line["receipt"] = receipt;
             }
             line
         }
-        Ok(RequestOutcome::Command(
+        RequestOutcome::Command(
             CommandOutcome::Refused { failure }
             | CommandOutcome::Uncertain { failure }
             | CommandOutcome::Unavailable { failure },
-        )) => json!({"id": id, "ok": false, "error": {
+        ) => json!({"id": id, "ok": false, "error": {
             "code": failure.code, "message": failure.message, "details": failure.details}}),
-        other => error(id, "unexpected_outcome", &format!("{other:?}")),
+        _ => error(
+            id,
+            "internal_error",
+            "The owner returned an outcome that does not answer a command.",
+        ),
     }
 }
 
