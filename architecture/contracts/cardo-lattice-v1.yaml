@@ -26,7 +26,7 @@ previous_approval:
 
 scope: >-
   Approves the canonical r30 lattice v1 design at ff2025c, as amended by
-  the Python operation schema declaration approval below. Section 38 and
+  the Python operation schema declaration and no-edit batch approvals below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -44,6 +44,86 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: no-edit-batch-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-16
+    task: T-13662
+    task_slug: no-edit-batch
+    submission: EN-55922
+    draft: revision 1
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13662/spec.md
+    repository_revision_reviewed: 3f8c1657937811355347600aa212783d3401eeb6
+    normative_sections: "Required behavior; Evidence and delivery"
+    scope: >-
+      Clarifies sections 3.3 and 5.7: a nonempty graph.batch with no
+      accumulated host or core edits succeeds with ordered results and no
+      graph commit. This is design approval, not an implementation grade.
+      Protocol remains 3.2; wire shapes and core Graph::commit semantics
+      are unchanged.
+    boundaries:
+      - >-
+        Only when both accumulated edit lists are empty does the batch
+        return results without a revision, undo/redo step, receipt/event
+        or per-commit store write. No synthetic receipt is issued; the
+        fence is unchanged. OperationResult::read and explicit empty
+        proposals qualify. Empty call lists remain invalid_input and
+        batch eligibility still requires write declarations.
+      - >-
+        Calls retain order, execution, input/output validation and bounds.
+        The candidate still finishes and passes normal whole-graph rules
+        and prepared checks, including asynchronous checks, before success.
+        Existing check refusals, generation/fence admission, stale-target
+        refusals, cache invalidation and elapsed-time accounting retain
+        authority. This is no unguarded success path.
+      - >-
+        Queued, cached and uncached preview/commit paths share the rule
+        for Rust-bound, sourced Python and worker proposals. Dry runs
+        retain results and changed, with empty change sets for an unchanged
+        candidate. Successful previews may retain a prefix, never check
+        results; resumed requests rerun applicable final-stage checks.
+      - >-
+        Any real host or core edit keeps normal one-commit behavior,
+        including set-to-same-value and cancelling edits. Node equality
+        is not the criterion. Mixed calls retain all results and atomic
+        publication; later refusal rolls back their edits. Direct calls,
+        ingest, migrations and other empty-stage paths are outside this
+        amendment. Existing allocator reservations may survive without
+        a commit; byte-identical native state does not undo those reservations.
+    law_disposition: >-
+      Amends cardo.lattice-v1 sections 3.3 and 5.7 for zero-edit batches
+      only. Preserves core commit authority, batch atomicity, final checks,
+      generation and fence guards, prefix-cache boundaries and allocation
+      semantics. No separate accepted risk is created.
+    acceptance:
+      source: "T-13662 spec.md revision 1, Evidence and delivery"
+      gates: >-
+        Requester-run real neutral cardo-proof/App, wire and installed CLI
+        red/green acceptance covers direct, queued and cached/uncached
+        preview commit; Rust and sourced worker empty proposals; revision,
+        seeded undo/redo, saved bytes and absent receipt delivery; passing
+        and refusing prepared checks; stale fences/generations; mixed edits,
+        later refusal and real-but-net-zero commits. Existing acceptances
+        and three consecutive conformance passes remain requester-owned.
+    verification:
+      method: Submitted spec, active contract, supplied reproduction and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-55922
+        - "T-13660/noedit-gap.json at e596865: direct revision 1 stays 1; queued and preview advance to 2"
+        - "docs/cardo-lattice-v1.md:133, 492-511"
+        - "crates/cardo-runtime/src/core_adapter/batch.rs:277-309, 492-520, 591-648, 668-735"
+        - "crates/cardo-runtime/src/core_adapter.rs:283-292, 1014-1123, 1265-1349"
+        - "crates/cardo-core/src/graph.rs:438-492, 1015-1042, 1064-1082, 1089-1123, 1268-1307"
+        - >-
+          FREQUENCY (observed): in the one supplied T-13660/noedit-gap.json
+          run at e596865, both batch routes (queued and preview commit,
+          2 of 2) create an empty revision and change saved bytes; the
+          direct control (1 of 1) preserves both. Window: the three routes
+          in that supplied reproduction. Daedalus read this evidence and
+          verified the unconditional batch completion path in source;
+          Daedalus did not rerun the reproduction.
   - id: python-operation-schemas-r1
     decision: APPROVE
     decided_by: daedalus
