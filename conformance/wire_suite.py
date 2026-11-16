@@ -566,9 +566,11 @@ class FoundryProfile(CardoProfile):
     }
     # A node-type-only provider for the generation class: foundry composes no
     # worker for a provider the suite brings.
-    GEN = {"provider": "wiresuite-gen", "version": "1", "node_types": [{
+    GENERATION_FIXTURE = {"provider": "wiresuite-gen", "version": "1", "node_types": [{
         "name": "wiresuite.gen", "schema_version": 1, "root": True,
         "payload": {"kind": "object", "fields": {"label": {"kind": "string"}}}}]}
+    # Retain GEN for product profiles that use the generation fixture directly.
+    GEN = GENERATION_FIXTURE
     CELLS = []
     EXTRA = []
 
@@ -1811,8 +1813,10 @@ def graph_available(run):
     if not V.v3:
         return True
     catalog = _discover(run)
-    fixture_providers = {PROBE["provider"], getattr(run.p, "GEN", {}).get("provider"),
-                         getattr(run.p, "SCRATCH", {}).get("provider")}
+    fixture = getattr(run.p, "GENERATION_FIXTURE", None)
+    fixture_providers = {PROBE["provider"]}
+    if fixture is not None:
+        fixture_providers.add(fixture["provider"])
     types = [t for t in catalog.get("node_types", [])
              if t.get("provider") != "cardo" and t.get("provider") not in fixture_providers]
     if types or any(op.get("provider") != "cardo" and
@@ -5889,7 +5893,10 @@ def batch(run):
     generic = getattr(p, "verb_type", None) in generic_types(run)
     writes = client_write_ops(run)
     if not generic and not writes:
-        doc = run.doc(f"batch-readonly-{uuid.uuid4().hex[:6]}")
+        graph = f"batch-readonly-{uuid.uuid4().hex[:6]}"
+        opened = wire.ok("graph.open", {"graph":graph, "durability":{"mode":"none"},
+                                       "rebuildable":True, "ingest_only":True})["result"]
+        doc = {"id":graph, "session":opened["session"], "revision":opened["revision"]}
         before = run.state(doc)
         response = _batch(run, doc, [{"op":"node.set", "args":{"id":"readonly-probe", "type":"no.generic.type", "payload":{}}}])
         expected = history_refusal(run, doc)
