@@ -34,6 +34,14 @@ const OPS: &[(&str, &str)] = &[
 /// Protocol 3's own codes for a queued batch (`graph.batch`, design §5.7).
 const BATCH_CODES: &[(&str, &str)] = &[
     (
+        "graph_read_only",
+        "the application owns writes to this graph; send changes through the application's writer",
+    ),
+    (
+        "stop_unsupported",
+        "the enclosing application owns its lifecycle; use the stop remedy advertised by kernel.status",
+    ),
+    (
         "batch_call_unsupported",
         "a graph.batch call names an operation a batch cannot run: a read, an unfenced, ingest, \
          idempotent or held operation, or a built-in other than node.*; details.call names it; \
@@ -498,6 +506,7 @@ pub(super) fn error_out(error: &mut Value) {
         }
     }
 
+    complete_error(error);
     if let Some(message) = error["message"].as_str() {
         if structured(message) {
             contract_violation(&code, "", "", "a provider put structured data in message");
@@ -516,6 +525,70 @@ pub(super) fn error_out(error: &mut Value) {
         for violation in violations {
             violation_out(&code, violation);
         }
+    }
+}
+
+/// Complete raw host and framing refusals as well as owner refusals. This
+/// step is idempotent: held results and immediate replies share it.
+pub(super) fn complete_reply(reply: &mut Value, op: Option<&str>) {
+    if let Some(error) = reply.get_mut("error") {
+        complete_error(error);
+    }
+    if op == Some("kernel.health")
+        && let Some(feeds) = reply["result"]
+            .get_mut("feeds")
+            .and_then(Value::as_array_mut)
+    {
+        feeds.iter_mut().for_each(graph_key);
+    }
+}
+
+fn complete_error(error: &mut Value) {
+    let code = error["code"]
+        .as_str()
+        .unwrap_or("invalid_argument")
+        .to_owned();
+    if !error["details"].is_object() {
+        error["details"] = json!({});
+    }
+    if let Some(violations) = error["details"]
+        .as_object_mut()
+        .unwrap()
+        .remove(crate::core_adapter::OUTPUT_VIOLATIONS)
+    {
+        error["details"]["violations"] = violations;
+    }
+    match code.as_str() {
+        "input_schema" => {
+            error["message"] = json!("The arguments do not satisfy the operation's input schema.")
+        }
+        "output_schema" => {
+            error["message"] =
+                json!("The handler result does not satisfy the operation's output schema.")
+        }
+        _ => {}
+    }
+    let message = error["message"]
+        .as_str()
+        .unwrap_or("The request was refused.")
+        .to_owned();
+    if !error["details"]["violations"]
+        .as_array()
+        .is_some_and(|v| !v.is_empty())
+    {
+        error["details"]["violations"] = json!([{
+            "path": "", "rule": code, "message": message
+        }]);
+    }
+    for violation in error["details"]["violations"].as_array_mut().unwrap() {
+        if !violation.is_object() {
+            *violation = json!({"path":"", "rule":code, "message":message});
+        }
+        let map = violation.as_object_mut().unwrap();
+        map.entry("path").or_insert(json!(""));
+        map.entry("rule").or_insert(json!(code));
+        map.entry("message").or_insert(json!(message));
+        violation_out(&code, violation);
     }
 }
 
@@ -645,13 +718,39 @@ fn fix(code: &str, rule: &str, path: &str, advisory: Option<&Value>) -> String {
         _ => {}
     }
     match rule {
+        "malformed_request" => return "send one JSON object with id, op and object-valued args on each line".into(),
+        "invalid_input" | "input_schema" => return "send arguments matching the operation's input schema in registry.discover".into(),
+        "output_schema" => return "correct the handler to return its declared output schema before calling it again".into(),
+        "invalid_target" => return "use the operation's declared fence mode and the fence returned by a read of its graph".into(),
+        "unknown_declaration" => return "use an operation, type or edit kind listed by registry.discover".into(),
+        "activation_refused" => return "correct the declaration fields named by these violations before enabling the provider".into(),
+        "graph_unknown" => return "open the graph before addressing it, or name an open graph from kernel.status".into(),
+        "graph_open" => return "use the already open graph or choose an unused graph name".into(),
+        "stale_revision" | "stale_session" | "stale_read" => return "read the graph again, reconcile the changes and present the fresh fence".into(),
+        "history_unavailable" => return "read the graph's history and choose an available undo or redo step".into(),
+        "edit_rejected" => return "send an edit matching a declared edit kind and addressing a live node".into(),
+        "edit_refused" => return "use the node type's declared product operation instead of a generic node verb".into(),
+        "node_missing" | "unknown_target" => return "read the graph and address a live node by its returned id or natural key".into(),
+        "node_type_mismatch" => return "preserve the existing node's type or create another node with a fresh id".into(),
+        "not_attachable" => return "choose a live node whose type declares an attachable in registry.discover".into(),
+        "resource_unavailable" => return "read the resource's current availability and restore its attachment prerequisites".into(),
+        "save_mode" => return "open an explicit-save graph before saving it".into(),
+        "save_path_required" => return "supply an absolute writable path for the saved graph".into(),
+        "source_unknown" => return "subscribe to a source listed by registry.discover".into(),
+        "cancelled" => return "read back the command outcome before deciding whether another command is needed".into(),
+        "idempotency_uncertain" => return "reconcile the effect with its owner; this key cannot execute the operation again".into(),
+        "owner_unavailable" => return "wait for the owner to become available and reconcile any accepted work before sending more".into(),
+        "projection_read_only" => return "send source changes through the graph's declared ingest binding".into(),
+        "graph_read_only" => return "send changes through the app's writer; this graph refuses wire writes".into(),
+        "stop_unsupported" => return "stop the enclosing application using its declared lifecycle control".into(),
+        "invalid_argument" if code == "invalid_argument" => return "send args as an object containing only the operation's declared fields; unfenced operations take no graph or target".into(),
         "schema/unknown_field" => return format!("remove {field}; the schema does not declare it"),
         "schema/required" => return format!("send {field}; the schema requires it"),
         _ => {}
     }
     if !cardo_rule(code, rule) {
         contract_violation(code, rule, path, "a provider violation carries no fix");
-        return String::new();
+        return "read the operation's declaration and the current state, then correct the refused request".into();
     }
     let advice = ERRORS
         .iter()

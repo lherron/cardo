@@ -1068,7 +1068,7 @@ where
                     .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
                 output
                     .check(&proposed.value, "output")
-                    .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
+                    .map_err(output_refused)?;
                 if proposed.generation != generation {
                     return Err(failure(
                         "registry_generation_moved",
@@ -1711,7 +1711,7 @@ where
                             .declaration
                             .output
                             .check(&result.value, "output")
-                            .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
+                            .map_err(output_refused)?;
                         if !entry.declaration.effect.is_write() {
                             if result.edits.is_some() {
                                 return Err(failure(
@@ -2137,6 +2137,29 @@ fn failure(code: &str, message: &str) -> DispatchFailure {
         details: json!({}),
     }
 }
+/// Schema evidence kept in process until the protocol writer renders it.
+/// Protocol 2 removes this private field and retains its legacy empty details.
+pub(crate) const OUTPUT_VIOLATIONS: &str = "__cardo_output_violations";
+
+/// An invalid handler result, retaining the legacy message for protocol 2.
+pub fn output_refused(violations: Vec<Violation>) -> DispatchFailure {
+    let listed: Vec<_> = violations
+        .iter()
+        .map(|v| {
+            violation_json(
+                &v.path,
+                &format!("schema/{}", v.rule),
+                &v.message,
+                v.fix.as_ref(),
+            )
+        })
+        .collect();
+    DispatchFailure {
+        details: json!({OUTPUT_VIOLATIONS: listed}),
+        ..failure("output_schema", &format!("{violations:?}"))
+    }
+}
+
 /// A stale whole-graph fence: the code and message as v1 had them, and
 /// one violation at the fence field with the current value to use.
 fn stale(code: &str, id: &str, field: &str, message: String, current: Value) -> DispatchFailure {

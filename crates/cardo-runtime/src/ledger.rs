@@ -14,7 +14,7 @@ use crate::wire::Socket;
 use cardo_store::ledger::{LedgerRow, LedgerSource, ReadBatch, SourceError};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader};
 use std::net::Shutdown;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -407,7 +407,7 @@ pub(crate) fn stream_until<R, T>(
 fn write_lines(writer: &Mutex<Socket>, lines: &[Value]) -> io::Result<()> {
     let mut socket = writer.lock().unwrap_or_else(PoisonError::into_inner);
     for line in lines {
-        socket.write_all(format!("{line}\n").as_bytes())?;
+        crate::wire::write_line(&mut socket, line)?;
     }
     Ok(())
 }

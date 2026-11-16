@@ -139,6 +139,16 @@ V = Vocab()
 
 class Wire(harness.Wire):
     attribution = ATTRIBUTION
+    refusal_examples = []
+    refusal_lock = threading.Lock()
+
+    @classmethod
+    def observe(cls, response):
+        super().observe(response)
+        if V.v3 and isinstance(response, dict) and response.get("ok") is False:
+            with Wire.refusal_lock:
+                Wire.refusal_examples.append(copy.deepcopy(response.get("error")))
+        return response
 
     def __init__(self, path, timeout=60, owner=None):
         super().__init__(path, timeout)
@@ -1988,7 +1998,7 @@ def replay(run):
     try:
         error = wire.refused("events.subscribe", {"after": newest + 1_000_000}, "lag", "a cursor ahead of the ring")
         details = error.get("details") or {}
-        check(set(details) == {"after", "oldest", "newest"} and details["after"] == newest + 1_000_000
+        check(set(_detail_payload({"details": details})) == {"after", "oldest", "newest"} and details["after"] == newest + 1_000_000
               and details["oldest"] <= details["newest"], "a lag refusal names after, oldest and newest", error)
         check(wire.call("events.subscribe", {}).get("ok") is True,
               "the connection subscribes after a lag refusal (it stays open and unsubscribed)", None)
@@ -2130,7 +2140,7 @@ def restart(run):
                     stale = {"after": old["cursor"], "incarnation": old["host_incarnation"]}
                     error = wire.refused("events.subscribe", stale, "lag",
                                          "a resume that names the previous process's incarnation")
-                    check(error.get("details") == dict(stale, current_incarnation=new["host_incarnation"]),
+                    check(_detail_payload(error) == dict(stale, current_incarnation=new["host_incarnation"]),
                           "the incarnation lag names after, incarnation and current_incarnation", error)
                     resumed = wire.call("events.subscribe", {"after": old["cursor"],
                                                              "incarnation": new["host_incarnation"]})
@@ -2258,7 +2268,7 @@ def durable(run):
                 wire = Wire(path)
                 try:
                     error = wire.refused("events.subscribe", args, "lag", claim)
-                    check(error.get("details") == details, f"{claim}: lag details", error)
+                    check(_detail_payload(error) == details, f"{claim}: lag details", error)
                     check(wire.call("events.subscribe", {"source": LEDGER}).get("ok") is True,
                           f"{claim}: the connection subscribes again", None)
                 finally:
@@ -2292,7 +2302,7 @@ def durable(run):
             try:
                 error = wire.refused("events.subscribe", {"source": "kernel", "after": newest + 1_000_000}, "lag",
                                      "an off-ring cursor on the kernel's ring source")
-                check(set(error.get("details") or {}) == {"after", "oldest", "newest"},
+                check(set(_detail_payload(error)) == {"after", "oldest", "newest"},
                       "the ring source's lag names after, oldest and newest", error)
             finally:
                 wire.sock.close()
@@ -2722,7 +2732,7 @@ def node_verbs(run):
                      ("node.unlink", {"id": "d-1", "hierarchy": "h"}),
                      ("node.remove", {"id": "d-1"})]:
         error = _verb_refused(run, doc, op, args, "edit_refused", f"{op} on a domain_only {p.domain_only_type}")
-        check(error.get("details") == {"type": p.domain_only_type, "edits": "domain_only"},
+        check(_detail_payload(error) == {"type": p.domain_only_type, "edits": "domain_only"},
               f"{op}'s edit_refused names the type", error)
 
     # 6. Fences: a stale node read refuses stale_read, a stale revision stale_revision.
@@ -2826,6 +2836,23 @@ def _refused(run, doc, edits, claim, code=None):
     return response["error"]
 
 
+def _detail_payload(error):
+    """Protocol 3 adds mandatory refusal diagnostics beside operation evidence."""
+    details = error.get("details") or {}
+    return {k: v for k, v in details.items() if not (V.v3 and k == "violations")}
+
+
+def refusal_shape(run):
+    # All classes' refusals are captured, including profile-owned classes.
+    run.wire.line("this is not json")
+    with Wire.refusal_lock:
+        errors = list(Wire.refusal_examples)
+    for error in errors:
+        violations = _violations(error, "every protocol 3 refusal has the one refusal shape")
+        check(all(v.get("fix", "").strip() for v in violations),
+              "every protocol 3 refusal carries a nonempty fix sentence", error)
+
+
 def refusal_details_supported(run):
     errors = {entry["code"] for entry in _discover(run)["errors"]}
     return {"schema_refused", "edit_refused"} <= errors
@@ -2905,8 +2932,11 @@ def refusal_detail(run):
     # 7. a refusal with nothing to say keeps details {}, and v1's classes are
     #    unaffected
     response = wire.line("this is not json")
-    check(response.get("ok") is False and response["error"] == dict(response["error"], details={}),
-          "a malformed line still refuses with details {}", response)
+    if V.v3:
+        _violations(response["error"], "a malformed line carries the one refusal shape")
+    else:
+        check(response.get("ok") is False and response["error"] == dict(response["error"], details={}),
+              "a malformed line still refuses with details {}", response)
     for earlier in (envelope, fence):
         earlier(run)
 
@@ -3191,7 +3221,7 @@ def idempotency(run):
     live = _held(run, op, args)
     wait_for(lambda: os.path.exists(marker), 10, "the worker starts the held call")
     error = run.wire.refused(op, args, "idempotency_in_flight", "a resend while its key is live")
-    check(error.get("details") == {"operation": op, "key": args["request_id"]},
+    check(_detail_payload(error) == {"operation": op, "key": args["request_id"]},
           "the in-flight refusal names the operation and key", error)
     response = live()
     check(response.get("ok") is True and stamps(f"{stem}-live") == [f"{stem}-live-1"],
@@ -3227,6 +3257,7 @@ class Stream:
         self.response = self.wire.call(op, args or {})
         self.wire.sock.settimeout(None)
         self.events, self.closed = [], False
+        self.thread = None
         if read:
             self.start()
 
@@ -3238,7 +3269,10 @@ class Stream:
             except (OSError, ValueError):
                 pass
             self.closed = True
-        threading.Thread(target=drain, daemon=True).start()
+        if self.thread is not None:
+            raise RuntimeError("stream drain already started")
+        self.thread = threading.Thread(target=drain, daemon=True)
+        self.thread.start()
 
     def diffs(self):
         return [line["diff"] for _, line in self.events if "diff" in line]
@@ -3247,10 +3281,19 @@ class Stream:
         return [(at, line["event"]) for at, line in self.events if line.get("event", {}).get("kind") == kind]
 
     def close(self):
+        # makefile and the reader both retain the descriptor. Shutdown wakes
+        # a blocked drain before close waits for its file lock.
         try:
-            self.wire.sock.close()
+            self.wire.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+        self.wire.file.close()
+        self.wire.sock.close()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+            if self.thread.is_alive():
+                raise RuntimeError("stream drain did not stop after shutdown")
+        self.closed = True
 
 
 def now_ms():
@@ -6000,8 +6043,11 @@ def main():
 
 def grade(args, profile, workdir):
     Wire.observed_refusals.clear()
+    Wire.refusal_examples.clear()
     classes = CLASSES + (V2_CLASSES if profile.WIRE == 2 else [])
     checks = [(f.__name__, f) for f in classes] + [(name, globals()[name]) for name in profile.EXTRA + profile.CELLS]
+    if V.v3:
+        checks.append(("refusal_shape", refusal_shape))
     # Discovery grades last, including profile extras and cells.
     checks = [row for row in checks if row[0] != "discovery"] + [("discovery", discovery)]
     for path in args.sockets[1:]:
@@ -6096,8 +6142,8 @@ def grade(args, profile, workdir):
 
     # Discovery grades last, once every other class has run on every host:
     # it checks each refusal any of them observed is declared.
-    last = [row for row in runnable if row[0] == "discovery"]
-    rows = scheduled([row for row in runnable if row[0] != "discovery"], lambda row: row[0])
+    last = [row for row in runnable if row[0] in ("discovery", "refusal_shape")]
+    rows = scheduled([row for row in runnable if row[0] not in ("discovery", "refusal_shape")], lambda row: row[0])
     red += sum(harness.run_jobs(rows, slots(args, profile, workdir), run_one))
     red += sum(harness.run_jobs(last, [(args.socket, profile, workdir)], run_one))
     ran = sum(1 for name, _ in checks if not args.only or name in args.only) - na

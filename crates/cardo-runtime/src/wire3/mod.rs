@@ -470,6 +470,13 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         }
         let mut log = RequestLog::new(&String::from_utf8_lossy(&line));
         let send = |log: &mut RequestLog, reply: &Value, op: Option<&str>| {
+            let completed =
+                (reply.get("error").is_some() || op == Some("kernel.health")).then(|| {
+                    let mut reply = reply.clone();
+                    names::complete_reply(&mut reply, op);
+                    reply
+                });
+            let reply = completed.as_ref().unwrap_or(reply);
             log.reply(reply);
             let sent = write_line(&mut lock(&writer), reply);
             if let Some(op) = op {
@@ -1158,7 +1165,8 @@ fn subscribed_requests(
                 wire::error(id, "connection_subscribed", "connection is subscribed")
             }
         };
-        let reply = with_generation(reply, client);
+        let mut reply = with_generation(reply, client);
+        names::complete_reply(&mut reply, None);
         log.reply(&reply);
         if write_line(&mut lock(writer), &reply).is_err() {
             return Ended::Gone;

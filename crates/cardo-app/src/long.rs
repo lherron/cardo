@@ -141,11 +141,7 @@ impl WorkerCall for RustWorker {
                     .output
                     .check(&value, "output")
                     .map(|()| json!({"value":value}))
-                    .map_err(|violations| DispatchFailure {
-                        code: "output_schema".into(),
-                        message: format!("{violations:?}"),
-                        details: json!({}),
-                    }),
+                    .map_err(cardo_runtime::core_adapter::output_refused),
                 Ok(Err(failure)) => Err(failure.refusal("")),
                 Err(panic) => Err(panic.refusal(op, Effect::Unknown)),
             }

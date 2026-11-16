@@ -27,7 +27,10 @@
 //! another command holds it parks and commits when the lane is handed on.
 
 use super::node_verbs;
-use super::{CoreAdapter, LaneWork, Pending, WorkerCall, failure, input_refused, refused, rooted};
+use super::{
+    CoreAdapter, LaneWork, Pending, WorkerCall, failure, input_refused, output_refused, refused,
+    rooted,
+};
 use crate::service::*;
 use cardo_core::graph::{Origin, Rules};
 use cardo_core::{
@@ -202,7 +205,7 @@ where
         sourced
             .output
             .check(&reply.value, "output")
-            .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
+            .map_err(output_refused)?;
         let on = match sourced.graph {
             None => return Ok(answered(reply.value, None)),
             Some(on) if !on.write => return Ok(answered(reply.value, Some(on.fence))),

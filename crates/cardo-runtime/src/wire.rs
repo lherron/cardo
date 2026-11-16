@@ -1069,9 +1069,7 @@ fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Ro
                     request_log.reply(&reply);
                     let mut sent = write_line(&mut lock(&writer), &reply);
                     for line in &replay {
-                        sent = sent.and_then(|()| {
-                            lock(&writer).write_all(format!("{}\n", line.line).as_bytes())
-                        });
+                        sent = sent.and_then(|()| write_ring_line(&mut lock(&writer), &line.line));
                     }
                     op_span(subscribe, started);
                     if sent.is_ok() {
@@ -1166,7 +1164,54 @@ pub(crate) fn read_line(reader: &mut BufReader<impl Read>) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn write_line(writer: &mut Socket, value: &Value) -> std::io::Result<()> {
+    // Only refusal frames can contain private schema evidence. Never rewrite
+    // application result values or clone successful graph readbacks.
+    let failure = value.get("error").or_else(|| {
+        value
+            .get("event")?
+            .get("detail")?
+            .get("Command")?
+            .as_object()?
+            .values()
+            .next()?
+            .get("failure")
+    });
+    if failure.is_some_and(|f| {
+        f["details"]
+            .get(crate::core_adapter::OUTPUT_VIOLATIONS)
+            .is_some()
+    }) {
+        let mut legacy = value.clone();
+        let failure = if legacy.get("error").is_some() {
+            &mut legacy["error"]
+        } else {
+            legacy["event"]["detail"]["Command"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+                .next()
+                .unwrap()
+                .get_mut("failure")
+                .unwrap()
+        };
+        failure["details"]
+            .as_object_mut()
+            .unwrap()
+            .remove(crate::core_adapter::OUTPUT_VIOLATIONS);
+        return writer.write_all(format!("{legacy}\n").as_bytes());
+    }
     writer.write_all(format!("{value}\n").as_bytes())
+}
+
+/// Ring replay retains its encoded bytes unless private schema evidence
+/// needs the same legacy rendering as a live refusal.
+fn write_ring_line(writer: &mut Socket, line: &str) -> std::io::Result<()> {
+    if line.contains(crate::core_adapter::OUTPUT_VIOLATIONS)
+        && let Ok(value) = serde_json::from_str::<Value>(line)
+    {
+        return write_line(writer, &value);
+    }
+    writer.write_all(format!("{line}\n").as_bytes())
 }
 
 /// Serve a wire-v2 subscription on an already bound product connection.
@@ -1189,7 +1234,7 @@ pub fn serve_subscription(
     request_log.reply(&answer);
     let mut sent = write_line(&mut writer, &answer);
     for line in replay {
-        sent = sent.and_then(|()| writer.write_all(format!("{}\n", line.line).as_bytes()));
+        sent = sent.and_then(|()| write_ring_line(&mut writer, &line.line));
     }
     if sent.is_ok() {
         request_log.open(&answer);

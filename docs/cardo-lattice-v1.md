@@ -994,3 +994,12 @@ One correction to r25, from Daedalus's second rejection (EN-54866 on T-13535). H
 
 Not adopted: a deterministic deadline (counting handler work instead of wall time, or replaying recorded durations). It would be a second clock for one feature, and a client near the deadline has the same remedy either way: a shorter block.
 
+
+## T-13595 refusal and health corrections
+
+Protocol 3 completes every refusal at the wire boundary: a refusal has at least
+one violation with path, rule, message and a nonempty fix sentence. Existing
+product details survive. Schema violations remain structured; the top message
+is a sentence. Shared producers retain legacy messages and internal schema
+evidence, but protocol 2 emits exactly its prior message and details.
+`kernel.health` names a feed binding's graph `graph` on protocol 3.

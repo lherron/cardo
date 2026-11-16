@@ -367,7 +367,7 @@ where
             .declaration
             .output
             .check(&result.value, "output")
-            .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
+            .map_err(output_refused)?;
         if let Some(edits) = result.edits {
             crate::guard::guarded(op, || graph.batch_apply(&mut run.batch, edits, &context))
                 .map_err(|panic| panic.refusal(op, crate::guard::graph_call_effect()))?
@@ -456,7 +456,7 @@ where
                     .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
                 output
                     .check(&proposed.value, "output")
-                    .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
+                    .map_err(output_refused)?;
                 // The lane is held for the entire batch; this snapshot's
                 // reads cannot race another commit. Decode core edits on
                 // the candidate, including nodes earlier calls created.
@@ -477,7 +477,7 @@ where
                 .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
             output
                 .check(&proposed.value, "output")
-                .map_err(|v| failure("output_schema", &format!("{v:?}")))?;
+                .map_err(output_refused)?;
             if proposed.generation != run.batch.generation() {
                 return Err(failure(
                     "registry_generation_moved",
