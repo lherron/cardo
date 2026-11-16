@@ -225,7 +225,7 @@ The protocol 2 reference hosts (`crates/cardo-ui/src/bin/cardo-ui-p2.rs`, `cardo
 
 ### 3.12 Calling the owner in process
 
-A service, an unfenced handler or an embedder talks to the owner through its `KernelClient` (`crates/cardo-runtime/src/service/mod.rs`), in the owner's protocol 2 names (`document.open`, `document_id`).
+A service, an unfenced handler or an embedder talks to the owner through its `KernelClient` (`crates/cardo-runtime/src/service/mod.rs`), in the owner's protocol 2 names (`document.open`, `document_id`). Send through `cardo_app::parts::send(client, operation, arguments)` and do not build a `KernelCommand` by hand: that struct gains fields as the runtime grows (it gained `connection` with the batch dry run), and a product that writes it out literally stops compiling at its next pin move, while `send` does not change.
 
 - **Commands.** Each is a `KernelCommand { operation, arguments, persistence, cause }` (`service/contracts.rs`) sent through `KernelClient::request`. `persistence` is ignored; pass `None`. `cause` is the product reason of wire v2 §12. `cardo_app::parts::send` sends one unguarded command and returns `Result<Value, Failed>`; `Failed::into_failure(context, fix)` turns a refusal into a `Failure`.
 - **Reads.** `KernelClient::snapshot()` answers every graph's readback (session, revision, authored nodes) from one owner message; the wire's `graph.inspect` and `graph.query` are built on it.
