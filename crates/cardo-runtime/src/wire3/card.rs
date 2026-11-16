@@ -128,12 +128,41 @@ fn signature(schema: &Value) -> String {
     parts.join(", ")
 }
 
-fn describe(text: &str, cut: bool) -> String {
+/// How far a card is cut to fit its budget. Each level is tried in order
+/// and the first that fits is served.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    /// Everything as declared.
+    None,
+    /// Each description cut to its first sentence.
+    Sentences,
+    /// One name per line with a count of its fields and no description, so
+    /// a catalogue of any width fits; `describe NAME` shows one in full.
+    Names,
+}
+
+fn describe(text: &str, cut: Cut) -> String {
     let text = text.trim();
-    if cut {
-        first_sentence(text).to_owned()
-    } else {
-        text.to_owned()
+    match cut {
+        Cut::None => text.to_owned(),
+        Cut::Sentences => first_sentence(text).to_owned(),
+        Cut::Names => String::new(),
+    }
+}
+
+/// A schema's signature at a cut: its fields, or only how many at `Names`.
+fn signature_at(schema: &Value, noun: &str, cut: Cut) -> String {
+    if cut != Cut::Names {
+        return signature(schema);
+    }
+    match schema
+        .get("fields")
+        .and_then(Value::as_object)
+        .map_or(0, |f| f.len())
+    {
+        0 => String::new(),
+        1 => format!("1 {noun}"),
+        n => format!("{n} {noun}s"),
     }
 }
 
@@ -145,7 +174,7 @@ fn section(out: &mut Vec<String>, label: &str, lines: Vec<String>) {
     }
 }
 
-fn operation_line(op: &Value, cut: bool) -> String {
+fn operation_line(op: &Value, cut: Cut) -> String {
     let name = op["name"].as_str().unwrap_or("");
     let mut tags = vec![op["effect"].as_str().unwrap_or("write").to_owned()];
     if op["kind"] == "ingest" {
@@ -167,7 +196,7 @@ fn operation_line(op: &Value, cut: bool) -> String {
     let description = describe(op["description"].as_str().unwrap_or(""), cut);
     format!(
         "{name}({}) {}  {description}",
-        signature(&op["input"]),
+        signature_at(&op["input"], "argument", cut),
         tags.join(", ")
     )
     .trim_end()
@@ -205,9 +234,15 @@ pub fn address_fields(schema: &Value) -> Vec<Value> {
     out
 }
 
-fn type_line(node_type: &Value, cut: bool) -> String {
+fn type_line(node_type: &Value, cut: Cut) -> String {
     let name = node_type["name"].as_str().unwrap_or("");
-    let mut line = format!("{name}({})", signature(&node_type["payload"]));
+    let mut line = format!(
+        "{name}({})",
+        signature_at(&node_type["payload"], "field", cut)
+    );
+    if cut == Cut::Names {
+        return line;
+    }
     for address in address_fields(&node_type["payload"]) {
         line.push_str(&format!(
             " {name}.{} -> address({})",
@@ -253,38 +288,48 @@ fn guide_summary(text: &str) -> &str {
         .unwrap_or("")
 }
 
-/// Generates the card, cutting descriptions when the whole is over `budget`.
-fn fit(budget: usize, render: impl Fn(bool) -> (String, Vec<String>)) -> Card {
-    let (head, body) = render(false);
-    let text = [head]
-        .into_iter()
-        .chain(body)
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    let tokens = estimate_tokens(&text);
-    if tokens <= budget {
+/// Generates the card at the first cut that fits `budget` (design §6.3):
+/// as declared, then descriptions cut to first sentences, then names only.
+/// A cut card says on its first line how it was cut.
+fn fit(budget: usize, render: impl Fn(Cut) -> (String, Vec<String>)) -> Card {
+    let join = |head: String, body: Vec<String>| {
+        [head]
+            .into_iter()
+            .chain(body)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    };
+    let (head, body) = render(Cut::None);
+    let text = join(head, body);
+    let full = estimate_tokens(&text);
+    if full <= budget {
         return Card {
             text,
-            tokens,
+            tokens: full,
             budget,
             cut: false,
         };
     }
-    let (head, body) = render(true);
-    let head = format!("{head} · cut to first sentences: {tokens} tokens over {budget}");
-    let text = [head]
-        .into_iter()
-        .chain(body)
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    Card {
-        tokens: estimate_tokens(&text),
-        text,
-        budget,
-        cut: true,
+    let mut card = None;
+    for (cut, how) in [
+        (Cut::Sentences, "cut to first sentences"),
+        (Cut::Names, "cut to names, describe NAME shows one in full"),
+    ] {
+        let (head, body) = render(cut);
+        let text = join(format!("{head} · {how}: {full} tokens over {budget}"), body);
+        let tokens = estimate_tokens(&text);
+        card = Some(Card {
+            text,
+            tokens,
+            budget,
+            cut: true,
+        });
+        if tokens <= budget {
+            break;
+        }
     }
+    card.expect("a cut was rendered")
 }
 
 /// An owner's card, from its protocol 3 discovery (`catalog`), its open
@@ -358,7 +403,12 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
                 .map(|guide| {
                     let summary = guide_summary(guide["text"].as_str().unwrap_or(""));
                     let summary = describe(summary, cut);
-                    format!("{}: {summary}", guide["name"].as_str().unwrap_or(""))
+                    let name = guide["name"].as_str().unwrap_or("");
+                    if summary.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{name}: {summary}")
+                    }
                 })
                 .collect(),
         );

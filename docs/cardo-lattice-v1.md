@@ -521,7 +521,7 @@ errors     notes.too_long, notes.unknown_tag
 
 - One line per type, operation and guide. Built-ins are on the base card; base errors are behind `cardo help errors`.
 - The base card (`cardo help`) states, once, everything that is the same in every app: addressing, fences from reads, the generic verbs, the refusal shape, undo, watch, exit codes.
-- **Budget.** The base card is at most 1,500 tokens. An app's card is at most 40 tokens per declared operation and type plus 100. A card over budget is served with each description cut to its first sentence, and says on its first line that it was cut.
+- **Budget.** The base card is at most 1,500 tokens. An app's card is at most 40 tokens per declared operation and type plus 100. A card over budget is served with each description cut to its first sentence, and says on its first line that it was cut. A card still over budget after that (a catalogue of wide types: Arris's 199 types measured 15,862 tokens against 8,780) is served as names: one line per type and operation with a count of its fields or arguments and no description, and its first line says so and points at `describe NAME`. Every type and operation is named at every cut.
 
 `cardo help search` indexes the base card, built-in authoring/error topics, every live mount's discovery and guides, with SQLite FTS5. It is rebuilt per mount when that mount's generation moves. No embedding model is used.
 
