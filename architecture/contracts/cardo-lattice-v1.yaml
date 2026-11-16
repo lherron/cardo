@@ -6,15 +6,15 @@ title: Declared apps, one cardo CLI and protocol 3
 decision: APPROVE
 decided_by: daedalus
 decided_at: 2026-11-16
-task: T-13651
-task_slug: own-directory-shipped-environment
+task: T-13654
+task_slug: envelope-graph-and-target
 
 approved_source:
-  draft: r28
+  draft: r30
   contract: docs/cardo-lattice-v1.md
-  normative_sections: "0-34 and 36-37"
-  submission: EN-55722
-  repository_revision_reviewed: f020ea1
+  normative_sections: "0-34 and 36-38"
+  submission: EN-55740
+  repository_revision_reviewed: ff2025c
 
 previous_approval:
   draft: r2
@@ -25,9 +25,14 @@ previous_approval:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the canonical r28 lattice v1 design at f020ea1. Section 37 and
+  Approves the canonical r30 lattice v1 design at ff2025c. Section 38 and
+  its section 10 amendment add optional top-level target in protocol 3.2,
+  separating an app operation's declared target input from its request fence.
+  Graph addressing stays inside args and base-provider compatibility is
+  preserved. R29 was rejected; r30 resolves its older-kernel refusal flaw.
+  Section 37 and
   the exception in section 3.7 place own-directory packages in the product's
-  shipped environment, on Lance's 2026-11-16 ruling. No wire change is made.
+  shipped environment, on Lance's 2026-11-16 ruling.
   Section 36 and its amendments to sections 3.1, 3.4, 9.2 and 10 add protocol 3.1 openings;
   protocol 3.0 remains frozen at protocol-3.0 (c363992). It supersedes
   earlier lattice approval boundaries where the submitted revisions change
@@ -38,6 +43,86 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: r30-envelope-target
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-16
+    task: T-13654
+    task_slug: envelope-graph-and-target
+    submission: EN-55740
+    draft: r30
+    source: docs/cardo-lattice-v1.md
+    repository_revision_reviewed: ff2025c
+    normative_sections: "10 protocol 3.2 bullet and 38"
+    scope: >-
+      Approves one optional request-envelope member, target, in protocol
+      3.2. R30 replaces rejected r29; no top-level graph is introduced.
+      This is design approval, not an implementation grade.
+    boundaries:
+      - >-
+        Top-level target carries the request fence with its existing
+        semantics. When an operation of a non-base provider declares an
+        input named target, args.target is exclusively that input and its
+        request fence is supplied at the top level. A fenced call without
+        that fence refuses with a fix naming its proper location. No value
+        shape distinguishes an input from a fence.
+      - >-
+        Base-provider operations and operations without a declared target
+        input retain args.target fence admission and also accept the
+        top-level fence. Supplying the fence in both places refuses
+        invalid_argument. Graph addressing remains inside args; an input
+        named graph remains unsupported.
+      - >-
+        A batch retains its single fence. Only a non-base-provider call
+        declaring target may carry args.target as an operation input;
+        other calls retain the refusal of a per-call fence.
+      - >-
+        The CLI and cardo.mount send the fence at the top level to protocol
+        3.2 or later and inside args to older kernels. Only a non-base
+        operation declaring a target input is refused by the client on an
+        older kernel. Base operations remain usable across minor versions.
+        CLI --target supplies the operation input and --fence the fence.
+    law_disposition: >-
+      Amends cardo.lattice-v1 request-envelope admission for protocol 3.2
+      only. Preserves core fence semantics, graph and owner addressing,
+      base-provider admission, batch atomicity and protocol 2 behavior.
+      Resolves r29 F1 (EN-55738) by removing graph from the amendment and
+      excluding base operations from declared-input reinterpretation and
+      the older-kernel refusal. No separate accepted-risk record is created.
+    acceptance:
+      source: "docs/cardo-lattice-v1.md section 38 at ff2025c"
+      gates: >-
+        Two requester-run installed-build scripts retained under T-13654:
+        a string target reaches a directory handler through direct wire,
+        generated CLI, cardo.mount, queued batch and dry run, with a fence
+        object rejected as that string input; a noncolliding operation and
+        node.set retain args fences and accept top-level fences, duplicate
+        fences refuse, and nondeclaring batch calls still reject target.
+    verification:
+      method: >-
+        Submitted r29/r30 diffs, active lattice contract, supplied direct
+        and batch reproduction logs, and wire admission, base discovery,
+        schema translation, batch guard and client dispatch source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-55735
+        - EN-55738
+        - EN-55740
+        - "docs/cardo-lattice-v1.md:715, 1110-1138 at ff2025c"
+        - "crates/cardo-runtime/src/core_adapter/discovery.rs:491, 601-606, 1038-1045"
+        - "crates/cardo-runtime/src/wire3/names.rs:208-212, 827-838, 879-898"
+        - "crates/cardo-runtime/src/wire3/mod.rs:360-394, 618-642"
+        - "crates/cardo-runtime/src/wire.rs:1949-1955, 2042-2066"
+        - "crates/cardo-runtime/src/core_adapter/batch.rs:319-351"
+        - "crates/cardo-cli/src/write.rs:110-134"
+        - "crates/cardo-execution/python/cardo/live.py:167-186, 210-215"
+        - >-
+          FREQUENCY (observed): in the two supplied T-13610 reproduction
+          logs at cardo 640cb12, 8 of 8 direct attempts (two operations,
+          four routes each) and 4 of 4 batch attempts (two operations,
+          dry-run and commit each) refused the target-input path. This
+          is supplied pre-change evidence, not a gate run by Daedalus.
   - id: r28-own-directory-shipped-environment
     decision: APPROVE
     decided_by: daedalus
@@ -1381,10 +1466,13 @@ review_disposition:
     their intended destinations. Section 12 gate 4 exercises the cited path.
 
 verification:
-  method: Canonical r28, revision diffs, active contracts, directory/registry/staging, environment/interpreter and product source reading.
+  method: Canonical r30, revision diffs, active contracts, wire/client/discovery, directory/registry/staging, environment/interpreter and product source reading.
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
+    - EN-55740
+    - "docs/cardo-lattice-v1.md section 38 and section 10 protocol 3.2 bullet at ff2025c"
+    - "r30 amendment verification above records its source evidence and r29 F1 resolution"
     - EN-55722
     - "docs/cardo-lattice-v1.md section 37 and section 3.7 exception at f020ea1"
     - "r28 amendment verification above records its source evidence and ruling provenance"
