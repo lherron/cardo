@@ -217,7 +217,7 @@ wire.stop(); wire.join()?; kernel.shutdown()?;         // the embedder drives th
 std::fs::remove_file(&paths.record)?; drop(lock);
 ```
 
-A tokio embedder calls `wire.join()` and `kernel.shutdown()` from `spawn_blocking`. A product that drops down inherits nothing, so the conformance suite grades it on every policy an `App` would have given it: the record and its states, the reload contract, `kernel.status` and `kernel.health`, the surface rules of design §8, the log line shape. A product either inherits a policy or proves it.
+A tokio embedder calls `wire.join()` and `kernel.shutdown()` from `spawn_blocking`. A product that drops down inherits nothing, so the conformance suite grades it on every policy an `App` would have given it: the record and its states, the reload contract, `kernel.status` and `kernel.health`, the surface rules of design §8, the log line shape. A product either inherits a policy or proves it. A product that builds cardo's CLI to run the suites builds it in a target directory of its own per pinned cardo revision: a target directory shared across a pin move leaves stale artifacts, and the build fails on symbols the new revision added.
 
 Import `Profile, grade` from `conformance/embed_suite.py` in a pinned cardo checkout to grade `record`, `standard_ops`, `surface`, `log` and `reload`. The product profile supplies exact start/stop hooks, registry root, mount, socket, log destination, directory capability, wire-stop capability, the cardo CLI and an optional failed-start hook. No directory reports reload `n/a`; absent failed-start support is an explicit untested subcheck. Run the wire suite separately.
 
