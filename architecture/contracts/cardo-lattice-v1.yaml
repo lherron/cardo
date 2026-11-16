@@ -5,16 +5,16 @@ owner: cardo
 title: Declared apps, one cardo CLI and protocol 3
 decision: APPROVE
 decided_by: daedalus
-decided_at: 2026-11-15
-task: T-13535
-task_slug: lattice-rewrite-spec
+decided_at: 2026-11-16
+task: T-13611
+task_slug: directory-names-and-metadata
 
 approved_source:
-  draft: r26
+  draft: r27
   contract: docs/cardo-lattice-v1.md
-  normative_sections: "0-34"
-  submission: EN-54868
-  repository_revision_reviewed: 0dbad23
+  normative_sections: "0-34 and 36"
+  submission: EN-55418
+  repository_revision_reviewed: c82c812
 
 previous_approval:
   draft: r2
@@ -25,15 +25,111 @@ previous_approval:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the canonical r26 lattice v1 design at 0dbad23. It supersedes
+  Approves the canonical r27 lattice v1 design at c82c812. Section 36 and
+  its amendments to sections 3.1, 3.4, 9.2 and 10 add protocol 3.1 openings;
+  protocol 3.0 remains frozen at protocol-3.0 (c363992). It supersedes
   earlier lattice approval boundaries where the submitted revisions change
   them, including Lance's decisions carried in r6-r10. Those revisions had
-  no separate Daedalus approval; the complete r26 proposal now does. Earlier
+  no separate Daedalus approval; the complete r26 proposal received it. Earlier
   amendments below retain their historical scopes and evidence. This is
   design approval, not an implementation grade. The pinned canonical source
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: r27-own-directories-metadata-and-checks
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-16
+    task: T-13611
+    task_slug: directory-names-and-metadata
+    submission: EN-55418
+    draft: r27
+    source: docs/cardo-lattice-v1.md
+    repository_revision_reviewed: c82c812
+    normative_sections: "3.1, 3.4, 9.2, 10 and 36"
+    scope: >-
+      Approves the three additive protocol 3.1 openings: an app's own
+      directories, opaque declaration metadata with Python registry snapshots,
+      and named directory checks. This is design approval, not an
+      implementation grade or certification of the Arris conversion.
+    boundaries:
+      - >-
+        Only the Rust binary's path list makes a directory its own; listing
+        does not load it. Its provider identity is <app>.<directory>, using
+        the App name rather than a mount or instance. It may declare names
+        under either the directory or app prefix. Unlisted directories keep
+        their own identity and namespace; collisions refuse atomically.
+        The Rust provider's bare app identity remains distinct. Own
+        directories using app-prefixed declarations are product components,
+        with no standalone or other-app portability promise.
+      - >-
+        Directory and type metadata are opaque JSON objects carried in
+        provider declarations and full discovery, outside the card. They
+        appear, change and disappear atomically with registry generations.
+        Rust rules and handlers read them through their registry. Python
+        graph handlers and checks receive a read-only loaded-provider and
+        type snapshot, distributed at process start and generation changes,
+        belonging to their call's generation. Existing stale-generation
+        write refusal remains the authority boundary. No product semantics
+        or metadata size/schema policy enters cardo.
+      - >-
+        A directory check takes one JSON value and that registry snapshot,
+        returns section 3.4 violations, reads no graph, writes nothing and
+        cannot call the kernel. It may read its own directory's files;
+        repeatability is not promised for that external input. A directory
+        type with validate: true must declare its same-name check or refuse
+        load. Created and changed nodes prepare it in any graph. Rust host
+        rules may prepare {provider, check, value, path} checks, selecting
+        product capabilities themselves without cardo interpreting nodes
+        or metadata.
+      - >-
+        All prepared checks must pass before commit and run in dry runs,
+        including batch dry runs, in the declaring directory's process
+        under the existing extension-check bound and stage generation.
+        Check order is unspecified and all found violations are reported,
+        rooted at the host path where supplied. Missing providers or checks
+        refuse check_missing; exceptions and deadlines refuse as existing
+        extension checks do. Graph-owned rules remain graph-owned. Checks
+        are not rerun on saved-graph load or merely because code changed.
+    law_disposition: >-
+      Amends cardo.lattice-v1 with the protocol 3.1 openings above, narrowing
+      directory portability only for the newly opted-in own-directory case.
+      Preserves graph-owned rules, atomic registry publication, generation
+      fencing and kernel commit authority. Existing protocol 3.0 behavior
+      remains for apps and directories not using these openings. No separate
+      accepted-risk record or implementation grade is created.
+    acceptance:
+      source: "docs/cardo-lattice-v1.md section 36.4 at c82c812"
+      gates: >-
+        Four requester-run installed-build scripts retained under T-13611:
+        own-directory runtime load, stable saved provider and byte-identical
+        save/restart plus unlisted refusal; cross-provider Python and Rust
+        metadata across reload/unload; type checks in host graphs and dry
+        runs; host-prepared checks, violation paths and unloaded-provider
+        check_missing.
+    verification:
+      method: >-
+        Submitted diff, active contract, Arris product decisions in
+        EN-55405 through EN-55417, and registry, directory, stage/batch and
+        runtime check/generation source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - "docs/cardo-lattice-v1.md:1001-1069 at c82c812"
+        - "crates/cardo-core/src/graph_data.rs:1215-1222"
+        - "crates/cardo-core/src/registry.rs:905-927, 1379-1440, 1513-1540"
+        - "crates/cardo-core/src/graph.rs:884-918, 1011-1067, 1100-1131"
+        - "crates/cardo-runtime/src/core_adapter.rs:918-975, 1099-1117, 1152-1191"
+        - "crates/cardo-app/src/dir.rs:973-1015, 1120-1141, 1333-1346"
+        - "crates/cardo-app/src/dir/process.rs:217-258"
+        - "crates/cardo-app/src/dir/rules.rs:31-64"
+        - "crates/cardo-execution/python/cardo/handlers.py:425-486"
+        - EN-55406
+        - EN-55410
+        - EN-55411
+        - EN-55414
+        - EN-55416
+        - EN-55417
   - id: r26-batch-dry-run-and-disposable-prefix-cache
     decision: APPROVE
     decided_by: daedalus
@@ -864,6 +960,8 @@ boundaries:
     independent instances with their own kernel, socket, lock and saved
     state. A directory owns its declaration namespace, can be loaded into
     a serving app or served alone, and retains wire names when moved.
+    Section 36.1's own directories using app-prefixed declarations are
+    product-bound components and are excepted from that portability promise.
     Unloading disables its provider and closes its saved graphs. Graph
     moves require closed graphs and owner-qualified source/destination
     addresses. Colliding declaration or graph names refuse a load.
@@ -1038,7 +1136,9 @@ boundaries:
     and invalidated by all fresh-candidate changes, including provisioning.
     Stable ids needed across calls are supplied as arguments. Cached call
     durations count toward the whole-list deadline. Completed replay agrees
-    on results, changes and non-timeout refusals; batch_timeout is a
+    on results, changes and non-timeout refusals for candidate/argument
+    functions; section 36.3 checks of directory files do not promise
+    repeatability of that external input. batch_timeout is a
     wall-time outcome with no cross-run equivalence guarantee.
   - >-
     Addresses hold mount, optional owner, graph and id; commit checks shape
@@ -1187,10 +1287,13 @@ review_disposition:
     their intended destinations. Section 12 gate 4 exercises the cited path.
 
 verification:
-  method: Canonical r26, revision diffs, active contracts, batch/allocation and product source reading.
+  method: Canonical r27, revision diffs, active contracts, directory/registry/staging and product source reading.
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
+    - EN-55418
+    - "docs/cardo-lattice-v1.md section 36 at c82c812"
+    - "r27 amendment verification above records its source evidence and product provenance"
     - EN-54843
     - EN-54866
     - EN-54868
