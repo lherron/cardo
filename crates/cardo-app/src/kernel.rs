@@ -238,6 +238,7 @@ where
     pub(crate) graphs: Vec<GraphSpec>,
     pub(crate) dirs: Vec<PathBuf>,
     pub(crate) own_dirs: Vec<PathBuf>,
+    pub(crate) own_requirements: Option<PathBuf>,
     pub(crate) migrations: Vec<(String, Option<u64>, Migration)>,
     pub(crate) compose: Vec<Compose<R>>,
     pub(crate) executor: Option<Arc<dyn WorkExecutor>>,
@@ -314,6 +315,7 @@ where
             graphs: Vec::new(),
             dirs: Vec::new(),
             own_dirs: Vec::new(),
+            own_requirements: None,
             migrations: Vec::new(),
             compose: Vec::new(),
             executor: None,
@@ -364,6 +366,7 @@ where
             graphs: self.graphs,
             dirs: self.dirs,
             own_dirs: self.own_dirs,
+            own_requirements: self.own_requirements,
             migrations: self.migrations,
             compose: Vec::new(),
             executor: self.executor,
@@ -414,6 +417,11 @@ where
     /// Lists a directory as the host app's own. This does not load it.
     pub fn own_dir(&mut self, path: PathBuf) {
         self.own_dirs.push(path);
+    }
+
+    /// The installer's own-directory requirements records (§37).
+    pub fn own_requirements(&mut self, path: PathBuf) {
+        self.own_requirements = Some(path);
     }
 
     /// The interpreter directories' handler processes and programs start
@@ -796,7 +804,7 @@ impl Kernel {
         if formats.is_empty() && !openings.dirs.is_empty() {
             formats.insert((DIR_FORMAT.into(), 1));
         }
-        let dirs = Arc::new(Dirs::new(
+        let mut dirs = Dirs::new(
             &setup.mount,
             &openings.own_dirs,
             setup.socket.clone(),
@@ -814,7 +822,9 @@ impl Kernel {
                         "check local socket permissions",
                     )
                 })?,
-        ));
+        );
+        dirs.own_requirements = openings.own_requirements.take();
+        let dirs = Arc::new(dirs);
         if formats.len() > 1 {
             return Err(Failure::new(
                 "format_conflict",

@@ -63,7 +63,7 @@ impl Rules for HostRules {
 }
 
 pub fn run() -> Exit {
-    let (app, (file, own, existing)) = App::with_arguments(
+    let (app, (file, own, existing, startup, records, pin)) = App::with_arguments(
         "openings",
         "openings-fixture --file PATH [--own DIR] [--existing]",
         |rest| {
@@ -75,16 +75,33 @@ pub fn run() -> Exit {
             };
             Ok((
                 value("--file").expect("file"),
-                value("--own"),
+                rest.windows(2)
+                    .filter(|pair| pair[0] == "--own")
+                    .map(|pair| PathBuf::from(&pair[1]))
+                    .collect::<Vec<_>>(),
                 rest.iter().any(|a| a == "--existing"),
+                rest.iter().any(|a| a == "--startup"),
+                value("--own-requirements"),
+                value("--python").zip(value("--package")),
             ))
         },
     );
-    let app = if let Some(own) = own {
-        app.own_dir(own)
-    } else {
-        app
-    };
+    let mut app = app;
+    for own in own {
+        app = app.own_dir(&own);
+        if startup {
+            app = app.dir(own);
+        }
+    }
+    if let Some(records) = records {
+        app = app.own_requirements(records);
+    }
+    if let Some((python, package)) = pin {
+        app = app.python(cardo_execution::interpreter::Pin::from_parts(
+            python.to_string_lossy(),
+            package,
+        ));
+    }
     let spec = GraphSpec::new("world", Format::new("openings", 1))
         .at(file)
         .durability(cardo_app::Durability::ExplicitSave);

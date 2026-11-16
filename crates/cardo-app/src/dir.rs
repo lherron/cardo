@@ -193,6 +193,7 @@ pub enum Python {
 pub(crate) struct Dirs {
     mount: String,
     own_dirs: Vec<PathBuf>,
+    pub(crate) own_requirements: Option<PathBuf>,
     ledgers: ledger::Ledgers,
     calls: crate::calls::Calls,
     socket: Option<PathBuf>,
@@ -241,6 +242,7 @@ impl Dirs {
         Dirs {
             mount: mount.into(),
             own_dirs: own_dirs.to_vec(),
+            own_requirements: None,
             ledgers,
             calls,
             socket,
@@ -421,7 +423,25 @@ impl Dirs {
             )
         })?;
         let name = crate::environment::name(dir).map_err(|v| Refused::new(dir, vec![v]))?;
-        crate::environment::select(&self.root, &name, dir, pin)
+        let records = if self.own_app(dir).is_some() && dir.join("requirements.txt").exists() {
+            Some(match &self.own_requirements {
+                Some(path) => path.clone(),
+                None => interpreter::installed_lib(&crate::process::program())
+                    .map_err(|e| {
+                        Refused::one(
+                            dir,
+                            "requirements.txt",
+                            "environment_unavailable",
+                            e.to_string(),
+                            "reinstall the app".into(),
+                        )
+                    })?
+                    .join("own-requirements"),
+            })
+        } else {
+            None
+        };
+        crate::environment::select(&self.root, &name, dir, pin, records.as_deref())
             .map_err(|v| Refused::new(dir, vec![v]))
     }
 

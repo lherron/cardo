@@ -294,6 +294,14 @@ where
         self
     }
 
+    /// The installer's directory of `<directory name>.txt` requirements
+    /// records for own directories (§37). Defaults to `own-requirements/`
+    /// beside this binary's `runtime.json`. The kernel only reads it.
+    pub fn own_requirements(mut self, path: impl Into<PathBuf>) -> Self {
+        self.openings.own_requirements(path.into());
+        self
+    }
+
     /// The interpreter a directory's handler process and programs start
     /// from; `<prefix>/lib/<binary>/runtime.json` by default (programs v1
     /// §3), or `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE`.

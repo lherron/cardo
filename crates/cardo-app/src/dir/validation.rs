@@ -24,7 +24,8 @@ pub(crate) fn validate(root: &Path, dir: &Path) -> Vec<Value> {
     };
     let python = || -> Result<Value, Value> {
         let _held = crate::environment::lock(root, &name, false)?;
-        let pin = crate::environment::select(root, &name, dir, crate::environment::pinned()?)?;
+        let pin =
+            crate::environment::select(root, &name, dir, crate::environment::pinned()?, None)?;
         let config = pin.worker("cardo.check", &[]);
         let output = std::process::Command::new(&config.executable)
             .args(["-m", &config.module])

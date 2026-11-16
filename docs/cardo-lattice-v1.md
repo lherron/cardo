@@ -1107,6 +1107,8 @@ As built (T-13611): `crates/cardo-app/src/lib.rs` and `kernel.rs` expose `.own_d
 - `cardo check DIR` knowing that DIR is some app's own. It is an offline command and the list is the binary's; it runs as it does today.
 - A kernel building, repairing or writing the shipped environment or the records.
 
+As built (T-13651): `App::own_requirements(path)` and the matching `Openings` method name the installer records directory. `Dirs::interpreter` applies the binary's existing canonical own-path list to environment selection on load and reload. `environment::select` compares own requirements with `<records>/<name>.txt` and returns the app pin unchanged; other directories retain their root venv checks. The default records path is `own-requirements/` under `interpreter::installed_lib` for the running binary, beside its default `runtime.json`, also when an explicit pin is used. Handlers, programs and long calls share this selection. A missing or different record refuses `dependencies_not_installed`, names the record and says to reinstall the app, before replacing a serving generation. The kernel writes neither packages nor records. The real Rust `openings-fixture` supports multiple own directories, cold loads, explicit pins and a records override for the acceptance in T-13651.
+
 ## 38. What r30 added
 
 r29 proposed this for both `graph` and `target` and was rejected by Daedalus on one flaw (EN-55738 on T-13654), answered at the end of this section. r30 replaces it.

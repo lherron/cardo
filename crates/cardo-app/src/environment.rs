@@ -71,13 +71,33 @@ pub fn pinned() -> Result<Pin, Value> {
 
 /// Reload hook as well as load selection: call while holding the directory
 /// lock. A mismatch never mutates the environment or the running generation.
-pub fn select(root: &Path, name: &str, dir: &Path, pin: Pin) -> Result<Pin, Value> {
+pub fn select(
+    root: &Path,
+    name: &str,
+    dir: &Path,
+    pin: Pin,
+    own_requirements: Option<&Path>,
+) -> Result<Pin, Value> {
     let requirements = dir.join("requirements.txt");
     let bytes = match fs::read(&requirements) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(pin),
         Err(error) => return Err(io(error)),
     };
+    if let Some(records) = own_requirements {
+        let record = records.join(format!("{name}.txt"));
+        if fs::read(&record).ok().as_ref() != Some(&bytes) {
+            return Err(violation(
+                "dependencies_not_installed",
+                format!(
+                    "requirements.txt differs from the installer's record, or the record is missing: {}",
+                    record.display()
+                ),
+                "reinstall the app to install its packages and requirements records",
+            ));
+        }
+        return Ok(pin);
+    }
     let env = venv(root, name);
     let fix = format!("cardo deps install {}", dir.display());
     if fs::read(env.join("requirements.txt")).ok().as_ref() != Some(&bytes)
