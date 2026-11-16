@@ -558,6 +558,10 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             if !was.terminal() {
                 job.state = JobState::Canceled;
                 job.finished_at_ns = Some(now);
+                // As invalidation does: a cancelled job is released now,
+                // not when the executor reaches it. What arrives later is
+                // recorded as a late fact, never as a payload.
+                job.release("canceled", now, None);
             }
             (was, queued)
         };
@@ -863,6 +867,17 @@ fn executor<D: ExecutionDomain>(
                         .as_ref()
                         .map_or(0, |output| output.result.to_string().len())
                 };
+                // A cancelled or obsolete job's result is discarded by the
+                // owner. Drop it here, so an owner that does not poll again
+                // holds only the small late fact, not the payload.
+                let outcome = if cancel.load(Ordering::SeqCst) {
+                    outcome.map(|mut output| {
+                        output.result = Value::Null;
+                        output
+                    })
+                } else {
+                    outcome
+                };
                 emit(Event::Finished(
                     job_id,
                     started.elapsed().as_nanos(),
@@ -1108,6 +1123,55 @@ mod tests {
             Some(&json!(true))
         );
         assert!(cancelled.result.is_none());
+    }
+
+    #[test]
+    fn a_queued_cancel_releases_at_once() {
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+        let mut service = start_service(Some(gate_rx), composed());
+        let first = submit_simple(&mut service, 1);
+        let second = submit_simple(&mut service, 2);
+        wait_until_executing(&service, &first.job_id);
+
+        service.cancel(&second.job_id).expect("cancel accepted");
+        // Before the executor reaches the job: invalidation releases at
+        // once, and so does a cancel.
+        {
+            let jobs = service.jobs();
+            let cancelled = jobs.get(&second.job_id).expect("cancelled job kept");
+            assert_eq!(cancelled.state, JobState::Canceled);
+            assert!(cancelled.is_released(), "a queued cancel releases at once");
+        }
+        drop(gate_tx);
+        wait_until_terminal(&mut service, &first.job_id);
+    }
+
+    #[test]
+    fn a_result_finished_after_cancel_is_not_queued_for_the_owner() {
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+        let mut service = start_service(Some(gate_rx), composed());
+        let receipt = submit_simple(&mut service, 1);
+        wait_until_executing(&service, &receipt.job_id);
+        service.cancel(&receipt.job_id).expect("cancel accepted");
+        drop(gate_tx);
+        // Read the executor's message without the owner polling: an owner
+        // that never polls again must not be holding the payload.
+        loop {
+            let event = service
+                .events
+                .1
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("the executor reports the finished call");
+            if let Event::Finished(_, _, outcome, payload_bytes) = event {
+                assert_eq!(payload_bytes, 0);
+                assert_eq!(
+                    outcome.expect("the script succeeds").result,
+                    Value::Null,
+                    "a discarded result is dropped before it is queued"
+                );
+                break;
+            }
+        }
     }
 
     #[test]
