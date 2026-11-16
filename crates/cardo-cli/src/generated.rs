@@ -78,8 +78,12 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
             let mut flags: Vec<_> = fields.into_iter().flatten().map(|(name, schema)| json!({
                 "flag": flag(name), "kind": schema["kind"], "description": schema["description"],
                 "required": op["input"]["required"].as_array().is_some_and(|a| a.contains(&json!(name))),
+                "nullable": op["input"]["nullable"].as_array().is_some_and(|a| a.contains(&json!(name))),
                 "repeats": schema["kind"] == "array"
             })).collect();
+            if op["input"]["nullable"].as_array().is_some_and(|a| !a.is_empty()) {
+                flags.push(json!({"flag":"--null", "kind":"field", "repeats":true, "description":"Pass explicit null for a nullable field by name."}));
+            }
             if op["fences_on"] == "graph" {
                 flags.push(json!({"flag":"--fence", "kind":"token", "description":"A fence returned by a read."}));
             }
@@ -138,10 +142,16 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     }
     let (cmd, op) = exact[0];
     let fields = op["input"]["fields"].as_object();
-    let mut valued = vec!["--fence".to_owned(), "--out".to_owned()];
+    let mut valued = vec![
+        "--fence".to_owned(),
+        "--out".to_owned(),
+        "--null".to_owned(),
+    ];
     let mut switches = Vec::new();
     for (name, schema) in fields.into_iter().flatten() {
-        if ["--fence", "--out", "--help", "--root", "--text"].contains(&flag(name).as_str()) {
+        if ["--fence", "--out", "--null", "--help", "--root", "--text"]
+            .contains(&flag(name).as_str())
+        {
             return Err(Fail::Usage(format!(
                 "{} has a CLI control flag as a field; use `op NAME JSON`",
                 op["name"]
@@ -178,6 +188,17 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
             }
         } else if let Some(raw) = parsed.one(&flag)? {
             input.insert(name.clone(), typed(schema, raw)?);
+        }
+    }
+    for name in parsed.all("--null") {
+        if !op["input"]["nullable"]
+            .as_array()
+            .is_some_and(|a| a.contains(&json!(name)))
+        {
+            return Err(Fail::Usage(format!("{name:?} is not a nullable field")));
+        }
+        if input.insert(name.to_owned(), Value::Null).is_some() {
+            return Err(Fail::Usage(format!("{name:?} was supplied more than once")));
         }
     }
     write::invoke(
@@ -223,6 +244,15 @@ fn example(s: &Session, cmd: &[String], schema: &Value, args: &Value) -> String 
     let mut words = vec!["cardo".into(), quote(&address), cmd.join(" ")];
     for (name, value) in args.as_object().into_iter().flatten() {
         let field = &schema["fields"][name];
+        if value.is_null()
+            && schema["nullable"]
+                .as_array()
+                .is_some_and(|a| a.contains(&json!(name)))
+        {
+            words.push("--null".into());
+            words.push(quote(name));
+            continue;
+        }
         let values = if field["kind"] == "array" {
             value.as_array().cloned().unwrap_or_default()
         } else {

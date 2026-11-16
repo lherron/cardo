@@ -174,6 +174,7 @@ where
     in_process: BTreeMap<String, WorkerFactory>,
     /// Workers found at run time by provider (`sourced.rs`).
     worker_source: Option<WorkerSource>,
+    sourced_app_edits: bool,
     graph_validator: Option<cardo_core::graph::GraphValidator>,
     registry_changed: Option<Arc<dyn Fn(&str, bool, u64) + Send + Sync>>,
     call_workers: BTreeMap<String, WorkerInstance>,
@@ -391,6 +392,7 @@ where
             worker_configs: BTreeMap::new(),
             in_process: BTreeMap::new(),
             worker_source: None,
+            sourced_app_edits: true,
             graph_validator: None,
             registry_changed: None,
             call_workers: BTreeMap::new(),
@@ -502,11 +504,18 @@ where
         );
     }
 
+    /// Whether directory proposals may use the supplied app edit decoder.
+    /// Hosts with only the generic core decoder disable this to retain the
+    /// directory unknown-kind refusal.
+    pub fn with_sourced_app_edits(mut self, enabled: bool) -> Self {
+        self.sourced_app_edits = enabled;
+        self
+    }
+
     /// Workers for providers enabled at run time, asked for by provider
     /// name at `registry.enable` and `registry.reload` when no configured
-    /// or in-process worker serves it. Such a provider's calls hold no
-    /// lane and its edits are core edits under its handler's recorded
-    /// reads (`sourced.rs`). cardo-app's directory loader is the source.
+    /// or in-process worker serves it. Such calls hold no lane and propose
+    /// core or app edits under recorded reads (`sourced.rs`).
     pub fn worker_source(&mut self, source: WorkerSource) {
         self.worker_source = Some(source);
     }

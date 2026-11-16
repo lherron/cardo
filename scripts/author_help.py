@@ -123,12 +123,12 @@ def operations():
             'raise Refusal("item_missing", "No item with that id", "query the items and use an id it lists")',
             api(handlers.Graph.get), api(handlers.Graph.query), api(handlers.Graph.new_id),
             api(handlers.Graph.propose), 'ctx.caller (ctx is excluded from the input schema)', fixes(handlers._declare),
-            'annotations -> schema (optional parameters are absent from required):']
+            'annotations -> schema (nullable permits null; only a default makes a parameter optional):']
     annotations = [str, int, float, bool, list[str], dict[str, int], dict, typing.Any,
                    typing.Literal['low', 'medium', 'high'], str | None]
     for annotation in annotations:
-        schema, optional = handlers._schema(annotation, '')
-        text.append(f'{annotation}: {json.dumps(schema)}; optional={optional}')
+        schema, nullable = handlers._schema(annotation, '')
+        text.append(f'{annotation}: {json.dumps(schema)}; nullable={nullable}')
     return {'text': '\n'.join(text)}
 
 

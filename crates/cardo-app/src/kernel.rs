@@ -229,6 +229,7 @@ where
     pub(crate) jobs: crate::derived::Jobs,
     pub(crate) rules: RulesFactory<R>,
     pub(crate) decode: Decoder<R>,
+    app_edits: bool,
     pub(crate) providers: Vec<Value>,
     pub(crate) feeds: Vec<crate::Feed>,
     pub(crate) bindings: Vec<GraphHandler<R>>,
@@ -257,7 +258,9 @@ where
 
 impl Default for Openings<CoreRules> {
     fn default() -> Self {
-        Openings::with_rules(|| CoreRules, decode_core_edits)
+        let mut openings = Openings::with_rules(|| CoreRules, decode_core_edits);
+        openings.app_edits = false;
+        openings
     }
 }
 
@@ -302,6 +305,7 @@ where
             jobs: crate::derived::Jobs::default(),
             rules: Arc::new(rules),
             decode: Arc::new(decode),
+            app_edits: true,
             providers: Vec::new(),
             feeds: Vec::new(),
             bindings: Vec::new(),
@@ -351,6 +355,7 @@ where
             jobs: self.jobs,
             rules: Arc::new(rules),
             decode: Arc::new(decode),
+            app_edits: true,
             providers: self.providers,
             feeds: self.feeds,
             bindings: Vec::new(),
@@ -828,6 +833,7 @@ impl Kernel {
             },
             openings.limits.worker_call,
         )
+        .with_sourced_app_edits(openings.app_edits)
         .with_clock(openings.clock.clone())
         .with_batch_seconds(openings.limits.batch_seconds)
         .with_batch_cache(openings.limits.batch_cache);

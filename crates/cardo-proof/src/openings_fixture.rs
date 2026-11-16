@@ -1,20 +1,44 @@
 //! Section 36's real Rust app. Directory source is supplied by acceptance.
-use cardo_app::{App, Exit, GraphHandler, GraphSpec};
+use cardo_app::{App, Exit, GraphHandler, GraphSpec, Unfenced};
 use cardo_core::graph_data::{Candidate, Changes, Node};
 use cardo_core::{Context, CoreEdit, CoreRules, Format, PreparedCheck, Refusal, Rules};
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
+#[derive(Clone)]
+struct HostBatch(Vec<CoreEdit>);
 struct HostRules;
 impl Rules for HostRules {
-    type Edit = CoreEdit;
+    type Edit = HostBatch;
     fn apply(
         &self,
         candidate: &mut Candidate,
-        edits: &[CoreEdit],
+        edits: &[HostBatch],
         context: &Context,
     ) -> Result<(), Refusal> {
-        CoreRules.apply(candidate, edits, context)
+        if edits.is_empty() {
+            return Ok(());
+        }
+        if edits.len() != 1 {
+            return Err(Refusal::invalid(
+                "host_batch_count",
+                "one decoded batch per stage is required",
+            ));
+        }
+        for edit in &edits[0].0 {
+            if let CoreEdit::PutById { payload, .. } = edit
+                && payload["n"].as_i64().is_some_and(|n| n < 0)
+            {
+                return Err(Refusal::invalid(
+                    "host_negative",
+                    "host value must be nonnegative",
+                ));
+            }
+        }
+        CoreRules.apply(candidate, &edits[0].0, context)
     }
     fn checks(
         &self,
@@ -65,8 +89,39 @@ pub fn run() -> Exit {
         .at(file)
         .durability(cardo_app::Durability::ExplicitSave);
     let spec = if existing { spec.existing() } else { spec };
-    app.rules(|| HostRules, cardo_app::decode_core_edits).graph(spec).provider_json(json!({"provider":"openings","version":"1",
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let observed = sizes.clone();
+    let decode = move |wire: serde_json::Value| {
+        let items = wire
+            .as_array()
+            .ok_or_else(|| Refusal::invalid("edit_rejected", "edits must be an array"))?;
+        sizes.lock().unwrap().push(items.len());
+        if items.len() != 2 {
+            return Err(Refusal::invalid(
+                "host_list_split",
+                "decoder needs the whole ordered pair",
+            ));
+        }
+        let mut edits = Vec::new();
+        for (item, id) in items.iter().zip(["first", "second"]) {
+            if item["kind"] != "host_set" || item["id"] != id || !item["n"].is_i64() {
+                return Err(Refusal::invalid(
+                    "edit_rejected",
+                    "expected ordered host_set pair",
+                ));
+            }
+            edits.push(CoreEdit::PutById {
+                id: id.into(),
+                type_name: "openings.host".into(),
+                payload: json!({"n":item["n"]}),
+                domain: json!({}),
+            });
+        }
+        Ok(vec![HostBatch(edits)])
+    };
+    let stats = serde_json::from_value(json!({"name":"openings.decoder_stats", "effect":"read", "fences":"none", "input":{"kind":"object","fields":{}}, "output":{"kind":"json"}})).unwrap();
+    app.rules(|| HostRules, decode).graph(spec).provider_json(json!({"provider":"openings","version":"1",
         "node_types":[{"name":"openings.host","schema_version":1,"root":true,"edits":"generic","payload":{"kind":"object","fields":{"n":{"kind":"integer"}}}}],
         "operations":[{"name":"openings.rust_registry","effect":"read","fences":"document","input":{"kind":"object","fields":{}},"output":{"kind":"json"}}]}))
-        .handlers([GraphHandler::<HostRules>::new("openings.rust_registry","openings",|_,ctx,_| Ok(cardo_app::OperationResult::read(ctx.registry().to_json())))]).run()
+        .handlers::<cardo_app::Handler<HostRules>>([Unfenced::new(stats, move |_| { let sizes=observed.lock().unwrap(); Ok(json!({"calls":sizes.len(),"sizes":*sizes})) }).into(), GraphHandler::<HostRules>::new("openings.rust_registry","openings",|_,ctx,_| Ok(cardo_app::OperationResult::read(ctx.registry().to_json()))).into()]).run()
 }

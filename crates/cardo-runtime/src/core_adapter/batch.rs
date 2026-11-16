@@ -594,9 +594,14 @@ where
                 let graph = self.graph(&run.graph_id)?;
                 let wire = proposed.edits.unwrap_or_else(|| json!([]));
                 let view = graph.batch_view(&run.batch, (self.rules)());
-                let edits = sourced::decode_edits(wire.clone(), view.graph_data(), &context)?;
-                crate::guard::guarded(&op, || {
-                    graph.batch_apply_core(&mut run.batch, edits, &context)
+                let edits = self.decode_proposal(wire.clone(), view.graph_data(), &context)?;
+                crate::guard::guarded(&op, || match edits {
+                    sourced::ProposalEdits::Core(edits) => {
+                        graph.batch_apply_core(&mut run.batch, edits, &context)
+                    }
+                    sourced::ProposalEdits::App(edits) => {
+                        graph.batch_apply(&mut run.batch, edits, &context)
+                    }
                 })
                 .map_err(|panic| panic.refusal(&op, crate::guard::graph_call_effect()))?
                 .map_err(|error| rooted(refused(error), &wire))?;

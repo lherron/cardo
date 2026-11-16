@@ -18,7 +18,11 @@ by the decorator and its own signature:
 The input schema comes from the parameters after `graph` and their
 annotations, the description from the docstring's first paragraph, and each
 parameter's description from its `:param name:` line. A parameter with no
-annotation or no `:param` line refuses the load.
+annotation or no `:param` line refuses the load. `X | None` and
+`Optional[X]` allow explicit null; they do not make a parameter optional.
+Only a default makes it optional. Omission uses that Python default, while
+explicit null passes None. Defaults, including non-JSON sentinels, are not
+published in the declaration.
 
 `python -m cardo.handlers` is a directory's one handler process. The kernel
 (cardo-app) talks to it in the worker protocol, one JSON line per request
@@ -257,12 +261,12 @@ _SCALARS = {str: "string", int: "integer", float: "number", bool: "boolean"}
 
 def _schema(annotation, description):
     """The cardo schema for an annotation, or None when it has none."""
-    optional = False
+    nullable = False
     origin = typing.get_origin(annotation)
     if origin in (typing.Union, types.UnionType):
         members = [a for a in typing.get_args(annotation) if a is not type(None)]
         if len(members) == 1:
-            annotation, optional = members[0], True
+            annotation, nullable = members[0], True
             origin = typing.get_origin(annotation)
     if annotation in _SCALARS:
         schema = {"kind": _SCALARS[annotation]}
@@ -272,24 +276,24 @@ def _schema(annotation, description):
         args = typing.get_args(annotation)
         items = _schema(args[0], "")[0] if args else {"kind": "json"}
         if items is None:
-            return None, optional
+            return None, nullable
         schema = {"kind": "array", "items": items}
     elif origin is dict:
         key, values = typing.get_args(annotation)
         values = _schema(values, "")[0]
         if key is not str or values is None:
-            return None, optional
+            return None, nullable
         schema = {"kind": "map", "values": values}
     elif origin is typing.Literal:
         values = typing.get_args(annotation)
         if not all(isinstance(v, str) for v in values):
-            return None, optional
+            return None, nullable
         schema = {"kind": "enum", "values": list(values)}
     else:
-        return None, optional
+        return None, nullable
     if description:
         schema["description"] = description
-    return schema, optional
+    return schema, nullable
 
 
 _PARAM = re.compile(r"^\s*:param\s+(\w+)\s*:\s*(.*)$")
@@ -374,7 +378,7 @@ def _declare(entry, directory, base, app=None):
                                   "make the first parameter `graph: Graph`, or declare graph=None"))
         else:
             parameters = parameters[1:]
-    fields, required = {}, []
+    fields, required, nullable_fields = {}, [], []
     for parameter in parameters:
         at = f"{where}.{parameter.name}"
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
@@ -391,21 +395,23 @@ def _declare(entry, directory, base, app=None):
             bad.append(_violation(at, "undescribed_argument",
                                   f"parameter {parameter.name!r} of {name} has no :param line",
                                   f"add `:param {parameter.name}: <what the value means>` to the docstring"))
-        schema, optional = _schema(hints[parameter.name], text)
+        schema, nullable = _schema(hints[parameter.name], text)
         if schema is None:
             bad.append(_violation(at, "unsupported_annotation",
                                   f"parameter {parameter.name!r} is annotated {hints[parameter.name]!r}",
                                   "use str, int, float, bool, list[...], dict[str, ...], dict, Literal[...] or Any"))
             continue
         fields[parameter.name] = schema
-        if parameter.default is parameter.empty and not optional:
+        if nullable:
+            nullable_fields.append(parameter.name)
+        if parameter.default is parameter.empty:
             required.append(parameter.name)
     examples = list(entry["examples"] or [])
     if entry["example"] is not None:
         examples.insert(0, {"args": entry["example"]})
     declaration = {
         "name": name, "effect": entry["effect"], "description": description,
-        "input": {"kind": "object", "fields": fields, "required": required},
+        "input": {"kind": "object", "fields": fields, "required": required, "nullable": nullable_fields},
         "output": {"kind": "json"},
         "fences": "none" if unfenced else "graph",
     }

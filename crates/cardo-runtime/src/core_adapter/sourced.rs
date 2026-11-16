@@ -17,11 +17,9 @@
 //!   another client changed meanwhile refuses `stale_read`; a change to
 //!   any other node rebases (wire v3 §5). The caller's own fence is checked
 //!   when the call is dispatched.
-//! - **Its edits are core edits**: `set`, `patch`, `link`, `unlink` and
-//!   `remove` (the node verbs' arguments with `kind`, on any type the
-//!   registry declares, `handlers_only` included) and `upsert` and
-//!   `remove_by_key`. They are staged with `stage_core`, so the app's own
-//!   rules judge them and the app's edit decoder is not involved.
+//! - **Its edits use one vocabulary.** Core edits use `stage_core`;
+//!   app edits pass as one ordered list to the host decoder and use
+//!   ordinary staging. Both paths use the same premise and checks.
 //!
 //! The commit enters the graph's lane: a proposal that arrives while
 //! another command holds it parks and commits when the lane is handed on.
@@ -283,6 +281,51 @@ where
         result
     }
 
+    /// Keep a proposal whole: an app decoder may return one batch for
+    /// several wire edits. Core decoding still uses the current candidate.
+    pub(super) fn decode_proposal(
+        &self,
+        wire: Value,
+        data: &cardo_core::graph_data::GraphData,
+        context: &cardo_core::Context,
+    ) -> Result<ProposalEdits<D::Edit>, DispatchFailure> {
+        let items = wire
+            .as_array()
+            .ok_or_else(|| failure("worker_result_invalid", "edits must be an array"))?;
+        let mut core = false;
+        let mut app = false;
+        for (index, item) in items.iter().enumerate() {
+            if !item.is_object() {
+                return Err(failure(
+                    "worker_result_invalid",
+                    &format!("edits[{index}] must be an object"),
+                ));
+            }
+            match item.get("kind").and_then(Value::as_str).unwrap_or_default() {
+                "set" | "patch" | "link" | "unlink" | "remove" | "upsert" | "remove_by_key" => {
+                    core = true
+                }
+                _ => app = true,
+            }
+        }
+        if core && app {
+            return Err(rooted(
+                failure(
+                    "edit_rejected",
+                    "a proposal holds core edits or the app's own edits, not both",
+                ),
+                &wire,
+            ));
+        }
+        if app && self.sourced_app_edits {
+            (self.decode_edits)(wire.clone())
+                .map(ProposalEdits::App)
+                .map_err(|error| rooted(refused(error), &wire))
+        } else {
+            decode_edits(wire, data, context).map(ProposalEdits::Core)
+        }
+    }
+
     fn stage_proposal(
         &mut self,
         command_id: CommandId,
@@ -298,15 +341,21 @@ where
         } = proposal;
         let context = self.context();
         let doc = self.graph(&graph_id)?;
-        let edits = decode_edits(wire.clone(), doc.graph_data(), &context)?;
+        let edits = self.decode_proposal(wire, doc.graph_data(), &context)?;
         let origin = Origin::new(&operation, "runtime").with_cause(cause);
-        let stage = crate::guard::guarded(&operation, || {
-            doc.stage_core(&target, edits, origin, &context)
+        let stage = crate::guard::guarded(&operation, || match edits {
+            ProposalEdits::Core(edits) => doc.stage_core(&target, edits, origin, &context),
+            ProposalEdits::App(edits) => doc.stage(&target, edits, origin, &context),
         })
         .map_err(|panic| panic.refusal(&operation, crate::guard::graph_call_effect()))?
         .map_err(refused)?;
         self.commit_stage(command_id, &graph_id, stage, Some(value))
     }
+}
+
+pub(super) enum ProposalEdits<E> {
+    Core(Vec<cardo_core::CoreEdit>),
+    App(Vec<E>),
 }
 
 /// A sourced call's answer with nothing staged. `fence` is the snapshot's
