@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -61,8 +62,16 @@ def stop(profile, process):
     process.wait(timeout=profile.timeout)
 
 
-def record(profile, process):
-    value = json.loads(profile.record.read_text())
+def record(profile, process, deadline=None):
+    def snapshot():
+        try:
+            return json.loads(profile.record.read_text())
+        except FileNotFoundError:
+            return {}
+    until = deadline if deadline is not None else time.monotonic() + profile.timeout
+    wait_for(lambda: snapshot().get('state') == 'serving', max(0, until - time.monotonic()),
+             'record: reaches serving', lambda: {'state': snapshot().get('state')})
+    value = snapshot()
     check(value.get('name') == profile.mount and isinstance(value.get('app'), str) and value['app'] == profile.mount.split(':', 1)[0],
           'record: mount and app', value)
     check(value.get('socket') == str(profile.socket) and value.get('pid') == process.pid,
@@ -132,6 +141,7 @@ def grade(profile, workdir):
     process = None
     with (workdir / 'host.out').open('w') as output:
         try:
+            deadline = time.monotonic() + profile.timeout
             process = launch(profile.start, output)
             def ready():
                 check(process.poll() is None, 'setup: host remains running', process.returncode)
@@ -141,8 +151,8 @@ def grade(profile, workdir):
                     return True
                 except OSError:
                     return False
-            wait_for(ready, profile.timeout, 'setup: socket serves')
-            cell('record', lambda: record(profile, process))
+            wait_for(ready, max(0, deadline - time.monotonic()), 'setup: socket serves')
+            cell('record', lambda: record(profile, process, deadline))
             def over_socket(fn):
                 wire = Wire(str(profile.socket), timeout=profile.timeout)
                 try:
@@ -157,7 +167,8 @@ def grade(profile, workdir):
                 cell('reload', lambda: reloads.hot(str(profile.socket), str(profile.directory), profile.timeout))
             stop(profile, process)
             def removed():
-                check(not profile.record.exists(), 'record: removed after product stop', str(profile.record))
+                wait_for(lambda: not profile.record.exists(), profile.timeout,
+                         'record: removed after product stop', str(profile.record))
             if results['record']['status'] == 'pass':
                 cell('record', removed)
             if profile.stop_supported:
@@ -300,6 +311,32 @@ def prove_red(binary, cli, workdir, logdir=None):
     return failures
 
 
+def prove_record_readiness(binary, cli, workdir, logdir=None):
+    """A serving socket may precede publication of its serving record."""
+    destination = Path(logdir or workdir)
+    destination.mkdir(parents=True, exist_ok=True)
+    delayed = reference_profile(binary, cli, Path(workdir) / 'delayed', True)
+    delayed.start.append('--delay-record')
+    results = grade(delayed, Path(workdir) / 'delayed-evidence')
+    check(all(cell['status'] == 'pass' for cell in results.values()),
+          'record: a serving write delayed by one second passes', results)
+    (destination / 'record-delayed.json').write_text(json.dumps(results, indent=2) + '\n')
+    print('PASS record: serving write delayed by one second', flush=True)
+
+    never = reference_profile(binary, cli, Path(workdir) / 'never', True)
+    never.start.append('--never-serving-record')
+    never.directory = None
+    never.fail_start = None
+    results = grade(never, Path(workdir) / 'never-evidence')
+    cell = results['record']
+    went_red = cell['status'] == 'fail' and 'record: reaches serving' in cell['reason'] and 'starting' in cell['reason']
+    check(went_red and all(result['status'] != 'fail' for name, result in results.items() if name != 'record'),
+          'record: never publishing serving fails its own assertion', results)
+    (destination / 'record-never-serving.red.json').write_text(json.dumps(
+        {'class': 'record', 'went_red': went_red, 'results': results}, indent=2) + '\n')
+    print('PASS red record: never publishes serving; record cell times out with state starting', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', required=True)
@@ -321,6 +358,7 @@ def main():
             failures += result['status'] == 'fail'
     if args.prove_red:
         failures += prove_red(Path(args.binary).resolve(), Path(args.cli).resolve(), Path(args.workdir) / 'red', args.log_dir)
+        prove_record_readiness(Path(args.binary).resolve(), Path(args.cli).resolve(), Path(args.workdir) / 'readiness', args.log_dir)
     return bool(failures)
 
 

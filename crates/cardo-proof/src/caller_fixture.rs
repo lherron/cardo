@@ -50,13 +50,24 @@ fn refused_provider() -> ProviderDeclarations {
 }
 pub fn run() -> Exit {
     let argv: Vec<String> = std::env::args().collect();
+    let delay_record = argv.iter().any(|a| a == "--delay-record");
+    let never_serving_record = argv.iter().any(|a| a == "--never-serving-record");
     let surface_stop = argv.iter().any(|a| a == "--surface-stop");
     let fail_start = argv.iter().any(|a| a == "--fail-start");
     if argv.iter().any(|a| a == "--parts") {
         let words: Vec<String> = argv
             .into_iter()
             .skip(2)
-            .filter(|a| a != "--parts" && a != "--fail-start" && a != "--surface-stop")
+            .filter(|a| {
+                !matches!(
+                    a.as_str(),
+                    "--parts"
+                        | "--fail-start"
+                        | "--surface-stop"
+                        | "--delay-record"
+                        | "--never-serving-record"
+                )
+            })
             .collect();
         let (args, rest) = Args::parse(&words).unwrap();
         assert!(rest.is_empty());
@@ -129,10 +140,17 @@ pub fn run() -> Exit {
             }
         };
         kernel.log_dirs(logger.clone());
-        let record = record.serving(kernel.client().unwrap().host_incarnation());
+        let wire = kernel.bind(&socket).unwrap();
+        if delay_record {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let record = if never_serving_record {
+            record
+        } else {
+            record.serving(kernel.client().unwrap().host_incarnation())
+        };
         record.write(&record_path).unwrap();
         kernel.set_status(json!({"record":record.to_json()}));
-        let wire = kernel.bind(&socket).unwrap();
         logger.info("kernel.serving", json!({"mount":"caller-fixture"}));
         ready_line(&socket, json!({"parts":true}));
         let surviving_host = if surface_stop {
