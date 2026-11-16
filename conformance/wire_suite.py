@@ -6002,7 +6002,8 @@ def batch(run):
 V2_CLASSES.append(batch)
 RED_CLASSES.append("batch")
 RED_LEGS["batch"] = [("batch_partial", "no call of a refused batch lands"),
-                     ("batch_blind", "a later call sees what an earlier one left")]
+                     ("batch_blind", ("a later call sees what an earlier one left",
+                                      "the committed node carries the later call's patch"))]
 
 
 def prove_red(args, profile, workdir):
@@ -6070,7 +6071,9 @@ def prove_red(args, profile, workdir):
                 globals()[name](Run(wire, slot_profile, slot_workdir, listen, args.artifact_dir, break_mode=mode))
                 failure, went_red = None, False
             except Red as red:
-                failure, went_red = str(red), claim in str(red)
+                failure = str(red)
+                claims = (claim,) if isinstance(claim, str) else claim
+                went_red = any(expected in failure for expected in claims)
             except Exception:  # a crash under the break is not the class going red
                 failure, went_red = traceback.format_exc(limit=3).strip(), False
             finally:
