@@ -6,15 +6,15 @@ title: Declared apps, one cardo CLI and protocol 3
 decision: APPROVE
 decided_by: daedalus
 decided_at: 2026-11-16
-task: T-13611
-task_slug: directory-names-and-metadata
+task: T-13651
+task_slug: own-directory-shipped-environment
 
 approved_source:
-  draft: r27
+  draft: r28
   contract: docs/cardo-lattice-v1.md
-  normative_sections: "0-34 and 36"
-  submission: EN-55418
-  repository_revision_reviewed: c82c812
+  normative_sections: "0-34 and 36-37"
+  submission: EN-55722
+  repository_revision_reviewed: f020ea1
 
 previous_approval:
   draft: r2
@@ -25,8 +25,10 @@ previous_approval:
   repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
 
 scope: >-
-  Approves the canonical r27 lattice v1 design at c82c812. Section 36 and
-  its amendments to sections 3.1, 3.4, 9.2 and 10 add protocol 3.1 openings;
+  Approves the canonical r28 lattice v1 design at f020ea1. Section 37 and
+  the exception in section 3.7 place own-directory packages in the product's
+  shipped environment, on Lance's 2026-11-16 ruling. No wire change is made.
+  Section 36 and its amendments to sections 3.1, 3.4, 9.2 and 10 add protocol 3.1 openings;
   protocol 3.0 remains frozen at protocol-3.0 (c363992). It supersedes
   earlier lattice approval boundaries where the submitted revisions change
   them, including Lance's decisions carried in r6-r10. Those revisions had
@@ -36,6 +38,85 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: r28-own-directory-shipped-environment
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-16
+    task: T-13651
+    task_slug: own-directory-shipped-environment
+    submission: EN-55722
+    draft: r28
+    source: docs/cardo-lattice-v1.md
+    repository_revision_reviewed: f020ea1
+    normative_sections: "3.7 exception and 37"
+    scope: >-
+      Approves the own-directory exception to directory-owned environments,
+      implementing Lance's Share ruling of 2026-11-16. Protocol remains 3.1.
+      This is design approval, not an implementation grade.
+    boundaries:
+      - >-
+        Only directories in the Rust app's own-directory path list use the
+        product's shipped environment, independent of the data root. Their
+        handlers, programs and long calls use App::python or the product's
+        default runtime.json pin, with cardo's package first on the path.
+        Listing still does not load a directory. Each directory retains
+        its separate handler process.
+      - >-
+        After its package install succeeds, the product installer writes
+        each own directory's requirements.txt bytes as <directory name>.txt
+        in the app-named records directory, defaulting to own-requirements/
+        beside runtime.json. A kernel only reads the environment and records.
+        An own directory with requirements loads only when its record's
+        bytes equal the file. Missing or unequal records refuse
+        dependencies_not_installed, name the record path and direct the
+        operator to reinstall the app. A startup refusal refuses startup;
+        a runtime load refusal leaves the app serving without the directory.
+        Reload mismatch preserves the serving generation. An own directory
+        without requirements needs no record.
+      - >-
+        Every other directory retains section 3.7's root-owned environment,
+        explicit deps install, load/install exclusion and mismatch refusal.
+        cardo deps install does not prepare an own directory's shipped
+        environment. Offline cardo check does not infer binary ownership.
+        Inspection of installed packages and included requirements files
+        remains the product installer's responsibility. Conflicting package
+        versions and sibling package isolation within an app's own-directory
+        environment are unsupported. Kernels never build, repair or write
+        that environment or its records.
+    law_disposition: >-
+      Amends cardo.lattice-v1's r15 environment boundary for own directories
+      only, on Lance's explicit authority. Preserves per-directory handler
+      processes, kernel read-only package authority, third-party environment
+      ownership, atomic registry publication and generation fencing. No wire
+      amendment or separate accepted-risk record is created.
+    acceptance:
+      source: "docs/cardo-lattice-v1.md section 37 at f020ea1"
+      gates: >-
+        Two requester-run installed-build scripts retained under T-13651:
+        two own directories import shipped packages on a fresh root without
+        root venvs while a non-own directory still requires deps install;
+        absent records or changed own requirements refuse startup and a
+        hot-reload mismatch retains answering operations.
+    verification:
+      method: >-
+        Submitted diff, active lattice and programs contracts, task ruling,
+        supplied reproduction log, and own-directory, environment selection,
+        load/reload and interpreter-pin source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-55722
+        - "T-13651 comment C-37812: Lance's Share ruling"
+        - "docs/cardo-lattice-v1.md:221, 1081-1107 at f020ea1"
+        - "crates/cardo-app/src/environment.rs:74-100"
+        - "crates/cardo-app/src/dir.rs:269-282, 413-448, 586-603"
+        - "crates/cardo-app/src/dir/reload.rs:338-349"
+        - "crates/cardo-execution/src/interpreter.rs:30-53, 64-120"
+        - architecture/contracts/cardo-programs-v1.yaml
+        - >-
+          FREQUENCY (observed): T-13610/shipped-environment-repro.log has one fresh-root start
+          refused dependencies_not_installed in the one supplied run;
+          existing selector requires a root venv on every requirements load.
   - id: r27-own-directories-metadata-and-checks
     decision: APPROVE
     decided_by: daedalus
@@ -1111,15 +1192,22 @@ boundaries:
     exposes declared operations as JSON Schema tool definitions; CLI tool
     definitions remain deferred.
   - >-
-    Python dependencies are installed explicitly into one environment per
-    directory at state/<directory name>/venv, shared read-only by kernels
-    loading that directory. Install refuses while any live registry record
+    Except for an app's own directories under r28, Python dependencies are
+    installed explicitly into one environment per directory at
+    state/<directory name>/venv, shared read-only by kernels loading that
+    directory. Install refuses while any live registry record
     lists the directory; installers serialize on its lock, and load takes
     that lock from environment checking through registry publication.
     Dependencies change through unload/install/load, preserving the host
     pid. Kernels refuse mismatched requirements. Install failure leaves no
     environment until a successful install; numbered environments, pruning,
     implicit installs and install-time preservation are not promised.
+    Own directories instead use the product installer's shipped environment
+    from the app's pin, independent of the data root, with byte-equal
+    installer-written requirements records gating load and reload. Kernels
+    only read these records and packages; each directory retains its handler
+    process. Shipped package contents and included requirements files remain
+    the installer's responsibility under section 37.
   - >-
     Cardo run executes operator scripts outside kernels with bounded output
     and duration and retained run artifacts. Graph batches queue permitted
@@ -1242,6 +1330,12 @@ law_disposition:
       reuse with candidate-state invalidation and accumulated duration
       charging. R26 withdraws repeatable timeout admission; it preserves
       completed non-timeout replay equivalence and operation-only writes.
+    - >-
+      R28 amends r14-r15 environment ownership for the app's own directories
+      only, on Lance's 2026-11-16 ruling: the product installer ships their
+      shared environment and requirements records independently of the root.
+      Kernels only read them; per-directory handler processes and all other
+      directories' environments retain their existing boundaries.
   preserved: >-
     Protocol 2 kernels and their existing contracts are unchanged. Other
     routing, isolation and core-semantic boundaries remain in force except
@@ -1287,10 +1381,13 @@ review_disposition:
     their intended destinations. Section 12 gate 4 exercises the cited path.
 
 verification:
-  method: Canonical r27, revision diffs, active contracts, directory/registry/staging and product source reading.
+  method: Canonical r28, revision diffs, active contracts, directory/registry/staging, environment/interpreter and product source reading.
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
+    - EN-55722
+    - "docs/cardo-lattice-v1.md section 37 and section 3.7 exception at f020ea1"
+    - "r28 amendment verification above records its source evidence and ruling provenance"
     - EN-55418
     - "docs/cardo-lattice-v1.md section 36 at c82c812"
     - "r27 amendment verification above records its source evidence and product provenance"
