@@ -5,14 +5,26 @@ use cardo_core::{Context, CoreEdit, CoreRules, Format, PreparedCheck, Refusal, R
 use serde_json::json;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Clone)]
 struct HostBatch(Vec<CoreEdit>);
-struct HostRules;
+struct HostRules(Arc<AtomicBool>);
 impl Rules for HostRules {
     type Edit = HostBatch;
+    fn validate(&self, _: &im::OrdMap<String, Arc<Node>>, _: &Context) -> Result<(), Refusal> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(Refusal::invalid(
+                "fixture_whole_graph",
+                "the fixture rules refuse this stage",
+            ));
+        }
+        Ok(())
+    }
     fn apply(
         &self,
         candidate: &mut Candidate,
@@ -50,6 +62,15 @@ impl Rules for HostRules {
             .created
             .iter()
             .chain(&changes.changed)
+            .chain(
+                nodes
+                    .get_key_value("noedit-check")
+                    .filter(|_| {
+                        !changes.created.contains("noedit-check")
+                            && !changes.changed.contains("noedit-check")
+                    })
+                    .map(|(id, _)| id),
+            )
             .filter_map(|id| nodes.get(id))
             .filter(|n| n.type_name == "openings.host")
             .map(|n| PreparedCheck {
@@ -141,8 +162,23 @@ pub fn run() -> Exit {
         Ok(vec![HostBatch(edits)])
     };
     let stats = serde_json::from_value(json!({"name":"openings.decoder_stats", "effect":"read", "fences":"none", "input":{"kind":"object","fields":{}}, "output":{"kind":"json"}})).unwrap();
-    app.rules(|| HostRules, decode).graph(spec).provider_json(json!({"provider":"openings","version":"1",
+    let refuse_rules = Arc::new(AtomicBool::new(false));
+    let rule_control = refuse_rules.clone();
+    let noop = GraphHandler::<HostRules>::new("openings.noop", "openings", move |_, _, args| {
+        rule_control.store(args["refuse_rules"] == true, Ordering::SeqCst);
+        let value = json!({"label": args["label"]});
+        Ok(if args["explicit"] == true {
+            cardo_app::OperationResult::write(value, vec![])
+        } else {
+            cardo_app::OperationResult::read(value)
+        })
+    });
+    app.rules(move || HostRules(refuse_rules.clone()), decode).graph(spec).provider_json(json!({"provider":"openings","version":"1",
         "node_types":[{"name":"openings.host","schema_version":1,"root":true,"edits":"generic","payload":{"kind":"object","fields":{"n":{"kind":"integer"}}}}],
-        "operations":[{"name":"openings.rust_registry","effect":"read","fences":"document","input":{"kind":"object","fields":{}},"output":{"kind":"json"}}]}))
-        .handlers::<cardo_app::Handler<HostRules>>([Unfenced::new(stats, move |_| { let sizes=observed.lock().unwrap(); Ok(json!({"calls":sizes.len(),"sizes":*sizes})) }).into(), GraphHandler::<HostRules>::new("openings.rust_registry","openings",|_,ctx,_| Ok(cardo_app::OperationResult::read(ctx.registry().to_json()))).into()]).run()
+        "operations":[{"name":"openings.rust_registry","effect":"read","fences":"document","input":{"kind":"object","fields":{}},"output":{"kind":"json"}},
+            {"name":"openings.noop","effect":"write","fences":"document","input":{"kind":"object","fields":{
+                "explicit":{"kind":"boolean","description":"Return an explicit empty write instead of a read value."},
+                "label":{"kind":"string","description":"The ordered result label."},
+                "refuse_rules":{"kind":"boolean","description":"Make whole-graph rules refuse the stage."}},"required":["explicit","label"]},"output":{"kind":"json"}}]}))
+        .handlers::<cardo_app::Handler<HostRules>>([Unfenced::new(stats, move |_| { let sizes=observed.lock().unwrap(); Ok(json!({"calls":sizes.len(),"sizes":*sizes})) }).into(), GraphHandler::<HostRules>::new("openings.rust_registry","openings",|_,ctx,_| Ok(cardo_app::OperationResult::read(ctx.registry().to_json()))).into(), noop.into()]).run()
 }

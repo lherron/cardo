@@ -481,6 +481,18 @@ impl<E> Stage<E> {
         &self.core
     }
 
+    /// The original fence of a batch that proposed no host or kernel edits.
+    /// A runtime may finish this checked stage without committing, after
+    /// checking this fence and the stage's registry generation again.
+    /// Real edits whose final candidate is unchanged are still commits.
+    pub fn no_edit_batch_fence(&self) -> Option<WholeGraphFence> {
+        (self.batched && self.edits.is_empty() && self.core.is_empty()).then(|| WholeGraphFence {
+            graph_id: self.graph_id.clone(),
+            session: self.session.clone(),
+            revision: self.base_revision,
+        })
+    }
+
     pub fn extension_checks(&self) -> &BTreeSet<String> {
         &self.extension_checks
     }

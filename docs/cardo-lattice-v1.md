@@ -152,6 +152,9 @@ def archive(graph: Graph, older_than_days: int = 30) -> dict:
 - The input schema comes from the parameters and their annotations, the description from the docstring, and each parameter's description from a `:param name:` line. A parameter with no annotation, or with no `:param` line, refuses the load (§6.1 requires a description for every argument).
 - A write handler receives a read-only snapshot and returns proposed edits, exactly as an extension operation does today (semantics §6.2). Its reads are recorded and become the node-scoped fence of its proposal. This builds the automatic read recording that semantics §12 lists as not built, for handlers only.
 - A read handler (`effect="read"`) returns a value and proposes nothing.
+- A write declaration can also return a value without proposing edits, or an
+  explicit empty proposal. A batch of such calls still runs its ordinary
+  validation and checks before answering without a commit (§5.7).
 - An unfenced handler (`graph=None` in the decorator) is addressed to the app, not to a graph, and may act outside cardo: call another system, or write the app's store when it has one (§9.3).
 - **A handler may read who is calling.** Any handler, short or long, in a directory or a program, may take a parameter named `ctx`. `ctx.caller` is the request's caller as the kernel admitted it: the envelope's `caller` member on a stock kernel, or what the host put there (§9.2, Caller) on one that admits callers itself. It is `None` when the request named none. `ctx` is never part of the published input schema, so no client can pass it as an argument. cardo carries the caller and enforces nothing with it (§13.1).
 - A handler never holds kernel state between calls. State lives in a graph, in a ledger (§3.11) or in the app's own store.
@@ -493,6 +496,19 @@ print(done.value)                                  # results exist after the blo
 - On the wire it is one new built-in, `graph.batch {graph, target, calls: [{op, args}]}`. A call may be a generic node verb or any operation its provider declares with `fences_on: "graph"`, `effect: "write"`, `kind: "command"`, on that one graph. An operation that declares `idempotency` or `holds`, an unfenced one, an ingest one, or a read refuses the batch `batch_call_unsupported` with the call's index.
 - The kernel applies the calls in order to one candidate. Each handler, Rust or Python, sees the candidate as the calls before it left it, so "add, then lay out" works. Schema and structural checks run as each call's edits are applied; the app's rules run once, on the final candidate. The write lane is held from the first call to the commit, as it is for one extension operation today (semantics §4.3).
 - It is atomic: one revision, one receipt, one undo step, or nothing. A refusal from any call refuses the batch, with that call's refusal under `details.call: {index, op}`.
+- A nonempty batch whose calls propose no host or core edits succeeds with its
+  ordered `{results}` and no commit: no revision, receipt/event, undo/redo change
+  or per-commit store write. The fence and saved native state remain unchanged.
+  This includes Rust read-valued writes and explicit empty proposals, sourced
+  handlers and program workers, queued or after cached/uncached previews.
+  Finish the candidate and run whole-graph and prepared checks normally,
+  including checks after a resumed preview; final fence/generation guards,
+  invalidation and elapsed-time accounting still apply. Empty `calls` remains
+  invalid. The criterion is the accumulated proposed edits, not node equality:
+  set-to-same-value and cancelling real edits still make one normal commit,
+  as do mixed no-edit/real-edit batches. This rule is batch-only; direct-call,
+  ingest and migration completion paths are unchanged. Explicit id reservations
+  retain their existing allocator semantics even when nothing commits.
 - One fence covers the batch, whole-graph or node-scoped. The reply carries `results`, one per call in order, and the placeholders take their values from it.
 - At most 1,000 calls; more refuses `batch_too_large`.
 - One deadline covers the whole batch, from its first call to the commit: 30 seconds by default, declared in discovery as `batch_seconds_max`. A batch that passes it refuses `batch_timeout` with the index of the call that was running, commits nothing and releases the write lane.

@@ -1104,6 +1104,24 @@ where
         }
         let context = self.context();
         let graph = self.graphs.get_mut(id).expect("checked document");
+        if let Some(fence) = stage.no_edit_batch_fence() {
+            graph
+                .check_target(&Target::Fence(Fence::WholeGraph(fence)))
+                .map_err(refused)?;
+            if stage.generation() != context.generation() {
+                return Err(failure(
+                    "registry_generation_moved",
+                    "provider generation changed during operation",
+                ));
+            }
+            return Ok(AdapterDispatchReport {
+                disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                    value: value.unwrap_or_else(|| json!({})),
+                }),
+                changes: vec![],
+                shutdown_persistence: None,
+            });
+        }
         let stage = rebase_guarded(graph, stage, &context)?;
         let receipt =
             crate::perf::span("commit", || graph.commit(stage, &context)).map_err(refused)?;
