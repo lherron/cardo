@@ -112,9 +112,10 @@ pub enum Durability {
 }
 
 /// A graph the app opens at start. Its file is
-/// `<root>/state/<app>/<instance>/graphs/<graph>.doms.json`, restored when
-/// it exists. The format names the saved file's identity: a file without
-/// it, or with another, refuses `format_required`.
+/// `<root>/state/<app>/<instance>/graphs/<graph>.doms.json`, or the file
+/// named by [`GraphSpec::at`], restored when it exists. The format names
+/// the saved file's identity: a file without it, or with another, refuses
+/// `format_required`.
 #[derive(Clone, Debug)]
 pub struct GraphSpec {
     pub graph: String,
@@ -125,6 +126,7 @@ pub struct GraphSpec {
     pub ingest_only: bool,
     pub app_written: bool,
     pub existing: bool,
+    pub file: Option<PathBuf>,
 }
 
 impl GraphSpec {
@@ -139,6 +141,7 @@ impl GraphSpec {
             ingest_only: false,
             app_written: false,
             existing: false,
+            file: None,
         }
     }
 
@@ -146,6 +149,18 @@ impl GraphSpec {
     /// A missing file refuses startup with `graph_missing` and its path.
     pub fn existing(mut self) -> GraphSpec {
         self.existing = true;
+        self
+    }
+
+    /// Keep this graph in `file`, a file the operator names (a document
+    /// editor's `PATH` argument), not under the app's managed graphs
+    /// directory. The graph is restored from it when it exists, `.existing()`
+    /// checks it, and every save writes it. A relative path is taken from
+    /// the working directory at this call. `cardo graphs move` does not
+    /// reach such a graph: its file is the operator's to move.
+    pub fn at(mut self, file: impl AsRef<Path>) -> GraphSpec {
+        let file = file.as_ref();
+        self.file = Some(std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf()));
         self
     }
 
@@ -172,8 +187,11 @@ impl GraphSpec {
         self
     }
 
-    /// Where this graph is saved under `graphs`.
+    /// Where this graph is saved: its own file, or under `graphs`.
     pub fn path(&self, graphs: &Path) -> PathBuf {
+        if let Some(file) = &self.file {
+            return file.clone();
+        }
         graphs.join(format!("{}.doms.json", self.graph))
     }
 }

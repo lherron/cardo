@@ -14,7 +14,31 @@ fn refusal() -> Failure {
         .with_details(json!({"taken":false,"exit_code":7}))
 }
 pub fn run() -> Exit {
-    let (app, ()) = App::with_arguments("conversion-fixture", "conversion-fixture", |_| Ok(()));
+    // `--file PATH [--existing]` adds a graph kept in a file of the caller's.
+    let (app, file) = App::with_arguments(
+        "conversion-fixture",
+        "conversion-fixture [--file PATH [--existing]]",
+        |rest| {
+            Ok(rest
+                .iter()
+                .position(|a| a == "--file")
+                .and_then(|i| rest.get(i + 1))
+                .map(|path| {
+                    let spec = GraphSpec::new("file", Format::new("conversion", 1))
+                        .durability(cardo_app::Durability::ExplicitSave)
+                        .at(path);
+                    if rest.iter().any(|a| a == "--existing") {
+                        spec.existing()
+                    } else {
+                        spec
+                    }
+                }))
+        },
+    );
+    let app = match file {
+        Some(spec) => app.graph(spec),
+        None => app,
+    };
     let mut commit = declaration("conversion.commit");
     commit.fences = cardo_core::OperationFences::Graph;
     app.stop_unsupported("stop the enclosing daemon with launchctl").current(|op, graph| if op == "conversion.owned" { Some("world".to_string()) } else { (op == "conversion.current")
