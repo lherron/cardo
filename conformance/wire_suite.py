@@ -154,6 +154,13 @@ class Wire(harness.Wire):
         super().__init__(path, timeout)
         # Protocol 3 names the owner on every request (wire v3 §owners).
         self.owner = owner
+        self.graph_modes = {}
+
+    def call(self, op, args=None):
+        response = super().call(op, args)
+        if V.v3 and op == "graph.open" and response.get("ok"):
+            self.graph_modes[(args or {}).get("graph")] = dict(args or {})
+        return response
 
     def line(self, text):
         if self.owner is not None:
@@ -253,9 +260,13 @@ class Profile:
         """Where a host the suite serves in `work` listens."""
         return os.path.join(work, "host.sock")
 
+    def host_flags(self, argv):
+        """Protocol flags for this product's serve argv; a product may return []."""
+        return V.host_flags(argv)
+
     def serve_host(self, argv, log, env=None):
-        """The host the restart class serves from serve_argv's argv."""
-        return Host(argv, log, env)
+        """The host the suite serves from the profile's own argv and flags."""
+        return Host(argv, log, env, profile=self)
 
     # Why the target cannot delete one of the suite's rows, or None: the
     # query class's delete assertions then grade N/A with this reason.
@@ -503,6 +514,8 @@ class CardoProfile(Profile):
 
     def plain_node(self, run, doc):
         """Commits a node of a type that declares no attachable; answers its id."""
+        if getattr(self, "verb_type", None) not in generic_types(run):
+            return None
         links = self.verb_scaffold(run, doc)
         _verb(run, doc, "node.set", {"id": "plain-1", "type": self.verb_type, "payload": self.verb_payload(1),
                                      "links": links})
@@ -716,7 +729,7 @@ class ServedProductProfile(FoundryProfile):
         self.scratch = tempfile.mkdtemp(prefix=self.SCRATCH, dir="/tmp")
         self.fake = self.make_fake(self.scratch)
         socket_path = self.host_socket(self.scratch)
-        self.host = Host(self.serve_argv(self.host_binary, socket_path, None),
+        self.host = self.serve_host(self.serve_argv(self.host_binary, socket_path, None),
                          os.path.join(self.workdir, self.LOG))
         return socket_path
 
@@ -1630,6 +1643,9 @@ def revision(run):
     _, revision_now, ids2 = run.state(doc)
     check(revision_now == doc["revision"] and {"a", "b"} <= ids2, "the readback shows the committed revision and nodes",
           {"revision": revision_now, "ids": sorted(ids2)})
+    if check_history_refusal(run, doc):
+        check_history_refusal(run, doc, redo=True)
+        return
     for redo, expect in [(False, ids2 - {"b"}), (False, ids0), (True, ids2 - {"b"})]:
         response = p.undo(run.wire, doc, redo=redo)
         check(response.get("ok") is True, f"{'redo' if redo else 'undo'} succeeds", response)
@@ -1686,7 +1702,7 @@ def persistence(run):
     check(saved["revision"] == wire_revision - p.created_revision, "the file carries the core revision",
           {"file": saved["revision"], "wire": wire_revision, "created_revision": p.created_revision})
     node_ids = [node["id"] for node in saved["nodes"]]
-    check(node_ids == sorted(node_ids) and ids <= set(node_ids), "nodes are saved in id order, every authored node included",
+    check(node_ids == sorted(node_ids) and ids <= {p.logical(node) for node in saved["nodes"]}, "nodes are saved in id order, every authored node included",
           node_ids)
     new_session, loaded_revision = p.load(wire, doc, path)
     check(loaded_revision == wire_revision, "a load restores the saved revision",
@@ -1728,6 +1744,11 @@ CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generat
 # The classes that grade a client's fenced writes: N/A on a kernel whose
 # discovery declares no client write op (wire v2 §0 ruling).
 CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence", "refusal_detail"]
+GRAPH_CLASSES = {"fence", "revision", "atomicity", "persistence", "query", "replay", "restart",
+                 "durable", "subscriptions", "cause", "node_verbs", "refusal_detail", "resources",
+                 "idempotency", "ingest", "ingest_ledger", "rebuild_live", "bootstrapping",
+                 "keyed_one_batch", "keyed_unknown_target", "keyed_cascade", "keyed_relink", "perf", "batch",
+                 "routing", "owners", "held_answers"}
 # The wire v2 classes the red leg proves red behind break_proxy.py --mode
 # <class> (wire v2 §0).
 RED_CLASSES = ["envelope", "fence", "revision", "atomicity", "persistence", "generation",
@@ -1783,6 +1804,50 @@ def client_write_ops(run):
     operations = run.wire.ok("registry.discover")["result"].get("operations", [])
     return sorted(op["name"] for op in operations if isinstance(op, dict) and op.get("provider") != "cardo"
                   and op.get("kind") == "command" and op.get("effect") == WRITE and op.get("fences_on") == V.DOC)
+
+
+def graph_available(run):
+    """A graph/type/ingest surface, as discovered before lifecycle probes."""
+    if not V.v3:
+        return True
+    catalog = _discover(run)
+    fixture_providers = {PROBE["provider"], getattr(run.p, "GEN", {}).get("provider"),
+                         getattr(run.p, "SCRATCH", {}).get("provider")}
+    types = [t for t in catalog.get("node_types", [])
+             if t.get("provider") != "cardo" and t.get("provider") not in fixture_providers]
+    if types or any(op.get("provider") != "cardo" and
+                    (op.get("kind") == "ingest" or op.get("fences_on") == V.DOC)
+                    for op in catalog.get("operations", [])):
+        return True
+    return bool(run.wire.ok("kernel.status")["result"].get("graphs"))
+
+
+def history_refusal(run, doc):
+    """The graph policy the host advertised or the profile actually opened."""
+    if not V.v3:
+        return None
+    if run.wire.graph_modes.get(doc["id"], {}).get("ingest_only"):
+        return "projection_read_only"
+    graphs = run.wire.ok("kernel.status")["result"].get("graphs", [])
+    if any(g.get("graph") == doc["id"] and g.get("app_written") for g in graphs):
+        return "graph_read_only"
+    return None
+
+
+def check_history_refusal(run, doc, redo=False):
+    code = history_refusal(run, doc)
+    if code:
+        before = run.state(doc)
+        response = run.p.undo(run.wire, doc, redo=redo)
+        check(response.get("error", {}).get("code") == code, "the graph's declared policy refuses history writes", response)
+        _violations(response["error"], "a read-only graph's history refusal")
+        run.unchanged(doc, before, "refused history write")
+        return True
+    op, _ = _history(run.p, doc, redo)
+    if op not in _named(_discover(run)["operations"]):
+        print(f"N/A   {run.p.name} history: {op} is not declared")
+        return True
+    return False
 
 
 def query(run):
@@ -1922,13 +1987,16 @@ def query(run):
         # 5. Undo restores the row; close resets to nothing. (An ingest
         # target's binding may re-run after the undo rolls its cursor back,
         # so the reset is the first reset diff, not the fifth diff.)
-        response = p.undo(wire, doc)
-        check(response.get("ok") is True, "undo succeeds", response)
-        diff = next_diff(landed + 2, "undo yields a diff")
-        check(_ids(run, diff.get("upsert", [])) == ["m-2"]
-              and _at(diff["upsert"][0]["payload"], path("name")) == "loc", "undo restores the row", diff)
+        reset_after = landed + 1
+        if not check_history_refusal(run, doc):
+            response = p.undo(wire, doc)
+            check(response.get("ok") is True, "undo succeeds", response)
+            diff = next_diff(landed + 2, "undo yields a diff")
+            check(_ids(run, diff.get("upsert", [])) == ["m-2"]
+                  and _at(diff["upsert"][0]["payload"], path("name")) == "loc", "undo restores the row", diff)
+            reset_after += 1
         reset_fence = p.reset_session(wire, doc)
-        diff = wait_for(lambda: [d for d in stream.diffs()[landed + 2:] if d.get("reset")], 5,
+        diff = wait_for(lambda: [d for d in stream.diffs()[reset_after:] if d.get("reset")], 5,
                         "closing the document yields a reset diff", lambda: stream.events)[0]
         check(diff.get("fence") == reset_fence and isinstance(diff.get("rows"), list),
               "a session change resets to the new fence (or null when closed)", diff)
@@ -2059,8 +2127,8 @@ RESTART_CLASSES = ["restart"]
 class Host:
     """A kernel process the suite owns, on its own socket and state."""
 
-    def __init__(self, argv, log, env=None):
-        argv = list(argv) + V.host_flags(argv)
+    def __init__(self, argv, log, env=None, profile=None):
+        argv = list(argv) + (profile.host_flags(argv) if profile else V.host_flags(argv))
         with open(log, "a") as stderr:
             self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)
         ready = self.process.stdout.readline()
@@ -2207,7 +2275,7 @@ def durable(run):
     host = None
     try:
         with run.front(host_socket) as path:
-            host = Host(argv, log)
+            host = run.p.serve_host(argv, log)
             wire = Wire(path)
             try:
                 result = wire.ok("registry.discover")["result"]
@@ -2255,7 +2323,7 @@ def durable(run):
                   "a resume after a row replays exactly the rows after it", {"after": middle, "got": len(rows)})
             # 4. across a restart, the ledger cursor still resumes
             host.stop()
-            host = Host(argv, log)
+            host = run.p.serve_host(argv, log)
             reply, rows, stream = _rows(path, {"source": LEDGER, "after": c0, "incarnation": incarnation},
                                         "a ledger resume after the host restarted")
             stream.close()
@@ -2361,7 +2429,7 @@ def subscriptions(run):
     host = None
     try:
         with run.front(host_socket) as path:
-            host = Host(argv, os.path.join(work, "host.log"))
+            host = run.p.serve_host(argv, os.path.join(work, "host.log"))
             # 1. discovery lists each cursored subscription and the live count
             wire = Wire(path)
             try:
@@ -2535,7 +2603,7 @@ def cause(run):
     host = stream = wire = None
     try:
         with run.front(host_socket) as path:
-            host = Host(argv, os.path.join(work, "host.log"))
+            host = run.p.serve_host(argv, os.path.join(work, "host.log"))
             wire = Wire(path)
             leg = Run(wire, run.p, run.workdir, path)
             doc = leg.doc("cause")
@@ -2677,7 +2745,7 @@ def node_verbs(run):
         op = operations.get(name, {})
         check(op.get("provider") == "cardo" and (op.get("fences_on"), op.get("effect")) == (V.DOC, WRITE),
               f"{name} is discovered under cardo, fences_on document, effect write", op)
-    check(p.verb_type in generic_types(run) and p.domain_only_type not in generic_types(run),
+    check(p.verb_type in generic_types(run) and getattr(p, "domain_only_type", None) not in generic_types(run),
           "the profile's generic type is declared generic and its domain_only type is not", generic_types(run))
     errors = _named(result["errors"], "code")
     check(errors.get("edit_refused", {}).get("provider") == "cardo", "edit_refused is a base-provider error",
@@ -2723,17 +2791,23 @@ def node_verbs(run):
     _verb_refused(run, doc, "node.patch", {"id": "no-such-node", "set": {set_path: 1}}, "node_missing",
                   "node.patch of a missing node")
 
-    # 5. Every verb on a domain_only type refuses edit_refused, before staging.
-    _write(run, doc, [p.put_edit("d-1", p.domain_only_type, {"name": "d"})])
-    for op, args in [("node.set", {"id": "d-2", "type": p.domain_only_type, "payload": {}}),
-                     ("node.set", {"id": "d-1", "type": p.domain_only_type, "payload": {}}),
-                     ("node.patch", {"id": "d-1", "set": {"x": 1}}),
-                     ("node.link", {"id": "d-1", "hierarchy": "h", "parent": "g-1"}),
-                     ("node.unlink", {"id": "d-1", "hierarchy": "h"}),
-                     ("node.remove", {"id": "d-1"})]:
-        error = _verb_refused(run, doc, op, args, "edit_refused", f"{op} on a domain_only {p.domain_only_type}")
-        check(_detail_payload(error) == {"type": p.domain_only_type, "edits": "domain_only"},
-              f"{op}'s edit_refused names the type", error)
+    domain_only = getattr(p, "domain_only_type", None)
+    if domain_only in _named(result["node_types"]) and client_write_ops(run):
+        # 5. Every verb on a domain_only type refuses edit_refused, before staging.
+        _write(run, doc, [p.put_edit("d-1", p.domain_only_type, {"name": "d"})])
+        domain_id = next(row["id"] for row in _nodes(run, doc)[2].values() if row["type"] == p.domain_only_type and p.logical(row) == "d-1")
+        for op, args in [("node.set", {"id": "d-2", "type": p.domain_only_type, "payload": {}}),
+                         ("node.set", {"id": domain_id, "type": p.domain_only_type, "payload": {}}),
+                         ("node.patch", {"id": domain_id, "set": {"x": 1}}),
+                         ("node.link", {"id": domain_id, "hierarchy": "h", "parent": "g-1"}),
+                         ("node.unlink", {"id": domain_id, "hierarchy": "h"}),
+                         ("node.remove", {"id": domain_id})]:
+            error = _verb_refused(run, doc, op, args, "edit_refused", f"{op} on a domain_only {p.domain_only_type}")
+            check(_detail_payload(error) == {"type": p.domain_only_type, "edits": "domain_only"},
+                  f"{op}'s edit_refused names the type", error)
+
+    else:
+        print(f"N/A   {p.name} node_verbs domain-only refusal: no declared product-written domain-only fixture")
 
     # 6. Fences: a stale node read refuses stale_read, a stale revision stale_revision.
     read = {"kind": "node", "id": "g-1", "revision": _nodes(run, doc)[2]["g-1"]["updated_revision"]}
@@ -2862,14 +2936,28 @@ def refusal_detail(run):
     p, wire = run.p, run.wire
     doc = run.doc("refusal")
     run.commit(doc, "kept")
+    catalog = _discover(run)
+    kinds = _named(catalog["edit_kinds"])
     keyed, field, fill, domain = p.KEYED
+    create_supported = p.create_edit("probe", keyed, {})["kind"] in kinds
+    if not create_supported:
+        sample = p.new_edit("bad")
+        typ = _named(catalog["node_types"])[sample["type"]]
+        fields = typ["payload"].get("fields", {})
+        field = next((name for name, declaration in fields.items() if declaration.get("kind") == "string"), None)
+        check(field is not None, "a declared product edit has a string field for the schema refusal proof", typ)
+        bad_schema = copy.deepcopy(sample)
+        bad_schema["payload"][field] = 5
+        if field in bad_schema.get("key", {}): bad_schema["key"][field] = 5
+    else:
+        bad_schema = p.create_edit("bad", keyed, dict(fill, **{field:5}))
     # 1. a schema violation names the edit index and field, a schema/ rule
     #    and the expected declaration
-    error = _refused(run, doc, [p.new_edit("fine"), p.create_edit("bad", keyed, dict(fill, **{field: 5}))],
+    error = _refused(run, doc, [p.new_edit("fine"), bad_schema],
                      "a payload field of the wrong kind", "schema_refused")
     first = _violations(error, "schema_refused")[0]
     if V.v3:
-        check(first["path"] == f"edits[1].payload.{field}" and first["rule"].startswith("schema/")
+        check((first["path"] == f"edits[1].payload.{field}" if create_supported else first["path"].endswith(f".{field}")) and first["rule"].startswith("schema/")
               and first["fix"] and "string" in first["fix"],
               "the violation's path names the edit index and field, its rule is schema/*, and its fix names the "
               "expected kind", first)
@@ -2878,13 +2966,25 @@ def refusal_detail(run):
               and isinstance(first.get("fix"), dict) and "expected" in first["fix"],
               "the violation's path names the edit index and field, its rule is schema/*, and it carries fix.expected",
               first)
-    # 2. one violation per bad edit, in edit order
-    error = _refused(run, doc, [dict(p.new_edit("x"), id=7), p.new_edit("ok"), dict(p.new_edit("y"), id=8)],
-                     "two bad edits in one batch")
-    paths = [v["path"] for v in _violations(error, "two bad edits")]
-    check(paths == ["edits[0].id", "edits[2].id"]
-          and all(v["rule"].startswith("schema/") for v in error["details"]["violations"]),
-          "both edits' violations are listed, in edit order", error)
+    # Decode-time schema checking can collect independent edit errors. Core
+    # upsert validates the candidate as it applies each edit and stops at
+    # the first invalid payload, so prove each supported bad edit separately.
+    if create_supported:
+        error = _refused(run, doc, [dict(p.new_edit("x"), id=7), p.new_edit("ok"), dict(p.new_edit("y"), id=8)],
+                         "two bad edits in one batch")
+        paths = [v["path"] for v in _violations(error, "two bad edits")]
+        check(paths == ["edits[0].id", "edits[2].id"]
+              and all(v["rule"].startswith("schema/") for v in error["details"]["violations"]),
+              "both edits' violations are listed, in edit order", error)
+    else:
+        for node_id in ("x", "y"):
+            edit = copy.deepcopy(p.new_edit(node_id))
+            edit["payload"][field] = 5
+            if field in edit.get("key", {}): edit["key"][field] = 5
+            error = _refused(run, doc, [edit], "an invalid payload in a declared product edit", "schema_refused")
+            check(all(v["path"].endswith(f".{field}") and v["rule"].startswith("schema/")
+                      for v in _violations(error, "a product payload schema refusal")),
+                  "the product payload's violation identifies its field and schema rule", error)
     # 3. a stale fence names the fence field and the revision to use
     error = run.refused_write(doc, p.fenced(doc, {"edits": [p.new_edit("late")]}, revision=doc["revision"] + 1),
                               "stale_revision", "a write at a future revision")
@@ -2897,22 +2997,25 @@ def refusal_detail(run):
         check(len(stale) == 1 and stale[0]["path"] == "target.fence.revision" and stale[0]["rule"] == "stale_revision"
               and stale[0].get("fix") == {"use": doc["revision"]},
               "stale_revision is one violation at target.fence.revision with fix.use the current revision", error)
-    # 4. a natural-key conflict names the key and the node holding it
-    key = f"k-{os.getpid()}"
-    payload = dict(fill, **{field: key})
-    upsert = {"kind": "upsert", "type": keyed, "key": {field: key}, "payload": payload}
-    held = _write(run, doc, [dict(upsert, domain=domain) if domain else upsert])
-    existing = held["receipt"]["created"]
-    error = _refused(run, doc, [p.create_edit("dup", keyed, payload)], "a create of a held key",
-                     "natural_key_conflict")
-    conflict = _violations(error, "natural_key_conflict")[0]
-    if V.v3:
-        check(conflict["rule"] == "natural_key_conflict" and len(existing) == 1 and existing[0] in conflict["fix"],
-              "natural_key_conflict's fix names the existing node id", {"error": error, "held": existing})
+    if not create_supported:
+        print(f"N/A   {p.name} refusal_detail duplicate create: no create-by-id edit is declared; upsert replaces a held key")
     else:
-        check(conflict["rule"] == "natural_key_conflict" and existing == [conflict.get("fix", {}).get("use")]
-              and conflict["fix"].get("key") == {field: key},
-              "natural_key_conflict's fix carries the key and the existing node id", {"error": error, "held": existing})
+        # 4. a natural-key conflict names the key and the node holding it
+        key = f"k-{os.getpid()}"
+        payload = dict(fill, **{field: key})
+        upsert = {"kind": "upsert", "type": keyed, "key": {field: key}, "payload": payload}
+        held = _write(run, doc, [dict(upsert, domain=domain) if domain else upsert])
+        existing = held["receipt"]["created"]
+        error = _refused(run, doc, [p.create_edit("dup", keyed, payload)], "a create of a held key",
+                         "natural_key_conflict")
+        conflict = _violations(error, "natural_key_conflict")[0]
+        if V.v3:
+            check(conflict["rule"] == "natural_key_conflict" and len(existing) == 1 and existing[0] in conflict["fix"],
+                  "natural_key_conflict's fix names the existing node id", {"error": error, "held": existing})
+        else:
+            check(conflict["rule"] == "natural_key_conflict" and existing == [conflict.get("fix", {}).get("use")]
+                  and conflict["fix"].get("key") == {field: key},
+                  "natural_key_conflict's fix carries the key and the existing node id", {"error": error, "held": existing})
     # 5. a refused activation names the declaration field
     run.wire.call("registry.disable", {"provider": PROBE["provider"]})
     bad = json.loads(json.dumps(PROBE))
@@ -3020,6 +3123,9 @@ def _attach(run, doc, node_id, **extra):
 
 def _not_attachable(run, doc):
     plain = run.p.plain_node(run, doc)
+    if plain is None:
+        print(f"N/A   {run.p.name} resources plain-node refusal: no generic type or profile plain_node fixture")
+        return
     run.wire.refused("resource.attach", {V.G: doc["id"], "id": plain}, "not_attachable",
                      "resource.attach on a type that declares no attachable")
 
@@ -4001,7 +4107,7 @@ def ingest_ledger(run):
     host = wire = None
     try:
         with run.front(host_socket) as path:
-            host = Host(argv, log, env)
+            host = run.p.serve_host(argv, log, env)
             wire = Wire(path)
             operations = {op["name"]: op for op in wire.ok("registry.discover")["result"]["operations"]}
             check(operations.get(SEATS_OP, {}).get("kind") == "ingest",
@@ -4042,7 +4148,7 @@ def ingest_ledger(run):
             head = _seats(binary, ledger, "bulk", "c", 40)["head"]
             # 4. Restarted: the document reopens from its per-commit file and
             #    the binding resumes from the cursor in it.
-            host = Host(argv, log, env)
+            host = run.p.serve_host(argv, log, env)
             wire = Wire(path)
             wire.ok(V.op("document.open"), {V.G: SEATS_DOC, "source": saved, "durability": durability})
             resumed = wire.ok("ingest.attach", attach)["result"]
@@ -4137,7 +4243,7 @@ class SeatHost:
         argv = self.run.p.serve_argv(self.binary, self.socket, os.path.join(self.work, "state"))
         argv += ["--ledger", self.ledger] + (["--clock", self.clock] if self.clock else [])
         env = dict(self.env, CARDO_PROOF_SEAT_PAUSE_MS=str(pause_ms))
-        self.host = Host(argv, os.path.join(self.work, "host.log"), env)
+        self.host = self.run.p.serve_host(argv, os.path.join(self.work, "host.log"), env)
         self.wire = Wire(self.path)
         # A loaded machine slows the host, never the claims: a call may take
         # minutes before the class gives up on the harness, not on a claim.
@@ -4875,7 +4981,7 @@ def perf(run):
         env = dict(os.environ, CARDO_RUNTIME_BREAK=run.break_mode, CARDO_PROOF_BREAK=run.break_mode)
         host = None
         try:
-            host = Host(p.serve_argv(binary, host_socket, os.path.join(work, "state")),
+            host = run.p.serve_host(p.serve_argv(binary, host_socket, os.path.join(work, "state")),
                         os.path.join(work, "host.log"), env)
             with run.front(host_socket) as path:
                 a, b = _perf_leg(run, path)
@@ -5190,7 +5296,7 @@ def routing(run):
     env = None
     with tempfile.TemporaryDirectory(prefix="cr-route-", dir="/tmp") as work:
         upstream = os.path.join(work, "host.sock")
-        host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"), env)
+        host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"), env)
         try:
             with run.front(upstream) as path:
                 with contextlib.ExitStack() as stack:
@@ -5335,7 +5441,7 @@ def routing(run):
                           "routing owner reuse: replacement commit carries its receipt", response)
         finally:
             host.stop()
-        host = Host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
+        host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
         try:
             w = Wire(upstream)
             try:
@@ -5372,7 +5478,7 @@ def _routing_v3(run):
     binary = os.path.join(REPO, "target", "debug", "cardo-proof")
     with tempfile.TemporaryDirectory(prefix="cr-route-", dir="/tmp") as work:
         upstream = os.path.join(work, "host.sock")
-        host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
+        host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
         try:
             with run.front(upstream) as path:
                 with contextlib.ExitStack() as stack:
@@ -5490,7 +5596,7 @@ def _routing_v3(run):
                           "routing owner reuse: replacement commit carries its receipt", response)
         finally:
             host.stop()
-        host = Host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
+        host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
         try:
             w = Wire(upstream)
             try:
@@ -5533,7 +5639,7 @@ def owners(run):
     binary = os.path.join(REPO, "target", "debug", "cardo-proof")
     with tempfile.TemporaryDirectory(prefix="cr-own-", dir="/tmp") as work:
         upstream = os.path.join(work, "host.sock")
-        host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
+        host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
         try:
             with run.front(upstream) as path:
                 with contextlib.ExitStack() as stack:
@@ -5581,7 +5687,7 @@ def owners(run):
                     check(wire().ok("owner.list")["result"]["default"] == "a", "the routed fixture's default is a")
         finally:
             host.stop()
-        host = Host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
+        host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
         try:
             with run.front(upstream) as path:
                 w = Wire(path)
@@ -5683,8 +5789,7 @@ def held_answers(run):
 
         # 4. The real result.settled event proves cancellation before the hold ends.
         stream = Stream(run.socket_path)
-        stack.callback(stream.wire.file.close)
-        stack.callback(stream.wire.sock.close)
+        stack.callback(stream.close)
         cancelled = connection(run.socket_path)
         hold(cancelled, "cancel")
         closed = now_ms()
@@ -5707,7 +5812,7 @@ def held_answers(run):
         binary = os.path.join(REPO, "target", "debug", "cardo-proof")
         with tempfile.TemporaryDirectory(prefix="ch-", dir="/tmp") as work:
             upstream = os.path.join(work, "h.sock")
-            host = Host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
+            host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
             try:
                 with run.front(upstream) as path:
                     routed = connection(path)
@@ -5781,44 +5886,73 @@ def batch(run):
     seconds = result.get("batch_seconds_max")
     check(isinstance(seconds, int) and not isinstance(seconds, bool) and seconds >= 1,
           "discovery declares batch_seconds_max, a positive integer", seconds)
-    set_path = p.verb_paths[0]
+    generic = getattr(p, "verb_type", None) in generic_types(run)
+    writes = client_write_ops(run)
+    if not generic and not writes:
+        doc = run.doc(f"batch-readonly-{uuid.uuid4().hex[:6]}")
+        before = run.state(doc)
+        response = _batch(run, doc, [{"op":"node.set", "args":{"id":"readonly-probe", "type":"no.generic.type", "payload":{}}}])
+        expected = history_refusal(run, doc)
+        check(expected is not None, "a graph without client writes declares its read-only policy", doc)
+        check(response.get("error", {}).get("code") == expected, "a batch against the read-only graph refuses cleanly", response)
+        _violations(response["error"], "an ingest-only batch refusal")
+        run.unchanged(doc, before, "a refused read-only batch")
+        return
+    set_path = p.verb_paths[0] if generic else None
 
     # 1. Calls apply in order to one candidate; one revision, receipt and undo step.
     # Graph names are unique per run: the red leg's two breaks share a host.
     stem = f"batch-{uuid.uuid4().hex[:6]}"
     doc = run.doc(stem)
-    links = p.verb_scaffold(run, doc)
+    links = p.verb_scaffold(run, doc) if generic else {}
     before = _nodes(run, doc)
+    replacement = None
     calls = [{"op": "node.set", "args": {"id": "b-1", "type": p.verb_type, "payload": p.verb_payload(1),
                                          "links": links}},
              {"op": "node.patch", "args": {"id": "b-1", "set": {set_path: 7}}},
-             {"op": p.write_op, "args": {"edits": [p.new_edit("b-2")]}}]
+             ({"op": p.write_op, "args": {"edits": [p.new_edit("b-2")]}} if p.write_op in writes else
+              {"op":"node.set", "args":{"id":"b-2", "type":p.verb_type, "payload":p.verb_payload(1), "links":links}})] if generic else []
+    if not generic:
+        replacement = p.put_edit("b-1", p.query_types["metric"], {"name":"later", "n":7})
+        calls = [{"op":p.write_op, "args":{"edits":[p.new_edit("b-1")]}},
+                 {"op":p.write_op, "args":{"edits":[p.new_edit("b-2")]}},
+                 {"op":p.write_op, "args":{"edits":[replacement]}}]
     response = _batch(run, doc, calls)
     check(response.get("ok") is True and "receipt" in response,
           "a later call sees what an earlier one left: node.patch (call 1) of the node call 0 set commits", response)
     receipt = response["receipt"]
+    def identity(row):
+        # node.set preserves its explicit id; product writes may mint theirs.
+        if generic and row["id"] in ({"b-1", "b-2"} if not writes else {"b-1"}):
+            return row["id"]
+        return p.logical(row)
     check(receipt["operation"] == "graph.batch" and receipt["revision_after"] == doc["revision"] + 1
-          and {"b-1", "b-2"} <= set(receipt["created"]),
+          and {"b-1", "b-2"} <= {identity(row) for row in _nodes(run, doc)[2].values() if row["id"] in receipt["created"]},
           "the batch commits one receipt and one revision naming every call's nodes", receipt)
     results = response["result"].get("results")
     check(isinstance(results, list) and len(results) == len(calls), "results has one entry per call, in order",
           response["result"])
     doc["revision"] = receipt["revision_after"]
-    node = _nodes(run, doc)[2].get("b-1") or {}
-    check(_at(node.get("payload", {}), set_path.rsplit(".", 1)[0]).get(set_path.rsplit(".", 1)[1]) == 7,
+    node = next((row for row in _nodes(run, doc)[2].values() if identity(row) == "b-1"), {})
+    check((node.get("payload") == replacement["payload"] if replacement is not None else
+           _at(node.get("payload", {}), set_path.rsplit(".", 1)[0]).get(set_path.rsplit(".", 1)[1]) == 7),
           "the committed node carries the later call's patch", node)
-    undone = p.undo(wire, doc)
-    check(undone.get("ok") is True and _nodes(run, doc)[2] == before[2],
-          "one undo restores the graph as it was before the batch", undone)
-    doc["revision"] += 1
+    if not check_history_refusal(run, doc):
+        undone = p.undo(wire, doc)
+        check(undone.get("ok") is True and _nodes(run, doc)[2] == before[2],
+              "one undo restores the graph as it was before the batch", undone)
+        doc["revision"] += 1
 
     # 2. A refused call refuses the batch, names the call, and commits nothing.
-    error = _batch_refused(run, doc, [
-        {"op": "node.set", "args": {"id": "r-1", "type": p.verb_type, "payload": p.verb_payload(1), "links": links}},
-        {"op": p.write_op, "args": {"edits": [p.new_edit("r-2")]}},
-        {"op": p.write_op, "args": {"edits": [p.bad_edit()]}}],
-        V.code(p.codes["batch_refused"]), "a batch whose third call refuses")
-    check(error.get("details", {}).get("call") == {"index": 2, "op": p.write_op},
+    if writes:
+        refused_calls = [calls[0], {"op":p.write_op, "args":{"edits":[p.new_edit("r-2")]}},
+                         {"op":p.write_op, "args":{"edits":[p.bad_edit()]}}]
+        expected_code = V.code(p.codes["batch_refused"])
+    else:
+        refused_calls = [calls[0], calls[2], {"op":"node.set", "args":{"id":"bad", "type":"no.such.type", "payload":{}}}]
+        expected_code = "unknown_declaration"
+    error = _batch_refused(run, doc, refused_calls, expected_code, "a batch whose third call refuses")
+    check(error.get("details", {}).get("call") == {"index": 2, "op": refused_calls[2]["op"]},
           "the refusal carries details.call {index: 2, op}", error)
 
     # 3. What a batch does not run, and its bounds.
@@ -5878,6 +6012,8 @@ def prove_red(args, profile, workdir):
         selected = [name for name in selected if name not in ("owners", "batch")]
     wire = Wire(args.socket)
     try:
+        if not graph_available(Run(wire, profile, workdir)):
+            selected = [name for name in selected if name not in GRAPH_CLASSES]
         if not held_ops(Run(wire, profile, workdir)):
             selected = [name for name in selected if name != "held_answers"]
         if not generic_types(Run(wire, profile, workdir)):  # N/A here, so nothing to prove red
@@ -6058,6 +6194,7 @@ def grade(args, profile, workdir):
             wire.sock.close()
     wire = Wire(args.socket)
     try:
+        has_graph = graph_available(Run(wire, profile, workdir))
         profile.setup(wire)
         # Derived from discovery, never declared by a profile (wire v2 §0).
         writes = client_write_ops(Run(wire, profile, workdir)) if profile.WIRE == 2 else [profile.write_op]
@@ -6072,6 +6209,10 @@ def grade(args, profile, workdir):
     runnable = []
     for name, run_check in checks:
         if args.only and name not in args.only:
+            continue
+        if name in GRAPH_CLASSES and not has_graph:
+            na += 1
+            print(f"N/A   {args.target} {name}: discovery declares no graph, node type or ingest operation")
             continue
         if name == "held_answers" and not held:
             na += 1

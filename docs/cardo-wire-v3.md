@@ -620,3 +620,20 @@ read-only `address_fields: [{field, type}]` projection of its payload schema;
 and `.*` for map values. A client reconstructing declarations from discovery
 omits this computed member, as it omits `provider` and `fences_on`.
 Protocol 2 discovery retains its existing keys.
+
+### Product profile applicability (T-13595)
+
+The conformance profile owns the flags of every host argv it supplies through
+`Profile.host_flags(argv)`; the default is the reference host's protocol/root
+flags. A profile may return no flags. Suite-created hosts use `serve_host`.
+
+Classes derive graph, client write, generic edit and history applicability from
+native discovery and the graph policy actually opened by the profile. A kernel
+without graphs, types or graph/ingest operations grades graph classes n/a with a
+reason. Suite probe types cannot manufacture that capability. An ingest-only
+batch or history write is graded by its clean refusal. A product write without
+a generic type is still graded for batch atomicity using its own graph handler.
+Node identity comparisons use the profile's logical mapping; physical ids remain
+the sorting key of saved files and rows. Create-only refusal probes require a
+declared create operation; upsert's replacement behaviour is not a duplicate
+create error.
