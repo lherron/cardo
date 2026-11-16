@@ -884,9 +884,9 @@ impl Dirs {
     pub(crate) fn unload(&self, client: &KernelClient, name: &str) -> Result<Value, Refused> {
         let _changing = lock(&self.changing);
         let here = Path::new(name);
-        let Some((process, graphs)) = lock(&self.loaded)
+        let Some((process, graphs, loaded_from)) = lock(&self.loaded)
             .get(name)
-            .map(|l| (l.process.clone(), l.graphs.clone()))
+            .map(|l| (l.process.clone(), l.graphs.clone(), l.path.clone()))
         else {
             let loaded: Vec<String> = lock(&self.loaded).keys().cloned().collect();
             return Err(Refused::unload(
@@ -938,7 +938,9 @@ impl Dirs {
                 }
             }
         }
-        let identity = self.provider_name(name, here);
+        // An own directory's provider is `<app>.<name>` (§36.1), decided by
+        // the path it was loaded from, not by the name unload is given.
+        let identity = self.provider_name(name, &loaded_from);
         // 3. The provider is disabled: its operations leave discovery.
         if let Err(failed) = send(client, "registry.disable", json!({"provider": identity})) {
             let failure = failed.into_failure("registry.disable", "");
