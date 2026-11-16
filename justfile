@@ -40,6 +40,23 @@ install-cli prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
     # The suite reads its version from the workspace manifest above it.
     install -m 0644 Cargo.toml {{prefix}}/lib/cardo/Cargo.toml
 
+# Bring this node's checkout to origin/main and reinstall the CLI (T-13600).
+# A node's Mable seat runs it when cardo's pin moves for the products; nothing
+# triggers it automatically. Refuses a dirty tree and a main that has diverged.
+node-update prefix=(env_var('HOME') / ".cargo"):
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -n "$(git status --porcelain)" ]; then
+        echo "node-update: working tree is dirty; refusing" >&2
+        git status --short >&2
+        exit 1
+    fi
+    git fetch origin
+    git checkout main
+    git merge --ff-only origin/main
+    just install-cli prefix={{prefix}}
+    echo "node-update: installed cardo $(git log -1 --oneline) at {{prefix}}/bin/cardo"
+
 # Install the end-to-end proof driver (T-08887); run it as `cardo-proof [--out DIR]`.
 install-proof prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
     {{rbuild}} --mac --pull {{mac_release}}/cardo-proof cargo build --release --locked -p cardo-proof
