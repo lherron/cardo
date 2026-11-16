@@ -77,15 +77,28 @@ class _Ops:
         return sorted(name.replace('.', '_') for name in self._client.operations)
 
 
+def _target_input(declaration):
+    return (declaration.get('provider') != 'cardo'
+            and 'target' in declaration.get('input', {}).get('fields', {}))
+
+
+class _Arguments(dict):
+    """Arguments plus the transport-only fence, kept out of operation input."""
+    def __init__(self, arguments, target):
+        super().__init__(arguments)
+        self.target = target
+
+
 class Client(wire.Client):
     """Live catalogue and error classes; one thread, no automatic call retry.
 
     call answers result; reply answers the full envelope (fence, receipt,
-    generation). last_reply retains it as well. target is passed in args,
-    exactly as on the wire. Reuse a read's fence only on that same app.
+    generation). last_reply retains it as well. Pass a read’s fence as
+    args["fence"]; a declared args["target"] remains operation input. Reuse a read's fence only on that same app.
     """
-    def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None, graph=None, transcript=None):
+    def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None, graph=None, transcript=None, protocol=None):
         super().__init__(wire._Opener(str(socket)), program=program, timeout=timeout, client=client, caller=caller, transcript=transcript or os.environ.get('CARDO_RUN_TRANSCRIPT'))
+        self.protocol = protocol
         self.owner = owner
         self.graph = graph
         self.discovery = {}
@@ -102,7 +115,9 @@ class Client(wire.Client):
 
     def _request(self, transport, op, args, deadline):
         self._next_id += 1
-        request = {'id': self._next_id, 'op': op, 'args': args or {}, **self._labels}
+        request = {'id': self._next_id, 'op': op, 'args': dict(args or {}), **self._labels}
+        if getattr(args, 'target', None) is not None:
+            request['target'] = args.target
         if self.owner is not None:
             request['owner'] = self.owner
         self._send(transport, request, deadline)
@@ -121,7 +136,8 @@ class Client(wire.Client):
             return super()._refused(error, request_id)
         return cls(error.get('message', ''), error.get('details', {}), request_id=request_id)
 
-    def _raw(self, op, args, timeout=None):
+    def _raw(self, op, args, timeout=None, target=None):
+        args = _Arguments(args, target)
         try:
             return self._exchange(self._open(), op, args, timeout)
         except (wire.CallTimeout, wire.Disconnected, wire.ProtocolViolation) as error:
@@ -164,26 +180,46 @@ class Client(wire.Client):
             setattr(self.errors, code, self._classes[code])
             setattr(self.errors, _class_name(code), self._classes[code])
 
+    def _envelope_fence(self):
+        protocol = self.protocol or self.discovery.get('protocol', {})
+        return (protocol.get('major', 0), protocol.get('minor', 0)) >= (3, 2)
+
+    def _check_target_input(self, declaration):
+        if _target_input(declaration) and not self._envelope_fence():
+            raise ValueError('the kernel is older than 3.2; update it to call an app operation with a target input')
+
     def reply(self, op, args=None, timeout=None):
         """Call once and retain the complete wire response."""
         self._refresh()
         arguments = dict(args or {})
         declaration = self.operations.get(op)
+        target = None
+        target_input = declaration is not None and _target_input(declaration)
+        if declaration is not None:
+            self._check_target_input(declaration)
         if declaration is not None and declaration.get('fences_on') == 'graph':
             fence = arguments.pop('fence', None)
             if fence is not None:
-                arguments['target'] = {'fence': fence}
+                if self._envelope_fence():
+                    target = {'fence': fence}
+                else:
+                    arguments['target'] = {'fence': fence}
+            if self._envelope_fence() and not target_input and 'target' in arguments:
+                if target is not None:
+                    raise ValueError('give the fence once, as fence or target')
+                target = arguments.pop('target')
             if 'graph' not in arguments:
                 arguments['graph'] = self._graph()
         if declaration is not None:
             checked = dict(arguments)
             if declaration.get('fences_on') == 'graph':
-                checked.pop('target', None)
+                if not target_input:
+                    checked.pop('target', None)
                 if 'graph' not in declaration['input'].get('fields', {}):
                     checked.pop('graph', None)
             validate(checked, json_schema(declaration['input']))
         # Unknown operations reach the kernel: its fix can name a replacement.
-        return self._raw(op, arguments, timeout)
+        return self._raw(op, arguments, timeout, target)
 
     def call(self, op, args=None, timeout=None):
         return self.reply(op, args, timeout).get('result')
@@ -277,6 +313,7 @@ def mount(name=None, *, root=None, socket=None, owner=None, program=None, **opti
         if record.get('protocol', {}).get('major') != 3:
             raise wire.Refused('move the kernel to protocol 3, or use its matching client', code='protocol_mismatch')
         socket = record['socket']
+        options['protocol'] = record['protocol']
     return Client(socket, owner=owner, program=program, **options)
 
 

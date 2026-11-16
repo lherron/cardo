@@ -1875,7 +1875,8 @@ pub(crate) fn dispatch_admitted(
     admission: Option<&dyn Fn(&str) -> Result<(), Refusal>>,
 ) -> (Value, bool) {
     dispatch_connected(
-        client, current, id, operation, arguments, cause, caller, pending, dialect, admission, None,
+        client, current, id, operation, arguments, cause, caller, pending, dialect, admission,
+        None, None, false,
     )
 }
 
@@ -1891,7 +1892,9 @@ pub(crate) fn dispatch_connected(
     pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
     dialect: bool,
     admission: Option<&dyn Fn(&str) -> Result<(), Refusal>>,
-    connection: Option<crate::service::ConnectionContext>,
+    mut connection: Option<crate::service::ConnectionContext>,
+    envelope_target: Option<&Value>,
+    target_input: bool,
 ) -> (Value, bool) {
     // Only document.inspect may use an owner's declared dialect. Read the
     // owner's discovery each time so provider enable/reload/disable applies.
@@ -1948,6 +1951,12 @@ pub(crate) fn dispatch_connected(
     }
     let fence = match if owner_inspect {
         Ok(None)
+    } else if target_input {
+        let mut envelope = json!({});
+        if let Some(target) = envelope_target {
+            envelope["target"] = target.clone();
+        }
+        fence(client, &mut envelope)
     } else {
         fence(client, &mut arguments)
     } {
@@ -1960,7 +1969,13 @@ pub(crate) fn dispatch_connected(
         && let Some(map) = arguments.as_object_mut()
     {
         map.insert("document_id".into(), json!(graph_id));
-        map.insert("target".into(), json!("current"));
+        if target_input {
+            if let Some(connection) = &mut connection {
+                connection.input_target_current = true;
+            }
+        } else {
+            map.insert("target".into(), json!("current"));
+        }
     }
     // The owner will dispatch to the fence's graph, or the resolved current/
     // flat graph when unfenced. Wire policy belongs at this resolved boundary,

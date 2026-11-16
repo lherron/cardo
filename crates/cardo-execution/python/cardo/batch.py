@@ -1,5 +1,5 @@
 """One graph's calls: queued, or previewed after each call with live=True."""
-from cardo.live import _Ops
+from cardo.live import _Ops, _target_input
 
 
 class Result:
@@ -44,14 +44,17 @@ class Batch:
         if self._state != 'open':
             raise RuntimeError('queue calls inside the batch block')
         args = dict(args or {}, **arguments)
-        if any(key in args for key in ('graph', 'target', 'fence')):
+        declaration = self.operations.get(name, {})
+        self.client._check_target_input(declaration)
+        reserved = ('graph', 'fence') if _target_input(declaration) else ('graph', 'target', 'fence')
+        if any(key in args for key in reserved):
             raise ValueError('the batch carries the graph and fence; its calls carry neither')
         result = Result()
         self.calls.append({'op': name, 'args': args})
         self.results.append(result)
         if self.live:
             reply = self.client.reply('graph.batch', {'graph': self.graph,
-                'target': {'fence': self.fence}, 'calls': self.calls, 'dry_run': True})
+                'fence': self.fence, 'calls': self.calls, 'dry_run': True})
             self.changed = reply['result']['changed']
             return reply['result']['results'][-1]
         return result
@@ -68,7 +71,7 @@ class Batch:
         self._state = 'closed'
         if kind is not None:
             return False
-        args = {'graph': self.graph, 'target': {'fence': self.fence}, 'calls': self.calls}
+        args = {'graph': self.graph, 'fence': self.fence, 'calls': self.calls}
         self.reply = self.client.reply('graph.batch', args)
         values = self.reply['result']['results']
         if len(values) != len(self.results):

@@ -258,7 +258,12 @@ where
                     "",
                 )
             })?;
-            let runs = self.batch_call_runs(index, &call, &target)?;
+            let runs = self.batch_call_runs(
+                index,
+                &call,
+                &target,
+                connection.as_ref().is_some_and(|c| c.protocol3),
+            )?;
             parsed.push((call, runs));
         }
         let context = self.context();
@@ -324,6 +329,7 @@ where
         index: usize,
         call: &Call,
         target: &Target,
+        protocol3: bool,
     ) -> Result<Runs, DispatchFailure> {
         let op = call.op.as_str();
         let Some(args) = call.args.as_object() else {
@@ -333,9 +339,12 @@ where
                 op,
             ));
         };
+        let registry = self.registry.snapshot();
+        let target_input = protocol3 && registry.operations().get(op).is_some_and(|entry|
+            entry.provider != "cardo" && matches!(&entry.declaration.input, cardo_core::Schema::Object(schema) if schema.fields.contains_key("target")));
         if let Some(key) = ["document_id", "target"]
             .into_iter()
-            .find(|key| args.contains_key(*key))
+            .find(|key| args.contains_key(*key) && (*key != "target" || !target_input))
         {
             let key = if key == "document_id" { "graph" } else { key };
             return Err(at(

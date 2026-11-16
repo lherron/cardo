@@ -99,10 +99,12 @@ where
                 .is_some_and(|entry| self.sourced.contains(&entry.provider))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_sourced(
         &mut self,
         command_id: CommandId,
         operation: &str,
+        protocol3: bool,
         fence: Option<&TargetFence>,
         mut arguments: Value,
         cause: Option<Value>,
@@ -116,6 +118,9 @@ where
         let provider = entry.provider.clone();
         let declaration = entry.declaration.clone();
         let write = declaration.effect.is_write();
+        let target_input = protocol3
+            && provider != "cardo"
+            && matches!(&declaration.input, cardo_core::Schema::Object(schema) if schema.fields.contains_key("target"));
         let unfenced = matches!(declaration.fences, cardo_core::OperationFences::None);
         let graph = if unfenced {
             if fence.is_some() {
@@ -126,7 +131,16 @@ where
             }
             None
         } else {
-            let (id, target) = if fence.is_some() || write || arguments.get("target").is_some() {
+            let (id, target) = if fence.is_some()
+                || write
+                || (!target_input && arguments.get("target").is_some())
+            {
+                if target_input && fence.is_none() {
+                    return Err(failure(
+                        "target_required",
+                        "put the fence in the request’s top-level target; args.target is operation input",
+                    ));
+                }
                 Self::target(fence, &mut arguments)?
             } else {
                 // A read names its graph and needs no fence.

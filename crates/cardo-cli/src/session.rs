@@ -124,25 +124,45 @@ impl Session {
         }
     }
 
+    pub(crate) fn envelope_fence(&self) -> bool {
+        self.entry.protocol.is_some_and(|version| version >= (3, 2))
+    }
+
+    pub(crate) fn check_target_input(&self, declaration: &Value) -> Result<(), Fail> {
+        if !self.envelope_fence()
+            && declaration["provider"] != "cardo"
+            && declaration["input"]["fields"].get("target").is_some()
+        {
+            return Err(Fail::Refused(refusal(
+                "protocol_mismatch",
+                "protocol",
+                "the kernel is older than 3.2",
+                "update it to call an app operation with a target input",
+            )));
+        }
+        Ok(())
+    }
+
     /// A request that changes nothing: a lost reply is a refusal to
     /// repeat, exit 1.
     pub fn read(&mut self, op: &str, args: Value, owner: Option<&str>) -> Result<Reply, Fail> {
-        self.call(op, args, owner, false)
+        self.call_target(op, args, owner, false, None)
     }
 
     /// A request that may change something: a lost reply is exit 7.
     pub fn write(&mut self, op: &str, args: Value, owner: Option<&str>) -> Result<Reply, Fail> {
-        self.call(op, args, owner, true)
+        self.call_target(op, args, owner, true, None)
     }
 
-    fn call(
+    pub(crate) fn call_target(
         &mut self,
         op: &str,
         args: Value,
         owner: Option<&str>,
         writes: bool,
+        target: Option<Value>,
     ) -> Result<Reply, Fail> {
-        match self.conn.call(op, args, owner) {
+        match self.conn.call_target(op, args, owner, target) {
             Ok(reply) => wire::split(reply).map_err(|error| Fail::Refused(self.addressed(error))),
             Err(Lost::NotSent(error)) => Err(Fail::Refused(refusal(
                 "connection_lost",

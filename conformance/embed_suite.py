@@ -22,7 +22,7 @@ import discovery_suite as discovery
 import reload_suite as reloads
 from harness import Wire, Red, check, wait_for
 
-PROTOCOL_MINOR = 1
+PROTOCOL_MINOR = 2
 
 CLASSES = ('record', 'standard_ops', 'surface', 'log', 'reload')
 

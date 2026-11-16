@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The protocol this module speaks, as discovery reports it.
-pub const PROTOCOL: (u64, u64) = (3, 1);
+pub const PROTOCOL: (u64, u64) = (3, 2);
 
 /// The original protocol 3 envelope and its connection, before admission.
 pub struct CallerRequest<'a> {
@@ -363,6 +363,7 @@ struct Request {
     op: String,
     args: Value,
     cause: Option<Value>,
+    target: Option<Value>,
     owner: Option<String>,
     client: Option<Value>,
     caller: Option<Value>,
@@ -385,12 +386,12 @@ impl Request {
         if let Some(key) = request.keys().find(|key| {
             !matches!(
                 key.as_str(),
-                "id" | "op" | "args" | "cause" | "client" | "caller" | "owner"
+                "id" | "op" | "args" | "cause" | "client" | "caller" | "owner" | "target"
             )
         }) {
             return Err(malformed(&format!(
                 "unknown request field {key:?}; a request has id, op, args, cause, client, \
-                 caller and owner"
+                 caller, owner and target"
             )));
         }
         let cause = match request.get("cause") {
@@ -411,6 +412,7 @@ impl Request {
             op: op.into(),
             args: request.get("args").cloned().unwrap_or_else(|| json!({})),
             cause,
+            target: request.get("target").cloned(),
             owner,
             client: request.get("client").cloned(),
             caller: request.get("caller").cloned(),
@@ -454,7 +456,10 @@ enum Ended {
 
 pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owners) {
     let conn = ConnectionId(owners.next.fetch_add(1, Ordering::Relaxed));
-    let connection = crate::service::ConnectionContext::default();
+    let connection = crate::service::ConnectionContext {
+        protocol3: true,
+        ..Default::default()
+    };
     let _release = Release { owners, conn };
     let mut reader = BufReader::new(stream.clone());
     let writer = Arc::new(Mutex::new(stream));
@@ -517,6 +522,28 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             });
         }
         let op = request.op.clone();
+        // These base routes run before catalog admission. Apply the same
+        // placement rule before their existing argument checks.
+        if matches!(
+            op.as_str(),
+            "owner.list" | "registry.discover" | "events.subscribe" | "query.subscribe"
+        ) && let Some(target) = &request.target
+        {
+            if request.args.get("target").is_some() {
+                let answer = wire::error(
+                    request.id,
+                    "invalid_argument",
+                    "give the fence once, at the top level or in args.target",
+                );
+                if send(&mut log, &answer, Some(&op)).is_err() {
+                    break;
+                }
+                continue;
+            }
+            if let Some(args) = request.args.as_object_mut() {
+                args.insert("target".into(), target.clone());
+            }
+        }
         // Neither of these consumes the first-request slot.
         if op == "owner.list" {
             let answer = owner_list(owners, &request);
@@ -564,7 +591,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             continue;
         }
         if first && matches!(op.as_str(), "events.subscribe" | "query.subscribe") {
-            let line = match names::request_in(&op, request.args.clone()) {
+            let line = match names::request_in(&op, request.args.clone(), false) {
                 Ok((op2, args)) => request.owner_line(&op2, args),
                 Err(failure) => {
                     first = false;
@@ -632,7 +659,34 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             }
             continue;
         }
-        let (op2, args) = match names::request_in(&op, request.args) {
+        // Only a non-base declaration can own args.target as operation input.
+        let target_input = catalog["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|entry| {
+                names::op_out(entry["name"].as_str().unwrap_or("")) == op
+                    && entry["provider"] != "cardo"
+                    && entry["input"]["fields"].get("target").is_some()
+            });
+        if !target_input && request.target.is_some() && request.args.get("target").is_some() {
+            let answer = wire::error(
+                request.id,
+                "invalid_argument",
+                "give the fence once, at the top level or in args.target",
+            );
+            if send(&mut log, &answer, Some(&op)).is_err() {
+                break;
+            }
+            continue;
+        }
+        if !target_input
+            && let Some(target) = &request.target
+            && let Some(args) = request.args.as_object_mut()
+        {
+            args.insert("target".into(), target.clone());
+        }
+        let (op2, args) = match names::request_in(&op, request.args, target_input) {
             Ok(translated) => translated,
             Err(failure) => {
                 if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
@@ -641,6 +695,40 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 continue;
             }
         };
+        if target_input
+            && request.target.is_none()
+            && catalog["operations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|entry| {
+                    entry["name"] == op2 && entry["effect"] == "write" && entry["fences"] != "none"
+                })
+        {
+            let mut answer = wire::error(
+                request.id,
+                "target_required",
+                "a write to a graph presents the fence returned by a read of that graph",
+            );
+            names::error_out(&mut answer["error"]);
+            answer["error"]["details"]["violations"][0]["fix"] = json!(
+                "read the graph, then put its fence in the request’s top-level target.fence; args.target is operation input"
+            );
+            if send(&mut log, &answer, Some(&op)).is_err() {
+                break;
+            }
+            continue;
+        }
+        let mut envelope_target = request.target.clone();
+        if target_input
+            && let Some(target) = &mut envelope_target
+            && let Err(failure) = names::fence_in(target)
+        {
+            if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+                break;
+            }
+            continue;
+        }
         let request_graph = args["document_id"].as_str().map(str::to_owned);
         let current_map: Option<Current> = match &owners.kind {
             Kind::Routed { router, .. } => router.current_graph(&name),
@@ -666,21 +754,22 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         // Discovery authorizes the trusted in-process current route for graph
         // reads. The shared wire fence parser still rejects a client-sent
         // "current" and honours any explicit fence before calling this hook.
-        let read_graph = if args.get("target").is_none() && args["document_id"].is_string() {
-            catalog["operations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|entry| {
-                    entry["name"] == op2
-                        && entry["provider"] != "cardo"
-                        && entry["effect"] == "read"
-                        && entry["fences_on"] == "document"
-                })
-                .and_then(|_| args["document_id"].as_str().map(str::to_owned))
-        } else {
-            None
-        };
+        let read_graph =
+            if (target_input || args.get("target").is_none()) && args["document_id"].is_string() {
+                catalog["operations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|entry| {
+                        entry["name"] == op2
+                            && entry["provider"] != "cardo"
+                            && entry["effect"] == "read"
+                            && entry["fences_on"] == "document"
+                    })
+                    .and_then(|_| args["document_id"].as_str().map(str::to_owned))
+            } else {
+                None
+            };
         let current = |name: &str| {
             read_graph.clone().or_else(|| {
                 current_map
@@ -708,6 +797,8 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             false,
             Some(&admit),
             Some(connection.clone()),
+            envelope_target.as_ref().filter(|_| target_input),
+            target_input,
         );
         if let Some((id, submitted)) = pending {
             held.submit(HeldCall {
@@ -729,7 +820,12 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         if answer.is_null() {
             break;
         }
-        let answer = names::reply_out(&op2, answer);
+        let mut answer = names::reply_out(&op2, answer);
+        if target_input && answer["error"]["code"] == "target_required" {
+            answer["error"]["details"]["violations"][0]["fix"] = json!(
+                "read the graph, then put its fence in the request’s top-level target.fence; args.target is operation input"
+            );
+        }
         if send(&mut log, &answer, Some(&op)).is_err() {
             break;
         }
@@ -787,7 +883,7 @@ fn host(
             "args must be an object",
         );
     };
-    if args.contains_key("target") {
+    if args.contains_key("target") || request.target.is_some() {
         return wire::error(
             request.id.clone(),
             "invalid_argument",

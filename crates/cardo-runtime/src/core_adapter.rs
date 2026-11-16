@@ -1773,6 +1773,7 @@ where
                         return self.dispatch_sourced(
                             command_id,
                             &operation,
+                            connection.as_ref().is_some_and(|c| c.protocol3),
                             fence.as_ref(),
                             arguments,
                             cause,
@@ -1780,7 +1781,18 @@ where
                         );
                     }
                 }
-                let (id, target) = Self::target(fence.as_ref(), &mut arguments)?;
+                let (id, target) = if connection.as_ref().is_some_and(|c| c.input_target_current) {
+                    let id = arguments
+                        .as_object_mut()
+                        .and_then(|map| map.remove("document_id"))
+                        .and_then(|id| id.as_str().map(str::to_owned))
+                        .ok_or_else(|| {
+                            failure("document_id_required", "current target needs document_id")
+                        })?;
+                    (id, Target::Current)
+                } else {
+                    Self::target(fence.as_ref(), &mut arguments)?
+                };
                 self.check_target(&id, &target)?;
                 // Everything but provisioning ids and a read-only operation
                 // writes the graph.

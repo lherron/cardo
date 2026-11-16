@@ -179,7 +179,11 @@ pub(super) fn admit_operation(name: &str, catalog: &Value) -> Result<(), Refusal
 
 /// A protocol 3 request in the owner's names: the operation, then its
 /// arguments. A protocol 2 spelling is refused, never accepted as an alias.
-pub(super) fn request_in(op: &str, mut args: Value) -> Result<(String, Value), Refusal> {
+pub(super) fn request_in(
+    op: &str,
+    mut args: Value,
+    target_input: bool,
+) -> Result<(String, Value), Refusal> {
     let owner_op = match OPS.iter().find(|(name, _)| *name == op) {
         Some((_, owner)) => (*owner).to_owned(),
         None if op.starts_with("document.") || op == "owner.select" => {
@@ -208,7 +212,7 @@ pub(super) fn request_in(op: &str, mut args: Value) -> Result<(String, Value), R
     if let Some(graph) = map.remove("graph") {
         map.insert("document_id".into(), graph);
     }
-    if let Some(target) = map.get_mut("target") {
+    if !target_input && let Some(target) = map.get_mut("target") {
         fence_in(target)?;
     }
     if owner_op == "events.subscribe" {
@@ -283,7 +287,7 @@ fn undescribed(args: &Value) -> Result<(), Refusal> {
     ))
 }
 
-fn fence_in(target: &mut Value) -> Result<(), Refusal> {
+pub(super) fn fence_in(target: &mut Value) -> Result<(), Refusal> {
     let Some(fence) = target.get_mut("fence").and_then(Value::as_object_mut) else {
         return Ok(());
     };

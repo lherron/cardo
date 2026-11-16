@@ -106,6 +106,10 @@ pub enum PersistenceIntent {
 /// that an adapter may discard at any time. Nothing here is wire input.
 #[derive(Clone, Default)]
 pub struct ConnectionContext {
+    /// Which wire owns this process-only connection (legacy calls default false).
+    pub(crate) protocol3: bool,
+    /// Trusted current routing when args.target belongs to the operation.
+    pub(crate) input_target_current: bool,
     pub(crate) state: Arc<std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>>,
 }
 impl std::fmt::Debug for ConnectionContext {

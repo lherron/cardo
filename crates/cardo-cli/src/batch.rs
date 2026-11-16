@@ -58,6 +58,22 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let words = Words::parse("batch", words, &["--fence"], &["--dry-run"])?;
     let [file] = words.exactly("batch", &["FILE"])?.try_into().expect("one");
     let calls = calls(&file)?;
+    if !s.envelope_fence() {
+        let owner = s.owner()?;
+        let catalog = s
+            .read("registry.discover", json!({}), owner.as_deref())?
+            .result;
+        for call in &calls {
+            if let Some(declaration) = catalog["operations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["name"] == call["op"])
+            {
+                s.check_target_input(declaration)?;
+            }
+        }
+    }
     let fence = words.one("--fence")?.map(Fence::decode).transpose()?;
     if let Some(fence) = &fence
         && fence.mount != s.addr.mount
@@ -71,14 +87,19 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         (None, None) => s.graph()?,
     };
     let mut args = json!({"graph": graph, "calls": calls});
+    let mut target = None;
     if let Some(fence) = &fence {
         fence.check(&s.addr.mount, owner.as_deref(), &graph)?;
-        args["target"] = fence.target();
+        if s.envelope_fence() {
+            target = Some(fence.target());
+        } else {
+            args["target"] = fence.target();
+        }
     }
     if words.has("--dry-run") {
         args["dry_run"] = json!(true);
     }
-    let reply = s.write("graph.batch", args, owner.as_deref())?;
+    let reply = s.call_target("graph.batch", args, owner.as_deref(), true, target)?;
     let mut answer = json!({"result": reply.result});
     if let Some(receipt) = &reply.receipt {
         answer["receipt"] = receipt.clone();

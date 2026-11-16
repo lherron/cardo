@@ -43,14 +43,23 @@ impl Conn {
         })
     }
 
-    /// Writes one request and answers its id.
-    pub fn send(&mut self, op: &str, args: Value, owner: Option<&str>) -> io::Result<u64> {
+    /// Writes one request, keeping the transport fence outside the input.
+    fn send_target(
+        &mut self,
+        op: &str,
+        args: Value,
+        owner: Option<&str>,
+        target: Option<Value>,
+    ) -> io::Result<u64> {
         let id = self.next_id;
         self.next_id += 1;
         let mut request = Map::new();
         request.insert("id".into(), json!(id));
         request.insert("op".into(), json!(op));
         request.insert("args".into(), args);
+        if let Some(target) = target {
+            request.insert("target".into(), target);
+        }
         request.insert(
             "client".into(),
             json!(concat!("cardo/", env!("CARGO_PKG_VERSION"))),
@@ -115,7 +124,19 @@ impl Conn {
 
     /// One request and its reply line, whole.
     pub fn call(&mut self, op: &str, args: Value, owner: Option<&str>) -> Result<Value, Lost> {
-        let id = self.send(op, args, owner).map_err(Lost::NotSent)?;
+        self.call_target(op, args, owner, None)
+    }
+
+    pub fn call_target(
+        &mut self,
+        op: &str,
+        args: Value,
+        owner: Option<&str>,
+        target: Option<Value>,
+    ) -> Result<Value, Lost> {
+        let id = self
+            .send_target(op, args, owner, target)
+            .map_err(Lost::NotSent)?;
         loop {
             match self.line(None) {
                 Ok(Some(reply)) if reply["id"] == json!(id) => return Ok(reply),

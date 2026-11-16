@@ -50,6 +50,7 @@ fn graph_write(
     words: &Words,
 ) -> Result<(), Fail> {
     let fence = words.one("--fence")?.map(Fence::decode).transpose()?;
+    let mut target = None;
     if let Some(fence) = &fence
         && fence.mount != s.addr.mount
     {
@@ -63,10 +64,14 @@ fn graph_write(
     };
     if let Some(fence) = &fence {
         fence.check(&s.addr.mount, owner.as_deref(), &graph)?;
-        args.insert("target".into(), fence.target());
+        if s.envelope_fence() {
+            target = Some(fence.target());
+        } else {
+            args.insert("target".into(), fence.target());
+        }
     }
     args.insert("graph".into(), json!(graph));
-    let reply = s.write(op, Value::Object(args), owner.as_deref())?;
+    let reply = s.call_target(op, Value::Object(args), owner.as_deref(), true, target)?;
     print_write(s, owner.as_deref(), reply);
     Ok(())
 }
@@ -102,6 +107,8 @@ pub fn invoke(
         )?
         .result;
     let declaration = &declaration["operation"];
+    s.check_target_input(declaration)?;
+    let mut target = None;
     if output.is_some() && !crate::generated::has_file(&declaration["output"]) {
         return Err(Fail::Usage(
             "--out requires an operation with one file_out result".into(),
@@ -128,18 +135,24 @@ pub fn invoke(
         if let Some(fence) = &fence {
             fence.check(&s.addr.mount, owner.as_deref(), &graph)?;
             if declaration["fences"] != "none" {
-                args.insert("target".into(), fence.target());
+                if s.envelope_fence() {
+                    target = Some(fence.target());
+                } else {
+                    args.insert("target".into(), fence.target());
+                }
             }
         }
         args.insert("graph".into(), json!(graph));
     } else if fence.is_some() {
         return Err(Fail::Usage(format!("{name} does not take a graph fence")));
     }
-    let mut reply = if declaration["effect"] == "read" {
-        s.read(name, Value::Object(args), owner.as_deref())?
-    } else {
-        s.write(name, Value::Object(args), owner.as_deref())?
-    };
+    let mut reply = s.call_target(
+        name,
+        Value::Object(args),
+        owner.as_deref(),
+        declaration["effect"] != "read",
+        target,
+    )?;
     if let Some(path) = output {
         let original = reply.result.clone();
         if let Err(mut fail) =
