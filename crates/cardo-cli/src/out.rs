@@ -44,6 +44,19 @@ pub enum Fail {
 }
 
 impl Fail {
+    /// The failure as an error object, for a command that reports several
+    /// failures in one answer instead of ending on the first.
+    pub fn error(&self) -> Value {
+        match self {
+            Fail::Refused(error) | Fail::Unknown(error) | Fail::NotLive { error, .. } => {
+                error.clone()
+            }
+            Fail::Timeout(out) => json!({"code": "timeout", "details": out}),
+            Fail::Usage(message) => json!({"code": "usage", "message": message}),
+            Fail::Script(code) => json!({"code": "script", "exit": code}),
+        }
+    }
+
     /// Prints what the failure carries and answers the exit code.
     pub fn report(self) -> u8 {
         match self {

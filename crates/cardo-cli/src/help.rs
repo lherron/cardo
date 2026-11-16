@@ -134,14 +134,14 @@ fn search(root: &Path, terms: &[String]) -> Result<(), Fail> {
                     Err(error) => {
                         tx.execute_batch("ROLLBACK TO refresh_scope; RELEASE refresh_scope")
                             .map_err(index_error)?;
-                        errors.push(json!({"address": scope, "error": format!("{error:?}")}))
+                        errors.push(json!({"address": scope, "error": error.error()}))
                     }
                 }
             }
             Ok(())
         })();
         if let Err(error) = result {
-            errors.push(json!({"mount": entry.mount, "error": format!("{error:?}")}));
+            errors.push(json!({"mount": entry.mount, "error": error.error()}));
         }
     }
     let scopes = {
