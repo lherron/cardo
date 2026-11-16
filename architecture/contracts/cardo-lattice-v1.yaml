@@ -26,7 +26,8 @@ previous_approval:
 
 scope: >-
   Approves the canonical r30 lattice v1 design at ff2025c, as amended by
-  the Python operation schema declaration and no-edit batch approvals below. Section 38 and
+  the Python operation schema declaration, no-edit batch and provider directory
+  origin approvals below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -44,6 +45,94 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: provider-directory-origin-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-16
+    task: T-13663
+    task_slug: provider-directory-origin
+    submission: EN-55990
+    draft: revision 1
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13663/spec.md
+    repository_revision_reviewed: 99d64b3f2c0d3e7bfcea40098d66a79e52415f87
+    normative_sections: "Public contract; Transport and implementation bounds; Acceptance and sequence"
+    scope: >-
+      Amends sections 36 and 3.8 with the submitted Rust in-process
+      RegistrySnapshot::provider_directory(&self, provider: &str) -> Option<&Path>
+      opening. This is design approval, not an implementation grade.
+      Protocol remains 3.2.
+    boundaries:
+      - >-
+        The exact registry provider identity, including own-directory app
+        qualification, identifies the canonical absolute root admitted by
+        cardo-app's loader in that immutable snapshot. Absent, disabled,
+        static/in-process and listed-but-unloaded providers have no origin.
+        The existing providers map distinguishes absence from a provider
+        without a directory origin.
+      - >-
+        Core Registry owns origins with its immutable generations. Roots
+        and declarations publish atomically through the proposed Registry
+        at successful owner activation/reload. Refused activation/reload or
+        disable preserves the serving registry and origins. Disable removes
+        the origin on success; unrelated changes preserve active origins.
+        Reload without a replacement origin retains it; unload followed by
+        activation at another root publishes that root. Previously captured
+        Arc snapshots retain their own origins after unload or replacement.
+      - >-
+        The particular in-process directory activation/reload request carries
+        its origin directly to the owner, using a skipped KernelCommand field
+        or an equivalent narrow typed carrier. Wire-created and ordinary
+        commands supply no origin; an origin on an unrelated command refuses.
+        No shared provider-keyed staging map, temporary Context decoration,
+        post-publication listener or record supplies origin authority. Core
+        performs no filesystem IO; cardo-app admits canonical directories.
+      - >-
+        Origins are loader facts, separate from authored metadata. No app.json,
+        ProviderDeclarations, wire, discovery, record, Python registry or
+        RegistrySnapshot::to_json shape changes. Existing pending-write
+        generation refusal and batch-prefix invalidation retain authority.
+        Resource interpretation and immutable loaded-data caching belong to
+        apps. A path promises neither fixed file bytes nor a validity lease.
+        No product names, resource watcher, feature flag or product cache is
+        introduced in core.
+    law_disposition: >-
+      Amends cardo.lattice-v1 sections 36 and 3.8 with generation-owned Rust
+      directory origins. Preserves loader/core authority separation, atomic
+      registry publication, immutable contexts, generation fencing and the
+      existing wire/Python contracts. No separate accepted risk is created.
+    acceptance:
+      source: "T-13663 spec.md revision 1, Acceptance and sequence"
+      gates: >-
+        Requester-run real neutral Rust App/GraphHandler, directory loader and
+        CLI acceptance covers custom startup roots, own/external identities,
+        late load, unload/replacement, same-root reload, refused changes,
+        unrelated mutations, static and listed-only providers, old snapshots,
+        queued/live-preview batches and unchanged authored/wire/Python shapes.
+        Resource bytes are fixed per root for this proof. Existing acceptance
+        scripts and three consecutive conformance passes remain requester-owned;
+        independent installed acceptance and the actual product rerun remain
+        coordinator/product-owned.
+    verification:
+      method: Submitted spec, active contracts, supplied reproduction and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-55990
+        - "docs/cardo-lattice-v1.md:256-266, 1070-1082"
+        - "crates/cardo-core/src/registry.rs:733-791, 1389-1532, 1574-1596"
+        - "crates/cardo-app/src/dir.rs:271-284, 595-663, 961-965, 1109-1126"
+        - "crates/cardo-app/src/dir/reload.rs:330-375"
+        - "crates/cardo-app/src/parts.rs:179-199"
+        - "crates/cardo-runtime/src/service/contracts.rs:104-140"
+        - "crates/cardo-runtime/src/core_adapter.rs:1439-1443, 1578-1660, 1668-1695"
+        - "crates/cardo-runtime/src/core_adapter/batch.rs:277-295, 575-589"
+        - >-
+          FREQUENCY (observed): one late-load resource refusal in the one
+          supplied T-13660/late-provider-probe.json run at 99d64b3; the
+          default-start control succeeds and the refused late call leaves
+          the graph unchanged. Window: those two routes in the supplied
+          reproduction. Daedalus read the result and verified the absent
+          origin opening in source; Daedalus did not rerun the probe.
   - id: no-edit-batch-r1
     decision: APPROVE
     decided_by: daedalus
