@@ -637,3 +637,9 @@ Node identity comparisons use the profile's logical mapping; physical ids remain
 the sorting key of saved files and rows. Create-only refusal probes require a
 declared create operation; upsert's replacement behaviour is not a duplicate
 create error.
+
+The repository's conformance gate also grades a served reference profile through
+its shared product-host lifecycle, with directory prefixes distinct from provider
+fixtures. Red proofs select the applicable assertion path: writable batches prove
+order and atomicity; an ingest-only batch proves the refusal shape. Classes that
+need an absent capability do not enter the red-proof denominator.

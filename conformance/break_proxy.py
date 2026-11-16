@@ -230,6 +230,8 @@ def broken(mode, write_op, upstream, text):
             result["revision"] += 1
     elif mode == "atomicity" and ok is False and op == write_op and len(args.get("edits") or []) > 1:
         upstream.send(json.dumps(dict(request, args=dict(args, edits=args["edits"][:1]))))
+    elif mode == "batch_readonly" and ok is False and op == "graph.batch":
+        response["error"]["details"] = {}
     elif mode == "batch_partial" and ok is False and op == "graph.batch":
         index = ((error.get("details") or {}).get("call") or {}).get("index")
         if isinstance(index, int) and index > 0:
@@ -495,7 +497,7 @@ def main():
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
         "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
         "owners", "undescribed", "example", "narrow", "card_budget", "derived_eager", "derived_session",
-        "derived_reload", "hot_replace", "embed_status", "batch_partial", "batch_blind",
+        "derived_reload", "hot_replace", "embed_status", "batch_partial", "batch_blind", "batch_readonly",
         "migration_generation", "migration_partial", "migration_history"])
     parser.add_argument("--write-op", required=True)
     parser.add_argument("--protocol", type=int, choices=[2, 3], default=2)

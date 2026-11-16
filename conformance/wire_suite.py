@@ -705,20 +705,15 @@ class FoundryProfile(CardoProfile):
         return wire.ok("registry.enable", self.GEN)["result"]["generation"]
 
 
-class ServedProductProfile(FoundryProfile):
-    """A product kernel the suite serves itself: its installed binary on a
-    private scratch root, in front of a fake of the product's upstream. The
-    product's document is ingest-only, so the client-write classes grade N/A,
-    and it declares no ledger source (setup checks it), so the durable family
-    does too. A subclass names the binary, the fake and the argv."""
+class ServedLifecycle:
+    """A profile-owned process on a disposable root, with optional upstream."""
 
-    serves_ledger = False
     # The scratch prefix under /tmp and the host's log name in the workdir.
     SCRATCH = "ws-product."
     LOG = "kernel.log"
 
-    def __init__(self, workdir):
-        super().__init__(workdir, None)
+    def __init__(self, workdir, *args):
+        super().__init__(workdir, *args)
         self.fake = self.host = self.scratch = None
 
     def make_fake(self, scratch):
@@ -742,6 +737,15 @@ class ServedProductProfile(FoundryProfile):
             self.fake.stop()
         if self.scratch:
             shutil.rmtree(self.scratch, ignore_errors=True)
+
+
+class ServedProductProfile(ServedLifecycle, FoundryProfile):
+    """An ingest-only product served on a private root over a fake upstream."""
+
+    serves_ledger = False
+
+    def __init__(self, workdir):
+        super().__init__(workdir, None)
 
     def setup(self, wire):
         sources = wire.ok(self.discover_op)["result"].get("sources", [])
@@ -6024,6 +6028,7 @@ def prove_red(args, profile, workdir):
             selected = [name for name in selected if name not in GRAPH_CLASSES]
         if not held_ops(Run(wire, profile, workdir)):
             selected = [name for name in selected if name != "held_answers"]
+        readonly_batch = not client_write_ops(Run(wire, profile, workdir)) and not generic_types(Run(wire, profile, workdir))
         if not generic_types(Run(wire, profile, workdir)):  # N/A here, so nothing to prove red
             selected = [name for name in selected if name not in GENERIC_CLASSES]
         if profile.WIRE == 2 and not refusal_details_supported(Run(wire, profile, workdir)):
@@ -6049,6 +6054,8 @@ def prove_red(args, profile, workdir):
     proofs = []
     for name in selected:
         legs = RED_LEGS.get(name) or [(RED_BREAKS.get(name, name), RED_CLAIMS.get(name, ""))]
+        if name == "batch" and readonly_batch:
+            legs = [("batch_readonly", "an ingest-only batch refusal: details.violations")]
         if V.v3:  # protocol 3 removed the owner-dialect inspect (wire v3)
             legs = [leg for leg in legs if leg[0] != "owner_inspect"]
         proofs.extend((name, mode, claim, len(legs) > 1) for mode, claim in legs)

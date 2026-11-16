@@ -214,6 +214,13 @@ def main():
         discovery("v3-disc-ui", "cardo-ui"),
         discovery("v3-disc-ui-red", "cardo-ui", os.path.join(red, "v3", "discovery")),
     ]
+    served = [sys.executable, os.path.join(HERE, "served_reference.py"), "--binary", proof]
+    legs += [
+        ("served-profile", served + ["--workdir", os.path.join(args.work, "sv"),
+                                    "--log-dir", os.path.join(red, "served")], []),
+        ("served-profile-red", served + ["--workdir", os.path.join(args.work, "svr"),
+                                        "--log-dir", os.path.join(red, "served"), "--prove-red"], []),
+    ]
     agent = [sys.executable, os.path.join(HERE, "agent_effect_suite.py"), "--binary", proof]
     legs += [
         ("migrations", [sys.executable, os.path.join(HERE, "migration_suite.py"), "--binary", proof,
