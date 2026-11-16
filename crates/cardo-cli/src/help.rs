@@ -17,8 +17,14 @@ pub fn help(root: &Path, words: &[String]) -> Result<(), Fail> {
             out::print(&json!({"card": card::base().to_json()}));
             Ok(())
         }
+        [verb] if verb == "search" => Err(Fail::Usage("help search needs WORDS".into())),
+        [topic] if crate::author::print(topic) => Ok(()),
         [verb, terms @ ..] if verb == "search" && !terms.is_empty() => search(root, terms),
-        _ => Err(Fail::Usage("help takes [search WORDS]".into())),
+        [_topic] => {
+            println!("App guides belong to a mount; list them with cardo <mount> help.");
+            Ok(())
+        }
+        _ => Err(Fail::Usage("help takes [TOPIC | search WORDS]".into())),
     }
 }
 
@@ -95,6 +101,13 @@ fn search(root: &Path, terms: &[String]) -> Result<(), Fail> {
         [card::base().text],
     )
     .map_err(index_error)?;
+    for topic in crate::author::TOPICS {
+        tx.execute(
+            "INSERT INTO help_docs VALUES ('', 'builtin', ?1, ?2)",
+            params![topic, crate::author::topic(topic).expect("built-in topic")],
+        )
+        .map_err(index_error)?;
+    }
     let mut live = BTreeSet::new();
     let mut errors = Vec::new();
     for entry in registry::list(root).into_iter().filter(|e| e.live) {

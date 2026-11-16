@@ -142,6 +142,11 @@ pub fn line(value: &Value) {
 /// The `--text` form: scalar members as `key: value` lines, then the
 /// first array of objects as a table.
 fn render(value: &Value) -> String {
+    if value.get("topic").is_some()
+        && let Some(text) = value["text"].as_str()
+    {
+        return text.trim_end().to_owned();
+    }
     if let Some(card) = value
         .get("card")
         .and_then(|card| card.get("text"))

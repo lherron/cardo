@@ -3,16 +3,19 @@ use crate::out::{self, Fail};
 use serde_json::json;
 use std::path::Path;
 
-const HELP: &str = "cardo new DIR
+pub const HELP: &str = "cardo new DIR
 Create a new app directory: app.json, types/item.json, operations/items.py,
 and guides/<name>-start.md. Its first graph and mount use DIR's final name.
 Name it with lowercase letters, digits, '-' or '_', starting with a letter.
 The directory must not exist. No kernel or Python process is started.
 
+The default root is ~/praesidium/var; pass --root DIR to use a separate registry and state.
+
 Next: cardo check DIR
-      cardo serve DIR --root ROOT
-Then: cardo --root ROOT <name> card
-      cardo --root ROOT <name> help <name>-start
+      cardo serve DIR
+Then: cardo <name> card
+      cardo <name> help <name>-start
+Authoring: cardo help types | cardo help operations | cardo help rules.
 The generated guide walks through create, query, patch, undo and the handler.
 Optional rules.py defines validate(graph, changes) returning [] or a list of
 Violation(path, rule, message, fix); it validates this directory's graphs.";
@@ -117,23 +120,26 @@ def finish(graph: Graph, id: str) -> dict:
     )?;
     let guide = r#"# Start with APP
 
-Check this directory with `cardo check DIR`, then run `cardo serve DIR --root ROOT`.
-Keep that process running. In another terminal, use the same ROOT on each command.
-`cardo --root ROOT APP card` lists the live types and operations.
+Authoring: `cardo help types`, `cardo help operations`, `cardo help rules`.
+
+Check this directory with `cardo check DIR`, then run `cardo serve DIR`.
+Keep that process running.
+The default root is ~/praesidium/var; pass --root DIR to use a separate registry and state.
+`cardo APP card` lists the live types and operations.
 
 Every read prints a `fence` token. Replace TOKEN with that exact token, and
 read again before each write: a successful write changes the revision.
 
-1. Read: `cardo --root ROOT APP query`
-2. Create: `cardo --root ROOT APP set first APP.item '{"title":"Learn cardo","done":false}' --fence TOKEN`
-3. Query: `cardo --root ROOT APP query APP.item`
-4. Patch: `cardo --root ROOT APP patch first --set title='Try a handler' --fence TOKEN`
-5. Read again: `cardo --root ROOT APP get first`
-6. Undo: `cardo --root ROOT APP undo --fence TOKEN`
-7. Read again, then call: `cardo --root ROOT APP op APP.finish '{"id":"first"}' --fence TOKEN`
+1. Read: `cardo APP query`
+2. Create: `cardo APP set first APP.item '{"title":"Learn cardo","done":false}' --fence TOKEN`
+3. Query: `cardo APP query APP.item`
+4. Patch: `cardo APP patch first --set title='Try a handler' --fence TOKEN`
+5. Read again: `cardo APP get first`
+6. Undo: `cardo APP undo --fence TOKEN`
+7. Read again, then call: `cardo APP op APP.finish '{"id":"first"}' --fence TOKEN`
 
-`cardo --root ROOT APP describe APP.finish` shows its arguments and example.
-Load this same source beside another app with `cardo --root ROOT HOST load DIR`;
+`cardo APP describe APP.finish` shows its arguments and example.
+Load this same source beside another app with `cardo HOST load DIR`;
 its graph is named APP, so it does not compete for a graph named main.
 
 Optional whole-graph rules go in rules.py:
@@ -151,7 +157,7 @@ Rules see the complete candidate, with changes.created, changes.changed and
 changes.deleted as sets of node ids. Return [] to accept. A violation, exception,
 or deadline refuses the commit and leaves the graph unchanged. Undo and redo
 restore earlier snapshots without rerunning rules. rules.py reloads hot, as do
-types, operations and guides. `cardo --root ROOT APP status` reports reload failures.
+types, operations and guides. `cardo APP status` reports reload failures.
 "#;
     std::fs::write(
         path.join(format!("guides/{name}-start.md")),

@@ -4,8 +4,8 @@
 //!
 //! Both are generated from protocol 3 discovery, never written by hand. An
 //! owner's card has one line per declared type, operation and guide, and one
-//! line of its own error codes; the built-ins and base errors are on the base
-//! card. A card is measured with [`estimate_tokens`] against its budget
+//! line of its own error codes; built-ins are on the base card and base
+//! errors are exposed separately by offline help. A card is measured with [`estimate_tokens`] against its budget
 //! ([`owner_budget`], [`BASE_BUDGET`]); one over budget is served with each
 //! description cut to its first sentence, and its first line says so.
 //!
@@ -376,6 +376,7 @@ const BASE_TEXT: &[&str] = &[
     "address  cardo <mount>[@<owner>][/<graph>] <verb>. @owner when a kernel has several owners and no default; /graph when the owner serves several graphs.",
     "create   cardo new DIR makes an app, handler and guide; cardo check DIR; cardo serve DIR. cardo new --help explains. Optional rules.py checks its graphs.",
     "learn    <mount> card: its types and operations; describe NAME: one in full, with examples; help TOPIC: a guide.",
+    "author   cardo help types | cardo help operations | cardo help rules; cardo help errors lists base refusals.",
     "fences   every read prints a fence and a write presents it (--fence TOKEN); a stale one is refused and nothing changes: read again.",
     "writes   an app's operations, or node.* on its generic types; a commit moves the revision by one and answers a receipt.",
     "refusal  {code, message, details: {violations: [{path, rule, message, fix}]}}, printed `code: path: message -- fix: ...`.",
@@ -383,8 +384,7 @@ const BASE_TEXT: &[&str] = &[
 ];
 
 /// The base card from the base provider's protocol 3 discovery (`catalog`):
-/// the fixed text, built-ins grouped by family, one line per base type, and the
-/// base error codes.
+/// the fixed text, built-ins grouped by family and one line per base type.
 pub fn from_base(catalog: &Value) -> Card {
     let base = |family: &str| -> Vec<&Value> {
         catalog[family]
@@ -432,11 +432,6 @@ pub fn from_base(catalog: &Value) -> Card {
                 .map(|t| type_line(t, cut))
                 .collect(),
         );
-        let codes: Vec<&str> = base("errors")
-            .iter()
-            .filter_map(|e| e["code"].as_str())
-            .collect();
-        section(&mut body, "errors", vec![codes.join(" ")]);
         (head.clone(), body)
     })
 }
@@ -444,4 +439,9 @@ pub fn from_base(catalog: &Value) -> Card {
 /// The base card, built in process: what `cardo help` prints, with no kernel.
 pub fn base() -> Card {
     from_base(&super::base_discovery())
+}
+
+/// Base refusal declarations for offline help, generated from discovery.
+pub fn errors() -> Value {
+    super::base_discovery()["errors"].clone()
 }

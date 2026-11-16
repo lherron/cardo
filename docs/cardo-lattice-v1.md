@@ -354,7 +354,7 @@ This table is the whole command surface. A top-level command (one with no mount)
 | Verb | Does |
 |---|---|
 | `cardo ls` | Live mounts: name, app, graphs, protocol, uptime |
-| `cardo help [search WORDS]` | The base card (§6.3); search across every live mount and the base |
+| `cardo help [TOPIC | search WORDS]` | The base card (§6.3), offline authoring topics; search built-ins and every live mount |
 | `cardo <m> card` | The app's card |
 | `cardo <m> describe NAME` | One operation or type in full, with its example |
 | `cardo <m> query TYPE [--where …] [--fields …]` | `graph.query`; prints rows and a fence |
@@ -518,11 +518,11 @@ guides     getting-started: How to file and find notes
 errors     notes.too_long, notes.unknown_tag
 ```
 
-- One line per type, operation and guide. Built-ins and base errors are not repeated: they are on the base card.
+- One line per type, operation and guide. Built-ins are on the base card; base errors are behind `cardo help errors`.
 - The base card (`cardo help`) states, once, everything that is the same in every app: addressing, fences from reads, the generic verbs, the refusal shape, undo, watch, exit codes.
 - **Budget.** The base card is at most 1,500 tokens. An app's card is at most 40 tokens per declared operation and type plus 100. A card over budget is served with each description cut to its first sentence, and says on its first line that it was cut.
 
-`cardo help search` indexes the base card, every live mount's discovery and guides, with SQLite FTS5. It is rebuilt per mount when that mount's generation moves. No embedding model is used.
+`cardo help search` indexes the base card, built-in authoring/error topics, every live mount's discovery and guides, with SQLite FTS5. It is rebuilt per mount when that mount's generation moves. No embedding model is used.
 
 ## 7. Programs and runtime discovery
 
@@ -1016,3 +1016,7 @@ the owner stops. A provider shares one factory across its feeds. Protocol 3 feed
 health retains last_failure {at_ms, code, message} and failed_runs after recovery;
 each failure is logged once. Limits exposes wall and CPU slow-run bounds (250 ms
 and 100 ms defaults). These health additions do not change protocol 2.
+
+## T-13602 offline authoring help
+
+`cardo help types`, `operations`, `rules` and `errors` work without a mount or kernel; the base card links them and keeps error identifiers behind `errors`. Schema kinds and keys are generated from the enforcing serde declarations, with examples checked by `Schema`; Python API signatures, docstrings and annotation mappings come from the handler/rules implementations at build time. No separate prose card is maintained. Built-in topics participate in help search with kind `builtin`; unknown unmounted topics explain how to list mounted guides. Every top-level command accepts `--help` and `-h` before doing work. Scaffold commands use the default root, `~/praesidium/var`, and explain when to override it. Protocol 3 status, like health, names a feed binding `graph`; protocol 2 keeps `document_id`.

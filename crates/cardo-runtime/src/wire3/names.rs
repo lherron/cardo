@@ -534,7 +534,7 @@ pub(super) fn complete_reply(reply: &mut Value, op: Option<&str>) {
     if let Some(error) = reply.get_mut("error") {
         complete_error(error);
     }
-    if op == Some("kernel.health")
+    if matches!(op, Some("kernel.health" | "kernel.status"))
         && let Some(feeds) = reply["result"]
             .get_mut("feeds")
             .and_then(Value::as_array_mut)

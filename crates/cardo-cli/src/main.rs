@@ -11,6 +11,7 @@
 mod address;
 mod apps;
 mod args;
+mod author;
 mod batch;
 mod deps;
 mod dirs;
@@ -38,13 +39,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-cardo [--root DIR] [--text] help [search WORDS]
-cardo [--root DIR] [--text] ls [--all] | apps | map
+cardo [--root DIR] [--text] help [TOPIC | search WORDS]
+cardo [--root DIR] [--text] ls [--all]
+cardo [--root DIR] [--text] apps
+cardo [--root DIR] [--text] map
 cardo [--root DIR] <app>[:instance] start [ARGS]
 cardo run [SCRIPT|-] [--timeout S] [--max-output BYTES]  run Python once
 cardo new DIR                         scaffold a declared app (new --help)
 cardo serve DIR [--root DIR] [--instance NAME] [--socket PATH]
-cardo [--root DIR] check DIR | deps install DIR
+cardo [--root DIR] check DIR
+cardo [--root DIR] deps install DIR
 cardo [--root DIR] graphs move FROM[@OWNER]/GRAPH TO[@OWNER]
 cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …
 
@@ -79,12 +83,38 @@ the kernel:
 
 exit: 0 ok, 1 refused, 2 usage, 3 time bound, 4 script exception, 7 outcome unknown, 75 no such live mount";
 
+/// Usage is selected from the same top-level forms printed by --help.
+fn command_usage(command: &str) -> Option<String> {
+    if command == "new" {
+        return Some(new::HELP.to_owned());
+    }
+    if command == "install-python" {
+        return Some("cardo install-python LIB PYTHON".into());
+    }
+    let lines: Vec<&str> = USAGE
+        .lines()
+        .filter(|line| line.starts_with("cardo ") && line.split_whitespace().any(|w| w == command))
+        .collect();
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
+    }
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     // These take the standard arguments themselves, `--root` included, so
     // `cardo --root DIR serve APP` means what `cardo serve APP --root DIR`
     // does: the globals in front of the verb are handed on behind it.
     let verb = leading_globals(&argv);
+    if let Some(command) = argv.get(verb)
+        && argv[verb + 1..].iter().any(|w| w == "--help" || w == "-h")
+        && let Some(usage) = command_usage(command)
+    {
+        println!("{usage}");
+        return ExitCode::SUCCESS;
+    }
     if let Some(word @ ("serve" | "install-python")) = argv.get(verb).map(String::as_str) {
         let mut rest = argv[verb + 1..].to_vec();
         for word in &argv[..verb] {
