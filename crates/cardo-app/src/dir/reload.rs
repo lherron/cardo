@@ -32,7 +32,7 @@
 use super::process::{self, HandlerProcess};
 use super::{Dirs, Program, Refused, lock, violation};
 use crate::log::Logger;
-use crate::parts::{Failed, send};
+use crate::parts::{Failed, send, send_with_directory};
 use cardo_runtime::core_adapter::{Announcement, Announcer};
 use cardo_runtime::service::{CommandOutcome, KernelClient, RequestOutcome};
 use serde_json::{Value, json};
@@ -371,7 +371,12 @@ impl Dirs {
         if let Some(process) = &process {
             lock(&self.staged).insert(identity.clone(), process.clone());
         }
-        let answer = send(client, "registry.reload", checked.provider());
+        let answer = send_with_directory(
+            client,
+            "registry.reload",
+            checked.provider(),
+            Some(dir.to_path_buf()),
+        );
         lock(&self.staged).remove(&identity);
         lock(&self.staged_rules).remove(&identity);
         let generation = match answer {

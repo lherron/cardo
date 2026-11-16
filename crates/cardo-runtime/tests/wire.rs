@@ -189,6 +189,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
     ] {
         let reply = client
             .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                provider_directory: None,
                 connection: None,
                 caller: None,
                 operation: operation.into(),
@@ -448,6 +449,7 @@ fn restore(client: &KernelClient) {
     ] {
         let _ = client
             .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                provider_directory: None,
                 connection: None,
                 caller: None,
                 operation: operation.into(),
@@ -648,6 +650,7 @@ fn fuzz_lines(client: &KernelClient) -> Vec<Vec<u8>> {
 fn call(client: &KernelClient, operation: &str, arguments: Value) -> Value {
     let reply = client
         .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+            provider_directory: None,
             connection: None,
             caller: None,
             operation: operation.into(),

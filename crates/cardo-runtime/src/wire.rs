@@ -1990,6 +1990,7 @@ pub(crate) fn dispatch_connected(
         return (json!({"id":id,"ok":false,"error":failure}), false);
     }
     let command = KernelCommand {
+        provider_directory: None,
         connection,
         caller,
         operation: operation.into(),

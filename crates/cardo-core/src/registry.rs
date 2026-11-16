@@ -12,6 +12,7 @@ use crate::schema::{DeclaredReference, Schema, Targets, Violation};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Everything one provider contributes. The JSON form is the extension wire;
@@ -736,6 +737,7 @@ pub struct RegistrySnapshot {
     generation: u64,
     providers: BTreeMap<String, String>,
     provider_metadata: BTreeMap<String, Map<String, Value>>,
+    provider_directories: BTreeMap<String, PathBuf>,
     checks: BTreeMap<String, Entry<CheckDeclaration>>,
     node_families: BTreeMap<String, Entry<NodeFamilyDeclaration>>,
     node_types: BTreeMap<String, Entry<NodeTypeDeclaration>>,
@@ -770,6 +772,14 @@ impl RegistrySnapshot {
     /// Metadata keyed by the loaded provider's identity.
     pub fn provider_metadata(&self) -> &BTreeMap<String, Map<String, Value>> {
         &self.provider_metadata
+    }
+    /// The loader-admitted canonical directory for this exact provider identity.
+    /// Static, absent and disabled providers have no directory origin. The path
+    /// belongs to this immutable generation; it does not snapshot resource files.
+    pub fn provider_directory(&self, provider: &str) -> Option<&Path> {
+        self.provider_directories
+            .get(provider)
+            .map(PathBuf::as_path)
     }
     pub fn checks(&self) -> &BTreeMap<String, Entry<CheckDeclaration>> {
         &self.checks
@@ -1445,11 +1455,30 @@ impl Registry {
         self.enable_reserved(declarations)
     }
 
+    /// Activates declarations and their host-supplied directory atomically.
+    /// The host canonicalizes and checks the directory; core performs no IO.
+    pub fn enable_with_directory(
+        &mut self,
+        declarations: ProviderDeclarations,
+        directory: Option<PathBuf>,
+    ) -> Result<Arc<RegistrySnapshot>, Refusal> {
+        reserved_types(&declarations)?;
+        self.enable_inner(declarations, directory)
+    }
+
     /// `enable` for cardo's own runtime, which may declare `cardo.` types.
     /// Never reachable from a wire or extension declaration.
     pub fn enable_reserved(
         &mut self,
         declarations: ProviderDeclarations,
+    ) -> Result<Arc<RegistrySnapshot>, Refusal> {
+        self.enable_inner(declarations, None)
+    }
+
+    fn enable_inner(
+        &mut self,
+        declarations: ProviderDeclarations,
+        directory: Option<PathBuf>,
     ) -> Result<Arc<RegistrySnapshot>, Refusal> {
         if self.providers.contains_key(&declarations.provider) {
             return Err(refused(
@@ -1461,7 +1490,7 @@ impl Registry {
                 )],
             ));
         }
-        self.activate(declarations)
+        self.activate(declarations, directory)
     }
 
     /// Replaces an active provider's declarations.
@@ -1469,12 +1498,22 @@ impl Registry {
         &mut self,
         declarations: ProviderDeclarations,
     ) -> Result<Arc<RegistrySnapshot>, Refusal> {
+        self.reload_with_directory(declarations, None)
+    }
+
+    /// Replaces declarations and optionally their host-admitted directory.
+    /// `None` preserves the active origin in the new generation.
+    pub fn reload_with_directory(
+        &mut self,
+        declarations: ProviderDeclarations,
+        directory: Option<PathBuf>,
+    ) -> Result<Arc<RegistrySnapshot>, Refusal> {
         reserved_types(&declarations)?;
         if !self.providers.contains_key(&declarations.provider) {
             return Err(not_enabled(&declarations.provider));
         }
         self.unless_base(&declarations.provider)?;
-        self.activate(declarations)
+        self.activate(declarations, directory)
     }
 
     /// Removes a provider. Refused if another provider depends on it.
@@ -1484,8 +1523,10 @@ impl Registry {
         }
         self.unless_base(provider)?;
         let remaining = self.providers.values().filter(|p| p.provider != provider);
-        let snapshot = RegistrySnapshot::compose(remaining, self.generation() + 1)
+        let mut snapshot = RegistrySnapshot::compose(remaining, self.generation() + 1)
             .map_err(|violations| refused(provider, violations))?;
+        snapshot.provider_directories = self.current.provider_directories.clone();
+        snapshot.provider_directories.remove(provider);
         self.providers.remove(provider);
         Ok(self.install(snapshot))
     }
@@ -1493,6 +1534,7 @@ impl Registry {
     fn activate(
         &mut self,
         declarations: ProviderDeclarations,
+        directory: Option<PathBuf>,
     ) -> Result<Arc<RegistrySnapshot>, Refusal> {
         let violations = declarations.check();
         if !violations.is_empty() {
@@ -1503,11 +1545,17 @@ impl Registry {
             .providers
             .values()
             .filter(|p| p.provider != declarations.provider);
-        let snapshot = RegistrySnapshot::compose(
+        let mut snapshot = RegistrySnapshot::compose(
             others.chain(std::iter::once(&declarations)),
             self.generation() + 1,
         )
         .map_err(|violations| refused(&declarations.provider, violations))?;
+        snapshot.provider_directories = self.current.provider_directories.clone();
+        if let Some(directory) = directory {
+            snapshot
+                .provider_directories
+                .insert(declarations.provider.clone(), directory);
+        }
         self.providers
             .insert(declarations.provider.clone(), declarations);
         Ok(self.install(snapshot))

@@ -255,6 +255,8 @@ cardo's own Python package is standard library only. A directory that needs othe
 
 ### 3.8 The directory is the unit of growth
 
+The loader carries each canonical directory root in its own in-process activation/reload request. The owner publishes that origin with the declarations in one registry generation, subject to the same activation checks and rollback; Rust handlers read it through §36.2's immutable snapshot getter.
+
 As built (T-13541): loading, unloading, remembering a loaded directory in `state/<app>/<instance>/dirs.json` and the record's `dirs` are `crates/cardo-app/src/dir.rs`; `docs/cardo-app-guide.md` §11 lists each check and its refusal code. A remembered directory that does not load at a later start is reported by `status` (`dirs_failed`) and the app serves without it; a `.dir()` directory that does not load refuses the start. Long calls, directory ledgers and the environment check are available; `graphs move` is `crates/cardo-cli/src/graphs.rs` and copies a closed graph whole.
 
 
@@ -1076,10 +1078,13 @@ What does not change:
 - `app.json` and a type declaration may each carry `metadata`, a JSON object. cardo stores it, never reads it, and never validates it beyond being an object. What goes in it is the product's.
 - It is part of the provider's declarations. So it appears, changes and goes in the same registry generation as that directory's types on load, hot reload and unload, and a refused load or reload leaves it as it was (§3.6).
 - Rust: the registry a handler or the app's rules are given exposes each loaded provider's metadata and each type's.
+- Rust: `RegistrySnapshot::provider_directory(exact_identity) -> Option<&Path>` exposes the canonical absolute root admitted by the directory loader in this same immutable generation. Own directories use their qualified provider identity. Listed but unloaded, absent, disabled and static/in-process providers have no directory origin. This is a loader fact, separate from authored metadata; `to_json`, Python and discovery keep their existing shapes.
 - Python: a graph handler and a check (§36.3) are given a read-only registry snapshot: for every loaded provider, its identity, version, metadata and types with their metadata. The handler process is sent the snapshot when it starts and again whenever the generation moves, not per call.
 - Discovery carries both members in the full answer and not in the card (§6.3).
 
 No new fence: a write handler's proposal computed at a generation that has since moved already refuses `registry_generation_moved` (§3.6), and the snapshot a handler read is of the generation its call ran at.
+
+Directory origins and declarations publish atomically on successful owner registry activation or reload (§3.8). Unload removes the origin; loading the same identity from a replacement root publishes that root. Ordinary registry reload without a replacement origin retains the admitted root. A refused owner registry activation, reload or disable leaves the serving snapshot intact, and unrelated changes retain other origins. This is the registry publication boundary: subsequent directory graph or ledger work retains its existing lifecycle, including a graph-open rollback that publishes disable as a second generation. Every snapshot still pairs its declarations and origins. Captured snapshots keep their old roots after unload or replacement. The directory travels with the specific internal activation request; core does no filesystem IO. A path is not a file snapshot, handle, resource catalogue or validity lease: the app owns resource interpretation and loaded-data caching. No resource watcher or wire field is implied.
 
 Size is accepted as it is: Arris measures about 100 KB of metadata and 1.8 MB with every type's schema, sent once per generation.
 

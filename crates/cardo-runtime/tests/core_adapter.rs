@@ -71,6 +71,7 @@ fn object(fields: &[(&str, Schema)]) -> Schema {
 }
 fn command(operation: &str, arguments: Value) -> Request {
     Request::Command(CommandRequest::Unguarded(KernelCommand {
+        provider_directory: None,
         connection: None,
         caller: None,
         operation: operation.into(),
@@ -386,6 +387,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             Request::Command(CommandRequest::Guarded {
                 fence: stale.clone(),
                 command: KernelCommand {
+                    provider_directory: None,
                     connection: None,
                     caller: None,
                     operation: "demo.native".into(),
@@ -403,6 +405,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             Request::Command(CommandRequest::Guarded {
                 fence: stale,
                 command: KernelCommand {
+                    provider_directory: None,
                     connection: None,
                     caller: None,
                     operation: "demo.native".into(),
@@ -844,6 +847,7 @@ fn parked_lane_keeps_other_graph_live_and_reloads_refuse() {
                 reads: None,
             },
             command: KernelCommand {
+                provider_directory: None,
                 connection: None,
                 caller: None,
                 operation: "demo.native".into(),

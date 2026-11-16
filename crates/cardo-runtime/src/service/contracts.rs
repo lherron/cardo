@@ -125,6 +125,9 @@ impl PartialEq for ConnectionContext {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KernelCommand {
+    /// Directory-loader context for this activation, never part of the wire.
+    #[serde(skip)]
+    pub provider_directory: Option<std::path::PathBuf>,
     /// Transport context, never accepted from or serialized onto the wire.
     #[serde(skip)]
     pub connection: Option<ConnectionContext>,

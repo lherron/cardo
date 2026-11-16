@@ -355,6 +355,7 @@ fn start(store: &Store, pause_ms: Arc<AtomicU64>) -> (RuntimeOwner, KernelClient
 
 fn call(client: &KernelClient, operation: &str, arguments: Value) -> CommandOutcome {
     let request = Request::Command(CommandRequest::Unguarded(KernelCommand {
+        provider_directory: None,
         connection: None,
         caller: None,
         operation: operation.into(),

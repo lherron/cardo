@@ -1429,6 +1429,7 @@ where
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let KernelCommand {
+            provider_directory,
             connection,
             caller,
             operation,
@@ -1436,6 +1437,14 @@ where
             persistence: _,
             cause,
         } = command;
+        if provider_directory.is_some()
+            && !matches!(operation.as_str(), "registry.enable" | "registry.reload")
+        {
+            return Err(failure(
+                "invalid_input",
+                "provider directory is only accepted for registry activation",
+            ));
+        }
         if matches!(
             operation.as_str(),
             "registry.reload" | "registry.enable" | "registry.disable"
@@ -1600,9 +1609,9 @@ where
                 // leaves the old declarations and worker intact.
                 let mut proposed = self.registry.clone();
                 let snapshot = if operation == "registry.enable" {
-                    proposed.enable(declarations)
+                    proposed.enable_with_directory(declarations, provider_directory)
                 } else {
-                    proposed.reload(declarations)
+                    proposed.reload_with_directory(declarations, provider_directory)
                 }
                 .map_err(|error| activation_rooted(refused(error), &arguments))?;
                 let was_sourced = self.sourced.contains(&provider);

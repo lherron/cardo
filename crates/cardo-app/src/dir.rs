@@ -35,7 +35,7 @@ mod validation;
 pub(crate) use validation::validate;
 mod watch;
 
-use crate::parts::send;
+use crate::parts::{send, send_with_directory};
 use crate::record;
 use crate::service::Failure;
 use cardo_execution::interpreter::{self, Pin};
@@ -660,7 +660,7 @@ impl Dirs {
         if let Some(process) = &process {
             lock(&self.staged).insert(identity.clone(), process.clone());
         }
-        let enabled = send(client, "registry.enable", provider);
+        let enabled = send_with_directory(client, "registry.enable", provider, Some(dir.clone()));
         lock(&self.staged).remove(&identity);
         lock(&self.staged_rules).remove(&identity);
         if let Err(failed) = enabled {

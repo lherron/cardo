@@ -497,6 +497,7 @@ fn send(
     arguments: Value,
 ) -> CommandOutcome {
     let command = KernelCommand {
+        provider_directory: None,
         connection: None,
         caller: None,
         operation: operation.into(),
@@ -608,6 +609,7 @@ impl Receipts {
     fn of(&self, client: &KernelClient, graph_id: &str) -> Vec<Value> {
         let barrier = client
             .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                provider_directory: None,
                 connection: None,
                 caller: None,
                 operation: "registry.discover".into(),

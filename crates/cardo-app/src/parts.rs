@@ -179,7 +179,18 @@ pub enum Failed {
 /// Sends one unguarded command and blocks on its reply. `Ok` carries the
 /// success value; anything else is a [`Failed`] holding what came back.
 pub fn send(client: &KernelClient, operation: &str, arguments: Value) -> Result<Value, Failed> {
+    send_with_directory(client, operation, arguments, None)
+}
+
+/// The directory loader attaches its checked root to this exact owner request.
+pub(crate) fn send_with_directory(
+    client: &KernelClient,
+    operation: &str,
+    arguments: Value,
+    provider_directory: Option<PathBuf>,
+) -> Result<Value, Failed> {
     let command = KernelCommand {
+        provider_directory,
         connection: None,
         caller: None,
         operation: operation.into(),

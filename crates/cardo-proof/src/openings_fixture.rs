@@ -84,30 +84,35 @@ impl Rules for HostRules {
 }
 
 pub fn run() -> Exit {
-    let (app, (file, own, existing, startup, records, pin, cache_off)) = App::with_arguments(
-        "openings",
-        "openings-fixture --file PATH [--own DIR] [--existing]",
-        |rest| {
-            let value = |flag| {
-                rest.iter()
-                    .position(|a| a == flag)
-                    .and_then(|i| rest.get(i + 1))
-                    .map(PathBuf::from)
-            };
-            Ok((
-                value("--file").expect("file"),
-                rest.windows(2)
-                    .filter(|pair| pair[0] == "--own")
-                    .map(|pair| PathBuf::from(&pair[1]))
-                    .collect::<Vec<_>>(),
-                rest.iter().any(|a| a == "--existing"),
-                rest.iter().any(|a| a == "--startup"),
-                value("--own-requirements"),
-                value("--python").zip(value("--package")),
-                rest.iter().any(|a| a == "--cache-off"),
-            ))
-        },
-    );
+    let (app, (file, own, existing, startup, records, pin, cache_off, directories)) =
+        App::with_arguments(
+            "openings",
+            "openings-fixture --file PATH [--own DIR] [--existing]",
+            |rest| {
+                let value = |flag| {
+                    rest.iter()
+                        .position(|a| a == flag)
+                        .and_then(|i| rest.get(i + 1))
+                        .map(PathBuf::from)
+                };
+                Ok((
+                    value("--file").expect("file"),
+                    rest.windows(2)
+                        .filter(|pair| pair[0] == "--own")
+                        .map(|pair| PathBuf::from(&pair[1]))
+                        .collect::<Vec<_>>(),
+                    rest.iter().any(|a| a == "--existing"),
+                    rest.iter().any(|a| a == "--startup"),
+                    value("--own-requirements"),
+                    value("--python").zip(value("--package")),
+                    rest.iter().any(|a| a == "--cache-off"),
+                    rest.windows(2)
+                        .filter(|pair| pair[0] == "--directory")
+                        .map(|pair| PathBuf::from(&pair[1]))
+                        .collect::<Vec<_>>(),
+                ))
+            },
+        );
     let mut app = app.limits(cardo_app::Limits {
         batch_cache: !cache_off,
         ..Default::default()
@@ -117,6 +122,9 @@ pub fn run() -> Exit {
         if startup {
             app = app.dir(own);
         }
+    }
+    for directory in directories {
+        app = app.dir(directory);
     }
     if let Some(records) = records {
         app = app.own_requirements(records);
@@ -173,12 +181,45 @@ pub fn run() -> Exit {
             cardo_app::OperationResult::read(value)
         })
     });
+    let captured = Mutex::new(None::<Context>);
+    let origin =
+        GraphHandler::<HostRules>::new("openings.origin", "openings", move |_, ctx, args| {
+            let mut captured = captured.lock().unwrap();
+            if args["capture"] == true {
+                *captured = Some(ctx.clone());
+            }
+            let selected = if args["saved"] == true {
+                captured
+                    .as_ref()
+                    .ok_or_else(|| Refusal::invalid("no_snapshot", "capture a context first"))?
+            } else {
+                ctx
+            };
+            let provider = args["provider"].as_str().unwrap();
+            let registry = selected.registry();
+            let directory = registry.provider_directory(provider);
+            let marker = directory
+                .map(|root| std::fs::read_to_string(root.join("marker.txt")))
+                .transpose()
+                .map_err(|e| Refusal::invalid("resource_unavailable", e.to_string()))?;
+            Ok(cardo_app::OperationResult::read(json!({
+                "provider": provider, "directory": directory, "marker": marker,
+                "generation": selected.generation(), "current_generation": ctx.generation(),
+                "version": registry.providers().get(provider),
+                "metadata": registry.provider_metadata().get(provider),
+                "projection": registry.to_json()
+            })))
+        });
     app.rules(move || HostRules(refuse_rules.clone()), decode).graph(spec).provider_json(json!({"provider":"openings","version":"1",
         "node_types":[{"name":"openings.host","schema_version":1,"root":true,"edits":"generic","payload":{"kind":"object","fields":{"n":{"kind":"integer"}}}}],
         "operations":[{"name":"openings.rust_registry","effect":"read","fences":"document","input":{"kind":"object","fields":{}},"output":{"kind":"json"}},
+            {"name":"openings.origin","effect":"write","fences":"document","input":{"kind":"object","fields":{
+                "provider":{"kind":"string","description":"Exact provider identity to inspect."},
+                "capture":{"kind":"boolean","description":"Retain this immutable context for a later call."},
+                "saved":{"kind":"boolean","description":"Read the retained context instead of the current context."}},"required":["provider"]},"output":{"kind":"json"}},
             {"name":"openings.noop","effect":"write","fences":"document","input":{"kind":"object","fields":{
                 "explicit":{"kind":"boolean","description":"Return an explicit empty write instead of a read value."},
                 "label":{"kind":"string","description":"The ordered result label."},
                 "refuse_rules":{"kind":"boolean","description":"Make whole-graph rules refuse the stage."}},"required":["explicit","label"]},"output":{"kind":"json"}}]}))
-        .handlers::<cardo_app::Handler<HostRules>>([Unfenced::new(stats, move |_| { let sizes=observed.lock().unwrap(); Ok(json!({"calls":sizes.len(),"sizes":*sizes})) }).into(), GraphHandler::<HostRules>::new("openings.rust_registry","openings",|_,ctx,_| Ok(cardo_app::OperationResult::read(ctx.registry().to_json()))).into(), noop.into()]).run()
+        .handlers::<cardo_app::Handler<HostRules>>([Unfenced::new(stats, move |_| { let sizes=observed.lock().unwrap(); Ok(json!({"calls":sizes.len(),"sizes":*sizes})) }).into(), GraphHandler::<HostRules>::new("openings.rust_registry","openings",|_,ctx,_| Ok(cardo_app::OperationResult::read(ctx.registry().to_json()))).into(), noop.into(), origin.into()]).run()
 }
