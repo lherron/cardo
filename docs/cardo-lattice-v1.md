@@ -1,6 +1,6 @@
 # cardo lattice v1: apps extend cardo, one CLI, discovery as the help
 
-Status: r26, 2026-11-15, approved by Daedalus (contract `cardo.lattice-v1`, record db2ff59): a dry run of a batch (§32), with the corrections of §33 and §34 to r24 and r25, which he rejected. r23 (§31) records fixes inside the approved openings found by the product conversions and needed no review. r22, 2026-11-15, was approved by Daedalus (contract `cardo.lattice-v1`, record 9153c63): the caller reaches a handler, and where a multi-owner app keeps its graphs (§30). r21 was approved before it (record 187472b): two corrections found by the first builders (§29). r20 was approved before it (record ed2ef2c); r19 was rejected on one flaw, which r20 answers (§28). r19: r19 (§9.5, §27) writes the derived-work contract that r16 left as a known gap. r18 is approved by Daedalus (contract `cardo.lattice-v1`, record c5f13e5). r16 (§24) adds what the bypass study found the openings were missing; it was rejected on one flaw, which r17 answers (§25). r17 was rejected on one flaw of its own, which r18 answers (§26). r15 was approved by Daedalus (contract `cardo.lattice-v1`, record 696f6f9). r14 (§22) was rejected on one flaw, which r15 answers (§23). This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, r10 only removes text from it, and r11 answers the three flaws of that review (§19); Daedalus approved r11. r12 adds what an app needs to run work that takes minutes and to keep durable records without Rust (§20), and r13 answers the one flaw of its review (§21).
+Status: r27, 2026-11-16, submitted to Daedalus: three openings found by Arris's provider-directory design (§36), which are protocol 3.1. r26 and everything before it is protocol 3.0, frozen at the tag `protocol-3.0` (c363992). r26, 2026-11-15, approved by Daedalus (contract `cardo.lattice-v1`, record db2ff59): a dry run of a batch (§32), with the corrections of §33 and §34 to r24 and r25, which he rejected. r23 (§31) records fixes inside the approved openings found by the product conversions and needed no review. r22, 2026-11-15, was approved by Daedalus (contract `cardo.lattice-v1`, record 9153c63): the caller reaches a handler, and where a multi-owner app keeps its graphs (§30). r21 was approved before it (record 187472b): two corrections found by the first builders (§29). r20 was approved before it (record ed2ef2c); r19 was rejected on one flaw, which r20 answers (§28). r19: r19 (§9.5, §27) writes the derived-work contract that r16 left as a known gap. r18 is approved by Daedalus (contract `cardo.lattice-v1`, record c5f13e5). r16 (§24) adds what the bypass study found the openings were missing; it was rejected on one flaw, which r17 answers (§25). r17 was rejected on one flaw of its own, which r18 answers (§26). r15 was approved by Daedalus (contract `cardo.lattice-v1`, record 696f6f9). r14 (§22) was rejected on one flaw, which r15 answers (§23). This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, r10 only removes text from it, and r11 answers the three flaws of that review (§19); Daedalus approved r11. r12 adds what an app needs to run work that takes minutes and to keep durable records without Rust (§20), and r13 answers the one flaw of its review (§21).
 
 Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
 
@@ -114,7 +114,7 @@ my-app/
 
 The directory is source only. Everything a running instance writes (saved graphs, environments, logs) is under the root, in `state/<app>/` and its siblings (§9.1), so a directory can be checked in, copied and served by several instances.
 
-`name` is the directory's name. Every operation and type the directory declares is named `<name>.<thing>`; a declaration under another prefix refuses the load. Served alone, `name` is also the app's name and the mount name of its only instance; loaded into another app, it is that app's provider `<name>` (§3.8). It may not be one of the CLI's top-level commands or base verbs (§5.2), since it is the first word of a mount when served alone and of a generated subcommand when loaded (§5.5); such a name refuses the start or the load `name_reserved`. Graph names are not prefixed, and two directories in one app may not list the same one (§3.8), so `cardo new` names a directory's first graph after the directory and not `main`. `cardo new DIR` creates a new directory with `app.json`, one generic item type, a `finish` handler with an example, and a `<name>-start` guide. Existing directories and invalid or reserved names refuse before any source is overwritten. `cardo new --help` explains checking, serving and operating the result. A graph listed here is opened at start and restored from the instance's state directory when its file exists. An app may also open graphs at run time with `graph.open`.
+`name` is the directory's name. Every operation and type the directory declares is named `<name>.<thing>`; a declaration under another prefix refuses the load, except in an app's own directory, which may also use the app's name (r27, §36.1). Served alone, `name` is also the app's name and the mount name of its only instance; loaded into another app, it is that app's provider `<name>` (§3.8). It may not be one of the CLI's top-level commands or base verbs (§5.2), since it is the first word of a mount when served alone and of a generated subcommand when loaded (§5.5); such a name refuses the start or the load `name_reserved`. Graph names are not prefixed, and two directories in one app may not list the same one (§3.8), so `cardo new` names a directory's first graph after the directory and not `main`. `cardo new DIR` creates a new directory with `app.json`, one generic item type, a `finish` handler with an example, and a `<name>-start` guide. Existing directories and invalid or reserved names refuse before any source is overwritten. `cardo new --help` explains checking, serving and operating the result. A graph listed here is opened at start and restored from the instance's state directory when its file exists. An app may also open graphs at run time with `graph.open`.
 
 ### 3.2 What `cardo serve DIR` composes
 
@@ -161,7 +161,7 @@ def archive(graph: Graph, older_than_days: int = 30) -> dict:
 
 `rules.py` may define `def validate(graph: Graph, changes: Changes) -> list[Violation]`. It runs in the directory's handler process for every stage that changes the graph, in the write lane, with the timeout extension checks have today. A violation refuses the batch with the violation's `path`, `rule`, `message` and `fix`. An app with no `rules.py` has schema and structural checks only.
 
-Rules belong to graphs. A directory's `rules.py` runs for the graphs that directory lists, in that directory's handler process, and for no others. An app's Rust rules run for the graphs the app opens itself. So a node of a directory's type written into another directory's graph, or into the host's, is checked by that graph's rules and by its own type's schema.
+Rules belong to graphs. A directory's `rules.py` runs for the graphs that directory lists, in that directory's handler process, and for no others. An app's Rust rules run for the graphs the app opens itself. So a node of a directory's type written into another directory's graph, or into the host's, is checked by that graph's rules and by its own type's schema, and by its type's check when the type declares one (r27, §36.3).
 
 As built (T-13545): `Graph::set_validator` in `crates/cardo-core/src/graph.rs` selects graph-owned validation before load and stage checks. `Dirs::rules` in `crates/cardo-app/src/dir/rules.rs` calls `cardo.rules` in the directory's handler process under the extension-call bound, including time queued behind a handler. `Changes` carries `created`, `changed` and `deleted` sets of node ids; `Graph` is the full read-only candidate. Return `[]` to accept, or `Violation(path, rule, message, fix)` objects (equivalent dictionaries also work). All four fields are strings, and rule, message and fix are nonempty. A violation keeps its rule as the refusal code. An exception refuses `rules_failed`, a deadline `rules_timeout`, and a malformed return `rules_contract`, each naming `rules.py` with a fix line. None commits any candidate state. An ordinary exception leaves the process serving; a timed-out running call kills it and the next call starts it again. Undo and redo keep restoring snapshots without running rules. Graphs without Python rules keep their existing validation behaviour.
 
@@ -633,6 +633,8 @@ Paths come from one root, `~/praesidium/var` by default and `--root` otherwise: 
 | Writes at current | a map from operation and optional requested graph to graph | for an operation whose write does not depend on what the caller last read: recording an observation, touching a timestamp. The app names it; cardo commits its edits against the graph as it is, and the caller sends no fence. Discovery shows the operation as `fences: none`. A client can never ask for this itself: a fence of `"current"` sent over the wire is still refused (wire v3 §5). Its checks run inside the commit, so a rule can still refuse it. |
 | Caller | a function from the request to the admitted caller | for a host that decides who is calling (the praesidium kernel admits a principal and a scope). What it returns replaces the envelope's `caller` before dispatch, reaches every handler as its context's caller (§3.3) in Rust and in Python, and is what `call.started` reports. Without the opening the envelope's own `caller` is passed through as sent. A client can never set the admitted caller on a host that fills this opening. |
 | Arguments | a parser for the arguments after the standard ones | a parse error prints usage and exits with the usage code; the parsed value is given to graph open specs, services and handlers. This is where `cardo arris start diagram.arris.json --gui` (§5.5) lands. |
+| Own directories | a list of directories that are the app's own | r27, §36.1. Listing does not load. An own directory's provider is `<app>.<directory>` and its declarations may be named under the app's name. |
+| Prepared checks | a function of the Rust rules, from the staged candidate to a list of `{provider, check, value, path}` | r27, §36.3. cardo runs each in the named provider's handler process before the commit. |
 | Programs, feeds | files in the directory, or Rust sources | supervised by cardo |
 | Store | a list of migrations | §9.3 |
 | Resources | an attacher for attachable types | wire v2 §18 |
@@ -703,6 +705,7 @@ Import `Profile, grade` from `conformance/embed_suite.py` in a pinned cardo chec
 
 - Discovery and the registry record carry `protocol: {major, minor}`. This spec is 3.0.
 - 3.0 is open while this campaign builds it: every wire item in this spec is part of 3.0, whichever task lands it. It freezes at the tag `protocol-3.0`, cut when the first product conversion lands (§14). From then on an addition is a minor.
+- r27 (§36) is 3.1: it adds optional members to a directory, to a type declaration and to discovery, and one error code. It is tagged `protocol-3.1` when built and graded.
 - A minor version adds: operations, optional fields, error codes. A client ignores what it does not know. A major version changes or removes.
 - The CLI and `cardo.mount` refuse a kernel whose major differs, with one line: which side is older and the command that moves it.
 - Within one product, every cardo crate still names one rev, because the crates share types.
@@ -994,6 +997,76 @@ One correction to r25, from Daedalus's second rejection (EN-54866 on T-13535). H
 
 Not adopted: a deterministic deadline (counting handler work instead of wall time, or replaying recorded durations). It would be a second clock for one feature, and a client near the deadline has the same remedy either way: a shorter block.
 
+
+## 36. What r27 added
+
+Three openings, all found by Arris's design for its provider directories (its T-13610) at cardo 9d9c976, each with a repro or source citation in `~/praesidium/var/wrkq-artifacts/T-13610/`. Arris has fifteen packages that are to become fifteen directories. The facts below are from its seats; the shapes were checked against its manifests and its 23 committed files by its Mable seat. cardo's task is T-13611. Nothing here changes a 3.0 behaviour: a directory, an app and a client that use none of it behave as before.
+
+### 36.1 An app's own directories
+
+**The gap.** §3.1 ties three things to a directory's name: the prefix of every declaration, the provider's identity, and the first word of its commands. Arris's packages share the product's namespace: `arris.rectangle` is declared by `basic-shapes`, `arris.group` by `scenario`, and 27 types under `arris.` by `reference-core`. Its saved files carry those type names, and carry the provider identity `arris.<package>` on every node (`arris.flowchart`, `arris.reference-core`, `arris.data_document`), which core compares with the registry on every read (`node_unavailable` when they differ). A directory named `scenario` refuses `arris.group` as `foreign_prefix`, and `arris.scenario` is not a directory name.
+
+**The opening.** A Rust app lists directories as its own, by path, beside `.dir`. Listing does not load: an own directory is loaded at start if the app also names it for loading, at run time by `load`, or not at all. For an own directory, and for no other:
+
+- its provider identity is `<app>.<directory>`. That is what is saved on its nodes and what discovery reports as the provider;
+- its declarations (types, operations, checks, errors, guides) may be named `<directory>.<thing>` or `<app>.<thing>`.
+
+`<app>` is the name the binary gives `App`. It is not the mount or the instance, so two instances of one app save the same identity. The directory's `name` is still one plain word under §3.1's rule (`reference-core`, `data_document`), and is still the word `load`, `unload` and `cardo dirs` use.
+
+What does not change:
+
+- A directory that is not listed, however it is loaded (`.dir`, `load`, a product's own flag), has provider `<directory>` and names `<directory>.<thing>`. One that declares `<app>.<thing>` refuses `foreign_prefix`, with a fix line saying that only the app's own directories may use the app's name.
+- Two declarations of one name refuse the load and leave the loaded set as it was, whichever directories or Rust declarations they come from. The app's Rust-declared provider keeps its own identity (Arris's is the bare `arris`, on 684 saved nodes); no directory can take it, because an own directory's identity always has two parts.
+- `cardo serve DIR` has no own directories. A directory written to be an app's own does not load there or into another app when it uses the app's name, which is the intent: such a directory is part of that product.
+- Command words (§5.2): a first segment equal to the app's name is already dropped, so `arris.group` is `cardo arris:roadmap group` from any directory.
+
+### 36.2 Metadata, and the registry in a Python handler
+
+**The gap.** A product's handlers need facts about what is loaded that cardo has no field for: Arris's roles and presets (153 of its 199 types are roles), its edge capabilities (routers, terminators, labels, shafts, attachment geometries), treatment declarations and manifest resources. One package's handlers read the union across every loaded package. Baked into handlers, these facts would outlive a load, unload or reload. A Rust handler has `Context::registry()`; a Python graph handler has the graph and nothing of the registry.
+
+**The opening.**
+
+- `app.json` and a type declaration may each carry `metadata`, a JSON object. cardo stores it, never reads it, and never validates it beyond being an object. What goes in it is the product's.
+- It is part of the provider's declarations. So it appears, changes and goes in the same registry generation as that directory's types on load, hot reload and unload, and a refused load or reload leaves it as it was (§3.6).
+- Rust: the registry a handler or the app's rules are given exposes each loaded provider's metadata and each type's.
+- Python: a graph handler and a check (§36.3) are given a read-only registry snapshot: for every loaded provider, its identity, version, metadata and types with their metadata. The handler process is sent the snapshot when it starts and again whenever the generation moves, not per call.
+- Discovery carries both members in the full answer and not in the card (§6.3).
+
+No new fence: a write handler's proposal computed at a generation that has since moved already refuses `registry_generation_moved` (§3.6), and the snapshot a handler read is of the generation its call ran at.
+
+Size is accepted as it is: Arris measures about 100 KB of metadata and 1.8 MB with every type's schema, sent once per generation.
+
+### 36.3 Checks
+
+**The gap.** Arris runs Python predicates from its packages before a commit: `validate_payload` on a package's own type, and `validate_edge_parameters` and `validate_treatment_parameters` on parameters that a node of the host's own type carries for a capability another package declares (an `arris.edge`, provider `arris`, naming reference-core's `arris.hollow-circle` terminator). §3.4 gives a directory `rules.py`, which runs only for graphs that directory lists; Arris's graph is opened by its binary. Core still queues a per-node check for a type declared `validate: true`, in any graph, and sends it to the node's provider, but a directory's handler process does not answer it, so the flag cannot be used from a directory. All three predicates are pure: each receives one value and reads no graph (Arris sources `_host_evaluation.py:412`, `_host_edge_callbacks.py:155`, `_host_treatment_callbacks.py:44`).
+
+**The opening.** A check is a named Python predicate that a directory declares, as it declares an operation. It is given one JSON value and the registry snapshot of §36.2, and returns a list of violations in the shape of §3.4. It is not given a graph and it writes nothing. It may read files of its own directory (Arris asks a package whether a font it ships resolves), so its answer is true at the moment of the commit and is not promised to repeat. Its name follows the directory's naming rule (§3.1, §36.1). cardo runs a check in its directory's handler process, before the commit and inside a dry run (§5.7's batch dry run included), under the bound extension checks have today, at the generation the stage was built on. A check is prepared in one of two ways:
+
+- **By type.** A type declared `validate: true` must have a check of the type's own name in its directory; a directory that declares the flag without the check refuses the load. cardo prepares that check for every node of the type that a stage creates or changes, in whatever graph, with the node as the value.
+- **By the host.** An app's Rust rules may return prepared checks for a stage: `{provider, check, value, path}`. cardo runs each in the named provider's handler process and reports its violations under the `path` the host gave. The host decides which provider and which check from its own reading of its nodes and of registry metadata; cardo reads neither.
+
+All of a stage's checks must pass. They run in no promised order, and every violation found is reported. A prepared check that names a provider that is not loaded, or a check that provider does not declare, refuses the stage `check_missing` (new in 3.1), naming both. A check that raises or runs past its bound refuses the stage as an extension check does today.
+
+`rules.py` is unchanged: whole-graph rules for the graphs a directory lists.
+
+### 36.4 Gates
+
+Each runs on the installed build against a real app with a real directory, and is kept as a script in T-13611's artifact dir.
+
+1. **Own directory.** An app lists a directory as its own and loads it at run time. A type and an operation named under the app's name load and answer; a node of the type is saved with provider `<app>.<directory>`; after a restart with the directory loaded the node reads back, and the saved file is byte-identical across a save with no edit. The same directory, not listed, refuses `foreign_prefix`.
+2. **Metadata.** With two directories loaded, a Python graph handler in one returns the other's directory metadata and a type's metadata from its snapshot; a Rust handler returns the same from its registry. After a hot reload that changes the metadata, the next call returns the new value; after unload, the provider is absent from both.
+3. **Type check.** In a graph the app opens itself, a node of a directory's `validate: true` type that fails its check is refused with the check's violation, a dry run of the same call refuses the same way, and a node that passes commits.
+4. **Host-prepared check.** The app's rules prepare a check on another provider for a node of the app's own type; a failing value refuses with the violation under the host's path; with that provider unloaded the same call refuses `check_missing`.
+
+### 36.5 Explicitly unsupported
+
+- A check that reads the graph or other nodes, that writes anything, or that calls the kernel. It has its value, the registry snapshot and its own directory's files. Cross-node rules are the graph's rules (§3.4).
+- Checks on load. A saved node was checked when it was committed; opening a file runs schema and rules as today. A check whose code changes is not rerun over saved nodes.
+- An order among a stage's checks, or stopping at the first violation.
+- A directory that is not the app's own using the app's name, by any flag or declaration in the directory itself. The list is the binary's.
+- An own directory loaded into another app, or served alone, under the other app's name.
+- Any schema, size limit or interpretation of `metadata` by cardo, and any promise about its shape in discovery beyond "the object as declared".
+- Metadata on operations, hierarchies or families. No product asked.
 
 ## T-13595 refusal and health corrections
 
