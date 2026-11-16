@@ -1020,3 +1020,21 @@ and 100 ms defaults). These health additions do not change protocol 2.
 ## T-13602 offline authoring help
 
 `cardo help types`, `operations`, `rules` and `errors` work without a mount or kernel; the base card links them and keeps error identifiers behind `errors`. Schema kinds and keys are generated from the enforcing serde declarations, with examples checked by `Schema`; Python API signatures, docstrings and annotation mappings come from the handler/rules implementations at build time. No separate prose card is maintained. Built-in topics participate in help search with kind `builtin`; unknown unmounted topics explain how to list mounted guides. Every top-level command accepts `--help` and `-h` before doing work. Scaffold commands use the default root, `~/praesidium/var`, and explain when to override it. Protocol 3 status, like health, names a feed binding `graph`; protocol 2 keeps `document_id`.
+
+## 35. Gates as run, at the tag
+
+Recorded 2026-11-15 by mable. Protocol 3.0 freezes at the tag `protocol-3.0` (§10), cut on the commit that carries this section; `lattice-v1` names the same commit, because that is the name the product seats were given. From here an addition to the wire is a minor.
+
+| Gate | Result | Where the evidence is |
+|---|---|---|
+| 1. The CLI core | PASS | T-13539 |
+| 2. Changing a type | PASS | T-13559 |
+| 3. Code mode | PASS | T-13547 |
+| 4. Joining | PASS | T-13560 |
+| 5. Arris through cardo | not run: it runs after Arris's conversion, which is under way in eight stages (Arris T-13587) | — |
+| 6. A fresh agent | PASS on its second run, after the first run's findings were fixed (T-13602); falsification red on the reading criterion | T-13601, T-13603, T-13604 |
+
+Converted at the tag, by each product seat's own report: jobhunt, signal-pipeline, seraxis (serve and Unity plugin), raspd on three nodes, HRC on three nodes. Not converted: Arris, Foundry, the praesidium kernel (which moves at this tag). Protocol 2 is still served and is retired by T-13544 when they are across.
+
+Built after r22 and inside this tag: the conversion fixes of §31 (T-13595), the embedder conformance suite (T-13596), the batch dry run of §32 to §34 (T-13599), the author help (T-13602).
+
