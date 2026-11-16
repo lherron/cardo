@@ -26,8 +26,8 @@ previous_approval:
 
 scope: >-
   Approves the canonical r30 lattice v1 design at ff2025c, as amended by
-  the Python operation schema declaration, no-edit batch and provider directory
-  origin approvals below. Section 38 and
+  the Python operation schema declaration, no-edit batch, provider directory
+  origin and unfenced Rust call registry snapshot approvals below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -45,6 +45,99 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: unfenced-registry-snapshot-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-16
+    task: T-13665
+    task_slug: unfenced-registry-snapshot
+    submission: EN-56051
+    draft: revision 1
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13665/spec.md
+    repository_revision_reviewed: 1ad39430f987741432f709cc00c30fb019030b52
+    normative_sections: "Public contract; Minimal implementation and bounds; Acceptance, implementation order and delivery"
+    scope: >-
+      Amends sections 9.2, 9.4 and 36 with the submitted Rust in-process
+      Call.registry: Option<Arc<RegistrySnapshot>> opening for unfenced
+      handlers. This is design approval, not an implementation grade.
+      Protocol remains 3.2.
+    boundaries:
+      - >-
+        Every actual unfenced Rust handler invocation in a normal core-backed
+        App receives one immutable current registry Arc, including with zero
+        open graphs. It is captured before entering the closure from the
+        same default owner as Call.client, through an owner-serialized
+        typed in-process inspection. Current means the inspection's position
+        in that owner's loop. Completed load/reload/unload is reflected by
+        the next call; later concurrent changes cannot mutate the captured
+        snapshot. Cloned Arcs retain their declarations and directory origins
+        after unload or replacement. No latest-throughout-call promise exists.
+      - >-
+        The existing KernelClient inspection/owner-message pattern carries
+        Result<Option<Arc<RegistrySnapshot>>, DispatchFailure>. A default
+        DispatchAdapter hook returns Ok(None); CoreAdapter returns its exact
+        current registry Arc. Custom/routed setups without a default owner
+        and adapters without a registry retain None and existing routing.
+        A selected owner's stopped/unavailable inspection fails normally,
+        including queued inspections in the stopped-owner drain; it never
+        substitutes a stale snapshot or fabricated None.
+      - >-
+        Inspection requires no graph, target, fence, command id or admission
+        permit and creates no settlement, receipt, event/cursor movement or
+        graph/history/store change. User closures stay on their connection
+        threads, off-owner, with no lock spanning the invocation. Existing
+        unfenced result lifecycle, panic containment and idempotency settlement
+        remain authoritative; failed capture must not strand a claimed key.
+        Idempotent replay retains its existing stored-answer semantics and
+        is not a fresh handler invocation.
+      - >-
+        The existing snapshot API supplies declarations, provider/type
+        metadata and exact-identity directory origins from one generation.
+        No self-call, JSON reconstruction, startup capture, second registry
+        mirror, post-publication callback authority or filesystem IO in core
+        supplies this context. No Python, wire, discovery or protocol shape
+        changes, historical provider inspection, resource resolver, watcher,
+        product cache or feature flag are authorized. Provider origin path
+        semantics remain those of provider-directory-origin-r1.
+    law_disposition: >-
+      Amends cardo.lattice-v1 sections 9.2, 9.4 and 36 for unfenced Rust
+      call context only. Preserves owner authority, atomic immutable registry
+      publication, graph independence, off-owner execution, default-owner
+      routing and idempotency/panic semantics. G2 historical inspection and
+      its Arris/Lance retirement decision remain outside this amendment.
+      No separate accepted risk is created.
+    acceptance:
+      source: "T-13665 spec.md revision 1, Acceptance, implementation order and delivery"
+      gates: >-
+        Requester-run neutral real Rust unfenced App/loader/CLI acceptance
+        covers zero graphs, exact declarations/metadata/origins, startup and
+        late load, unload/replacement/reload/refusal, retained A across a
+        bounded latched concurrent replacement while a new call sees B,
+        unchanged authored state and absent inspection events/settlements,
+        admission independence, default None, stopped-owner failure and
+        existing idempotency/panic behavior. Existing checks, three consecutive
+        conformance passes and the 36 prior acceptances remain requester-owned;
+        independent installed acceptance and Arris admission proof remain
+        coordinator/product-owned. No measured acceptance enters recurring verify.
+    verification:
+      method: Submitted spec, active contract, supplied reproduction and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-56051
+        - "docs/cardo-lattice-v1.md:634, 672-715, 1072-1087"
+        - "crates/cardo-app/src/kernel.rs:38-55, 1555-1562, 1644-1727, 1904-1918"
+        - "crates/cardo-runtime/src/service/contracts.rs:553-559"
+        - "crates/cardo-runtime/src/service/mod.rs:320-338, 577-598, 762-795, 894-899"
+        - "crates/cardo-runtime/src/core_adapter.rs:168, 2341-2353"
+        - "crates/cardo-core/src/registry.rs:734-806, 1436-1445, 1535-1580"
+        - >-
+          FREQUENCY (observed): one missing registry in the one supplied
+          T-13664/boundary-probe.json unfenced route; its graph control reads
+          generation 20. Window: those two routes in the supplied installed
+          Arris reproduction. This is Python symptom evidence only; source
+          independently establishes that the Rust Call has no registry field.
+          Daedalus read the result and source, and did not rerun the probe.
   - id: provider-directory-origin-r1
     decision: APPROVE
     decided_by: daedalus
