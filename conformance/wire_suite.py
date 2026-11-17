@@ -212,6 +212,7 @@ class Report:
         self.echo = echo  # print ROW lines (grade's job buffers keep them per class)
         self.target = None
         self._hosts, self._classes, self._planned, self._rows, self._required = {}, {}, {}, [], []
+        self._failures = []  # grade-level setup, discovery or assignment failures
 
     def host(self, label, **fields):
         with self._lock:
@@ -237,6 +238,11 @@ class Report:
             print(f"ROW   {row['status']} {self.target} {row['class']}/{row['row']} "
                   f"[{row['attribution']} {row['host']} {row['operation']}]", flush=True)
 
+    def fail(self, stage, failure):
+        """A failure outside any class: a red entry, never an empty report."""
+        with self._lock:
+            self._failures.append({"stage": stage, "failure": failure})
+
     def outcome(self, cls, status, host, failure=None):
         with self._lock:
             self._classes[cls] = {"status": status, "host": host, "failure": failure}
@@ -246,8 +252,9 @@ class Report:
         with self._lock:
             hosts, classes = copy.deepcopy(self._hosts), copy.deepcopy(self._classes)
             planned, rows, required = copy.deepcopy(self._planned), copy.deepcopy(self._rows), list(self._required)
+            failures = copy.deepcopy(self._failures)
         ran = {name for name, c in classes.items() if c["status"] in ("green", "red")}
-        complete = all(name in ran for name in required)
+        complete = not failures and all(name in ran for name in required)
         failing = [r for r in rows if r["status"] in ("red", "not_reached")]
         aggregate = complete and not failing and all(c["status"] != "red" for c in classes.values())
 
@@ -256,7 +263,7 @@ class Report:
         normal_release = (aggregate and all(normal(classes[name]["host"]) for name in ran)
                           and all(normal(r["host"]) for r in rows if r["attribution"] != "neutral"))
         return {"target": self.target, "hosts": hosts, "required": required, "planned": planned,
-                "classes": classes, "rows": rows, "complete": complete,
+                "classes": classes, "rows": rows, "failures": failures, "complete": complete,
                 "aggregate_pass": aggregate, "normal_release_pass": normal_release}
 
 
@@ -3691,7 +3698,7 @@ def idempotency(run):
                 check(operations[name].get("idempotency", "absent") is None, f"built-in {name} carries idempotency: null",
                       operations[name])
         for op in sorted(declared):
-            _keyed_rows(run, plan, op, cases[op], declared[op], operations[op], reference)
+            _keyed_rows(run, plan, op, cases[op], declared[op], operations[op], reference, cases)
         if reference:
             _keyed_horizon(run, plan, "I6", cases["nvext.stamp"])
         else:
@@ -3758,7 +3765,7 @@ def _settles(run, case, op, field, key, error, stem, seen):
     seen["key"] = "released"
 
 
-def _keyed_rows(run, plan, op, case, declaration, entry, reference):
+def _keyed_rows(run, plan, op, case, declaration, entry, reference, cases):
     """Rows I2-I5 (and I6p) for one keyed case, in the reference order."""
     field = declaration["field"]
     run.count += 1
@@ -3865,24 +3872,41 @@ def _keyed_rows(run, plan, op, case, declaration, entry, reference):
         with plan.row(f"I4o[{op}]", "the writer's associated outer call keeps its truthful terminal") as seen:
             outer = case.finish(run)
             check(isinstance(outer, list) and outer, "the reviewed writer case returns its associated outer call", outer)
-            seen["outer"] = []
             for call in outer:
                 check(isinstance(call, dict) and {"operation", "args", "response"} <= set(call),
                       "an outer call reports its operation, args and response", call)
-                response, effect = call["response"], None
-                if response.get("ok") is False:
-                    effect = (response["error"].get("details") or {}).get("effect")
-                    if effect == "unknown":
-                        outer_op = call["operation"]
-                        outer_key = _key_of(case, _declared_field(run, outer_op), call["args"])
-                        refused = run.wire.refused(outer_op, call["args"], "idempotency_uncertain",
-                                                   "a same-key resend of the effect-unknown outer call")
-                        check(_detail_payload(refused) == {"operation": outer_op, "key": outer_key},
-                              "the outer uncertain refusal names the operation and key", refused)
-                seen["outer"].append({"operation": call["operation"], "ok": response.get("ok"),
-                                      "code": (response.get("error") or {}).get("code"), "effect": effect})
+            # Before any consequence runs: the writer and its outer calls together
+            # landed exactly one source effect.
             _landed(run, case, state["replay_stem"], state["replay_before"], 1,
                     "the writer case landed exactly one source effect in total")
+            seen["outer"] = []
+            for index, call in enumerate(outer):
+                outer_op, response = call["operation"], call["response"]
+                outer_case = cases.get(outer_op)
+                if outer_case is None:
+                    raise MissingHook(run.p, "keyed_cases", f"no case for the outer operation {outer_op}")
+                field = _declared_field(run, outer_op)
+                outer_key = _key_of(outer_case, field, call["args"])
+                outer_stem = f"{state['replay_stem']}-outer-{index}"
+                observed = {"operation": outer_op, "ok": response.get("ok"),
+                            "code": (response.get("error") or {}).get("code"),
+                            "effect": ((response.get("error") or {}).get("details") or {}).get("effect")}
+                if response.get("ok") is True:
+                    # A successful outer terminal: the same request replays its
+                    # complete first result with no receipt and lands nothing.
+                    before = outer_case.effects(run, outer_stem)
+                    again = run.wire.call(outer_op, call["args"])
+                    check(_replays(again, response), "a same-key resend of the successful outer call answers its "
+                          "complete first result, with no receipt", {"first": response, "resend": again})
+                    _landed(run, outer_case, outer_stem, before, 0, "the outer replay lands no effect")
+                    observed["consequence"] = "replayed"
+                else:
+                    # A refused outer terminal follows the settlement rule through
+                    # the outer operation's own case.
+                    settled = {}
+                    _settles(run, outer_case, outer_op, field, outer_key, response["error"], outer_stem, settled)
+                    observed["consequence"] = settled["key"]
+                seen["outer"].append(observed)
     if holds:
         # 5. a key a live call holds refuses idempotency_in_flight
         with plan.row(f"I5[{op}]", "a live key refuses idempotency_in_flight, then lands once") as seen:
@@ -6589,16 +6613,18 @@ def _held_cancellation(run, fixture, operations, connection, hold, receive, seen
         seen.update(code=failure.get("code"), effect=details.get("effect"))
         check(failure.get("code") == "call_cancelled", "a cancelled native Long settles call_cancelled", failure)
         check(details.get("call") == identity, "the cancellation names the held call's identity", failure)
+        # The call reached its hold point, so it started: its cancellation is
+        # effect unknown (calls.rs interruption_details), and a keyed call's
+        # key stays uncertain.
+        check(details.get("effect") == "unknown",
+              "a native Long cancelled after reaching its hold point reports effect unknown", failure)
         if case:
             key = _key_of(case, declared["field"], held.args)
-            if details.get("effect") == "unknown":
-                error = run.wire.refused(op, held.args, "idempotency_uncertain",
-                                         "a same-key resend after an effect-unknown cancellation")
-                check(_detail_payload(error) == {"operation": op, "key": key},
-                      "the uncertain refusal names the operation and key", error)
-                seen["key"] = "uncertain"
-            else:
-                seen["key"] = "released"
+            error = run.wire.refused(op, held.args, "idempotency_uncertain",
+                                     "a same-key resend after an effect-unknown cancellation")
+            check(_detail_payload(error) == {"operation": op, "key": key},
+                  "the uncertain refusal names the operation and key", error)
+            seen["key"] = "uncertain"
         observation = {}
 
         def ready():
@@ -7019,6 +7045,20 @@ def grade(args, profile, workdir, report=None):
         checks.append(("refusal_shape", refusal_shape))
     # Discovery grades last, including profile extras and cells.
     checks = [row for row in checks if row[0] != "discovery"] + [("discovery", discovery)]
+    try:
+        return _grade(args, profile, workdir, report, explicit, checks)
+    except Exception as error:
+        # Setup or discovery outside any class: a red entry before the nonzero
+        # exit. Without a caller's Report the exception escapes, as before.
+        failure = str(error) if isinstance(error, Red) else traceback.format_exc(limit=3).strip()
+        report.fail("grade", failure)
+        if not explicit:
+            raise
+        print(f"RED   {args.target} grade: {failure}")
+        return 1
+
+
+def _grade(args, profile, workdir, report, explicit, checks):
     for path in args.sockets[1:]:
         wire = Wire(path)
         try:
@@ -7070,11 +7110,14 @@ def grade(args, profile, workdir, report=None):
             return "graded", None
         if label not in labelled:
             return label, f"no host assigned for label {label!r}"
-        wire = Wire(labelled[label].socket)
         try:
-            there = _contract(_discover(Run(wire, profile, workdir, host=label)))
-        finally:
-            wire.sock.close()
+            wire = Wire(labelled[label].socket)
+            try:
+                there = _contract(_discover(Run(wire, profile, workdir, host=label)))
+            finally:
+                wire.sock.close()
+        except Exception as error:
+            return label, f"the labelled host {label!r} could not be discovered: {error}"
         different = sorted(op for op in normal if there.get(op) != normal[op])
         if different:
             return label, (f"the labelled host {label!r} declares {different} differently from normal discovery: "
