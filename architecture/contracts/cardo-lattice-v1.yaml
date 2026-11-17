@@ -30,8 +30,8 @@ scope: >-
   origin, unfenced Rust call registry snapshot, derived consumer boundary
   and routed owner composition approvals, write-failure effects and neutral
   current-selector, configured-default discovery, preflight validation and
-  protocol 3.3 inline native initialization and protocol 3.4 nullable map values
-  amendments below. Section 38 and
+  protocol 3.3 inline native initialization, protocol 3.4 nullable map values
+  and protocol 3.5 explicit-save lifecycle amendments below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -49,6 +49,158 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: explicit-save-lifecycle-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13695
+    task_slug: explicit-save-lifecycle
+    submission: EN-57151
+    authority: EN-57143, mable for Lance
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13695/spec.md
+    draft: revision 1
+    repository_revision_reviewed: 8d85fe582ace22df4a34dbf50e6066f895443c19
+    normative_sections: Entire revision 1
+    scope: >-
+      Completes explicit_save for all graphs and public clients through existing
+      owner operations and readbacks, and adds product-sized same-id replacement
+      through optional graph.open inputs in protocol 3.5. This is design approval,
+      not an implementation grade, source release or installed acceptance.
+    boundaries:
+      - >-
+        CoreAdapter owns per-graph persistence truth. Optional persistence on
+        graph.inspect, each resync graph and native GraphReadback carries
+        explicit_save mode, active_destination, saved_revision and dirty;
+        per_commit carries mode and destination, none only mode. The private
+        baseline replaces unproduced saved_authored/current_authored projections
+        and unscoped singleton persistence slots. Migrate actual Rust consumers
+        explicitly; no struct-literal source compatibility is claimed.
+      - >-
+        Dirty compares stable authored node content with the last confirmed
+        saved content, including ids, types, schema versions, providers,
+        hierarchies/order, domain attributes and payload, excluding revision
+        stamps, session, caches and derived state. Undo to saved content is
+        clean at a later revision. No confirmed baseline means dirty, including
+        empty/pathless/inline initial graphs. A real source baseline is captured
+        before migration only when source and active destination identify the
+        same normalized path. A distinct destination or configured path without
+        restored content has no confirmed baseline. GraphSpec startup and dynamic
+        open use the same real admission truth.
+      - >-
+        Every explicit save locks its destination before writing, using existing
+        cooperating sidecar locks and consistent normalized path identity.
+        Reuse overlapping graph-owned handles; retain old locks until success.
+        Acquisition or pre-rename failure preserves prior graph, baseline,
+        destination and locks and releases new uncommitted handles. Acknowledged
+        success publishes exactly the content/revision written, exchanges backing
+        handles, and releases obsolete locks except independently required
+        managed-store ownership. Save changes no authored revision, session,
+        history or receipt; persistence-only changes remain observable.
+      - >-
+        A post-rename directory-sync failure reports effect unknown and
+        persistence_uncertain true, retains last confirmed baseline/revision/
+        destination, and holds both old and attempted destination locks until
+        acknowledged save or close. It promises neither unchanged destination
+        bytes nor a recovery system. The owning core-semantics section 8.1
+        distinguishes pre-rename failure from this uncertainty without adding
+        a stronger per-commit guarantee.
+      - >-
+        graph.close and native document.close accept optional closed expected
+        session/revision and boolean discard inputs. Owner admission checks
+        existence, session, revision, then explicit-save dirty state. A guarded
+        dirty close refuses unsaved_changes unless discard is true; refusal
+        retains graph/session/history/baseline/locks. Unguarded close retains
+        unconditional behavior. Existing invalid_target, invalid_input,
+        stale_session and stale_revision boundaries remain.
+      - >-
+        graph.open and native document.open accept optional closed replace
+        session/revision and discard inputs for an existing same-id graph.
+        Owner guards and dirty admission precede incoming I/O. Prepare, decode,
+        migrate and admit a complete private candidate with existing native
+        format/id/numeric/schema/provider/rule/history semantics before retiring
+        the old graph. Reuse overlapping locks and acquire new backing locks
+        before reading. Admission failure retains old live state and ownership;
+        required per-commit migration writes precede publication. Neither a
+        different-id selector nor a new operation is introduced.
+      - >-
+        Successful replacement atomically publishes the candidate, its fresh
+        session, persistence and locks in one GraphReplaced transition. Retire
+        old history, id reservations, batch prefixes, stages and pending work;
+        detach old ingest/source ownership and invalidate jobs through existing
+        reducers. Old-session results cannot become current. Preserve call
+        effect/reconciliation and idempotency truth. Existing subscriptions stay
+        attached and reset to new rows/fence; no close/open pair, authored load
+        receipt, new runtime or duplicated subscription engine is introduced.
+      - >-
+        Advertise protocol 3.5 across serving/discovery/SDK surfaces; disk codec
+        remains unchanged. Public socket Python, Python directory Long/App,
+        generic CLI and native clients reach the same owner authority. Feature
+        support requires 3.5; unsupported guarded requests never retry as
+        unconditional actions. Existing protocol 2 and prior unguarded requests
+        retain behavior. Arris owns path/confinement/dialog policy. No extra
+        race promise beyond owner admission and existing file locks is made.
+    acceptance:
+      rows:
+        - >-
+          Dirty across edit/save/edit/undo-to-saved and pathless initial, with
+          inspect/resync/native agreement and no authored save receipt or fence change.
+        - >-
+          Save-as destination acquisition and separate-process exclusion, old
+          lock release only after success, refused acquisition retaining old
+          persistence/ownership, and overlapping same-path reuse.
+        - >-
+          Guarded dirty close refusal retaining source state, followed by
+          guarded discard close and backing-lock release.
+        - >-
+          Same-id replacement with fresh session/restored revision, stale old
+          fence, retired old history/work/jobs and truthful reconciliation.
+        - >-
+          Malformed-source replacement refusal retaining full old nodes,
+          session, meaningful history, baseline and locks.
+        - >-
+          Real subscription replacement reset with new rows/fence and native
+          GraphReplaced plus matching per-graph persistence, without synthetic
+          close/open or authored load receipt.
+      existing_coverage: >-
+        Exactly six one-time rows on one real App, socket plus public Python
+        and native where different, written before runtime implementation.
+        The larger lifecycle cross-product remains source analysis. Preserve
+        existing just check/full conformance and appropriate small behavioral
+        regression coverage; no recurring audit matrix or mandatory directory-
+        sync fault-injection gate. Worker delivers validated, explicitly staged,
+        pushed source and rerunnable artifacts from the canonical checkout.
+        Navigator owns independent installation/grade, immutable protocol-3.5
+        tagging at that graded revision, and downstream release. Old tags remain.
+    law_disposition: >-
+      Amends cardo.lattice-v1's existing App/lifecycle and additive-minor contract
+      and cardo-wire-v3 section 8 with per-graph persistence, guarded close and
+      same-id admitted replacement. Supersedes the broad unchanged-destination
+      failure sentence in core-semantics section 8.1 solely to distinguish
+      post-rename uncertainty. Preserves existing owner isolation, actual
+      saved-source authority, core admission/session semantics, projections,
+      declared-write failure accounting and backward-compatible unguarded
+      behavior. No new accepted risk or separate invariant record is created.
+      Owning spec integration precedes runtime implementation.
+    verification:
+      method: Complete submitted spec, task, authority envelope, active contracts, source and retained audit reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run by Daedalus.
+      evidence:
+        - EN-57143
+        - EN-57151
+        - "T-13695 spec.md revision 1, sections 1-5 and exactly six acceptance rows"
+        - "T-13693/cardo-lifecycle-audit/disposition.md and results.json, requester-run predecessor evidence"
+        - "crates/cardo-runtime/src/core_adapter.rs:355-382, 736-771, 928-959, 1627-1763, 1949-1978, 2735-2765"
+        - "crates/cardo-runtime/src/core_adapter/graph_files.rs:15-51"
+        - "crates/cardo-runtime/src/core_adapter/migrations.rs:217-249"
+        - "crates/cardo-runtime/src/service/contracts.rs:276-291, 304-348, 409-426"
+        - "crates/cardo-runtime/src/wire.rs:1571-1581, 2226-2251"
+        - "crates/cardo-core/src/graph_data.rs:58-75"
+        - "crates/cardo-core/src/graph.rs:670-707"
+        - "crates/cardo-core/src/persist.rs:210-258, 354-369"
+        - "crates/cardo-app/src/kernel/composition.rs:210-248"
+        - "docs/cardo-wire-v3.md:318-325, 348-351, 370"
+        - "docs/cardo-core-semantics-v1.md:389-404"
   - id: nullable-map-values-r1
     decision: APPROVE
     decided_by: daedalus
