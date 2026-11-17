@@ -29,7 +29,7 @@ scope: >-
   the Python operation schema declaration, no-edit batch, provider directory
   origin, unfenced Rust call registry snapshot, derived consumer boundary
   and routed owner composition approvals, write-failure effects and neutral
-  current-selector amendments below. Section 38 and
+  current-selector and configured-default discovery amendments below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -47,6 +47,71 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: discovery-configured-default-compat-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13667
+    task_slug: derived-consumer-boundaries
+    submission: EN-56415
+    draft: discovery-default-compat r1, narrow amendment to integrated revision 4
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/discovery-default-compat-r1.md
+    repository_revision_reviewed: f92857f3760b302185a32e8f7755adf5cae72e69
+    normative_sections: Entire narrow clarification
+    scope: >-
+      Reconciles revision 4's ownerless discovery rule with its preserved
+      single/default-owner compatibility. No new public API, wire shape,
+      operation or acceptance matrix; this is design approval only.
+    boundaries:
+      - >-
+        Base registry.discover without an envelope owner preserves existing
+        default-owner discovery and card owner identity when a real configured
+        default exists, including the existing single-owner App default.
+        Without a configured default, use the approved shared App catalog,
+        including zero owners and multiple owners without a default. Do not
+        invent a default by selecting the first or sole frame.
+      - >-
+        Explicit owner discovery still resolves that named owner. App
+        Call.registry remains App-level regardless of default. No-default
+        shared help/guides/declarations remain available without a frame and
+        with no invented owner-local state. App catalog history stays separate
+        from named/default-owner discovery history. Graph/resync/subscription
+        ownership, optional bare-router fallback and all other revision 4
+        boundaries remain unchanged.
+    law_disposition: >-
+      Amends cardo.lattice-v1's derived-consumer-boundaries-r4-owner-composition
+      absolute ownerless-App discovery rule: that route applies only when no
+      real configured default exists. Preserves the existing configured-default
+      owner's identity and restores consistency with the approved compatibility
+      promise. Does not change App registry authority, create a default, relax
+      existing conformance assertions or amend the other narrow approvals.
+      No separate accepted-risk record is created.
+    acceptance:
+      source: "T-13667 discovery-default-compat-r1.md"
+      gates: >-
+        Preserve unchanged configured-default card/conformance/prior assertions
+        and approved new no-default App discovery rows. Rerun existing affected
+        gates against matching final source/artifacts. No additional matrix or
+        weakened assertion; unrelated regressions remain implementation defects.
+        These gates and final installed grading remain requester/coordinator-owned.
+    verification:
+      method: Narrow proposal, active contract, source and requester-retained conformance output reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run by Daedalus.
+      evidence:
+        - EN-56414
+        - EN-56415
+        - "T-13667 spec.md revision 4:407-439, 489"
+        - "crates/cardo-runtime/src/wire3/mod.rs:169-205, 592-635, 976-1065 (working tree, pre-delta)"
+        - "crates/cardo-app/src/kernel.rs:1548-1552 (working tree)"
+        - "conformance/discovery_suite.py:281-303"
+        - /Users/lherron/praesidium/var/scratch/cardo/T-13667/gates/conformance-1.log
+        - >-
+          FREQUENCY (observed): two card-owner assertion failures, v3-disc-ui
+          and v3-disc, in the one retained conformance-1 run searched; log
+          lines 29-46 and 80-97 show absent card owner causing the assertion's
+          NoneType error. This is requester-run pre-delta evidence, not a new
+          run or a claim that other gates passed.
   - id: current-selector-neutral-only-r1
     decision: APPROVE
     decided_by: daedalus
@@ -291,15 +356,17 @@ amendments:
         replay invokes no new handler or registry capture. No snapshot is a
         lease across subsequent client calls.
       - >-
-        Ownerless registry.discover on normal App reads one immutable current
-        shared catalog even with zero active owners or no default. Whole,
+        Under discovery-configured-default-compat-r1, ownerless registry.discover
+        on normal App reads the real configured default owner's catalog when
+        present; without one it reads one immutable current shared App catalog,
+        including zero active owners. Whole,
         operation/type/guide/card and since reads use existing shapes without
         fabricating an owner, graph list, fence, job or result; private origins
         gain no new public wire fields. App and named-owner history/cache scopes
         remain separate. An optional defaulted App-catalog router hook supplies
         this authority; None preserves bare-router fallback. Named discovery
-        still resolves its owner. Discovery does not start an owner or observe
-        resources. CLI discovery-backed help/guides/describe pass the address's
+        still resolves its owner. App-catalog discovery does not start an owner
+        or observe resources. CLI discovery-backed help/guides/describe pass the address's
         optional explicit owner without preselection; unqualified multi-owner
         card enumeration remains. Discovery success implies no default owner.
       - >-
@@ -2008,12 +2075,13 @@ boundaries:
     In protocol 3 each request carries its optional top-level owner.
     owner.select is removed; owner.list remains wire-owned. The operator
     address is <mount>[@<owner>][/<graph>]. Graph names are owner-local.
-    Missing owners resolve to the sole or default owner; a multi-owner
+    Missing owners resolve to the real configured default, including the
+    single-owner App default; a multi-owner
     kernel without a default refuses owner_required with live choices and
     a fix. Unknown owners refuse owner_unknown. A subscription names its
     owner once and its stream stays with that owner. Named discovery remains
-    owner-local; normal App ownerless discovery reads its shared catalog under
-    derived-consumer-boundaries-r4-owner-composition, without implying a default
+    owner-local; normal App ownerless discovery without a configured default
+    reads its shared catalog under discovery-configured-default-compat-r1, without implying a default
     or inventing owner-local state. CLI fence tokens include the owner and mismatched mount,
     owner or graph is refused before sending. CLI inventory lists owners
     from the live owner.list surface rather than the process registry.
