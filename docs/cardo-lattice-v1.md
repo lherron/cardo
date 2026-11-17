@@ -12,6 +12,13 @@ Rulings by Lance are marked **RULED** with the date. Everything else is this spe
 2. **Easily mounted.** Standing up a new app does not require a Rust crate.
 3. **Shared base.** A second mount adds only that app's own types and operations to what an operator must hold.
 
+**RULED (Lance, 2026-11-17, after the 3.0 to 3.4 audit, T-13682):** a spec that adds an opening, an API or a wire member states, before review, two things:
+
+- **What a directory author gets.** It names the Python handler, directory declaration or CLI path that reaches the same capability. If none is in the change, it says why and names the follow-up. A capability only Rust can reach is the exception, and the spec argues for it.
+- **Who else uses it.** It names a second product or use case. If none exists, the spec marks the change product-sized, and the smallest shape that serves the one product wins over a general mechanism built for it alone.
+
+A change that can't state both doesn't go to review. The 3.1 to 3.4 minors were each sized to one product's need, and the directory path fell behind the Rust path. This rule exists so the next product's conversion can't repeat that.
+
 Programs grow on cardo organically. An app is not designed whole and then mounted: it starts as one type or one handler in a directory, is operable at once, and gains operations, rules, programs and, if it needs them, Rust, without being remounted or relearned (§3.2, §3.5, §9). Every section below is judged by whether it keeps that growth cheap.
 
 Two things follow that the earlier revisions did not carry. Growth needs a unit smaller than an app, and that unit is the directory: a new idea starts as a directory loaded into an app that already runs, grows there, and can later be served on its own, unchanged (§3.8). And a latticework is apps joined, not apps alike: a reference from one app to another and a feed from one app to another are declared, so the lattice can show and follow them (§7.1).
@@ -757,7 +764,10 @@ Import `Profile, grade` from `conformance/embed_suite.py` in a pinned cardo chec
 - 3.0 is open while this campaign builds it: every wire item in this spec is part of 3.0, whichever task lands it. It freezes at the tag `protocol-3.0`, cut when the first product conversion lands (§14). From then on an addition is a minor.
 - r27 (§36) is 3.1: it adds optional members to a directory, to a type declaration and to discovery, and one error code. It is tagged `protocol-3.1` when built and graded.
 - r30 (§38) is 3.2: it adds one optional top-level member, `target`, to the request envelope. It is tagged `protocol-3.2` when built and graded.
+- 3.3 (T-13679) adds an optional inline initial document to `graph.open`. It is tagged `protocol-3.3`.
+- 3.4 (T-13680) adds an optional `nullable_values` member to a map schema. It is tagged `protocol-3.4`.
 - A minor version adds: operations, optional fields, error codes. A client ignores what it does not know. A major version changes or removes.
+- A minor request states what a directory author gets and who else uses it (§0, ruled 2026-11-17). The next schema-nullability request gets one rule for every schema node, not a fourth spelling.
 - The CLI and `cardo.mount` refuse a kernel whose major differs, with one line: which side is older and the command that moves it.
 - Within one product, every cardo crate still names one rev, because the crates share types.
 - Each product's conformance profile and fakes move into that product's repo, and the product runs cardo's suite at the rev it pins. cardo keeps the profiles of its own reference apps. `conformance/wire_suite.py` loses the Foundry, aspd and Arris profiles and Arris's alias table.
