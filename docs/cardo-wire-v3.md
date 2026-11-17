@@ -6,6 +6,17 @@ It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fe
 
 **The grader** is `conformance/wire_suite.py --protocol 3`. It uses only the Python standard library and talks to a kernel over a Unix socket, never through an in-process API. Each section below is one conformance class, a function of the same name in the suite. A break mode is a `conformance/break_proxy.py --mode` value.
 
+The current minor is **3.4**. Additive members by minor (unknown optional response members are ignored; an older kernel may refuse a new request/declaration member):
+
+| Minor | Members and behavior | Contract |
+|---|---|---|
+| 3.1 | Provider and type `metadata` objects; provider `checks: [{name}]` for named value predicates; directory support for type `validate: true`; `check_missing` refusal. | §4.5; lattice §3.13–§3.15 |
+| 3.2 | Optional envelope `target` separates the fence from a declared non-base `args.target` input; old fence placement remains accepted where it is not an input. | §1, §5, §7.1 |
+| 3.3 | Optional `graph.open.initial`, mutually exclusive with `source`, admitted as a complete native document through restore. | §8 |
+| 3.4 | Optional map schema `nullable_values` (false by default); true admits null entries, distinct from absent keys. | §4 |
+
+Own-directory identity, shipped requirements, immutable Rust directory origins, maintained derivation and owner construction are loader/Rust openings, not additional wire members. See lattice §3.7.1, §3.13, §3.14 and §9.
+
 ## 0. Grading
 
 - **Targets.** `cardo` (`cardo-proof serve --routed --protocol 3`) and `cardo-ui` (the `cardo-ui` App, which serves protocol 3 only). Every class runs against both, and grades N/A where §0's rule says.
@@ -63,7 +74,7 @@ python3 conformance/wire_suite.py --protocol 3 --target cardo --socket PATH --wo
 
 - The transport is a Unix socket carrying JSON Lines: one JSON object per line in each direction, one response per request. Responses are in request order, except that the response to an operation whose discovery entry has `holds: true` may arrive after the responses to later requests (§28).
 - A request is `{"id", "op", "args"}`. `id` is any JSON value and is echoed verbatim. `args` defaults to `{}`. Optional top-level fields:
-  - `target`, the fence for this request (since 3.2; §7), separate from operation inputs in `args`.
+  - `target`, the fence for this request (since 3.2; §5), separate from operation inputs in `args`.
   - `owner`, a non-empty string: the owner the request is addressed to (§2).
   - `caller` may be any opaque JSON value. The host may replace it through the Caller opening (`cardo-app-guide.md`); handler contexts and `call.started` carry the admitted value outside checked arguments. Cardo does not interpret it or enforce authority with it.
   - `client` (`<name>/<version>`) and `caller` attribute the request logs, including subscriptions. They never change admission or operation semantics. Missing names log `unknown`; a present caller outside `[A-Za-z0-9._:@/+-]{1,128}` logs `invalid` and is still served.
@@ -248,6 +259,14 @@ The card is what an operator loads to operate an app (design §6.3), generated b
 
 cardo-proof's `nonvisual` provider has one operation of each file kind, so a client and the suite have something real to call. `nonvisual.export {}` (a read) writes every record of the graph as a JSON array of `{id, family, value?}` to a new file in the kernel's temporary directory and answers `{file: {path}, count}`; `nonvisual.import {file: {path}}` (a fenced write) puts every record of such a file in one commit and answers `{touched}`. A file it cannot read, or that is not such an array, refuses `nonvisual.file_unreadable` at `file.path`. `nonvisual.summarize`'s `by_family` is a `map` of counts. They are addressed by `graph`. A provider read may omit `target` to read the current graph; it returns the fence of the state it read as top-level `fence`, beside `result`, preserving the operation's output schema. An explicit fence is honoured and a stale one refuses `stale_revision`. A client-sent `current` remains refused. Writes still require their declared fence.
 
+### 4.5 Metadata and value checks (protocol 3.1)
+
+A provider declaration may carry `metadata`, a JSON object, and `checks`, a list of `{name}` declarations. A node type may carry its own `metadata` object and `validate: true` (false by default). Metadata is opaque to cardo; its only structural requirement is being an object. Load/reload/unload publish or remove it with the declarations in one immutable registry generation; a refused change preserves the serving generation.
+
+Full discovery includes `providers[].metadata` and `node_types[].metadata` when declared, and the type's `validate` flag when true. The card names each provider carrying provider/type metadata and points to `registry.discover` or `describe TYPE`, rather than inlining the object. Metadata is for handlers and is never the only home of a fact an operator needs; descriptions, schemas, guides and operations carry that meaning.
+
+Directory checks are declared by `@check(name)` in `checks/*.py`. A directory type with `validate: true` must supply a check of the same name or the load refuses. Its value is each created/changed node, in any graph. Rust rules can also prepare `{provider, check, value, path}` checks. A missing provider or undeclared prepared check refuses `check_missing`, naming both. All check violations remain structured §15 violations; failures commit nothing, including in a batch dry run. This is precommit execution, not a new wire operation. Checks receive a value and read-only registry, no graph; they do not run on saved-file open, migration rewrites or ingest. Lattice §3.15 and the app guide §11 own the authoring contract.
+
 ## 5. Fences on writes (class `fence`)
 
 Every read fence carries `kind: "whole_graph"` with `graph`, `session` and `revision`, and can be sent back unchanged as `target.fence`. `graph.inspect` includes it as `fence`, beside its existing identity and readback fields. Query snapshots, subscription diffs, resync readbacks and stale-page fences use the same shape.
@@ -284,7 +303,7 @@ A batch commits whole or not at all. The suite sends a batch whose second edit i
 
 `graph.batch {graph, target, calls: [{op, args}], dry_run?}` runs several writes on one graph as one commit (design `cardo-lattice-v1.md` §5.7). It is a protocol 3 built-in; protocol 2 has none and refuses `document.batch` `unknown_declaration`.
 
-- **What a batch runs.** A call is a generic node verb (§14) or a provider operation declared `kind: command`, `fences_on: graph`, `effect: write`, with no `idempotency` and no `holds`. Anything else refuses the batch `batch_call_unsupported` with the call's index: a read, an unfenced (`fences: none`) operation, including one the app maps to write at current (design §9.2) and the router's host operations, an ingest operation, a keyed or held one, and every built-in other than `node.*`. A call's `args` are the operation's arguments without `graph` or `target` (`invalid_input`); an unknown operation refuses as it would alone. A worker operation in a batch needs a whole-graph fence (`invalid_argument`), as it does alone.
+- **What a batch runs.** A call is a generic node verb (§14) or a provider operation declared `kind: command`, `fences_on: graph`, `effect: write`, with no `idempotency` and no `holds`. Anything else refuses the batch `batch_call_unsupported` with the call's index: a read, an unfenced (`fences: none`) operation, including one the app maps to write at current (design §9.2) and the router's host operations, an ingest operation, a keyed or held one, and every built-in other than `node.*`. A call's `args` omit `graph` and the fence (`invalid_input`); since 3.2, `args.target` is accepted as a non-base operation's declared input (§5); an unknown operation refuses as it would alone. A worker operation in a batch needs a whole-graph fence (`invalid_argument`), as it does alone.
 - **One candidate.** The calls apply in order to one candidate. Each reads the graph as the calls before it left it: a node verb finds the nodes they set, a Rust handler's `GraphView` reads the candidate, and a worker's snapshot holds the candidate's nodes under the graph's whole fence. Schema and structure are checked as each call's edits are applied; the domain's rules validate once, on the final candidate. The write lane is held from the first call to the commit; a worker's call holds it as pending work, as one extension operation does.
 - **Atomic.** One revision, one receipt (`operation: "graph.batch"`) and one undo step, or nothing. The reply is `{"result": {"results": [...]}, "receipt"}`, one result per call in order: a node verb's is `{}`, an operation's is its answer. A refusal from any call refuses the batch with that call's own code, message and violations, and `details.call: {index, op}`. A refusal of the final candidate's rules belongs to no one call and carries no `call`. A call that panics refuses `handler_panicked` (`details.panic`, `effect`) with its `call`; a rules panic on the final candidate refuses `handler_panicked` with none. Ids a call provisions stay issued (gaps) when the batch refuses.
 - **Dry run.** `dry_run: true` runs the same calls, fence checks, bounds, schema, structure and final rules checks, then releases the lane without a revision, receipt, undo step, event or derived work. It answers `{results, changed: {created: [node], changed: [node], deleted: [id]}}`, with whole candidate nodes. Refusals have the same `details.call` as a commit. The CLI takes `batch FILE --fence TOKEN --dry-run`; Python's `app.batch(fence=..., live=True)` dry-runs the growing list after every call and commits on clean block exit. No lane is held between requests. Handlers must be functions of the candidate and arguments. A minted id is not promised across interleaved provisioning; pass an explicitly provisioned id when later calls need it.
