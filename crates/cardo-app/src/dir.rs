@@ -1309,6 +1309,22 @@ fn check_for(dir: &Path, own_app: Option<&str>) -> Result<Checked, Refused> {
             format!("{name:?} is a cardo command or base verb, so it cannot name a directory"),
             "rename the directory, for example by adding a word: \"my-notes\"",
         );
+    } else if !valid_name(&name) && name.contains('.') {
+        // A dotted name is the common case when a provider moves over from a
+        // product namespace, so say why '.' is refused and what to use.
+        let hyphenated = name.replace('.', "-");
+        push(
+            "app.json.name",
+            "name_invalid",
+            format!(
+                "{name:?} is not a directory name: '.' joins a directory's name to its \
+                 declarations (\"{hyphenated}.<type>\"), so it cannot appear in the name itself"
+            ),
+            &format!(
+                "name it {hyphenated:?} (lowercase letters, digits, '-' and '_', starting with a letter) \
+                 and prefix its declarations with \"{hyphenated}.\""
+            ),
+        );
     } else if !valid_name(&name) {
         push(
             "app.json.name",
