@@ -28,8 +28,8 @@ scope: >-
   Approves the canonical r30 lattice v1 design at ff2025c, as amended by
   the Python operation schema declaration, no-edit batch, provider directory
   origin, unfenced Rust call registry snapshot, derived consumer boundary
-  and routed owner composition approvals and the write-failure effects
-  amendment below. Section 38 and
+  and routed owner composition approvals, write-failure effects and neutral
+  current-selector amendments below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -47,6 +47,71 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: current-selector-neutral-only-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13667
+    task_slug: derived-consumer-boundaries
+    submission: EN-56407
+    authority: EN-56405, mable for Lance
+    draft: selector-neutral r1, narrow amendment to integrated revision 4
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/selector-neutral-r1.md
+    repository_revision_reviewed: 94aea79e4fbfc6387fb2134200e701d10d0a9afe
+    normative_sections: Entire narrow amendment
+    scope: >-
+      Limits the new Jobs.current selector to neutral App/Derived provider
+      bindings. This is an explicit unsupported boundary for manual provider
+      epochs, not a change to existing parts APIs or an implementation grade.
+    boundaries:
+      - >-
+        Jobs.current(fence, registry_generation) supports provider_id empty
+        string and provider_generation zero only, as constructed by App/Derived.
+        Preserve observation, live owner scope, cross-question newest submission
+        ordering and atomic ID/binding/Arc capture. Full-binding join is unchanged;
+        no question filter or stored-row epoch compatibility is introduced.
+      - >-
+        If the requested fence/registry scope contains any otherwise-eligible
+        succeeded, result-present, unreleased row with a non-neutral provider
+        identity or epoch, selection refuses existing invalid_target. It cannot
+        silently select that row or hide it by choosing another candidate.
+        The reason states unsupported manual provider epochs; the fix names
+        existing by-ID job status/result reads. Without such an unsupported
+        eligible row or a neutral candidate, retain Ok(None).
+      - >-
+        Manual provider-epoch newest-current selection is explicitly unsupported.
+        Existing parts result/status/currentness APIs remain unchanged. No live
+        identity callback, construction seam, wire operation or runtime is added.
+        Owning docs and selector API docs state the boundary. Other integrated
+        revision 4 and write-failure effect boundaries remain in force.
+    law_disposition: >-
+      Amends cardo.lattice-v1 section 9.5's new current selector and narrows its
+      parts-compatibility obligation to explicit refusal for unsupported manual
+      provider epochs. Does not infer live provider compatibility from stored
+      identity. Preserves existing Currentness comparison, by-ID access, joins,
+      opaque contexts and protocol/error vocabulary. No separate accepted-risk
+      record or speculative parts support is created.
+    acceptance:
+      source: "T-13667 selector-neutral-r1.md"
+      rows: >-
+        Exactly one additional real fixture row: a manually connected table with
+        an otherwise-eligible non-neutral provider binding refuses invalid_target
+        with the stated reason/fix, beside existing neutral selector coverage.
+        Preserve earlier frozen-source evidence as pre-delta; rebuild affected
+        artifacts and rerun final validation for delivered source identity.
+        No broader parts matrix or callback gate. All evidence is requester-owned.
+    verification:
+      method: Narrow note, authority envelope, active contract and in-progress source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-56405
+        - EN-56407
+        - "T-13667 spec.md:562-568, proposed amendment reference"
+        - "crates/cardo-app/src/derived.rs:158-166 (working tree)"
+        - "crates/cardo-runtime/src/derived.rs:325-379 (working tree, pre-delta)"
+        - "crates/cardo-execution/src/job.rs:8-58"
+        - "crates/cardo-execution/src/service.rs:1374-1397 (source only, not run)"
   - id: declared-write-failure-effects-r1
     decision: APPROVE
     decided_by: daedalus
@@ -396,7 +461,9 @@ amendments:
         registry scope, across opaque contexts. Full-tuple join stays distinct.
         Ineligible newer rows do not mask an eligible success; obsolete
         inspection data never qualifies. No match is Ok(None). Existing
-        by-ID errors remain. Previously captured immutable publications keep
+        by-ID errors remain. The current-selector-neutral-only-r1 amendment
+        limits this selector to neutral provider identity/epoch and refuses
+        otherwise-eligible manual non-neutral rows. Previously captured immutable publications keep
         their Arcs after later live drift.
       - >-
         Owner-only ReadBarrier uses the same authority and an immutable
