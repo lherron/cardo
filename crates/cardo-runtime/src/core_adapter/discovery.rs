@@ -107,6 +107,26 @@ pub(crate) const ERRORS: &[(&str, &str)] = &[
     ),
     ("cancelled", "the command was cancelled before it ran"),
     (
+        "call_cancelled",
+        "the long call was cancelled; inspect its effect before retrying",
+    ),
+    (
+        "call_timeout",
+        "the long call exceeded its declared timeout; inspect its effect before retrying",
+    ),
+    (
+        "call_unknown",
+        "no running long call has this id; inspect call.list",
+    ),
+    (
+        "long_calls_full",
+        "all of the directory's long-call slots are occupied; wait for a call to settle",
+    ),
+    (
+        "directory_unloading",
+        "the call's directory is stopping; wait for it to load before calling again",
+    ),
+    (
         "unknown_target",
         "an upsert's {type, key} target names no live node at that point in the batch",
     ),

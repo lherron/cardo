@@ -6613,12 +6613,12 @@ def _held_cancellation(run, fixture, operations, connection, hold, receive, seen
         seen.update(code=failure.get("code"), effect=details.get("effect"))
         check(failure.get("code") == "call_cancelled", "a cancelled native Long settles call_cancelled", failure)
         check(details.get("call") == identity, "the cancellation names the held call's identity", failure)
-        # The call reached its hold point, so it started: its cancellation is
-        # effect unknown (calls.rs interruption_details), and a keyed call's
-        # key stays uncertain.
-        check(details.get("effect") == "unknown",
-              "a native Long cancelled after reaching its hold point reports effect unknown", failure)
-        if case:
+        # A Rust Long can explicitly report effect none after cancellation.
+        # Observe that authority; reaching the hold point alone does not
+        # override it (calls.rs interruption_details).
+        check(details.get("effect") in ("none", "unknown"),
+              "a cancelled native Long reports its effect", failure)
+        if case and details["effect"] == "unknown":
             key = _key_of(case, declared["field"], held.args)
             error = run.wire.refused(op, held.args, "idempotency_uncertain",
                                      "a same-key resend after an effect-unknown cancellation")
@@ -6644,6 +6644,11 @@ def _held_cancellation(run, fixture, operations, connection, hold, receive, seen
         if stream is not None:
             stream.close()
     fixture.restore(run)
+    if case and details["effect"] == "none":
+        # Cleanup and the original call's zero-effect check precede the
+        # corrected same-key call, whose one effect proves actual release.
+        _settles(run, case, op, declared["field"],
+                 _key_of(case, declared["field"], held.args), failure, stem, seen)
 
 
 V2_CLASSES.append(held_answers)
