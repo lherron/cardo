@@ -2030,8 +2030,17 @@ where
                     .dispatch_batch(command_id, fence, arguments, cause, caller, connection);
             }
             "document.save" => {
-                if fence.is_some() {
-                    return Err(failure("invalid_target", "save is not guarded"));
+                if let Some(fence) = fence.as_ref() {
+                    if fence.reads.is_some() {
+                        return Err(failure(
+                            "invalid_target",
+                            "save requires a whole-graph fence",
+                        ));
+                    }
+                    // Validate observed state in the owner lane before any
+                    // destination effects. Keep the save arguments intact.
+                    let (id, target) = Self::target(Some(fence), &mut arguments.clone())?;
+                    self.check_target(&id, &target)?;
                 }
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]

@@ -6,7 +6,7 @@ It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fe
 
 **The grader** is `conformance/wire_suite.py --protocol 3`. It uses only the Python standard library and talks to a kernel over a Unix socket, never through an in-process API. Each section below is one conformance class, a function of the same name in the suite. A break mode is a `conformance/break_proxy.py --mode` value.
 
-The current minor is **3.5**. Additive members by minor (unknown optional response members are ignored; an older kernel may refuse a new request/declaration member):
+The current minor is **3.6**. Additive members by minor (unknown optional response members are ignored; an older kernel may refuse a new request/declaration member):
 
 | Minor | Members and behavior | Contract |
 |---|---|---|
@@ -15,6 +15,7 @@ The current minor is **3.5**. Additive members by minor (unknown optional respon
 | 3.3 | Optional `graph.open.initial`, mutually exclusive with `source`, admitted as a complete native document through restore. | §8 |
 | 3.4 | Optional map schema `nullable_values` (false by default); true admits null entries, distinct from absent keys. | §4 |
 | 3.5 | Per-graph persistence facts, destination lock handoff, optional guarded close and same-id admitted replacement. | §8.1 |
+| 3.6 | Optional existing whole-graph outer fence for save, save-as and copy; unfenced behavior unchanged. | §8.2 |
 
 Own-directory identity, shipped requirements, immutable Rust directory origins, maintained derivation and owner construction are loader/Rust openings, not additional wire members. See lattice §3.7.1, §3.13, §3.14 and §9.
 
@@ -171,7 +172,8 @@ Breaks: `routing` swallows the fixture's retirement op and answers success witho
 
   | built-in | fences_on | effect |
   |---|---|---|
-  | `graph.open`, `graph.close`, `graph.save` | `graph` (named in args; a fence is refused `invalid_target`) | `write` |
+  | `graph.open`, `graph.close` | `graph` (named in args; an outer fence is refused `invalid_target`) | `write` |
+  | `graph.save` | `graph` (named in args; optional whole-graph outer fence since 3.6, §8.2) | `write` |
   | `graph.inspect`, `graph.query` | `graph` (named in args, no fence) | `read` |
   | `graph.undo`, `graph.redo`, `ids.provision` | `graph` (fence required) | `write` |
   | `registry.*`, `resync`, `events.subscribe`, `query.subscribe`, `session.shutdown` | `none` | `read` (`registry.enable/disable/reload`: `write`) |
@@ -203,8 +205,8 @@ An operation may carry `replaces: [old.operation, ...]`, its retired names. A mi
 Every schema node may carry `description`, a string, serialised only when non-empty. An operation entry carries `examples`, `[{args, note?}]` (`[]` when none, never absent); built-ins declare none. Each example's `args` is checked against the operation's `input` when the provider is enabled (§4.3). There is no `cli` hint on an operation: a client generates its commands from the schema alone.
 
 **Class assertions.**
-1. The result is an object with exactly the keys above (`sources` and `subscriptions` may be absent), and `protocol == {major: 3, minor: 5}` (the current advertised version).
-2. Operation names are non-empty and unique. Every operation has `fences_on ∈ {graph, none}`, `effect ∈ {read, write}`, a `kind`, a `provider`, a string `description`, and `input`/`output` that parse as schemas with an object at the top. Every built-in in the first four rows of the table is present with the listed `fences_on` and `effect`.
+1. The result is an object with exactly the keys above (`sources` and `subscriptions` may be absent), and `protocol == {major: 3, minor: 6}` (the current advertised version).
+2. Operation names are non-empty and unique. Every operation has `fences_on ∈ {graph, none}`, `effect ∈ {read, write}`, a `kind`, a `provider`, a string `description`, and `input`/`output` that parse as schemas with an object at the top. Every built-in in the first five rows of the table is present with the listed `fences_on` and `effect`.
 3. The profile's write op is present with an input and `effect: write`; its read op (`nonvisual.inspect` on cardo-proof, `graph.inspect` on cardo-ui) is `read`.
 4. `node_types` is non-empty and each entry has the keys above, an object `payload`, `edits ∈ {generic, domain_only}` and only the four hint keys; every type a hierarchy's `parents` names is under a declared hierarchy.
 5. `edit_kinds` contains every kind the write op accepts, each with an object `schema`.
@@ -323,7 +325,7 @@ A batch commits whole or not at all. The suite sends a batch whose second edit i
 - A file with another `format_version`, `cardo_doms` or `format` is refused `format_unsupported`, and the open graph is untouched.
 - `graph.open {graph, history?, source?, initial?, durability, rebuildable?, ingest_only?}` answers the new graph's fence `{kind: "whole_graph", graph, session, revision}`. `durability` is `{"mode": "explicit_save", "path"?}`, `{"mode": "per_commit", "path"}` or `{"mode": "none"}`. A `source` with `explicit_save` and no `path` becomes the save path. It refuses `graph_open` (already open), `format_required` (a `source`, `initial` or `per_commit` on a kernel composed with no format) and `graph_name_mismatch` (the file's graph differs from the argument). `rebuildable: true` and `durability: {"mode": "none"}` open a rebuildable graph: `none` without `rebuildable` refuses `not_rebuildable`, `none` with a `source` refuses `invalid_argument`, and a `none` graph cannot be saved (`save_mode`). Without `source` or `initial` it opens empty. A rebuildable graph refuses `not_rebuildable` for a type that is not `observation: true` (or `cardo.ingest_cursor`). `ingest_only` is §22's. Since protocol 3.3, `initial` supplies a complete native JSON document in the owner's declared format, mutually exclusive with `source` (`invalid_argument` before file access). It enters the existing native decoder and saved-graph admission path, retaining native numbers, format/id/revision, schema, migrations and rules. All durability modes retain their admission restrictions; inline observation content may initialize `none`. Source-free `none` and pathless `explicit_save` acquire/create no file lock or backing file. Actual source/configured durability paths and managed persisted graphs retain their locks. Inline content is never a fallback save path; later explicit `graph.save` semantics are unchanged.
 - `graph.save {graph, path?}` answers `{graph, path}` and remembers `path` as the save path. `graph.close {graph}` answers `{graph}`, or refuses `graph_unknown`.
-- All three refuse a fence (`invalid_target`) and an unknown field (`invalid_input`). Protocol 3.5 adds the lifecycle members and rules in §8.1; those rules supersede the unconditional close and already-open refusal only when their optional guards are present.
+- Open and close refuse an outer fence (`invalid_target`); since 3.6 save accepts an optional whole-graph outer fence (§8.2). All three refuse unknown fields (`invalid_input`). Protocol 3.5 adds the lifecycle members and rules in §8.1; those rules supersede the unconditional close and already-open refusal only when their optional guards are present.
 
 **Class assertions** are the rules above. Break: `--mode persistence` rewrites a saved file's revision after the kernel wrote it.
 
@@ -384,6 +386,18 @@ On success atomically publish candidate and its persistence baseline/destination
 Subscriptions themselves remain attached to the owner: dispose old-session projections by resetting to replacement rows/fence, using existing GraphReplaced wire reset reducer and native observations. No need for caller resubscribe on ordinary replacement. New fence has new session; old fences refuse stale_session. No source/provider subprocess or subscription engine duplication.
 
 Python and CLI existing operation routes forward these members and expose persistence from the existing reads. Helper signatures may forward the same members; no client shadow baseline or new wrapper authority. Feature use requires protocol 3.5; an unsupported guarded request must never silently retry as unconditional open/close. Native uses the same owner semantics with its document vocabulary. Existing P2 requests and unconditional close remain compatible; there is no new P2 negotiation system. No disk codec version changes.
+
+## 8.2. Observed-state save (protocol 3.6)
+
+A fence means the state observed. Every concurrent editor, including Python-directory Long authors saving through `ctx.app`, socket Python, CLI and native App clients, can bind save/save-as/copy to that state through the existing optional whole-graph outer fence. Arris is the first confirmed consumer. No new save member, expected-state field, verb or writer is introduced.
+
+At owner execution in the existing graph lane, a supplied fence must agree with the argument graph and contain graph, session and revision. Existing target extraction and stale checks run before any destination resolution, lock or write effect. Unknown graph and argument/fence disagreement retain existing refusals; stale session/revision refuses `stale_session`/`stale_revision` with current-field guidance. Refusal changes no graph/persistence/locks and creates no file or sidecar. Missing fields retain existing guard refusal semantics; node-scoped/read-predicate guards refuse `invalid_target`, because they do not bind a revision.
+
+A current fence saves exactly that current graph state through the existing normalized destination lock, codec and durable writer. Copy keeps its existing unchanged live persistence state. No receipt, revision, retry or recovery machinery is added; post-rename uncertainty remains §8.1's. Every successful unfenced request keeps its existing meaning: current named graph at execution. Open/close's outer-fence refusals and separate lifecycle guards are unchanged. `PersistenceIntent` remains unused.
+
+Native `CommandRequest::Guarded` and wire/Python outer `target.fence` reach this same owner admission. A directory call can use `ctx.app.call("graph.save", {"graph": name, "path": path, "fence": observed_fence})`; public Python uses the same call, and CLI uses `op graph.save … --fence TOKEN`. New CLI/Python clients require minor >= 6 for a fenced save and never downgrade to an unfenced retry. A raw fenced save to a 3.5 host still fails safely with `invalid_target`. Unfenced copy requires only its original 3.5 support.
+
+Protocol 2 retains its fenced `document.save` refusal: after the existing target parser and before owner submission, the P2 wire returns `invalid_target`. Preserve parser errors and successful unfenced P2 behavior. This policy is at the wire boundary; the shared owner never conditions native admission on a protocol/connection flag. Protocol-3.5's immutable tag remains unchanged; protocol-3.6 tags the independently installed graded revision.
 
 ## 9. Registry generation (class `generation`)
 

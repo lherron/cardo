@@ -134,7 +134,19 @@ impl Session {
         &self,
         name: &str,
         args: &Map<String, Value>,
+        fenced: bool,
     ) -> Result<(), Fail> {
+        if name == "graph.save"
+            && fenced
+            && !self.entry.protocol.is_some_and(|version| version >= (3, 6))
+        {
+            return Err(Fail::Refused(refusal(
+                "protocol_mismatch",
+                "protocol",
+                "the kernel is older than 3.6",
+                "update it to save with an observed whole-graph fence",
+            )));
+        }
         let members: &[&str] = match name {
             "graph.open" => &["replace", "discard"],
             "graph.close" => &["expected", "discard"],

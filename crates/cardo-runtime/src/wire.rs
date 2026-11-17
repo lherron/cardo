@@ -1979,6 +1979,11 @@ pub(crate) fn dispatch_connected(
         Ok(fence) => fence,
         Err((code, message)) => return (error(id, code, &message), false),
     };
+    // Protocol 2 retains its fenced-save refusal. Native and protocol 3
+    // share the owner's observed-state admission (wire v3 §8.2).
+    if dialect && operation == "document.save" && fence.is_some() {
+        return (error(id, "invalid_target", "save is not guarded"), false);
+    }
     if !owner_inspect
         && fence.is_none()
         && let Some(graph_id) = current.and_then(|current| current(operation))

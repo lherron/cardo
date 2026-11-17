@@ -635,7 +635,8 @@ fn built_ins() -> Vec<BuiltIn> {
             Graph,
             Write,
             "save an explicit-save document to its path, or to path; copy: true writes a copy \
-             to path and leaves the document's save state unchanged",
+             to path and leaves the document's save state unchanged; an optional whole-graph fence \
+             binds the save to the observed session and revision",
             object(
                 &[("document_id", text()), ("path", text()), ("copy", flag())],
                 &["document_id"],

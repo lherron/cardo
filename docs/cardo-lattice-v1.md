@@ -934,13 +934,14 @@ The current selector supports neutral App/Derived provider bindings only (empty 
 
 **Amended (Lance agreed 2026-11-15):** the one-collective-rev ruling (`docs/decisions.md` §5.4) is replaced. Kernels are separate processes, so the wire is the contract between them, and library revs float.
 
-- Discovery and the registry record carry `protocol: {major, minor}`. The current implementation is 3.5; the original baseline is 3.0.
+- Discovery and the registry record carry `protocol: {major, minor}`. The current implementation is 3.6; the original baseline is 3.0.
 - 3.0 froze at `protocol-3.0` (`c363992`). Subsequent additive wire changes are minors; existing tags never move.
 - **3.1:** optional directory/provider and type `metadata`, provider `checks: [{name}]`, directory support for type `validate` with named checks, and `check_missing` (§3.13–§3.15). Own-directory naming and prepared checks are the corresponding Rust/loader openings; they introduce no separate request member. Full discovery carries metadata; the card points to it.
 - **3.2:** optional top-level request `target`; declared non-base `args.target` remains an operation input (§5.8). CLI and Python clients use the top-level fence on 3.2+ and legacy placement for older kernels. Maintained derived resources and owner composition add Rust APIs without another wire minor (§9.2.2, §9.5.1).
 - **3.3:** optional `graph.open.initial`, a complete native document admitted by the restore path (§9.1.1).
 - **3.4:** optional map-schema `nullable_values`, including Python annotation inference and JSON Schema projection (§3.3.1).
 - **3.5:** per-graph explicit-save persistence facts, save destination locks, optional `graph.save copy`, guarded `graph.close` and same-id `graph.open replace` (wire v3 §8.1).
+- **3.6:** optional existing whole-graph outer fence binds save/save-as/copy to observed state at owner execution; unfenced behavior and P2 fenced refusal remain unchanged (wire v3 §8.2).
 - A minor version adds: operations, optional fields, error codes. A client ignores what it does not know. A major version changes or removes.
 - A minor request states what a directory author gets and who else uses it (§0, ruled 2026-11-17). The next schema-nullability request gets one rule for every schema node, not a fourth spelling.
 - The CLI and `cardo.mount` refuse a kernel whose major differs, with one line: which side is older and the command that moves it.

@@ -190,6 +190,9 @@ class Client(wire.Client):
     def _check_lifecycle(self, op, arguments):
         """Protocol 3.5's lifecycle members are never sent to an older kernel."""
         protocol = self.protocol or self.discovery.get('protocol', {})
+        if (op == 'graph.save' and ('fence' in arguments or 'target' in arguments)
+                and (protocol.get('major', 0), protocol.get('minor', 0)) < (3, 6)):
+            raise ValueError('the kernel is older than 3.6; update it to save with an observed whole-graph fence')
         if ((protocol.get('major', 0), protocol.get('minor', 0)) < (3, 5)
                 and any(member in arguments for member in self._LIFECYCLE.get(op, ()))):
             raise ValueError('the kernel is older than 3.5; update it to use a guarded close, a replacement or a copy')
