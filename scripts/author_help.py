@@ -125,7 +125,7 @@ def operations():
             api(handlers.Graph.propose), 'ctx.caller (ctx is excluded from the input schema)', fixes(handlers._declare),
             'annotations -> schema (nullable permits null; only a default makes a parameter optional):']
     annotations = [str, int, float, bool, list[str], dict[str, int], dict, typing.Any,
-                   typing.Literal['low', 'medium', 'high'], str | None]
+                   typing.Literal['low', 'medium', 'high'], str | None, dict[str, str | None]]
     for annotation in annotations:
         schema, nullable = handlers._schema(annotation, '')
         text.append(f'{annotation}: {json.dumps(schema)}; nullable={nullable}')

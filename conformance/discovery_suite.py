@@ -36,7 +36,7 @@ import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROTOCOL_MINOR = 3
+PROTOCOL_MINOR = 4
 
 sys.path.insert(0, HERE)
 import harness  # noqa: E402
@@ -378,7 +378,8 @@ def example_matches(schema, value):
         return isinstance(value, list) and ('max_length' not in schema or len(value) <= schema['max_length']) and \
             all(example_matches(schema['items'], v) for v in value)
     if kind == 'map':
-        return isinstance(value, dict) and all(example_matches(schema['values'], v) for v in value.values())
+        return isinstance(value, dict) and all((v is None and schema.get('nullable_values') is True) or
+                                               example_matches(schema['values'], v) for v in value.values())
     if kind == 'address':
         return isinstance(value, dict) and {'mount', 'graph', 'id'} <= set(value) <= {'mount', 'owner', 'graph', 'id'} and all(isinstance(v, str) and v.strip() for v in value.values())
     if kind == 'port_reference':

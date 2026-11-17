@@ -290,10 +290,12 @@ def _schema(annotation, description):
         schema = {"kind": "array", "items": items}
     elif origin is dict:
         key, values = typing.get_args(annotation)
-        values = _schema(values, "")[0]
+        values, nullable_values = _schema(values, "")
         if key is not str or values is None:
             return None, nullable
         schema = {"kind": "map", "values": values}
+        if nullable_values:
+            schema["nullable_values"] = True
     elif origin is typing.Literal:
         values = typing.get_args(annotation)
         if not all(isinstance(v, str) for v in values):
@@ -313,6 +315,12 @@ def _compatible_schema(inferred, explicit):
     kind = explicit.get("kind")
     if kind != inferred["kind"]:
         return False
+    if kind == "map" and inferred["values"]["kind"] != "json":
+        # Known value nullability must agree; absent means false. A
+        # non-boolean flag is left to core admission.
+        flag = explicit.get("nullable_values", False)
+        if isinstance(flag, bool) and flag != inferred.get("nullable_values", False):
+            return False
     if kind in ("array", "map"):
         child = "items" if kind == "array" else "values"
         return _compatible_schema(inferred[child], explicit.get(child))
@@ -451,7 +459,7 @@ def _declare(entry, directory, base, app=None):
             if not _compatible_schema(schema, override):
                 bad.append(_violation(at, "incompatible_input_schema",
                                       f"{name} input {parameter.name!r} contradicts its annotation shape",
-                                      "match the annotated kind, array items and map values; narrow Literal values only"))
+                                      "match the annotated kind, array items, map values and map value nullability; narrow Literal values only"))
             schema = copy.deepcopy(override)
             schema["description"] = text
         fields[parameter.name] = schema

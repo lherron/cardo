@@ -8,7 +8,9 @@
 //! checker never inserts it into a value and nothing in core fills one in.
 //! A stored graph holds only what was authored.
 //!
-//! `null` is never a value. An absent object field means unset.
+//! `null` is never a value. An absent object field means unset. The two
+//! exceptions are opt-in: an object field named in `nullable` and an entry of
+//! a map declared `nullable_values` may hold an explicit `null`.
 
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -214,6 +216,11 @@ pub struct MapSchema {
     /// Prose for this node (design §6.1): what the value means.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Whether an entry may hold an explicit `null`, stored as authored and
+    /// distinct from an absent key (protocol 3.4). Every non-null entry still
+    /// satisfies `values`; the map itself is never null.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nullable_values: bool,
 }
 
 /// A file on the kernel's filesystem (design §5.5): the value is
@@ -874,6 +881,9 @@ impl Schema {
                     return wrong_kind(path, out, "an object of string keys");
                 };
                 for (key, child) in map {
+                    if child.is_null() && m.nullable_values {
+                        continue;
+                    }
                     path.push(PathSegment::Key(key.clone()));
                     m.values.value(child, path, subject, out);
                     path.pop();

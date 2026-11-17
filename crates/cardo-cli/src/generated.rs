@@ -303,8 +303,11 @@ fn files<'a>(schema: &Value, result: &'a mut Value, found: &mut Vec<&'a mut Valu
             }
         }
         Some("map") => {
+            // A nullable map's null entry holds no file.
             for value in result.as_object_mut().into_iter().flatten().map(|(_, v)| v) {
-                files(&schema["values"], value, found);
+                if !value.is_null() {
+                    files(&schema["values"], value, found);
+                }
             }
         }
         _ => {}

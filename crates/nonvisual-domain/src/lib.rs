@@ -485,6 +485,7 @@ fn operations() -> Vec<OperationDeclaration> {
     let by_family = Schema::Map(MapSchema {
         values: Box::new(count().described("How many records the family has.")),
         description: "Records per family, for the families that have any.".into(),
+        nullable_values: false,
     });
     let ids = |what: &str| array(id().described("A record id.")).described(what);
     vec![

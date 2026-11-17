@@ -34,7 +34,10 @@ def json_schema(schema):
         out = {'type': 'object', 'properties': fields, 'required': schema.get('required', []),
                'additionalProperties': False}
     elif kind == 'map':
-        out = {'type': 'object', 'additionalProperties': json_schema(schema['values'])}
+        values = json_schema(schema['values'])
+        if schema.get('nullable_values'):
+            values = {'anyOf': [values, {'type': 'null'}]}
+        out = {'type': 'object', 'additionalProperties': values}
     elif kind == 'array':
         out = {'type': 'array', 'items': json_schema(schema['items'])}
         if 'max_length' in schema:

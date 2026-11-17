@@ -214,8 +214,9 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 | `reference-or-literal` | a reference as above, or an inline value of a declared schema (arris edge endpoints) |
 | `port reference` | a reference plus a port name, where the port is declared by the target type |
 | `json` | none: any non-null value, unchecked, never walked for references. For opaque app values such as nonvisual `value` and arris symbol overrides (D2.a) |
+| `map` | string keys, values of one schema (no references); `nullable_values` lets an entry hold an explicit `null`, distinct from an absent key, while every non-null entry still satisfies the values schema (protocol 3.4, T-13680) |
 
-**Wire values:** a reference is an id string, or an array of ids when its cardinality is list. A reference-or-literal is `{"ref": id}` or `{"literal": value}`. A port reference is `{"node": id, "port": name}`, or an array of those. `null` is never a value except in a field its object declares `nullable`, and an absent field means unset. `default` is declarative only: the checker never fills one in, and a graph stores only what was authored. The declarations use the same JSON form for Rust domains (through serde) and for extensions, and unknown keys are refused.
+**Wire values:** a reference is an id string, or an array of ids when its cardinality is list. A reference-or-literal is `{"ref": id}` or `{"literal": value}`. A port reference is `{"node": id, "port": name}`, or an array of those. `null` is never a value except in a field its object declares `nullable` or an entry of a map declared `nullable_values`, and an absent field means unset. `default` is declarative only: the checker never fills one in, and a graph stores only what was authored. The declarations use the same JSON form for Rust domains (through serde) and for extensions, and unknown keys are refused.
 
 **A node-type declaration** gives:
 - the payload schema;
