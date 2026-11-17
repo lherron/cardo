@@ -175,6 +175,244 @@ class Wire(harness.Wire):
         return super().line(text)
 
 
+# --- shared profile seams (cardo.wire-shared-profiles-v1, T-13681) -----------------
+
+# A product row's finite observation window: the held join's existing
+# allowance (_held). It is a harness limit, never a native settlement,
+# cleanup or rollback latency guarantee.
+HARNESS_OBSERVE_S = 30
+
+# Rows a reviewed product contract obliges beyond the discovery minimum
+# (T-13681 normative revision 1 §3). A case's contract_rows may add to
+# these; omitting them cannot erase them.
+REVIEWED_ROWS = {"publication.add_page": frozenset({"I3.ordinary"}),
+                 "svg.replace_commit": frozenset({"I4o"})}
+CONTRACT_ROWS = frozenset({"I3.ordinary", "I4o"})
+
+
+class MissingHook(Red):
+    """A profile lacks a capability a declared behavior needs: red, never N/A."""
+
+    def __init__(self, owner, hook, why):
+        super().__init__(f"missing hook: {type(owner).__name__}.{hook}: {why}")
+
+
+class _NotApplicable(Exception):
+    """A planned row that discovery explicitly makes inapplicable (H4c on
+    long: false). Caught by its row; never a profile choice."""
+
+
+class Report:
+    """One grade's evidence: hosts, required classes, planned rows and
+    outcomes. The caller of grade() owns it; it is thread-safe, and there is
+    no module state, so concurrent grades keep their evidence apart."""
+
+    def __init__(self, echo=True):
+        self._lock = threading.Lock()
+        self.echo = echo  # print ROW lines (grade's job buffers keep them per class)
+        self.target = None
+        self._hosts, self._classes, self._planned, self._rows, self._required = {}, {}, {}, [], []
+
+    def host(self, label, **fields):
+        with self._lock:
+            self._hosts.setdefault(label, {}).update(copy.deepcopy(fields))
+
+    def host_record(self, label):
+        with self._lock:
+            return copy.deepcopy(self._hosts.get(label))
+
+    def require(self, name):
+        with self._lock:
+            if name not in self._required:
+                self._required.append(name)
+
+    def plan(self, cls, rows):
+        with self._lock:
+            self._planned[cls] = list(rows)
+
+    def record(self, row):
+        with self._lock:
+            self._rows.append(copy.deepcopy(row))
+        if self.echo:
+            print(f"ROW   {row['status']} {self.target} {row['class']}/{row['row']} "
+                  f"[{row['attribution']} {row['host']} {row['operation']}]", flush=True)
+
+    def outcome(self, cls, status, host, failure=None):
+        with self._lock:
+            self._classes[cls] = {"status": status, "host": host, "failure": failure}
+
+    def as_dict(self):
+        """A stable copy, with the aggregate verdicts."""
+        with self._lock:
+            hosts, classes = copy.deepcopy(self._hosts), copy.deepcopy(self._classes)
+            planned, rows, required = copy.deepcopy(self._planned), copy.deepcopy(self._rows), list(self._required)
+        ran = {name for name, c in classes.items() if c["status"] in ("green", "red")}
+        complete = all(name in ran for name in required)
+        failing = [r for r in rows if r["status"] in ("red", "not_reached")]
+        aggregate = complete and not failing and all(c["status"] != "red" for c in classes.values())
+
+        def normal(label):
+            return (hosts.get(label) or {}).get("normal_release") is True
+        normal_release = (aggregate and all(normal(classes[name]["host"]) for name in ran)
+                          and all(normal(r["host"]) for r in rows if r["attribution"] != "neutral"))
+        return {"target": self.target, "hosts": hosts, "required": required, "planned": planned,
+                "classes": classes, "rows": rows, "complete": complete,
+                "aggregate_pass": aggregate, "normal_release_pass": normal_release}
+
+
+class Plan:
+    """A class's required rows, fixed before it runs. Every planned row ends
+    green, red, n/a or not_reached; an earlier failure never drops one."""
+
+    def __init__(self, run, cls, rows):
+        self.run, self.cls = run, cls
+        self.rows = {row: {"operation": None, "kind": None, "attribution": "product", "host": None, **meta}
+                     for row, meta in rows}
+        self.status = {}
+        run.report.plan(cls, list(self.rows))
+
+    def meta(self, row, **fields):
+        self.rows[row].update(fields)
+
+    def green(self, row):
+        return self.status.get(row) == "green"
+
+    @contextlib.contextmanager
+    def row(self, row, claim):
+        if row not in self.rows or row in self.status:
+            raise RuntimeError(f"{self.cls}: row {row} is unplanned or repeated")
+        observed = {}
+        try:
+            yield observed
+        except _NotApplicable as reason:
+            self._emit(row, "n/a", claim, str(reason), observed)
+            return
+        except BaseException as error:
+            failure = str(error) if isinstance(error, Red) else traceback.format_exc(limit=3).strip()
+            self._emit(row, "red", claim, failure, observed)
+            raise
+        self._emit(row, "green", claim, None, observed)
+
+    def na(self, row, reason):
+        self._emit(row, "n/a", reason, None, {})
+
+    def close(self):
+        for row in self.rows:
+            if row not in self.status:
+                self._emit(row, "not_reached", None, "an earlier planned row failed", {})
+
+    def _emit(self, row, status, claim, failure, observed):
+        self.status[row] = status
+        meta = self.rows[row]
+        self.run.report.record({
+            "class": self.cls, "row": row, "attribution": meta["attribution"], "operation": meta["operation"],
+            "kind": meta["kind"], "host": meta["host"] or self.run.host, "status": status, "claim": claim,
+            "failure": failure, "observed": observed})
+
+
+class HostAssignment:
+    """An already started, separately labelled host. A labelled host never
+    establishes normal-release passage; the suite builds and starts none."""
+
+    def __init__(self, label, socket_path):
+        self.label, self.socket = label, socket_path
+
+
+class Held:
+    """One actual held call: its request, when it was sent, and what its
+    hold point reported."""
+
+    def __init__(self, op, args, sent):
+        self.op, self.args, self.sent, self.evidence = op, args, sent, None
+
+
+class HeldFixture:
+    """A supported way to hold one actual call of a declared held operation.
+    It builds requests and observes hold points; it asserts nothing."""
+
+    attribution = "product"
+    host_label = None  # the labelled host its hold point needs; None is the graded host
+
+    def operations(self):
+        """Every operation that must declare holds: true."""
+        raise MissingHook(self, "operations", "the held set")
+
+    def operation(self):
+        """The one operation the held rows send."""
+        raise MissingHook(self, "operation", "the held operation")
+
+    def prepare(self, run, wire, stem):
+        """Args for one fresh held call; setup on wire is synchronous."""
+        raise MissingHook(self, "prepare", "a held request")
+
+    def reached(self, run, held, timeout=10):
+        """Block until the actual hold point; answer its evidence."""
+        raise MissingHook(self, "reached", "an actual hold point")
+
+    def release(self, run, held, not_before=None):
+        """Let the held call finish, no sooner than not_before (monotonic)."""
+        raise MissingHook(self, "release", "a release of the hold point")
+
+    def cleaned(self, run, held):
+        """One observation after cancellation: {"ready": bool, "observations": {...}}."""
+        raise MissingHook(self, "cleaned", "cleanup observations after cancellation")
+
+    def restore(self, run):
+        """Leave the fixture usable after a cancellation row."""
+        raise MissingHook(self, "restore", "fixture restore after cancellation")
+
+
+class KeyedCase:
+    """One declared keyed operation's requests and effect observables. It
+    builds and reads; the suite asserts. landed() is the case's explicit
+    mapping from its effect snapshots to a count (-1: inconsistent)."""
+
+    attribution = "product"
+    host_label = None
+    kind = "service"  # report label: worker | long | service | writer
+    operation = None
+    declaration = None  # the reviewed {"field", "horizon_s"}
+    contract_rows = frozenset()  # rows the product contract adds (CONTRACT_ROWS)
+
+    def call(self, run, stem, key=None, hold=None):
+        """Args at the current state; key None mints one at the declared field.
+        hold: None must not pause; seconds asks for a held call (the reference
+        holds that long; a release-driven product pauses until release())."""
+        raise MissingHook(self, "call", "a keyed request")
+
+    def effects(self, run, stem):
+        raise MissingHook(self, "effects", "an effect snapshot")
+
+    def landed(self, run, before, after):
+        raise MissingHook(self, "landed", "an effect count between snapshots")
+
+    def drift(self, run, stem):
+        raise MissingHook(self, "drift", "a landing left the request unchanged; a visible state drift is required")
+
+    def ordinary_refusal(self, run, stem, key):
+        raise MissingHook(self, "ordinary_refusal", "the reviewed contract requires ordinary-refusal release")
+
+    def hold(self, run, args):
+        raise MissingHook(self, "hold", "discovery declares the operation holds")
+
+    def release(self, run, held):
+        raise MissingHook(self, "release", "discovery declares the operation holds")
+
+    def cutoff(self, run):
+        raise MissingHook(self, "cutoff", "discovery declares the operation holds")
+
+    def finish(self, run):
+        """Release any call the case held to build its requests:
+        [{"operation", "args", "response"}]."""
+        return []
+
+
+def _on_host(run, adapter):
+    check((adapter.host_label or "graded") == run.host,
+          f"the fixture runs on its labelled host {adapter.host_label or 'graded'}",
+          {"fixture": type(adapter).__name__, "host": run.host})
+
+
 # --- profiles -------------------------------------------------------------------
 
 
@@ -283,6 +521,28 @@ class Profile:
     def unavailable(self, name):
         """Why a cell cannot run on this machine, or None."""
         return None
+
+    # Shared held and idempotency seams (cardo.wire-shared-profiles-v1). Once
+    # discovery declares the behavior, a missing hook is red, never N/A.
+    def held_fixture(self, run):
+        raise MissingHook(self, "held_fixture", "discovery declares a held operation")
+
+    def keyed_cases(self, run):
+        """{operation: KeyedCase} for every declared non-built-in keyed operation."""
+        raise MissingHook(self, "keyed_cases", "discovery declares a keyed operation")
+
+    # class -> host label: the class runs only on that labelled host, in the
+    # same aggregate grade.
+    CLASS_HOSTS = {}
+
+    def hosts(self):
+        """{label: HostAssignment}: the already started labelled hosts."""
+        return {}
+
+    def neutral_binding(self):
+        """{"binary": absolute cardo-proof, "cardo": exact revision,
+        "protocol": {"major", "minor"}} for a product's neutral rows."""
+        raise MissingHook(self, "neutral_binding", "neutral rows need an explicitly provisioned cardo-proof")
 
 
 class CardoProfile(Profile):
@@ -535,6 +795,104 @@ class CardoProfile(Profile):
     host_binary = "cardo-proof"
     serves_ledger = True
     redproof_host = True
+
+    # The reference fixtures: nvext.wait holds, nvext.stamp is keyed. A
+    # profile that serves neither and supplies no product seam is red.
+    def held_fixture(self, run):
+        return ReferenceHeld(self, run)
+
+    def keyed_cases(self, run):
+        return {"nvext.stamp": ReferenceStamp(self, run)}
+
+
+class ReferenceHeld(HeldFixture):
+    """The reference held lifecycle: the nvext worker holds hold_ms."""
+
+    attribution = "reference"
+
+    def __init__(self, profile, run=None):
+        if run is not None and not any(op["name"] == "nvext.wait" and op.get("provider") == "nvext"
+                                       for op in _discover(run)["operations"]):
+            raise MissingHook(profile, "held_fixture",
+                              "no nvext reference fixture is served and the profile supplies no held lifecycle")
+        self.p = profile
+
+    def operations(self):
+        return frozenset({"nvext.wait"})
+
+    def operation(self):
+        return "nvext.wait"
+
+    def prepare(self, run, wire, stem):
+        marker = run.path(f"held-{stem}-{uuid.uuid4()}.marker")
+        doc = self.p.open(wire, f"held-{uuid.uuid4()}")
+        return self.p.fenced(doc, {"hold_ms": 2000, "marker": marker})
+
+    def reached(self, run, held, timeout=10):
+        wait_for(lambda: os.path.exists(held.args["marker"]), timeout, "the declared held worker starts")
+        return {"marker": held.args["marker"]}
+
+    def release(self, run, held, not_before=None):
+        """hold_ms elapses on its own."""
+
+    def cleaned(self, run, held):
+        return {"ready": True, "observations": {}}
+
+    def restore(self, run):
+        # Cancellation may fence the worker transport (H8 deliberately keeps
+        # that existing behavior). Restore this fixture before other classes
+        # reuse nvext; no later probe should inherit our cancelled worker.
+        self.p.idempotent_reload(run.wire)
+
+
+class ReferenceStamp(KeyedCase):
+    """The reference keyed case: nvext.stamp stamps `<stem>-<n>` per landing."""
+
+    attribution, kind = "reference", "worker"
+
+    def __init__(self, profile, run):
+        if profile.idempotent_op != "nvext.stamp":
+            raise MissingHook(profile, "keyed_cases", "no nvext.stamp reference case and no product case")
+        self.p, self.operation, self.declaration = profile, "nvext.stamp", profile.IDEMPOTENCY
+        self.doc = run.doc("idempotency")
+
+    def call(self, run, stem, key=None, hold=None):
+        """The keyed call, fenced at the document's current revision."""
+        self.doc["revision"] = run.state(self.doc)[1]
+        extra = {"marker": run.path(f"{stem}.marker"), "hold_ms": int(hold * 1000)} if hold else {}
+        return self.p.idempotent_call(self.doc, stem, request_id=key or f"key-{uuid.uuid4()}", **extra)
+
+    def stamps(self, run, stem):
+        return sorted(node for node in run.state(self.doc)[2] if node.startswith(stem + "-"))
+
+    def effects(self, run, stem):
+        return run.state(self.doc)[1], self.stamps(run, stem)
+
+    def landed(self, run, before, after):
+        stamps = len(after[1]) - len(before[1])
+        return stamps if after[0] - before[0] == stamps else -1
+
+    def hold(self, run, args):
+        join = _held(run, self.operation, args)
+        wait_for(lambda: os.path.exists(args["marker"]), 10, "the worker starts the held call")
+        held = Held(self.operation, args, time.monotonic())
+        held.join = join
+        return held
+
+    def release(self, run, held):
+        return held.join()
+
+    def cutoff(self, run):
+        self.p.idempotent_reload(run.wire)
+
+    @contextlib.contextmanager
+    def horizon(self, run, seconds):
+        """Reference-only: a product horizon is never mutated."""
+        self.p.idempotent_reload(run.wire, horizon_s=seconds)
+        try:
+            yield
+        finally:
+            self.p.idempotent_reload(run.wire)
 
 
 class FoundryProfile(CardoProfile):
@@ -1282,9 +1640,14 @@ def _evidence(directory, stem):
 
 
 class Run:
-    def __init__(self, wire, profile, workdir, socket_path=None, artifact_dir=None, break_mode=None):
+    def __init__(self, wire, profile, workdir, socket_path=None, artifact_dir=None, break_mode=None,
+                 report=None, host="graded"):
         self.wire, self.p, self.workdir = wire, profile, workdir
         self.socket_path, self.artifact_dir = socket_path, artifact_dir
+        # The grade's evidence collector (a private one when omitted) and the
+        # label of the host this run talks to.
+        self.report = report if report is not None else Report(echo=False)
+        self.host = host
         # Under --prove-red, the break a class that serves its own host puts
         # in front of it (front below).
         self.break_mode = break_mode
@@ -3280,85 +3643,277 @@ def _held(run, op, args):
 
 
 def idempotency(run):
+    """Wire v2 §10 on every declared keyed operation, through the profile's
+    keyed cases (cardo.wire-shared-profiles-v1). The reference case keeps
+    its predicates; a product case's rows are observed, never stipulated."""
     p = run.p
     declared = idempotent_ops(run)
-    op = p.idempotent_op
-    check(op in declared, "the profile's keyed operation is declared idempotent in discovery",
-          {"op": op, "declared": declared})
-    # 1. discovery reports the declaration with its horizon; built-ins carry null
-    check(declared[op] == p.IDEMPOTENCY, f"{op} declares idempotency {p.IDEMPOTENCY}", declared[op])
     operations = _named(_discover(run)["operations"])
-    for canonical, (name, *_rest) in p.builtin_operations().items():
-        check(operations[name].get("idempotency", "absent") is None, f"built-in {name} carries idempotency: null",
-              operations[name])
-    doc = run.doc("idempotency")
-    stem = f"stamp-{os.getpid()}-{run.count}"
-
-    def stamps(prefix):
-        return sorted(node for node in run.state(doc)[2] if node.startswith(prefix + "-"))
-
-    def call(node_id, key=None, **extra):
-        """The keyed call, fenced at the document's current revision."""
-        doc["revision"] = run.state(doc)[1]
-        return p.idempotent_call(doc, node_id, request_id=key or f"key-{uuid.uuid4()}", **extra)
-
-    # 2. a reload cuts the held call off; nothing lands
-    marker = run.path(f"{stem}.marker")
-    args = call(stem, marker=marker, hold_ms=2000)
-    before = run.state(doc)
-    cut = _held(run, op, args)
-    wait_for(lambda: os.path.exists(marker), 10, "the worker starts the held call")
-    p.idempotent_reload(run.wire)
-    response = cut()
-    check(response.get("ok") is False and response["error"].get("code") == "registry_generation_moved",
-          "a call cut off by a provider reload refuses registry_generation_moved", response)
-    run.unchanged(doc, before, "a call cut off by a reload")
-    # 3. the same request lands
-    first = run.wire.call(op, args)
-    check(first.get("ok") is True, "the resend under the same key lands", first)
-    landed = run.state(doc)
-    check(landed[1] == before[1] + 1 and stamps(stem) == [f"{stem}-1"],
-          "the resend moved the revision by one and stamped one node",
-          {"before": before[1], "after": landed[1], "stamps": stamps(stem)})
-    # 4. a client that lost the reply refreshes its fence and resends under the
-    # same key: the call landed once, and the resend answers the stored result
-    refreshed = call(stem, args["request_id"], marker=marker, hold_ms=2000)
-    again = run.wire.call(op, refreshed)
-    after = run.state(doc)
-    check(after[1] == landed[1] and stamps(stem) == [f"{stem}-1"],
-          "the call landed once: a resend under the same key at the current fence moves nothing",
-          {"revision": [landed[1], after[1]], "stamps": stamps(stem), "resend": again})
-
-    def replays(response):
-        """The stored result, and no receipt: a replay commits nothing (§10, I3)."""
-        return response.get("ok") is True and response.get("result") == first["result"] and "receipt" not in response
-    check(replays(again), "the resend answers the stored result, with no receipt", {"first": first, "resend": again})
-    # ... and so does the original request, whose fence the landing made stale
-    replay = run.wire.call(op, args)
-    check(replays(replay), "a replay at the stale fence answers the stored result", {"first": first, "replay": replay})
-    run.unchanged(doc, after, "a replay under a done key")
-    # 5. a key a live call holds refuses idempotency_in_flight
-    marker = run.path(f"{stem}-live.marker")
-    args = call(f"{stem}-live", marker=marker, hold_ms=1000)
-    live = _held(run, op, args)
-    wait_for(lambda: os.path.exists(marker), 10, "the worker starts the held call")
-    error = run.wire.refused(op, args, "idempotency_in_flight", "a resend while its key is live")
-    check(_detail_payload(error) == {"operation": op, "key": args["request_id"]},
-          "the in-flight refusal names the operation and key", error)
-    response = live()
-    check(response.get("ok") is True and stamps(f"{stem}-live") == [f"{stem}-live-1"],
-          "the live call then lands once", {"response": response, "stamps": stamps(f"{stem}-live")})
-    # 6. a done key is dropped past its declared horizon
-    p.idempotent_reload(run.wire, horizon_s=1)
     try:
-        args = call(f"{stem}-horizon")
-        run.wire.ok(op, args)
-        time.sleep(1.3)
-        run.wire.ok(op, call(f"{stem}-horizon", args["request_id"]))
-        check(stamps(f"{stem}-horizon") == [f"{stem}-horizon-1", f"{stem}-horizon-2"],
-              "a key past its horizon performs again", stamps(f"{stem}-horizon"))
+        cases, missing = p.keyed_cases(run), None
+    except Exception as error:  # a planning failure is a red I1, never an empty report
+        cases, missing = {}, error
+    reference = bool(cases) and all(isinstance(c, ReferenceStamp) and c.attribution == "reference"
+                                    for c in cases.values())
+    own = "reference" if reference else "product"
+    rows = [("I1", {"attribution": own})]
+    for op in sorted(declared):
+        case = cases.get(op)
+        meta = {"attribution": own, "operation": op, "kind": getattr(case, "kind", None)}
+        contract = REVIEWED_ROWS.get(op, frozenset()) | frozenset(getattr(case, "contract_rows", ()))
+        # The reference worker holds by hold_ms; a product's held rows follow
+        # its discovered holds (unknown metadata is planned, then red).
+        holds = reference or operations.get(op, {}).get("holds") is not False
+        wanted = (["I2", "I3.cutoff"] if holds else []) + (["I3.ordinary"] if "I3.ordinary" in contract else [])
+        wanted += ["I4"] + (["I4o"] if "I4o" in contract else []) + (["I5"] if holds else [])
+        wanted += [] if reference else ["I6p"]
+        rows += [(f"{row}[{op}]", meta) for row in wanted]
+    rows += [("I6", {"attribution": own, "operation": "nvext.stamp", "kind": "worker"})] if reference else \
+        [("I6n", {"attribution": "neutral", "operation": "nvext.stamp", "kind": "worker", "host": "neutral"})]
+    plan = Plan(run, "idempotency", rows)
+    try:
+        with plan.row("I1", "every declared keyed operation has a case with its exact declaration"):
+            if missing is not None:
+                raise missing
+            for op, case in sorted(cases.items()):
+                check(op in declared, "the profile's keyed operation is declared idempotent in discovery",
+                      {"op": op, "declared": declared})
+            for op in sorted(declared):
+                if op not in cases:
+                    raise MissingHook(p, "keyed_cases", f"no case for the declared keyed operation {op}")
+                case = cases[op]
+                _on_host(run, case)
+                # 1. discovery reports the declaration with its horizon; built-ins carry null
+                check(declared[op] == case.declaration, f"{op} declares idempotency {case.declaration}", declared[op])
+                unknown = frozenset(case.contract_rows) - CONTRACT_ROWS
+                check(not unknown, f"{op}: the case's contract rows are known rows", sorted(unknown))
+            for canonical, (name, *_rest) in p.builtin_operations().items():
+                check(operations[name].get("idempotency", "absent") is None, f"built-in {name} carries idempotency: null",
+                      operations[name])
+        for op in sorted(declared):
+            _keyed_rows(run, plan, op, cases[op], declared[op], operations[op], reference)
+        if reference:
+            _keyed_horizon(run, plan, "I6", cases["nvext.stamp"])
+        else:
+            with plan.row("I6n", "the unchanged expiry mechanics, on an attested neutral host") as seen:
+                with neutral_host(run) as neutral:
+                    seen["attestation"] = run.report.host_record("neutral").get("attestation")
+                    _keyed_horizon(neutral, None, None, ReferenceStamp(neutral.p, neutral))
     finally:
-        p.idempotent_reload(run.wire)
+        plan.close()
+
+
+def _keyed_horizon(run, plan, row, case):
+    """6. a done key is dropped past its declared horizon (the reference
+    mechanics: a 1 s declaration, then the same key performs again)."""
+    op, stem = case.operation, f"stamp-{os.getpid()}-{run.count}"
+    with plan.row(row, "a key past its horizon performs again") if plan else contextlib.nullcontext():
+        with case.horizon(run, 1):
+            args = case.call(run, f"{stem}-horizon")
+            run.wire.ok(op, args)
+            time.sleep(1.3)
+            run.wire.ok(op, case.call(run, f"{stem}-horizon", args[case.declaration["field"]]))
+            check(case.stamps(run, f"{stem}-horizon") == [f"{stem}-horizon-1", f"{stem}-horizon-2"],
+                  "a key past its horizon performs again", case.stamps(run, f"{stem}-horizon"))
+
+
+def _replays(response, first):
+    """The complete first result, and no receipt: a replay commits nothing (§10, I3)."""
+    return response.get("ok") is True and response.get("result") == first.get("result") and "receipt" not in response
+
+
+def _key_of(case, field, args):
+    key = args.get(field) if isinstance(args, dict) else None
+    check(isinstance(key, str) and key != "", f"{case.operation}: the request carries its declared key field {field}",
+          args)
+    return key
+
+
+def _landed(run, case, stem, before, count, claim):
+    after = case.effects(run, stem)
+    landed = case.landed(run, before, after)
+    check(landed == count, claim, {"before": before, "after": after, "landed": landed, "expected": count})
+    return after
+
+
+def _settles(run, case, op, field, key, error, stem, seen):
+    """§2.5's key consequence of an observed refusal: effect unknown leaves
+    the key uncertain; any other refusal releases it, and a corrected
+    current-state call under that same key lands once."""
+    effect = (error.get("details") or {}).get("effect")
+    seen.update(code=error.get("code"), effect=effect)
+    before = case.effects(run, stem)
+    resend = case.call(run, stem, key=key)
+    check(_key_of(case, field, resend) == key, f"{op}: the corrected request keeps the same key", resend)
+    if effect == "unknown":
+        refused = run.wire.refused(op, resend, "idempotency_uncertain", "a same-key resend after an effect-unknown refusal")
+        check(_detail_payload(refused) == {"operation": op, "key": key},
+              "the uncertain refusal names the operation and key", refused)
+        _landed(run, case, stem, before, 0, "a same-key resend of an uncertain key lands nothing")
+        seen["key"] = "uncertain"
+        return
+    response = run.wire.call(op, resend)
+    check(response.get("ok") is True, "a corrected current-state call under the released key lands", response)
+    _landed(run, case, stem, before, 1, "the released key's corrected call lands exactly once")
+    seen["key"] = "released"
+
+
+def _keyed_rows(run, plan, op, case, declaration, entry, reference):
+    """Rows I2-I5 (and I6p) for one keyed case, in the reference order."""
+    field = declaration["field"]
+    run.count += 1
+    stem = f"stamp-{os.getpid()}-{run.count}" if reference else f"{op.replace('.', '-')}-{os.getpid()}-{run.count}"
+    holds = f"I2[{op}]" in plan.rows
+    state = {}
+    if holds:
+        # 2. a real registry generation move cuts the held call off; nothing lands
+        with plan.row(f"I2[{op}]", "a held keyed call cut off by a real generation move refuses and lands nothing") as seen:
+            if not reference:
+                check(entry.get("holds") is True, f"discovery states {op} holds", entry)
+            args = case.call(run, stem, hold=2)
+            key = _key_of(case, field, args)
+            before = run.state(case.doc) if reference else case.effects(run, stem)
+            held = case.hold(run, args)
+            generation = _discover(run).get("generation")
+            case.cutoff(run)
+            moved = _discover(run).get("generation")
+            seen["generation"] = [generation, moved]
+            response = case.release(run, held)
+            if reference:
+                check(response.get("ok") is False and response["error"].get("code") == "registry_generation_moved",
+                      "a call cut off by a provider reload refuses registry_generation_moved", response)
+                run.unchanged(case.doc, before, "a call cut off by a reload")
+            else:
+                check(moved != generation, "the cutoff moved the registry generation", seen["generation"])
+                check(response.get("ok") is False, "a call cut off by a generation move refuses", response)
+                seen.update(code=response["error"].get("code"), effect=(response["error"].get("details") or {}).get("effect"))
+                _landed(run, case, stem, before, 0, "the cut-off call landed no effect")
+            state.update(args=args, key=key, before=before, cutoff=response)
+        # 3. the cutoff's key consequence
+        with plan.row(f"I3.cutoff[{op}]", "the cutoff refusal's observed key settlement") as seen:
+            if reference:
+                before, args = state["before"], state["args"]
+                first = run.wire.call(op, args)
+                check(first.get("ok") is True, "the resend under the same key lands", first)
+                landed = run.state(case.doc)
+                check(landed[1] == before[1] + 1 and case.stamps(run, stem) == [f"{stem}-1"],
+                      "the resend moved the revision by one and stamped one node",
+                      {"before": before[1], "after": landed[1], "stamps": case.stamps(run, stem)})
+                state.update(first=first, landed=landed)
+            else:
+                _settles(run, case, op, field, state["key"], state["cutoff"]["error"], stem, seen)
+    if f"I3.ordinary[{op}]" in plan.rows:
+        with plan.row(f"I3.ordinary[{op}]", "an ordinary returned refusal releases its key") as seen:
+            ordinary = f"{stem}-ordinary"
+            key = f"key-{uuid.uuid4()}"
+            args = case.ordinary_refusal(run, ordinary, key)
+            check(_key_of(case, field, args) == key, f"{op}: the ordinary refusal's request carries the key", args)
+            before = case.effects(run, ordinary)
+            response = run.wire.call(op, args)
+            check(response.get("ok") is False, "the ordinary request is refused", response)
+            check((response["error"].get("details") or {}).get("effect") != "unknown",
+                  "an ordinary refusal is not effect-unknown", response)
+            _landed(run, case, ordinary, before, 0, "the ordinary refusal landed no effect")
+            _settles(run, case, op, field, key, response["error"], ordinary, seen)
+            check(seen["key"] == "released", "the ordinary refusal released its key", seen)
+    with plan.row(f"I4[{op}]", "same-key resends answer the complete first result with no receipt") as seen:
+        if reference:
+            # 4. a client that lost the reply refreshes its fence and resends under the
+            # same key: the call landed once, and the resend answers the stored result
+            args, first, landed = state["args"], state["first"], state["landed"]
+            refreshed = case.call(run, stem, args[field], hold=2)
+            again = run.wire.call(op, refreshed)
+            after = run.state(case.doc)
+            check(after[1] == landed[1] and case.stamps(run, stem) == [f"{stem}-1"],
+                  "the call landed once: a resend under the same key at the current fence moves nothing",
+                  {"revision": [landed[1], after[1]], "stamps": case.stamps(run, stem), "resend": again})
+            check(_replays(again, first), "the resend answers the stored result, with no receipt",
+                  {"first": first, "resend": again})
+            # ... and so does the original request, whose fence the landing made stale
+            replay = run.wire.call(op, args)
+            check(_replays(replay, first), "a replay at the stale fence answers the stored result",
+                  {"first": first, "replay": replay})
+            run.unchanged(case.doc, after, "a replay under a done key")
+        else:
+            replay_stem = f"{stem}-replay"
+            before = case.effects(run, replay_stem)
+            args = case.call(run, replay_stem)
+            key = _key_of(case, field, args)
+            first = run.wire.call(op, args)
+            check(first.get("ok") is True, "the first keyed call lands", first)
+            landed = _landed(run, case, replay_stem, before, 1, "the first keyed call lands exactly one effect")
+            refreshed = case.call(run, replay_stem, key=key)
+            if refreshed == args:
+                case.drift(run, replay_stem)
+                refreshed = case.call(run, replay_stem, key=key)
+                check(refreshed != args, "a visible state drift leaves the original request stale",
+                      {"original": args, "refreshed": refreshed})
+                landed = case.effects(run, replay_stem)
+            check(_key_of(case, field, refreshed) == key, "the refreshed request keeps the same key", refreshed)
+            again = run.wire.call(op, refreshed)
+            check(_replays(again, first), "the refreshed same-key resend answers the complete first result, with no receipt",
+                  {"first": first, "resend": again})
+            replay = run.wire.call(op, args)
+            check(_replays(replay, first), "the original stale request answers the complete first result, with no receipt",
+                  {"first": first, "replay": replay})
+            _landed(run, case, replay_stem, landed, 0, "replays land no further effect")
+            seen["first"] = first.get("result")
+            state.update(replay_stem=replay_stem, replay_before=before)
+            if f"I4o[{op}]" not in plan.rows:
+                check(case.finish(run) == [], f"{op}: an outer call needs the planned I4o row", op)
+    if f"I4o[{op}]" in plan.rows:
+        with plan.row(f"I4o[{op}]", "the writer's associated outer call keeps its truthful terminal") as seen:
+            outer = case.finish(run)
+            check(isinstance(outer, list) and outer, "the reviewed writer case returns its associated outer call", outer)
+            seen["outer"] = []
+            for call in outer:
+                check(isinstance(call, dict) and {"operation", "args", "response"} <= set(call),
+                      "an outer call reports its operation, args and response", call)
+                response, effect = call["response"], None
+                if response.get("ok") is False:
+                    effect = (response["error"].get("details") or {}).get("effect")
+                    if effect == "unknown":
+                        outer_op = call["operation"]
+                        outer_key = _key_of(case, _declared_field(run, outer_op), call["args"])
+                        refused = run.wire.refused(outer_op, call["args"], "idempotency_uncertain",
+                                                   "a same-key resend of the effect-unknown outer call")
+                        check(_detail_payload(refused) == {"operation": outer_op, "key": outer_key},
+                              "the outer uncertain refusal names the operation and key", refused)
+                seen["outer"].append({"operation": call["operation"], "ok": response.get("ok"),
+                                      "code": (response.get("error") or {}).get("code"), "effect": effect})
+            _landed(run, case, state["replay_stem"], state["replay_before"], 1,
+                    "the writer case landed exactly one source effect in total")
+    if holds:
+        # 5. a key a live call holds refuses idempotency_in_flight
+        with plan.row(f"I5[{op}]", "a live key refuses idempotency_in_flight, then lands once") as seen:
+            live = f"{stem}-live"
+            args = case.call(run, live, hold=1)
+            key = _key_of(case, field, args)
+            before = case.effects(run, live)
+            held = case.hold(run, args)
+            error = run.wire.refused(op, args, "idempotency_in_flight", "a resend while its key is live")
+            check(_detail_payload(error) == {"operation": op, "key": key},
+                  "the in-flight refusal names the operation and key", error)
+            response = case.release(run, held)
+            if reference:
+                check(response.get("ok") is True and case.stamps(run, live) == [f"{live}-1"],
+                      "the live call then lands once", {"response": response, "stamps": case.stamps(run, live)})
+            else:
+                check(response.get("ok") is True, "the live call then lands", response)
+                _landed(run, case, live, before, 1, "the live call then lands once")
+    if f"I6p[{op}]" in plan.rows:
+        with plan.row(f"I6p[{op}]", "retention declared and a retained replay answered; "
+                                    "expiry is not graded on this product"):
+            check(idempotent_ops(run).get(op, {}).get("horizon_s") == case.declaration.get("horizon_s"),
+                  f"{op} declares its reviewed retention horizon", case.declaration)
+            check(plan.green(f"I4[{op}]"), f"{op}: a retained replay answered (I4)", plan.status)
+
+
+def _declared_field(run, op):
+    declaration = idempotent_ops(run).get(op)
+    check(isinstance(declaration, dict) and "field" in declaration, f"{op} declares its idempotency key", declaration)
+    return declaration["field"]
+
 
 V2_CLASSES = [query, replay, restart, durable, subscriptions, cause, node_verbs, refusal_detail, resources,
               idempotency]
@@ -5740,20 +6295,109 @@ def held_ops(run):
             if op.get("provider") != "cardo" and op.get("holds") is True]
 
 
+@contextlib.contextmanager
+def neutral_host(run, *flags):
+    """A product grade's neutral host: the explicitly provisioned
+    cardo-proof, attested by its own serving record against the binding and
+    the graded host's Cardo revision before any row runs. The suite builds
+    nothing and never falls back to a checkout binary. Answers a Run of the
+    reference profile on it, attributed to the host label "neutral"."""
+    binding = run.p.neutral_binding()
+    check(isinstance(binding, dict) and {"binary", "cardo", "protocol"} <= set(binding),
+          "the neutral binding names binary, cardo and protocol", binding)
+    binary = binding["binary"]
+    check(isinstance(binary, str) and os.path.isabs(binary) and os.access(binary, os.X_OK),
+          "the neutral binding names an absolute executable cardo-proof", binding)
+    graded = run.report.host_record("graded") or {}
+    pin = graded.get("cardo")
+    if pin is None and graded.get("socket"):
+        pin = _serving_record(graded["socket"]).get("cardo")
+        run.report.host("graded", cardo=pin)
+    check(isinstance(pin, str) and pin, "the graded host reports its Cardo revision (kernel.status record)", graded)
+    with tempfile.TemporaryDirectory(prefix="nh-", dir="/tmp") as work:
+        reference = CardoProfile(work)
+        upstream = os.path.join(work, "h.sock")
+        host = reference.serve_host([binary, "serve", "--socket", upstream, *flags], os.path.join(work, "host.log"))
+        try:
+            record = _serving_record(upstream)
+            attestation = {"cardo": record.get("cardo"), "protocol": record.get("protocol"), "state": record.get("state")}
+            run.report.host("neutral", binary=binary, attestation=attestation, normal_release=False)
+            check(record.get("state") == "serving", "the neutral host's record is serving", attestation)
+            check(record.get("cardo") == binding["cardo"] == pin and record.get("protocol") == binding["protocol"],
+                  "the neutral host reports the bound and graded Cardo revision and protocol",
+                  {"record": attestation, "binding": binding, "graded": pin})
+            with run.front(upstream) as path:
+                wire = Wire(path)
+                try:
+                    yield Run(wire, reference, work, path, run.artifact_dir, run.break_mode,
+                              report=run.report, host="neutral")
+                finally:
+                    wire.sock.close()
+        finally:
+            host.kill()
+
+
+def _serving_record(path):
+    """The host's own registry record, from kernel.status (cardo-app's App)."""
+    wire = Wire(path)
+    try:
+        response = wire.call("kernel.status")
+    finally:
+        wire.sock.close()
+    record = (response.get("result") or {}).get("record") if response.get("ok") else None
+    check(isinstance(record, dict), "the host reports its serving record through kernel.status", response)
+    return record
+
+
 def held_answers(run):
-    """§17's five assertions, reading pipelined answers in arrival order."""
+    """§17's five assertions, reading pipelined answers in arrival order, on
+    the profile's held lifecycle (cardo.wire-shared-profiles-v1)."""
     catalog = _discover(run)
-    for op in catalog["operations"]:
-        check(op.get("holds") is (op["name"] == "nvext.wait"),
-              "held discovery: nvext.wait holds and every other operation does not", op)
-    check(any(op["name"] == "nvext.wait" for op in catalog["operations"]),
-          "held discovery: nvext.wait is declared", catalog["operations"])
-    if V.v3:
-        check(not any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
-              "held discovery: protocol 3 has no calls_outstanding (no owner.select)", catalog["errors"])
-    else:
-        check(any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
-              "held discovery: calls_outstanding is a base error", catalog["errors"])
+    try:
+        fixture, missing = run.p.held_fixture(run), None
+    except Exception as error:  # a planning failure is a red H1, never an empty report
+        fixture, missing = None, error
+    reference = isinstance(fixture, ReferenceHeld) and fixture.attribution == "reference"
+    own = "reference" if reference else "product"
+    routed = "H5" if reference else "H5n"
+    plan = Plan(run, "held_answers", [(row, {"attribution": own}) for row in ("H1", "H1b", "H2", "H3", "H4", "H4c")]
+                + [(routed, {"attribution": own, "operation": "nvext.wait", "kind": "worker"} if reference else
+                    {"attribution": "neutral", "operation": "nvext.wait", "kind": "worker", "host": "neutral"})])
+    try:
+        _held_answers(run, plan, catalog, fixture, missing, reference, routed)
+    finally:
+        plan.close()
+
+
+def _held_answers(run, plan, catalog, fixture, missing, reference, routed):
+    operations = _named(catalog["operations"])
+    with plan.row("H1", "the discovered held set is exactly the fixture's") as seen:
+        if missing is not None:
+            raise missing
+        _on_host(run, fixture)
+        expected = frozenset(fixture.operations())
+        named = ", ".join(sorted(expected))
+        for op in catalog["operations"]:
+            check(op.get("holds") is (op["name"] in expected),
+                  f"held discovery: {named} holds and every other operation does not", op)
+        for name in sorted(expected):
+            check(any(op["name"] == name for op in catalog["operations"]),
+                  f"held discovery: {name} is declared", catalog["operations"])
+        held_op = fixture.operation()
+        check(held_op in expected, "the held rows send one of the fixture's held operations",
+              {"operation": held_op, "held": sorted(expected)})
+        long = operations[held_op].get("long")
+        kind = "long" if long is True else "worker" if long is False else None
+        for row in ("H1", "H1b", "H2", "H3", "H4", "H4c"):
+            plan.meta(row, operation=held_op, kind=kind)
+        seen["held"] = sorted(expected)
+    with plan.row("H1b", "the protocol's calls_outstanding declaration"):
+        if V.v3:
+            check(not any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
+                  "held discovery: protocol 3 has no calls_outstanding (no owner.select)", catalog["errors"])
+        else:
+            check(any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
+                  "held discovery: calls_outstanding is a base error", catalog["errors"])
 
     with contextlib.ExitStack() as stack:
         def connection(path):
@@ -5772,91 +6416,208 @@ def held_answers(run):
         def receive(w):
             return Wire.observe(json.loads(w.file.readline()))
 
+        def hold_with(lifecycle, at, w, stem):
+            args = lifecycle.prepare(at, w, stem)
+            held = Held(lifecycle.operation(), args, time.monotonic())
+            send(w, "h1", held.op, args)
+            held.evidence = lifecycle.reached(at, held)
+            return held
+
         def hold(w, stem):
-            marker = run.path(f"held-{stem}-{uuid.uuid4()}.marker")
-            doc = run.p.open(w, f"held-{uuid.uuid4()}")
-            sent = time.monotonic()
-            send(w, "h1", "nvext.wait", run.p.fenced(doc, {"hold_ms": 2000, "marker": marker}))
-            wait_for(lambda: os.path.exists(marker), 10, "the declared held worker starts")
-            return sent
+            return hold_with(fixture, run, w, stem)
 
         # 2. This first read is deliberately raw: matching by id would hide order.
-        w = connection(run.socket_path)
-        w.ok("registry.discover")  # also teaches --mode held the declaration
-        sent = hold(w, "fast")
-        send(w, "f1", "registry.discover")
-        fast = receive(w)
-        check(fast.get("id") == "f1", "the fast call answers before the held call", fast)
-        held = receive(w)
-        elapsed = time.monotonic() - sent
-        check(held.get("id") == "h1" and held.get("ok") is True and elapsed >= 2,
-              "the held call answers successfully by id no sooner than 2 s", [held, elapsed])
+        with plan.row("H2", "the fast call answers before the held call"):
+            w = connection(run.socket_path)
+            w.ok("registry.discover")  # also teaches --mode held the declaration
+            held = hold(w, "fast")
+            send(w, "f1", "registry.discover")
+            fast = receive(w)
+            check(fast.get("id") == "f1", "the fast call answers before the held call", fast)
+            fixture.release(run, held, not_before=held.sent + 2)
+            answer = receive(w)
+            elapsed = time.monotonic() - held.sent
+            check(answer.get("id") == "h1" and answer.get("ok") is True and elapsed >= 2,
+                  "the held call answers successfully by id no sooner than 2 s", [answer, elapsed])
 
         # 3. Non-held calls retain their order behind the outstanding call.
-        doc = run.doc("held-query")
-        hold(w, "ordered")
-        for i in range(3):
-            send(w, f"q{i}", V.op("document.query"), {V.G: doc["id"]})
-        answers = [receive(w) for _ in range(3)]
-        check([a.get("id") for a in answers] == ["q0", "q1", "q2"]
-              and all(a.get("ok") is True for a in answers),
-              "undeclared operations answer in request order behind a held call", answers)
-        check(receive(w).get("id") == "h1", "the outstanding call retains its id")
+        with plan.row("H3", "undeclared operations answer in request order behind a held call"):
+            doc = run.doc("held-query")
+            held = hold(w, "ordered")
+            for i in range(3):
+                send(w, f"q{i}", V.op("document.query"), {V.G: doc["id"]})
+            answers = [receive(w) for _ in range(3)]
+            check([a.get("id") for a in answers] == ["q0", "q1", "q2"]
+                  and all(a.get("ok") is True for a in answers),
+                  "undeclared operations answer in request order behind a held call", answers)
+            fixture.release(run, held)
+            answer = receive(w)
+            check(answer.get("id") == "h1", "the outstanding call retains its id")
+            if not reference:
+                check(answer.get("ok") is True, "the held call succeeds after release", answer)
 
-        # 4. The real result.settled event proves cancellation before the hold ends.
-        stream = Stream(run.socket_path)
-        stack.callback(stream.close)
-        cancelled = connection(run.socket_path)
-        hold(cancelled, "cancel")
-        closed = now_ms()
-        cancelled.sock.shutdown(socket.SHUT_RDWR)
-        cancelled.file.close()
-        cancelled.sock.close()
-        def cancellation():
-            return [(at, event) for at, event in stream.of("result.settled")
-                    if at >= closed and event.get("detail", {}).get("Command", {})
-                    .get("Refused", {}).get("failure", {}).get("code") == "cancelled"]
-        settled = wait_for(cancellation, 1, "hang-up settles the outstanding command as cancelled")
-        check(settled[0][0] - closed < 1000, "cancellation settles within 1 s of hang-up", settled)
-        stream.wire.sock.shutdown(socket.SHUT_RDWR)
-        # Cancellation may fence the worker transport (H8 deliberately keeps
-        # that existing behavior). Restore this fixture before other classes
-        # reuse nvext; no later probe should inherit our cancelled worker.
-        run.p.idempotent_reload(run.wire)
+        # 4. The real result.settled event proves cancellation of this call.
+        with plan.row("H4", "hang-up settles the held call as cancelled") as seen:
+            if reference:
+                stream = Stream(run.socket_path)
+                stack.callback(stream.close)
+                cancelled = connection(run.socket_path)
+                hold(cancelled, "cancel")
+                closed = now_ms()
+                cancelled.sock.shutdown(socket.SHUT_RDWR)
+                cancelled.file.close()
+                cancelled.sock.close()
+
+                def cancellation():
+                    return [(at, event) for at, event in stream.of("result.settled")
+                            if at >= closed and event.get("detail", {}).get("Command", {})
+                            .get("Refused", {}).get("failure", {}).get("code") == "cancelled"]
+                settled = wait_for(cancellation, 1, "hang-up settles the outstanding command as cancelled")
+                check(settled[0][0] - closed < 1000, "cancellation settles within 1 s of hang-up", settled)
+                stream.wire.sock.shutdown(socket.SHUT_RDWR)
+                fixture.restore(run)
+            else:
+                _held_cancellation(run, fixture, operations, connection, hold, receive, seen, explicit=False)
+
+        with plan.row("H4c", "call.cancel on the held call's identity cancels it") as seen:
+            long = operations[fixture.operation()].get("long")
+            check(isinstance(long, bool), "discovery states whether the held operation is long",
+                  operations[fixture.operation()])
+            if long is False:
+                raise _NotApplicable("the held operation declares long: false; call.list and call.cancel cover Long calls")
+            _held_cancellation(run, fixture, operations, connection, hold, receive, seen, explicit=True)
 
         # 5. A real routed fixture proves both refusal and the subsequent selection.
-        binary = os.path.join(REPO, "target", "debug", "cardo-proof")
-        with tempfile.TemporaryDirectory(prefix="ch-", dir="/tmp") as work:
-            upstream = os.path.join(work, "h.sock")
-            host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"))
-            try:
-                with run.front(upstream) as path:
-                    routed = connection(path)
-                    if V.v3:
-                        # 5 on protocol 3: a held call on one owner does not
-                        # hold a request naming the other.
-                        probe = Wire(path, owner="b")
-                        stack.callback(probe.sock.close)
-                        incarnation_b = probe.ok("resync")["result"]["host_incarnation"]
-                        hold(routed, "owner")
-                        send(routed, "s1", "resync", owner="b")
-                        other = receive(routed)
-                        check(other.get("id") == "s1" and other.get("ok") is True
-                              and other["result"]["host_incarnation"] == incarnation_b,
-                              "a request naming owner b answers behind owner a's held call", other)
-                        check(receive(routed).get("id") == "h1", "owner a's held answer follows by id")
-                        return
-                    routed.ok("owner.select", {"name": "a"})
-                    hold(routed, "select")
-                    send(routed, "s1", "owner.select", {"name": "b"})
-                    refused = receive(routed)
-                    check(refused.get("id") == "s1" and refused.get("error", {}).get("code") == "calls_outstanding"
-                          and refused["error"]["details"] == {"outstanding": 1},
-                          "selection refuses calls_outstanding before changing the binding", refused)
-                    check(receive(routed).get("id") == "h1", "the old owner's held answer follows selection refusal")
-                    routed.ok("owner.select", {"name": "b"})
-            finally:
-                host.kill()
+        if reference:
+            with plan.row("H5", "a held call on one owner holds no request naming another"):
+                binary = os.path.join(REPO, "target", "debug", "cardo-proof")
+                with tempfile.TemporaryDirectory(prefix="ch-", dir="/tmp") as work:
+                    upstream = os.path.join(work, "h.sock")
+                    host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed"],
+                                            os.path.join(work, "host.log"))
+                    try:
+                        with run.front(upstream) as path:
+                            _routed_held(stack, connection, send, receive, path, hold)
+                    finally:
+                        host.kill()
+        else:
+            with plan.row("H5n", "a held call on one owner holds no request naming another (neutral host)") as seen:
+                with neutral_host(run, "--routed") as neutral:
+                    seen["attestation"] = run.report.host_record("neutral").get("attestation")
+                    lifecycle = ReferenceHeld(neutral.p)
+                    _routed_held(stack, connection, send, receive, neutral.socket_path,
+                                 lambda w, stem: hold_with(lifecycle, neutral, w, stem))
+
+
+def _routed_held(stack, connection, send, receive, path, hold):
+    routed = connection(path)
+    if V.v3:
+        # 5 on protocol 3: a held call on one owner does not
+        # hold a request naming the other.
+        probe = Wire(path, owner="b")
+        stack.callback(probe.sock.close)
+        incarnation_b = probe.ok("resync")["result"]["host_incarnation"]
+        hold(routed, "owner")
+        send(routed, "s1", "resync", owner="b")
+        other = receive(routed)
+        check(other.get("id") == "s1" and other.get("ok") is True
+              and other["result"]["host_incarnation"] == incarnation_b,
+              "a request naming owner b answers behind owner a's held call", other)
+        check(receive(routed).get("id") == "h1", "owner a's held answer follows by id")
+        return
+    routed.ok("owner.select", {"name": "a"})
+    hold(routed, "select")
+    send(routed, "s1", "owner.select", {"name": "b"})
+    refused = receive(routed)
+    check(refused.get("id") == "s1" and refused.get("error", {}).get("code") == "calls_outstanding"
+          and refused["error"]["details"] == {"outstanding": 1},
+          "selection refuses calls_outstanding before changing the binding", refused)
+    check(receive(routed).get("id") == "h1", "the old owner's held answer follows selection refusal")
+    routed.ok("owner.select", {"name": "b"})
+
+
+def _held_cancellation(run, fixture, operations, connection, hold, receive, seen, explicit):
+    """A product held call's cancellation (H4 by hang-up, H4c by call.cancel):
+    the settlement is correlated to this call by the identity call.list
+    reported while it was held, then its effect, key and cleanup are
+    observed, all before the fixture is restored. The window is a harness
+    limit, not a native latency bound."""
+    op = fixture.operation()
+    if operations[op].get("long") is not True:
+        raise MissingHook(fixture, "correlation",
+                          "a non-Long held call has no supported client-visible correlation evidence")
+    declared = idempotent_ops(run).get(op)
+    case = None
+    if declared:
+        cases = run.p.keyed_cases(run)
+        if op not in cases:
+            raise MissingHook(run.p, "keyed_cases", f"no case for the keyed held operation {op}")
+        case = cases[op]
+    stream = None if explicit else Stream(run.socket_path)
+    try:
+        w = connection(run.socket_path)
+        stem = "explicit" if explicit else "cancel"
+        before = case.effects(run, stem) if case else None
+        held = hold(w, stem)
+        calls = run.wire.ok("call.list")["result"]["calls"]
+        mine = [call for call in calls if call.get("op") == op]
+        check(len(mine) == 1 and isinstance(mine[0].get("call"), str),
+              "call.list names the one held call while it is held", calls)
+        identity = seen["call"] = mine[0]["call"]
+        if explicit:
+            cancelled = run.wire.ok("call.cancel", {"call": identity})["result"]
+            check(cancelled == {"call": identity, "cancelled": True},
+                  "call.cancel on the held call's identity cancels it", cancelled)
+            answer = receive(w)
+            check(answer.get("id") == "h1" and answer.get("ok") is False,
+                  "the held call answers its cancellation by id", answer)
+            failure = answer["error"]
+        else:
+            w.sock.shutdown(socket.SHUT_RDWR)
+            w.file.close()
+            w.sock.close()
+
+            def settled():
+                return [event for _, event in stream.of("result.settled")
+                        if ((event.get("detail", {}).get("Command", {}).get("Refused", {}).get("failure") or {})
+                            .get("details") or {}).get("call") == identity]
+            events = wait_for(settled, HARNESS_OBSERVE_S,
+                              "harness observation: the hang-up settlement matching this call's call.list identity "
+                              "is observed (a harness limit, not a native latency bound)")
+            failure = events[0]["detail"]["Command"]["Refused"]["failure"]
+        details = failure.get("details") or {}
+        seen.update(code=failure.get("code"), effect=details.get("effect"))
+        check(failure.get("code") == "call_cancelled", "a cancelled native Long settles call_cancelled", failure)
+        check(details.get("call") == identity, "the cancellation names the held call's identity", failure)
+        if case:
+            key = _key_of(case, declared["field"], held.args)
+            if details.get("effect") == "unknown":
+                error = run.wire.refused(op, held.args, "idempotency_uncertain",
+                                         "a same-key resend after an effect-unknown cancellation")
+                check(_detail_payload(error) == {"operation": op, "key": key},
+                      "the uncertain refusal names the operation and key", error)
+                seen["key"] = "uncertain"
+            else:
+                seen["key"] = "released"
+        observation = {}
+
+        def ready():
+            value = fixture.cleaned(run, held)
+            check(isinstance(value, dict) and isinstance(value.get("ready"), bool)
+                  and isinstance(value.get("observations"), dict),
+                  "cleaned reports explicit readiness with its observations", value)
+            observation.clear()
+            observation.update(value)
+            return value["ready"]
+        wait_for(ready, HARNESS_OBSERVE_S, "harness observation: the cancelled call's cleanup is ready "
+                 "(a harness limit, not a native latency or rollback bound)", lambda: observation)
+        seen["cleanup"] = copy.deepcopy(observation)
+        if case:
+            _landed(run, case, stem, before, 0, "the cancelled call landed no effect")
+    finally:
+        if stream is not None:
+            stream.close()
+    fixture.restore(run)
 
 
 V2_CLASSES.append(held_answers)
@@ -6202,7 +6963,54 @@ def main():
     return grade(args, profile, workdir)
 
 
-def grade(args, profile, workdir):
+def _not_applicable(args, name, profile, has_graph, writes, generic, attachable, refusal_details, idempotent, held):
+    """The legacy N/A line for a class this target cannot grade, or None."""
+    if name in GRAPH_CLASSES and not has_graph:
+        return f"N/A   {args.target} {name}: discovery declares no graph, node type or ingest operation"
+    if name == "held_answers" and not held:
+        return f"N/A {args.target} held_answers: no operation declares holds"
+    if name in CLIENT_WRITE_CLASSES and not writes:
+        return f"N/A   {args.target} {name}: no client write op declared"
+    if name == "refusal_detail" and not refusal_details:
+        return f"N/A   {args.target} {name}: no schema_refused/edit_refused vocabulary declared"
+    if name in GENERIC_CLASSES and not generic:
+        return f"N/A   {args.target} {name}: no edits: generic node type declared"
+    if name in ATTACH_CLASSES and not attachable:
+        return f"N/A   {args.target} {name}: no attachable node type declared"
+    if name in IDEMPOTENCY_CLASSES and not idempotent:
+        return f"N/A   {args.target} {name}: no operation declares idempotency"
+    if name in DURABLE_CLASSES and not (profile.host_binary and profile.serves_ledger):
+        return f"N/A   {args.target} {name}: the suite serves no ledger source for this target"
+    if name == "routing" and profile.name != "cardo":
+        return f"N/A   {args.target} {name}: no two-owner routing fixture"
+    if name == "batch" and not V.v3:
+        return f"N/A   {args.target} {name}: graph.batch is protocol 3's"
+    if name == "owners" and not (V.v3 and profile.name == "cardo"):
+        return f"N/A   {args.target} {name}: " + ("no two-owner routing fixture" if V.v3 else
+               "protocol 2 selects an owner per connection; per-request owners are protocol 3")
+    if name in RESTART_CLASSES and not profile.host_binary:
+        return f"N/A   {args.target} {name}: the suite starts no host for this target"
+    if profile.unavailable(name):
+        return f"N/A   {args.target} {name}: {profile.unavailable(name)}"
+    return None
+
+
+def _contract(catalog):
+    """The held and keyed declarations a labelled host must share with
+    normal discovery (descriptions and examples aside)."""
+    return {op["name"]: {key: value for key, value in op.items() if key not in ("description", "examples")}
+            for op in catalog["operations"]
+            if op.get("provider") != "cardo" and (op.get("holds") is not False or op.get("idempotency"))}
+
+
+def grade(args, profile, workdir, report=None):
+    """Grades the target; answers the exit status. A caller-owned Report
+    receives the structured grade, and then incomplete required coverage is
+    nonzero too; without one, a focused --class run keeps its meaning."""
+    explicit = report is not None
+    report = report if explicit else Report()
+    report.target = args.target
+    report.host("graded", socket=args.socket, normal_release=True)
     Wire.observed_refusals.clear()
     Wire.refusal_examples.clear()
     classes = CLASSES + (V2_CLASSES if profile.WIRE == 2 else [])
@@ -6213,6 +7021,14 @@ def grade(args, profile, workdir):
     checks = [row for row in checks if row[0] != "discovery"] + [("discovery", discovery)]
     for path in args.sockets[1:]:
         wire = Wire(path)
+        try:
+            profile.setup(wire)
+        finally:
+            wire.sock.close()
+    labelled = profile.hosts()
+    for label, assignment in labelled.items():
+        report.host(label, socket=assignment.socket, normal_release=False)
+        wire = Wire(assignment.socket)
         try:
             profile.setup(wire)
         finally:
@@ -6228,80 +7044,60 @@ def grade(args, profile, workdir):
         refusal_details = refusal_details_supported(Run(wire, profile, workdir)) if profile.WIRE == 2 else False
         idempotent = idempotent_ops(Run(wire, profile, workdir)) if profile.WIRE == 2 else {}
         held = held_ops(Run(wire, profile, workdir)) if profile.WIRE == 2 else []
+        normal = _contract(_discover(Run(wire, profile, workdir))) if profile.CLASS_HOSTS else {}
     finally:
         wire.sock.close()
     red = na = 0
     runnable = []
     for name, run_check in checks:
+        line = _not_applicable(args, name, profile, has_graph, writes, generic, attachable, refusal_details,
+                               idempotent, held)
+        if line is None:
+            report.require(name)
         if args.only and name not in args.only:
             continue
-        if name in GRAPH_CLASSES and not has_graph:
+        if line:
             na += 1
-            print(f"N/A   {args.target} {name}: discovery declares no graph, node type or ingest operation")
-            continue
-        if name == "held_answers" and not held:
-            na += 1
-            print(f"N/A {args.target} held_answers: no operation declares holds")
-            continue
-        if name in CLIENT_WRITE_CLASSES and not writes:
-            na += 1
-            print(f"N/A   {args.target} {name}: no client write op declared")
-            continue
-        if name == "refusal_detail" and not refusal_details:
-            na += 1
-            print(f"N/A   {args.target} {name}: no schema_refused/edit_refused vocabulary declared")
-            continue
-        if name in GENERIC_CLASSES and not generic:
-            na += 1
-            print(f"N/A   {args.target} {name}: no edits: generic node type declared")
-            continue
-        if name in ATTACH_CLASSES and not attachable:
-            na += 1
-            print(f"N/A   {args.target} {name}: no attachable node type declared")
-            continue
-        if name in IDEMPOTENCY_CLASSES and not idempotent:
-            na += 1
-            print(f"N/A   {args.target} {name}: no operation declares idempotency")
-            continue
-        if name in DURABLE_CLASSES and not (profile.host_binary and profile.serves_ledger):
-            na += 1
-            print(f"N/A   {args.target} {name}: the suite serves no ledger source for this target")
-            continue
-        if name == "routing" and profile.name != "cardo":
-            na += 1
-            print(f"N/A   {args.target} {name}: no two-owner routing fixture")
-            continue
-        if name == "batch" and not V.v3:
-            na += 1
-            print(f"N/A   {args.target} {name}: graph.batch is protocol 3's")
-            continue
-        if name == "owners" and not (V.v3 and profile.name == "cardo"):
-            na += 1
-            print(f"N/A   {args.target} {name}: " + ("no two-owner routing fixture" if V.v3 else
-                  "protocol 2 selects an owner per connection; per-request owners are protocol 3"))
-            continue
-        if name in RESTART_CLASSES and not profile.host_binary:
-            na += 1
-            print(f"N/A   {args.target} {name}: the suite starts no host for this target")
-            continue
-        if profile.unavailable(name):
-            na += 1
-            print(f"N/A   {args.target} {name}: {profile.unavailable(name)}")
+            print(line)
+            report.outcome(name, "n/a", "graded", line)
             continue
         runnable.append((name, run_check))
 
+    def assignment(name):
+        """The labelled host a class is assigned to, or a reason it cannot run there."""
+        label = profile.CLASS_HOSTS.get(name)
+        if label is None:
+            return "graded", None
+        if label not in labelled:
+            return label, f"no host assigned for label {label!r}"
+        wire = Wire(labelled[label].socket)
+        try:
+            there = _contract(_discover(Run(wire, profile, workdir, host=label)))
+        finally:
+            wire.sock.close()
+        different = sorted(op for op in normal if there.get(op) != normal[op])
+        if different:
+            return label, (f"the labelled host {label!r} declares {different} differently from normal discovery: "
+                           f"{json.dumps({op: [normal[op], there.get(op)] for op in different}, default=str)[:900]}")
+        return label, None
+
     def run_one(slot, row):
         """One class on one host; answers True when it went red."""
-        (socket_path, slot_profile, slot_workdir), (name, run_check) = slot, row
+        (socket_path, slot_profile, slot_workdir, label), (name, run_check) = slot, row
+        suffix = "" if label == "graded" else f" [host {label}]"
         wire = Wire(socket_path)
         try:
-            run_check(Run(wire, slot_profile, slot_workdir, socket_path, args.artifact_dir))
-            print(f"GREEN {args.target} {name}")
+            run_check(Run(wire, slot_profile, slot_workdir, socket_path, args.artifact_dir, report=report, host=label))
+            print(f"GREEN {args.target} {name}{suffix}")
+            report.outcome(name, "green", label)
             return False
         except Red as failure:
-            print(f"RED   {args.target} {name}: {failure}")
+            print(f"RED   {args.target} {name}{suffix}: {failure}")
+            report.outcome(name, "red", label, str(failure))
         except Exception:  # a crash in the suite or a malformed answer is red too
-            print(f"RED   {args.target} {name}: {traceback.format_exc(limit=3).strip()}")
+            failure = traceback.format_exc(limit=3).strip()
+            print(f"RED   {args.target} {name}{suffix}: {failure}")
+            report.outcome(name, "red", label, failure)
         finally:
             wire.sock.close()
         return True
@@ -6309,12 +7105,37 @@ def grade(args, profile, workdir):
     # Discovery grades last, once every other class has run on every host:
     # it checks each refusal any of them observed is declared.
     last = [row for row in runnable if row[0] in ("discovery", "refusal_shape")]
-    rows = scheduled([row for row in runnable if row[0] not in ("discovery", "refusal_shape")], lambda row: row[0])
-    red += sum(harness.run_jobs(rows, slots(args, profile, workdir), run_one))
-    red += sum(harness.run_jobs(last, [(args.socket, profile, workdir)], run_one))
+    graded, assigned = [], {}
+    for row in runnable:
+        if row in last:
+            continue
+        label, refusal = assignment(row[0])
+        if refusal is not None:
+            red += 1
+            print(f"RED   {args.target} {row[0]} [host {label}]: {refusal}")
+            report.outcome(row[0], "red", label, refusal)
+            report.record({"class": row[0], "row": "assignment", "attribution": "product", "operation": None,
+                           "kind": None, "host": label, "status": "red", "claim": "the class's labelled host",
+                           "failure": refusal, "observed": {}})
+        elif label == "graded":
+            graded.append(row)
+        else:
+            assigned.setdefault(label, []).append(row)
+    graded_slots = [(path, slot_profile, slot_workdir, "graded")
+                    for path, slot_profile, slot_workdir in slots(args, profile, workdir)]
+    red += sum(harness.run_jobs(scheduled(graded, lambda row: row[0]), graded_slots, run_one))
+    for label, rows in assigned.items():
+        red += sum(harness.run_jobs(scheduled(rows, lambda row: row[0]),
+                                    [(labelled[label].socket, profile, workdir, label)], run_one))
+    red += sum(harness.run_jobs(last, [(args.socket, profile, workdir, "graded")], run_one))
     ran = sum(1 for name, _ in checks if not args.only or name in args.only) - na
     print(f"{args.target}: {ran - red}/{ran} green" + (f", {na} n/a" if na else ""))
-    return 1 if red else 0
+    if not explicit:
+        return 1 if red else 0
+    verdict = report.as_dict()
+    print(f"REPORT {args.target}: complete={verdict['complete']} aggregate_pass={verdict['aggregate_pass']} "
+          f"normal_release_pass={verdict['normal_release_pass']}")
+    return 1 if red or not verdict["complete"] else 0
 
 
 if __name__ == "__main__":
