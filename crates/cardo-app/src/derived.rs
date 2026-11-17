@@ -434,16 +434,19 @@ pub fn declarations() -> Value {
               fences: &str,
               fields: Value,
               required: Value,
-              description: &str| {
+              description: &str,
+              example: Value,
+              note: &str| {
         json!({
         "name": name, "description": description, "effect": effect, "fences": fences,
-        "input": {"kind": "object", "fields": fields, "required": required}, "output": {"kind": "json"}})
+        "input": {"kind": "object", "fields": fields, "required": required}, "output": {"kind": "json"},
+        "examples": [{"args": example, "note": note}]})
     };
     json!({"provider": "job", "version": "1", "operations": [
-        op("job.start", "read", "document", json!({"context": field("json", "Opaque question context, empty after a commit.")}), json!([]), "Schedule or join derived work for the graph's whole fence."),
-        op("job.status", "read", "none", json!({"job_id": field("string", "The job to inspect.")}), json!(["job_id"]), "Read stored state, diagnostics, invalidation and late-arrival facts."),
-        op("job.result", "read", "none", json!({"job_id": field("string", "The job to fetch."), "allow_stale": field("boolean", "Allow a payload explicitly retained for inspection.")}), json!(["job_id"]), "Fetch a current result or an explicitly retained stale payload."),
-        op("job.cancel", "write", "none", json!({"job_id": field("string", "The job to cancel.")}), json!(["job_id"]), "Signal cancellation and stop publication of a pending job.")
+        op("job.start", "read", "document", json!({"context": field("json", "Opaque question context, empty after a commit.")}), json!([]), "Schedule or join derived work for the graph's whole fence.", json!({"context": {}}), "Address an open graph and pass its current whole-graph fence from graph.inspect as target. The context is the opaque question."),
+        op("job.status", "read", "none", json!({"job_id": field("string", "The job to inspect.")}), json!(["job_id"]), "Read stored state, diagnostics, invalidation and late-arrival facts.", json!({"job_id": "<from job.start>"}), "Use the actual job_id returned by job.start on this owner."),
+        op("job.result", "read", "none", json!({"job_id": field("string", "The job to fetch."), "allow_stale": field("boolean", "Allow a payload explicitly retained for inspection.")}), json!(["job_id"]), "Fetch a current result or an explicitly retained stale payload.", json!({"job_id": "<from job.start>", "allow_stale": false}), "Use an actual succeeded job_id on this owner. Set allow_stale to true only to inspect an explicitly retained stale payload."),
+        op("job.cancel", "write", "none", json!({"job_id": field("string", "The job to cancel.")}), json!(["job_id"]), "Signal cancellation and stop publication of a pending job.", json!({"job_id": "<from job.start>"}), "Use an actual pending job_id from job.start or the owner snapshot; inspect job.status for the terminal outcome.")
     ], "errors": [
         {"code": "result_not_current", "description": "The job has no current result; inspect job.status and start another job, or use allow_stale for a retained inspection payload."},
         {"code": "job_not_found", "description": "The job id is unknown; inspect the snapshot jobs."},
