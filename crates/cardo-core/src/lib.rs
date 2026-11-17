@@ -105,10 +105,13 @@ pub enum Refusal {
     },
     /// A rules or graph-data rule refused the candidate. `violations` locate it
     /// where the rule knows where (wire v2 §8.1); empty when it does not.
+    /// `details` is the product's evidence (`Refusal::with_details`), answered
+    /// beside the generated violations (lattice A.r23).
     InvalidCandidate {
         rule: String,
         message: String,
         violations: Vec<Violation>,
+        details: Option<Box<RefusalDetails>>,
     },
     /// The Graph guard refused: a stale fence, a moved registry
     /// generation, pending extension checks, history or store.
@@ -122,6 +125,42 @@ pub enum Refusal {
         rule: &'static str,
         message: String,
     },
+}
+
+/// A refusal's product evidence: a JSON object checked when it is built and
+/// immutable after (lattice A.r23). Its top-level keys never include
+/// [`RefusalDetails::RESERVED`]; nested values are not inspected.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RefusalDetails(serde_json::Map<String, serde_json::Value>);
+
+impl RefusalDetails {
+    /// `violations` is generated from the refusal, `effect` is cardo's
+    /// settlement authority and `__cardo_output_violations` its private
+    /// output-schema channel.
+    pub const RESERVED: [&'static str; 3] = ["violations", "effect", "__cardo_output_violations"];
+
+    /// Panics on a non-object root or a reserved top-level key: both are
+    /// programming errors in the refusing code.
+    pub fn new(details: serde_json::Value) -> Self {
+        let serde_json::Value::Object(details) = details else {
+            panic!(
+                "refusal details must be a JSON object; put a scalar, array or null under a named member"
+            );
+        };
+        if let Some(key) = Self::RESERVED
+            .iter()
+            .find(|key| details.contains_key(**key))
+        {
+            panic!(
+                "refusal details reserve top-level {key:?}; nest that fact under a named member"
+            );
+        }
+        Self(details)
+    }
+
+    pub fn as_object(&self) -> &serde_json::Map<String, serde_json::Value> {
+        &self.0
+    }
 }
 
 impl Refusal {
@@ -155,10 +194,40 @@ impl Refusal {
         message: impl Into<String>,
         violations: Vec<Violation>,
     ) -> Self {
+        Self::invalid_candidate(rule, message, violations)
+    }
+
+    /// An invalid candidate with no evidence; `with_details` adds it.
+    pub fn invalid_candidate(
+        rule: impl Into<String>,
+        message: impl Into<String>,
+        violations: Vec<Violation>,
+    ) -> Self {
         Self::InvalidCandidate {
             rule: rule.into(),
             message: message.into(),
             violations,
+            details: None,
+        }
+    }
+
+    /// Gives an invalid-candidate refusal its product evidence
+    /// ([`RefusalDetails::new`]). Panics on any other variant: a guard,
+    /// schema or persistence refusal does not become an invalid candidate.
+    pub fn with_details(self, details: serde_json::Value) -> Self {
+        match self {
+            Self::InvalidCandidate {
+                rule,
+                message,
+                violations,
+                ..
+            } => Self::InvalidCandidate {
+                rule,
+                message,
+                violations,
+                details: Some(Box::new(RefusalDetails::new(details))),
+            },
+            other => panic!("Refusal::with_details applies to InvalidCandidate only, not: {other}"),
         }
     }
 
@@ -171,6 +240,7 @@ impl Refusal {
                 rule,
                 message,
                 mut violations,
+                details,
             } if rule == "unknown_target" => {
                 for violation in &mut violations {
                     violation.path = format!("edits[{index}].{}", violation.path);
@@ -179,6 +249,7 @@ impl Refusal {
                     rule,
                     message: format!("edits[{index}].{message}"),
                     violations,
+                    details,
                 }
             }
             other => other,

@@ -3068,7 +3068,8 @@ fn rebase_guarded<D: Rules>(
 
 /// A core refusal on the wire: its code and message as before, and its
 /// violations in `details.violations` (wire v2 §8.1). A rule raised with a
-/// bare string is one violation at path "".
+/// bare string is one violation at path "". An invalid candidate's evidence
+/// (`Refusal::with_details`) is the rest of `details` (lattice A.r23).
 pub fn refused(error: Refusal) -> DispatchFailure {
     let whole = |rule: &str, message: &str| vec![violation_json("", rule, message, None)];
     let listed = |violations: &[Violation], prefix: &str| {
@@ -3088,6 +3089,7 @@ pub fn refused(error: Refusal) -> DispatchFailure {
             rule,
             message,
             violations,
+            ..
         } if violations.is_empty() => (rule.as_str(), whole(rule, message)),
         Refusal::InvalidCandidate {
             rule, violations, ..
@@ -3101,10 +3103,18 @@ pub fn refused(error: Refusal) -> DispatchFailure {
         }
         Refusal::SchemaRefused { violations } => ("schema_refused", listed(violations, "schema/")),
     };
+    let mut details = match &error {
+        Refusal::InvalidCandidate {
+            details: Some(evidence),
+            ..
+        } => evidence.as_object().clone(),
+        _ => serde_json::Map::new(),
+    };
+    details.insert("violations".into(), Value::Array(violations));
     DispatchFailure {
         code: code.into(),
         message: error.to_string(),
-        details: json!({"violations": violations}),
+        details: Value::Object(details),
     }
 }
 

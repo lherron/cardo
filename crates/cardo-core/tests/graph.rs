@@ -1255,6 +1255,7 @@ fn unknown_target(refusal: Refusal) -> (String, String) {
             rule,
             message,
             violations,
+            ..
         } => {
             assert_eq!(rule, "unknown_target", "{message}");
             assert_eq!(violations.len(), 1);

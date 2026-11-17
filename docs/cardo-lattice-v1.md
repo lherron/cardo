@@ -1226,6 +1226,18 @@ Two corrections from the first people to build on r20.
 5. An embedder can disable wire stop with its own fix. `kernel.stop` then refuses
    `stop_unsupported`; status reports support and the fix. Default stop is unchanged.
 
+Clarification (T-13699): item 1 holds for a Rust graph handler too. Its
+`core::Refusal::InvalidCandidate` carries optional evidence, set with
+`Refusal::with_details` and stored as a validated, immutable `RefusalDetails`.
+A Rust graph refusal reserves three top-level keys: `violations`, generated
+from the refusal's violations; `effect`, cardo's settlement authority; and
+`__cardo_output_violations`, cardo's private output-schema channel. A non-object
+root, a reserved key, or evidence on another variant panics at construction.
+The wire answers the evidence as `details`, with the generated `violations`
+added. Nested values are not inspected, and the fix stays a string. Existing
+directory, `Failure` and Long conversions, admission and effect ordering are
+unchanged. No protocol minor.
+
 ### A.r24 — former §32 (changed)
 
 One addition, from Arris's conversion plan.

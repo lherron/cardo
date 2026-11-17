@@ -282,7 +282,8 @@ The product's database belongs to the product. cardo never opens it for writing,
 `Refusal(code, message, fix, path="", details=None)` carry product evidence in
 wire `details` beside `violations`. Details must be an object without the reserved
 `violations` key; invalid input is a programming error at construction. Long
-handlers use the same refusal conversion.
+handlers use the same refusal conversion. A graph handler's `Refusal` carries
+the same evidence through `.with_details` (§5.1).
 
 ### 5.1 Graph handlers
 
@@ -305,6 +306,17 @@ GraphHandler::new("notes.rename", "notes", |view, context, args| {
 - **Declare every handled op** in a provider the app enables, under the same provider as the handler; a mismatch refuses the call `provider_mismatch`. A declared op with no Rust handler routes to that provider's worker (`.compose`, §3.2).
 - **Arguments** arrive checked against the declared input schema, with the routing fields removed. Since protocol 3.2, an operation of any provider other than the base provider `cardo` may declare an input named `target`: `args.target` then remains operation input, and the request’s top-level `target` carries its fence. Otherwise `args.target` remains a fence, with the top-level placement also accepted; giving a fence in both places refuses `invalid_argument`. `graph` stays in `args`. A graph op needs a fence (`target`) from a read, unless the app maps it to commit at current (`.current`, §3.2); without either it refuses `target_required`. The value it answers is checked against the declared output.
 - **Refuse with `Refusal::invalid(code, message)`**, or `Refusal::invalid_fix` to give the refusal its fix sentence; its rule accepts `impl Into<String>`, including a code built at run time (`crates/cardo-core/src/lib.rs`).
+- **Evidence travels beside the fix, never inside it.** `.with_details(object)` gives an invalid-candidate refusal the product's facts; the wire answers them as `details`, with the generated `violations` beside them, and the fix stays its one sentence:
+
+  ```rust
+  return Err(Refusal::invalid_fix("raster_too_large", "size", "the raster exceeds the axis limit",
+      "send a size of at most 32768 pixels on each axis")
+      .with_details(json!({"reason": "axis_limit", "limits": {"max_axis_pixels": 32768},
+          "requested": [40000, 512], "source": {"effect": "none", "note": null}})));
+  ```
+
+  It applies to the invalid-candidate refusal, the one `Refusal::invalid`, `invalid_fix`, `invalid_at` and `invalid_candidate` build; on any other variant it panics rather than turn a guard, schema or persistence refusal into one. The evidence is a `RefusalDetails`, checked when it is built and immutable after: the root must be a JSON object, and its top-level `violations`, `effect` and `__cardo_output_violations` are reserved (lattice A.r23); anything else panics at construction, a programming error. Nested JSON, arrays, scalars and `null` included, arrives intact, and nested members with those names are ordinary data. Put a root scalar, array or `null`, or a product fact with a reserved name, under a named member. The wire still owns its top-level names (`graph`, the fence's), so nest a source field that collides with one. A handler that refuses before returning edits commits nothing.
+- **Pin move past the evidence change.** `Refusal::InvalidCandidate` gained `details: Option<Box<RefusalDetails>>`. A literal `Refusal::InvalidCandidate { rule, message, violations }` becomes `Refusal::invalid_candidate(rule, message, violations)` (or adds `details: None`); an exact field pattern `Refusal::InvalidCandidate { rule, message, violations }` adds `..`.
 - **A panic does not end the process.** A panic in a handler, or in `impl Rules` while it applies or validates the candidate (including the re-run when commit rebases a node-scoped stage onto a graph that moved), is caught at the boundary (`crates/cardo-runtime/src/guard.rs`): the call refuses `handler_panicked` with `details: {panic: {payload, location}, effect}`, no candidate is committed, the panic is logged as `handler.panicked`, and `kernel.health` counts it. A declared-write handler panic or output-schema failure reports `effect: "unknown"` and keeps its idempotency key uncertain, including when no managed write was recorded; the same key cannot invoke again. An ordinary returned refusal without tracked effects still releases the key. Other candidate-rule panics retain existing managed-effect accounting. An id taken through `provision` before the panic is a gap and is never handed out again. Undo and redo restore history and run no product rules, so pressing undo cannot reach a rules panic. A panic in commit code after the rules passed, and a rules panic during an ingest run's staging, still end the process (§3.1).
 - **A graph handler runs on the owner thread.** Every command, on every graph, waits behind it. Keep it short, and never call the app's own kernel from it: a `KernelClient` request from inside one waits on itself.
 
