@@ -285,6 +285,28 @@ pub struct GraphReadback {
     /// Absent when the producer supplies none, as on a closed graph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence: Option<PersistenceReadback>,
+    /// The owner's retained undo/redo counts at this same session and
+    /// revision (wire v3 §6.1). Absent when no owner observation exists,
+    /// as on a closed graph; never a fabricated zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryReadback>,
+}
+/// A graph's undo and redo availability (wire v3 §6.1): counts of the
+/// entries its history policy retains. It confers no right to undo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryReadback {
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+impl HistoryReadback {
+    /// The counts `graph` retains now.
+    pub fn of<R: cardo_core::Rules>(graph: &cardo_core::Graph<R>) -> Self {
+        Self {
+            undo_depth: graph.undo_depth(),
+            redo_depth: graph.redo_depth(),
+        }
+    }
 }
 /// One graph's persistence facts (wire v3 §8.1.1). The confirmed saved
 /// baseline itself stays private owner state.

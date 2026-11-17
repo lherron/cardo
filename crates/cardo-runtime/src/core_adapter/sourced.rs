@@ -178,6 +178,7 @@ where
                     "fence": doc.fence(),
                     "generation": context.generation(),
                     "nodes": doc.graph_data().nodes().values().map(AsRef::as_ref).collect::<Vec<_>>(),
+                    "history": HistoryReadback::of(doc),
                 }})
             }
         };

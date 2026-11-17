@@ -540,6 +540,13 @@ fn built_ins() -> Vec<BuiltIn> {
                 ("registry_generation", count()),
                 ("nodes", any()),
                 ("persistence", any()),
+                (
+                    "history",
+                    object(
+                        &[("undo_depth", count()), ("redo_depth", count())],
+                        &["undo_depth", "redo_depth"],
+                    ),
+                ),
             ],
             &["document_id", "session", "revision", "registry_generation"],
         )

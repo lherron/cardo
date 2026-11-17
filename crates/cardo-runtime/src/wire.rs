@@ -2247,6 +2247,10 @@ fn graph_result(readback: &GraphReadback, registry_generation: u64) -> Value {
             if let Some(persistence) = &readback.persistence {
                 graph.insert("persistence".into(), json!(persistence));
             }
+            // Retained undo/redo counts at this same state (wire v3 §6.1).
+            if let Some(history) = &readback.history {
+                graph.insert("history".into(), json!(history));
+            }
         }
         Err(failure) => {
             graph.insert(

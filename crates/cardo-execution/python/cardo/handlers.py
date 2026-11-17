@@ -152,7 +152,10 @@ _OPERATORS = {"eq", "ne", "gt", "gte", "lt", "lte", "in", "exists"}
 class Graph:
     """A read-only snapshot of one graph. ``graph.registry`` is the deeply
     read-only registry snapshot current at the call, shared with ctx.registry.
-    Every node it hands out is
+    ``graph.history`` is the owner's deeply read-only ``{undo_depth,
+    redo_depth}`` at the snapshot's session and revision (protocol 3.7), or
+    None when the snapshot carries no observation; it is no reservation, so
+    an undo still presents a fence. Every node it hands out is
     recorded; the reads are the premise of what the handler proposes, so a
     node it read that another client changes before the commit refuses the
     call `stale_read`."""
@@ -163,6 +166,8 @@ class Graph:
         self.name = fence["document_id"]
         self.session = fence["session"]
         self.revision = fence["revision"]
+        history = snapshot.get("history")
+        self.history = None if history is None else _freeze(history)
         self._nodes = {wire["id"]: wire for wire in snapshot["nodes"]}
         self._reads = {}
 

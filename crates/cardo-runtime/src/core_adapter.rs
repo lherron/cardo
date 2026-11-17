@@ -406,6 +406,8 @@ struct Snapshot<'a> {
     fence: cardo_core::WholeGraphFence,
     generation: u64,
     nodes: Vec<&'a Node>,
+    /// The committed owner graph's history at `fence` (wire v3 §6.1).
+    history: HistoryReadback,
 }
 
 impl<D: Rules + Send + 'static> CoreAdapter<D>
@@ -895,6 +897,7 @@ where
             authored: Ok(authored),
             current: true,
             persistence: None,
+            history: Some(HistoryReadback::of(graph)),
         }
     }
     fn change(
@@ -916,9 +919,14 @@ where
                 let receipt = (kind == ChangeKind::Receipt)
                     .then_some(detail.as_ref())
                     .flatten();
-                crate::perf::span("owner.readback", || {
+                let mut readback = crate::perf::span("owner.readback", || {
                     Self::readback_inner(graph, extent, receipt)
-                })
+                });
+                // A closed graph has no current history to observe (§6.1).
+                if kind == ChangeKind::GraphClosed {
+                    readback.history = None;
+                }
+                readback
             }),
             registry_generation: generation,
             job: None,
@@ -2370,6 +2378,7 @@ where
                                 .values()
                                 .map(AsRef::as_ref)
                                 .collect(),
+                            history: HistoryReadback::of(doc),
                         };
                         return self.worker_request(
                             command_id,

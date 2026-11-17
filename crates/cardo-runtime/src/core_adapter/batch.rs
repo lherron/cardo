@@ -555,6 +555,8 @@ where
                 .values()
                 .map(AsRef::as_ref)
                 .collect(),
+            // The committed graph the fence names, not the candidate prefix.
+            history: HistoryReadback::of(graph),
         };
         let left = run.deadline.saturating_duration_since(Instant::now());
         let input =
