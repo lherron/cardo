@@ -29,7 +29,8 @@ scope: >-
   the Python operation schema declaration, no-edit batch, provider directory
   origin, unfenced Rust call registry snapshot, derived consumer boundary
   and routed owner composition approvals, write-failure effects and neutral
-  current-selector and configured-default discovery amendments below. Section 38 and
+  current-selector, configured-default discovery and preflight validation
+  amendments below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -47,6 +48,67 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: preflight-invariant-candidate-distinction-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13667
+    task_slug: derived-consumer-boundaries
+    submission: EN-56477
+    authority: EN-56469, mable for Lance, clarifying EN-56238
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/spec.md
+    repository_revision_reviewed: b3c72a6987b7ae2c1ab6c24da97119310229f783
+    normative_sections: "Shared activation and immutable process context, invariant/candidate preflight distinction"
+    scope: >-
+      Clarifies integrated revision 4's global preflight rule without changing
+      established directory candidate-policy reload semantics or adding an API.
+      This is design approval, not an implementation or gate grade.
+    boundaries:
+      - >-
+        On unchanged committed graphs, preflight runs migrations, schema,
+        provider checks and native owner Rules.validate against the proposed
+        registry. Any required invariant refusal still rejects activation for
+        every owner under the existing unchanged-serving-state boundary.
+      - >-
+        Directory candidate GraphValidator remains write policy on real load,
+        stage and migration candidates. Do not invoke it with empty Changes
+        solely because rules are reloaded or invent a candidate for that check.
+        A deny-all candidate policy may be reloaded successfully and governs
+        subsequent candidates. Existing undo/redo bypass remains authoritative.
+    law_disposition: >-
+      Clarifies cardo.lattice-v1's derived-consumer-boundaries-r4-owner-composition
+      preflight quantification according to EN-56469/EN-56238. Preserves required
+      global invariant checks, native owner rejection, candidate admission and
+      established T-13545 declared-app-serve behavior. No new validation-policy
+      mechanism, API, accepted-risk record or unrelated scope change is created.
+    acceptance:
+      gates: >-
+        Rerun unchanged T-13545 declared-app-serve acceptance and existing
+        native-owner rejection cases. No new matrix or weakened gate. Prior
+        failing evidence remains pre-correction; final source/gate identity
+        and independent installed grading remain requester/coordinator-owned.
+    verification:
+      method: Spec clarification, proxy rulings, active contract, actual source and retained failure-output reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run by Daedalus.
+      evidence:
+        - EN-56469
+        - EN-56477
+        - "T-13667 spec.md:360-368"
+        - "T-13545 specification and C-37504, provenance only"
+        - "T-13545 accept.py:62-76, 163-174"
+        - "T-13667 prior-13545-compatibility-failure.log"
+        - "crates/cardo-core/src/graph.rs:628-713 (working tree, pre-correction)"
+        - "crates/cardo-runtime/src/core_adapter.rs:2278-2298 (working tree)"
+        - "crates/cardo-runtime/src/core_adapter/migrations.rs:217-287 (working tree)"
+        - "crates/cardo-app/src/dir/rules.rs:23-58 (working tree)"
+        - >-
+          FREQUENCY (observed): one failed deny-all reload in the one retained
+          prior-13545-compatibility-failure.log invocation searched. At
+          2026-11-17T08:34:56.616Z the hot reload refused deny_all; unchanged
+          accept.py:170 expected reload success before its undo/redo checks.
+          This is requester-run pre-correction evidence, not a new run or a
+          claim that other acceptance cases passed.
   - id: discovery-configured-default-compat-r1
     decision: APPROVE
     decided_by: daedalus
@@ -326,7 +388,11 @@ amendments:
       - >-
         Candidate migrations/schema/rules/checks preflight every active owner
         using explicitly pinned candidate context/endpoints without serving
-        mutation. Any ordinary preflight refusal names owner/graph and leaves
+        mutation. Under preflight-invariant-candidate-distinction-r1, unchanged
+        committed graphs run invariant checks including native Rules.validate;
+        directory GraphValidator runs on real load/stage/migration candidates,
+        never empty Changes invented merely for rules reload. Any required
+        invariant refusal names owner/graph and leaves
         every graph, serving generation and directory process unchanged.
         Recheck fences/membership before persistence. Successful prepared
         migrations commit sequentially; all owners then install the exact same
