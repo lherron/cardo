@@ -161,7 +161,10 @@ where
                 self.invalidate_batch_prefixes(None);
             } else if matches!(
                 change.kind,
-                ChangeKind::Receipt | ChangeKind::GraphClosed | ChangeKind::GraphOpened
+                ChangeKind::Receipt
+                    | ChangeKind::GraphClosed
+                    | ChangeKind::GraphOpened
+                    | ChangeKind::GraphReplaced
             ) && let Some(id) = change
                 .graph_id
                 .as_deref()

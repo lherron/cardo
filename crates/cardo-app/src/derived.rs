@@ -411,7 +411,6 @@ fn change(status: Value) -> AdapterChange {
     AdapterChange {
         kind: ChangeKind::JobChanged,
         graph: None,
-        persistence: None,
         registry_generation: None,
         graph_id: binding["fence"]["graph"].as_str().map(str::to_owned),
         job: Some(JobReadback {

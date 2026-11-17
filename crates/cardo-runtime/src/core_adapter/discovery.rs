@@ -90,6 +90,11 @@ pub(crate) const ERRORS: &[(&str, &str)] = &[
     ),
     ("save_mode", "the document is not explicit-save"),
     (
+        "unsaved_changes",
+        "a guarded close or replacement names an explicit-save document with unsaved changes; \
+         save it, or send discard: true",
+    ),
+    (
         "source_unavailable",
         "the ledger source cannot answer now; subscribe again",
     ),
@@ -509,6 +514,13 @@ fn built_ins() -> Vec<BuiltIn> {
     let strings = || json!({"kind": "array", "items": {"kind": "string"}});
     let generation = || object(&[("generation", count())], &["generation"]);
     let named = || object(&[("document_id", text())], &["document_id"]);
+    // A lifecycle guard: the state a close or replacement expects.
+    let guard = || {
+        object(
+            &[("session", text()), ("revision", count())],
+            &["session", "revision"],
+        )
+    };
     let fence = || {
         object(
             &[
@@ -527,6 +539,7 @@ fn built_ins() -> Vec<BuiltIn> {
                 ("revision", count()),
                 ("registry_generation", count()),
                 ("nodes", any()),
+                ("persistence", any()),
             ],
             &["document_id", "session", "revision", "registry_generation"],
         )
@@ -582,7 +595,9 @@ fn built_ins() -> Vec<BuiltIn> {
             Write,
             "open a document. durability is {mode: explicit_save, path?} | {mode: per_commit, \
              path} | {mode: none}; history is the undo policy; source loads a saved file; \
-             initial is a native JSON document, mutually exclusive with source",
+             initial is a native JSON document, mutually exclusive with source; replace \
+             {session, revision} replaces the open document of this id at that state, and \
+             discard: true lets it drop unsaved changes",
             object(
                 &[
                     ("document_id", text()),
@@ -592,6 +607,8 @@ fn built_ins() -> Vec<BuiltIn> {
                     ("durability", any()),
                     ("rebuildable", flag()),
                     ("ingest_only", flag()),
+                    ("replace", guard()),
+                    ("discard", flag()),
                 ],
                 &["document_id", "durability"],
             ),
@@ -601,17 +618,26 @@ fn built_ins() -> Vec<BuiltIn> {
             "document.close",
             Graph,
             Write,
-            "close an open document",
-            named(),
+            "close an open document. With expected {session, revision} the close is guarded \
+             and refuses unsaved explicit-save changes unless discard is true",
+            object(
+                &[
+                    ("document_id", text()),
+                    ("expected", guard()),
+                    ("discard", flag()),
+                ],
+                &["document_id"],
+            ),
             named(),
         ),
         op(
             "document.save",
             Graph,
             Write,
-            "save an explicit-save document to its path, or to path",
+            "save an explicit-save document to its path, or to path; copy: true writes a copy \
+             to path and leaves the document's save state unchanged",
             object(
-                &[("document_id", text()), ("path", text())],
+                &[("document_id", text()), ("path", text()), ("copy", flag())],
                 &["document_id"],
             ),
             object(

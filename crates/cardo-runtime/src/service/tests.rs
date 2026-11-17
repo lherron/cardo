@@ -67,7 +67,6 @@ impl DispatchAdapter for Adapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })
@@ -170,7 +169,6 @@ fn change() -> AdapterChange {
         graph: None,
         detail: None,
         graph_id: None,
-        persistence: None,
         registry_generation: None,
         job: None,
     }
@@ -265,7 +263,6 @@ impl DispatchAdapter for ScriptAdapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })
@@ -987,7 +984,6 @@ impl DispatchAdapter for PollingAdapter {
                     graph: None,
                     detail: None,
                     graph_id: None,
-                    persistence: None,
                     registry_generation: Some(9),
                     job: None,
                 }],
@@ -997,7 +993,6 @@ impl DispatchAdapter for PollingAdapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })
@@ -1094,7 +1089,6 @@ impl DispatchAdapter for PolicyAdapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })
@@ -1274,7 +1268,6 @@ impl DispatchAdapter for PendingPolicyAdapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })
@@ -1507,7 +1500,6 @@ impl DispatchAdapter for SuccessPendingAdapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })
@@ -1725,7 +1717,6 @@ impl DispatchAdapter for SimplePendingAdapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })
@@ -1872,7 +1863,6 @@ impl DispatchAdapter for AmbiguousCompleteAdapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })
@@ -2140,7 +2130,6 @@ impl DispatchAdapter for AttestingAdapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })
@@ -2376,7 +2365,6 @@ impl DispatchAdapter for PendingSavedAdapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })
@@ -2509,7 +2497,6 @@ impl DispatchAdapter for OrdinaryCauseAdapter {
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         Ok(AdapterSnapshot {
             graphs: BTreeMap::new(),
-            persistence: None,
             registry_generation: 0,
             jobs: vec![],
         })

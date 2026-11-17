@@ -743,6 +743,7 @@ fn fix(code: &str, rule: &str, path: &str, advisory: Option<&Value>) -> String {
         "not_attachable" => return "choose a live node whose type declares an attachable in registry.discover".into(),
         "resource_unavailable" => return "read the resource's current availability and restore its attachment prerequisites".into(),
         "save_mode" => return "open an explicit-save graph before saving it".into(),
+        "unsaved_changes" => return "save the graph first, or send discard: true to drop its unsaved changes".into(),
         "save_path_required" => return "supply an absolute writable path for the saved graph".into(),
         "source_unknown" => return "subscribe to a source listed by registry.discover".into(),
         "cancelled" => return "read back the command outcome before deciding whether another command is needed".into(),

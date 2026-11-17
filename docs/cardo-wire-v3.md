@@ -6,7 +6,7 @@ It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fe
 
 **The grader** is `conformance/wire_suite.py --protocol 3`. It uses only the Python standard library and talks to a kernel over a Unix socket, never through an in-process API. Each section below is one conformance class, a function of the same name in the suite. A break mode is a `conformance/break_proxy.py --mode` value.
 
-The current minor is **3.4**. Additive members by minor (unknown optional response members are ignored; an older kernel may refuse a new request/declaration member):
+The current minor is **3.5**. Additive members by minor (unknown optional response members are ignored; an older kernel may refuse a new request/declaration member):
 
 | Minor | Members and behavior | Contract |
 |---|---|---|
@@ -203,7 +203,7 @@ An operation may carry `replaces: [old.operation, ...]`, its retired names. A mi
 Every schema node may carry `description`, a string, serialised only when non-empty. An operation entry carries `examples`, `[{args, note?}]` (`[]` when none, never absent); built-ins declare none. Each example's `args` is checked against the operation's `input` when the provider is enabled (§4.3). There is no `cli` hint on an operation: a client generates its commands from the schema alone.
 
 **Class assertions.**
-1. The result is an object with exactly the keys above (`sources` and `subscriptions` may be absent), and `protocol == {major: 3, minor: 4}` (the current advertised version).
+1. The result is an object with exactly the keys above (`sources` and `subscriptions` may be absent), and `protocol == {major: 3, minor: 5}` (the current advertised version).
 2. Operation names are non-empty and unique. Every operation has `fences_on ∈ {graph, none}`, `effect ∈ {read, write}`, a `kind`, a `provider`, a string `description`, and `input`/`output` that parse as schemas with an object at the top. Every built-in in the first four rows of the table is present with the listed `fences_on` and `effect`.
 3. The profile's write op is present with an input and `effect: write`; its read op (`nonvisual.inspect` on cardo-proof, `graph.inspect` on cardo-ui) is `read`.
 4. `node_types` is non-empty and each entry has the keys above, an object `payload`, `edits ∈ {generic, domain_only}` and only the four hint keys; every type a hierarchy's `parents` names is under a declared hierarchy.

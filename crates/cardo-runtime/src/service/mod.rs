@@ -1504,7 +1504,6 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 graph: None,
                 detail: None,
                 graph_id: None,
-                persistence: None,
                 registry_generation: None,
                 job: None,
             },
@@ -1712,7 +1711,6 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                         graph: None,
                         detail: None,
                         graph_id: None,
-                        persistence: None,
                         registry_generation: None,
                         job: None,
                     },
@@ -1901,7 +1899,6 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             host_incarnation: self.incarnation,
             availability: self.availability,
             graphs: snapshot.graphs,
-            persistence: snapshot.persistence,
             registry_generation: snapshot.registry_generation,
             jobs: snapshot.jobs,
         })
@@ -1989,7 +1986,6 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     AdapterChange {
                         kind: ChangeKind::ResultSettled,
                         graph: None,
-                        persistence: None,
                         registry_generation: None,
                         job: None,
                         detail: Some(detail),

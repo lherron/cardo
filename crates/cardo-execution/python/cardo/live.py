@@ -184,6 +184,16 @@ class Client(wire.Client):
         protocol = self.protocol or self.discovery.get('protocol', {})
         return (protocol.get('major', 0), protocol.get('minor', 0)) >= (3, 2)
 
+    _LIFECYCLE = {'graph.open': ('replace', 'discard'), 'graph.close': ('expected', 'discard'),
+                  'graph.save': ('copy',)}
+
+    def _check_lifecycle(self, op, arguments):
+        """Protocol 3.5's lifecycle members are never sent to an older kernel."""
+        protocol = self.protocol or self.discovery.get('protocol', {})
+        if ((protocol.get('major', 0), protocol.get('minor', 0)) < (3, 5)
+                and any(member in arguments for member in self._LIFECYCLE.get(op, ()))):
+            raise ValueError('the kernel is older than 3.5; update it to use a guarded close, a replacement or a copy')
+
     def _check_target_input(self, declaration):
         if _target_input(declaration) and not self._envelope_fence():
             raise ValueError('the kernel is older than 3.2; update it to call an app operation with a target input')
@@ -197,6 +207,7 @@ class Client(wire.Client):
         target_input = declaration is not None and _target_input(declaration)
         if declaration is not None:
             self._check_target_input(declaration)
+        self._check_lifecycle(op, arguments)
         if declaration is not None and declaration.get('fences_on') == 'graph':
             fence = arguments.pop('fence', None)
             if fence is not None:

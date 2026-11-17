@@ -281,14 +281,27 @@ pub struct GraphReadback {
     pub revision: u64,
     pub authored: Result<Value, DispatchFailure>,
     pub current: bool,
+    /// The graph's persistence facts from its owner (wire v3 §8.1.1).
+    /// Absent when the producer supplies none, as on a closed graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence: Option<PersistenceReadback>,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PersistenceReadback {
-    pub active_destination: Option<String>,
-    pub saved_authored: Option<Value>,
-    pub saved_revision: Option<u64>,
-    pub current_authored: Result<Value, DispatchFailure>,
-    pub dirty: bool,
+/// One graph's persistence facts (wire v3 §8.1.1). The confirmed saved
+/// baseline itself stays private owner state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PersistenceReadback {
+    /// `dirty` compares current authored content with the last confirmed
+    /// saved content; `saved_revision` is the revision that save wrote.
+    ExplicitSave {
+        active_destination: Option<String>,
+        saved_revision: Option<u64>,
+        dirty: bool,
+    },
+    PerCommit {
+        active_destination: String,
+    },
+    None,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobReadback {
@@ -345,7 +358,6 @@ pub struct AdapterChange {
     pub kind: ChangeKind,
     #[serde(rename = "document")]
     pub graph: Option<GraphReadback>,
-    pub persistence: Option<PersistenceReadback>,
     pub registry_generation: Option<RegistryGeneration>,
     pub job: Option<JobReadback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -410,7 +422,6 @@ pub fn event_body(change: &ServiceChange) -> Option<Value> {
 pub struct AdapterSnapshot {
     #[serde(rename = "documents")]
     pub graphs: BTreeMap<String, GraphReadback>,
-    pub persistence: Option<PersistenceReadback>,
     pub registry_generation: RegistryGeneration,
     pub jobs: Vec<JobReadback>,
 }
@@ -421,7 +432,6 @@ pub struct ServiceSnapshot {
     pub availability: Availability,
     #[serde(rename = "documents")]
     pub graphs: BTreeMap<String, GraphReadback>,
-    pub persistence: Option<PersistenceReadback>,
     pub registry_generation: RegistryGeneration,
     pub jobs: Vec<JobReadback>,
 }

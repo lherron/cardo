@@ -503,6 +503,7 @@ mod tests {
 
     fn readback(revision: u64, nodes: Vec<Value>) -> GraphReadback {
         GraphReadback {
+            persistence: None,
             extent: crate::service::ReadbackExtent::Full,
             graph_id: "d-1".into(),
             session_token: "s-1".into(),

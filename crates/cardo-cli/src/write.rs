@@ -108,6 +108,7 @@ pub fn invoke(
         .result;
     let declaration = &declaration["operation"];
     s.check_target_input(declaration)?;
+    s.check_lifecycle(name, &args)?;
     let mut target = None;
     if output.is_some() && !crate::generated::has_file(&declaration["output"]) {
         return Err(Fail::Usage(

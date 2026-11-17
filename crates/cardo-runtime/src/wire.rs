@@ -2238,6 +2238,10 @@ fn graph_result(readback: &GraphReadback, registry_generation: u64) -> Value {
             if let Some(flag) = authored.get("bootstrapping") {
                 graph.insert("bootstrapping".into(), flag.clone());
             }
+            // The owner's persistence facts for this graph (wire v3 §8.1.1).
+            if let Some(persistence) = &readback.persistence {
+                graph.insert("persistence".into(), json!(persistence));
+            }
         }
         Err(failure) => {
             graph.insert(

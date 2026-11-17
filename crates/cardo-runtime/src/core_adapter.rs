@@ -171,7 +171,8 @@ where
     D::Edit: Send,
 {
     graphs: BTreeMap<String, Graph<D>>,
-    graph_files: BTreeMap<String, Vec<std::fs::File>>,
+    /// Each open graph's persistence mode, saved baseline and owned locks.
+    backings: BTreeMap<String, graph_files::Backing>,
     graphs_directory: Option<PathBuf>,
     derived: Option<Box<dyn crate::derived::DerivedWork<D>>>,
     provider_reads: Option<
@@ -211,8 +212,6 @@ where
     sources: BTreeMap<crate::ingest::BindingKey, SourceBinding>,
     timeout: Duration,
     format: Option<Format>,
-    explicit_paths: BTreeMap<String, PathBuf>,
-    explicit_graphs: BTreeSet<String>,
     active_call: Arc<Mutex<BTreeMap<CommandId, (WorkerAbort, Arc<AtomicBool>)>>>,
     pending: BTreeMap<WorkId, Pending<D::Edit>>,
     call_cancels: Arc<Mutex<BTreeMap<CommandId, CallCancel>>>,
@@ -367,6 +366,19 @@ struct OpenArgs {
     /// `rebuildable`.
     #[serde(default)]
     ingest_only: bool,
+    /// Replace the open graph of this id at this state (wire v3 §8.1.4).
+    #[serde(default)]
+    replace: Option<Expected>,
+    /// With `replace`: unsaved explicit-save changes may be dropped.
+    #[serde(default)]
+    discard: bool,
+}
+/// A lifecycle guard: the state a close or replacement expects (§8.1.3).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Expected {
+    session: String,
+    revision: u64,
 }
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -380,12 +392,6 @@ enum Durability {
     },
     /// Never persisted; admits rebuildable inline content or opens empty.
     None,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct IdArgs {
-    #[serde(rename = "document_id")]
-    graph_id: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -413,7 +419,7 @@ where
     ) -> Self {
         Self {
             graphs: BTreeMap::new(),
-            graph_files: BTreeMap::new(),
+            backings: BTreeMap::new(),
             graphs_directory: None,
             derived: None,
             provider_reads: None,
@@ -441,8 +447,6 @@ where
             sources: BTreeMap::new(),
             timeout,
             format: None,
-            explicit_paths: BTreeMap::new(),
-            explicit_graphs: BTreeSet::new(),
             active_call: Arc::new(Mutex::new(BTreeMap::new())),
             pending: BTreeMap::new(),
             call_cancels: Arc::default(),
@@ -790,6 +794,7 @@ where
         // A commit may have moved the graph since dispatch entry. Completion
         // publication must observe the post-commit scope through the whole report.
         let _frame = self.derived_frame();
+        self.project_persistence(&mut report.changes);
         self.invalidate_batch_changes(&report.changes);
         if let Some(scheduled) = self.derived_changes(&mut report.changes)
             && let AdapterDisposition::Complete(CommandOutcome::Succeeded { value }) =
@@ -889,6 +894,7 @@ where
             revision: graph.revision(),
             authored: Ok(authored),
             current: true,
+            persistence: None,
         }
     }
     fn change(
@@ -901,9 +907,10 @@ where
             kind,
             graph: graph.map(|graph| {
                 let extent = match kind {
-                    ChangeKind::Receipt | ChangeKind::GraphClosed | ChangeKind::IngestSource => {
-                        ReadbackExtent::Changed
-                    }
+                    ChangeKind::Receipt
+                    | ChangeKind::GraphClosed
+                    | ChangeKind::IngestSource
+                    | ChangeKind::PersistenceChanged => ReadbackExtent::Changed,
                     _ => ReadbackExtent::Full,
                 };
                 let receipt = (kind == ChangeKind::Receipt)
@@ -913,7 +920,6 @@ where
                     Self::readback_inner(graph, extent, receipt)
                 })
             }),
-            persistence: None,
             registry_generation: generation,
             job: None,
             detail,
@@ -1635,14 +1641,28 @@ where
                     .and_then(|args| args.remove("initial"));
                 let args: OpenArgs = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
+                if args.discard && args.replace.is_none() {
+                    return Err(failure(
+                        "invalid_argument",
+                        "discard applies only to a replacement; send replace with it",
+                    ));
+                }
                 if args.source.is_some() && initial.is_some() {
                     return Err(failure(
                         "invalid_argument",
                         "source and initial are mutually exclusive",
                     ));
                 }
-                if self.graphs.contains_key(&args.graph_id) {
-                    return Err(failure("document_open", "already open"));
+                // A replacement is admitted against the open graph's state
+                // before any incoming file is read (wire v3 §8.1.4).
+                match &args.replace {
+                    Some(guard) => {
+                        self.admit_lifecycle(&args.graph_id, guard, "replace", args.discard)?
+                    }
+                    None if self.graphs.contains_key(&args.graph_id) => {
+                        return Err(failure("document_open", "already open"));
+                    }
+                    None => {}
                 }
                 if args.ingest_only && !args.rebuildable {
                     return Err(failure(
@@ -1664,9 +1684,22 @@ where
                         ));
                     }
                 }
-                let held_files = self.lock_graph_files(&args)?;
+                // The candidate's locks, reusing the replaced graph's own
+                // handles. Every refusal below drops only what it took.
+                let held = match &args.replace {
+                    Some(_) => self
+                        .backings
+                        .get(&args.graph_id)
+                        .map(|backing| backing.locks.clone())
+                        .unwrap_or_default(),
+                    None => graph_files::Locks::new(),
+                };
+                let (locks, managed) = self.lock_graph_files(&args, &held)?;
+                drop(held);
                 let policy = args.history.unwrap_or(HistoryPolicy::Full);
                 let mut migration_stage = None;
+                // What a source held before migrations, as its saved baseline.
+                let mut source_content = None;
                 let mut graph = if args.source.is_some() || initial.is_some() {
                     let format = self
                         .format
@@ -1686,6 +1719,9 @@ where
                             "native document and open argument differ",
                         ));
                     }
+                    if let Some(source) = &args.source {
+                        source_content = Some((graph_files::normalize(source), graph_data.clone()));
+                    }
                     let (graph, stage) =
                         self.open_saved_graph(graph_data, policy, args.rebuildable)?;
                     migration_stage = stage;
@@ -1696,11 +1732,25 @@ where
                     Graph::create((self.rules)(), &args.graph_id, policy)
                 };
                 graph.set_validator(self.graph_validator.clone());
-                match args.durability {
+                let mode = match &args.durability {
                     Durability::ExplicitSave { path } => {
-                        self.explicit_graphs.insert(args.graph_id.clone());
-                        if let Some(path) = path.or(args.source) {
-                            self.explicit_paths.insert(args.graph_id.clone(), path);
+                        let destination = path
+                            .clone()
+                            .or_else(|| args.source.clone())
+                            .map(graph_files::Destination::new);
+                        // Only a source read at the destination itself is a
+                        // confirmed save there (wire v3 §8.1.1).
+                        let baseline = match (&destination, source_content) {
+                            (Some(destination), Some((source, content)))
+                                if destination.identity == source =>
+                            {
+                                Some(content)
+                            }
+                            _ => None,
+                        };
+                        graph_files::Mode::ExplicitSave {
+                            destination,
+                            baseline,
                         }
                     }
                     Durability::PerCommit { path } => {
@@ -1708,12 +1758,30 @@ where
                             .format
                             .clone()
                             .ok_or_else(|| failure("format_required", "per-commit document"))?;
-                        graph.set_store(Some(Box::new(FileStore::new(path, format))));
+                        graph.set_store(Some(Box::new(FileStore::new(path.clone(), format))));
+                        graph_files::Mode::PerCommit { path: path.clone() }
                     }
-                    Durability::None => {}
+                    Durability::None => graph_files::Mode::None,
+                };
+                let receipt = match migration_stage {
+                    Some(stage) => Some(graph.commit(stage, &self.context()).map_err(refused)?),
+                    None => None,
+                };
+                let value = json!(graph.fence());
+                let graph_id = args.graph_id.clone();
+                let replaced = args.replace.is_some();
+                if replaced {
+                    // One replacement transition retires the old session's
+                    // state; no close is published.
+                    self.retire_graph(&graph_id);
+                    changes.push(Self::change(
+                        ChangeKind::GraphReplaced,
+                        Some(&graph),
+                        None,
+                        None,
+                    ));
                 }
-                if let Some(stage) = migration_stage {
-                    let receipt = graph.commit(stage, &self.context()).map_err(refused)?;
+                if let Some(receipt) = receipt {
                     changes.push(Self::change(
                         ChangeKind::Receipt,
                         Some(&graph),
@@ -1721,19 +1789,26 @@ where
                         None,
                     ));
                 }
-                let value = json!(graph.fence());
-                changes.push(Self::change(
-                    ChangeKind::GraphOpened,
-                    Some(&graph),
-                    None,
-                    None,
-                ));
-                if args.ingest_only {
-                    self.ingest_only.insert(args.graph_id.clone());
+                if !replaced {
+                    changes.push(Self::change(
+                        ChangeKind::GraphOpened,
+                        Some(&graph),
+                        None,
+                        None,
+                    ));
                 }
-                let graph_id = args.graph_id.clone();
-                self.graph_files.insert(args.graph_id.clone(), held_files);
-                self.graphs.insert(args.graph_id, graph);
+                if args.ingest_only {
+                    self.ingest_only.insert(graph_id.clone());
+                }
+                self.backings.insert(
+                    graph_id.clone(),
+                    graph_files::Backing {
+                        mode,
+                        locks,
+                        managed,
+                    },
+                );
+                self.graphs.insert(graph_id.clone(), graph);
                 self.update_bootstrapping(&graph_id, &mut changes);
                 value
             }
@@ -1741,19 +1816,25 @@ where
                 if fence.is_some() {
                     return Err(failure("invalid_target", "close is not guarded"));
                 }
-                let args: IdArgs = serde_json::from_value(arguments)
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Close {
+                    #[serde(rename = "document_id")]
+                    graph_id: String,
+                    #[serde(default)]
+                    expected: Option<Expected>,
+                    #[serde(default)]
+                    discard: bool,
+                }
+                let args: Close = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
+                // Without expected, close stays unconditional (§8.1.3).
+                if let Some(guard) = &args.expected {
+                    self.admit_lifecycle(&args.graph_id, guard, "expected", args.discard)?;
+                }
                 let graph = self
-                    .graphs
-                    .remove(&args.graph_id)
+                    .retire_graph(&args.graph_id)
                     .ok_or_else(|| failure("document_unknown", &args.graph_id))?;
-                self.graph_files.remove(&args.graph_id);
-                self.explicit_paths.remove(&args.graph_id);
-                self.explicit_graphs.remove(&args.graph_id);
-                self.ingest_only.remove(&args.graph_id);
-                self.flags.remove(&args.graph_id);
-                self.ingest.detach_graph(&args.graph_id);
-                self.stop_graph_sources(&args.graph_id);
                 changes.push(Self::change(
                     ChangeKind::GraphClosed,
                     Some(&graph),
@@ -1957,25 +2038,113 @@ where
                     graph_id: String,
                     #[serde(default)]
                     path: Option<PathBuf>,
+                    /// Write a copy; the graph's persistence is unchanged.
+                    #[serde(default)]
+                    copy: bool,
                 }
                 let args: Save = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
-                if !self.explicit_graphs.contains(&args.graph_id) {
+                let id = args.graph_id;
+                let Some(graph_files::Backing {
+                    mode: graph_files::Mode::ExplicitSave { destination, .. },
+                    ..
+                }) = self.backings.get(&id)
+                else {
                     return Err(failure("save_mode", "document is not explicit-save"));
-                }
+                };
                 let format = self
                     .format
                     .as_ref()
                     .ok_or_else(|| failure("format_required", "save"))?;
-                let path = args
-                    .path
-                    .or_else(|| self.explicit_paths.get(&args.graph_id).cloned())
-                    .ok_or_else(|| failure("save_path_required", "no save path"))?;
-                persist::save(self.graph(&args.graph_id)?.graph_data(), &path, format)
-                    .map_err(refused)?;
-                self.explicit_paths
-                    .insert(args.graph_id.clone(), path.clone());
-                json!({"document_id": args.graph_id, "path": path})
+                if args.copy && args.path.is_none() {
+                    return Err(argument_refused(
+                        "path",
+                        "a copy names its destination path",
+                        "send path, the file the copy is written to",
+                    ));
+                }
+                let target = graph_files::Destination::new(
+                    args.path
+                        .or_else(|| destination.as_ref().map(|d| d.given.clone()))
+                        .ok_or_else(|| failure("save_path_required", "no save path"))?,
+                );
+                if args.copy
+                    && destination
+                        .as_ref()
+                        .is_some_and(|d| d.identity == target.identity)
+                {
+                    return Err(argument_refused(
+                        "path",
+                        "a copy cannot be written to the graph's own active destination",
+                        "use a plain save to write the graph's active destination",
+                    ));
+                }
+                // A destination directory that does not exist cannot be
+                // written; the writer would refuse before writing anything.
+                if target
+                    .identity
+                    .parent()
+                    .is_some_and(|parent| !parent.is_dir())
+                {
+                    return Err(refused(Refusal::Persistence {
+                        rule: "store_write_failed",
+                        message: format!(
+                            "{}: the destination directory does not exist",
+                            target.given.display()
+                        ),
+                    }));
+                }
+                let backing = self.backings.get_mut(&id).expect("matched above");
+                // The destination is owned before anything is written; the
+                // old handles stay held until the save is acknowledged.
+                let handle =
+                    graph_files::acquire(&backing.locks, &target.identity, &target.given, false)?;
+                let graph = self
+                    .graphs
+                    .get(&id)
+                    .ok_or_else(|| failure("document_unknown", &id))?;
+                match persist::save_staged(graph.graph_data(), &target.given, format) {
+                    // A copy's lock covers its write only (§8.1.2.1).
+                    Ok(()) if args.copy => drop(handle),
+                    Ok(()) => {
+                        let mut locks = graph_files::Locks::new();
+                        if let Some(managed) = &backing.managed
+                            && let Some(kept) = backing.locks.get(managed)
+                        {
+                            locks.insert(managed.clone(), kept.clone());
+                        }
+                        locks.insert(target.identity.clone(), handle);
+                        // Obsolete source and destination locks drop here.
+                        backing.locks = locks;
+                        backing.mode = graph_files::Mode::ExplicitSave {
+                            destination: Some(target.clone()),
+                            baseline: Some(graph.graph_data().clone()),
+                        };
+                        changes.push(Self::change(
+                            ChangeKind::PersistenceChanged,
+                            Some(graph),
+                            None,
+                            None,
+                        ));
+                    }
+                    Err(persist::SaveFailure {
+                        refusal,
+                        after_rename,
+                    }) => {
+                        let mut failure = refused(refusal);
+                        if after_rename {
+                            // The destination may hold the new bytes: nothing
+                            // is confirmed and no save-as lock is let go.
+                            failure.details["effect"] = json!("unknown");
+                            failure.details["persistence_uncertain"] = json!(true);
+                            if !args.copy {
+                                backing.locks.entry(target.identity).or_insert(handle);
+                            }
+                        }
+                        return Err(failure);
+                    }
+                }
+                json!({"document_id": id, "path": target.given})
             }
             _ => {
                 // Name the operation before reading a target, so an unknown
@@ -2692,6 +2861,7 @@ where
         if let Some(service) = &mut self.derived {
             changes.extend(service.poll());
         }
+        self.project_persistence(&mut changes);
         self.invalidate_batch_changes(&changes);
         Ok(AdapterPollReport { changes })
     }
@@ -2753,10 +2923,10 @@ where
                             authored.insert("bootstrapping".into(), json!(flag));
                         }
                     }
+                    readback.persistence = self.persistence(id);
                     (id.clone(), readback)
                 })
                 .collect(),
-            persistence: None,
             registry_generation: self.registry.generation(),
             jobs: self
                 .derived
@@ -2831,11 +3001,23 @@ pub fn output_refused(violations: Vec<Violation>) -> DispatchFailure {
 /// A stale whole-graph fence: the code and message as v1 had them, and
 /// one violation at the fence field with the current value to use.
 fn stale(code: &str, id: &str, field: &str, message: String, current: Value) -> DispatchFailure {
-    let path = format!("target.fence.{field}");
+    stale_at(code, id, &format!("target.fence.{field}"), message, current)
+}
+
+fn stale_at(code: &str, id: &str, path: &str, message: String, current: Value) -> DispatchFailure {
+    let path = path.to_owned();
     let violation = violation_json(&path, code, &message, Some(&json!({"use": current})));
     DispatchFailure {
         details: json!({"violations": [violation]}),
         ..failure(code, id)
+    }
+}
+
+/// `invalid_argument` at one argument, with the fix to send instead.
+fn argument_refused(path: &str, message: &str, fix: &str) -> DispatchFailure {
+    DispatchFailure {
+        details: json!({"fix": fix, "violations": [violation_json(path, "invalid_argument", message, Some(&json!(fix)))]}),
+        ..failure("invalid_argument", message)
     }
 }
 

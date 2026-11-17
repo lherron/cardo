@@ -81,7 +81,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 ATTRIBUTION = identify("cardo-wire-suite", "cardo-wire-suite")
 
 
-PROTOCOL_MINOR = 4
+PROTOCOL_MINOR = 5
 
 class Vocab:
     """The names the wire speaks on the protocol the suite grades. On

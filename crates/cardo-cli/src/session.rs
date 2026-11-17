@@ -7,7 +7,7 @@ use crate::out::{Fail, refusal};
 use crate::registry::{self, Entry};
 use crate::token::Fence;
 use crate::wire::{self, Conn, Lost, Reply};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 pub struct Session {
@@ -126,6 +126,32 @@ impl Session {
 
     pub(crate) fn envelope_fence(&self) -> bool {
         self.entry.protocol.is_some_and(|version| version >= (3, 2))
+    }
+
+    /// The explicit-save lifecycle members are protocol 3.5's (wire v3
+    /// §8.1): an older kernel is told so, never sent a weaker request.
+    pub(crate) fn check_lifecycle(
+        &self,
+        name: &str,
+        args: &Map<String, Value>,
+    ) -> Result<(), Fail> {
+        let members: &[&str] = match name {
+            "graph.open" => &["replace", "discard"],
+            "graph.close" => &["expected", "discard"],
+            "graph.save" => &["copy"],
+            _ => &[],
+        };
+        if self.entry.protocol.is_some_and(|version| version < (3, 5))
+            && members.iter().any(|member| args.contains_key(*member))
+        {
+            return Err(Fail::Refused(refusal(
+                "protocol_mismatch",
+                "protocol",
+                "the kernel is older than 3.5",
+                "update it to use a guarded close, a replacement or a copy",
+            )));
+        }
+        Ok(())
     }
 
     pub(crate) fn check_target_input(&self, declaration: &Value) -> Result<(), Fail> {

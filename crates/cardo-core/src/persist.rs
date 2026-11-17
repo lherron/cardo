@@ -147,7 +147,32 @@ pub fn decode(bytes: &[u8], format: &Format) -> Result<GraphData, Refusal> {
 
 /// Explicit save: encode and run the durable write routine.
 pub fn save(graph_data: &GraphData, path: &Path, format: &Format) -> Result<(), Refusal> {
-    write_durable(path, &encode(graph_data, format)).map_err(|e| write_failed(path, e))
+    save_staged(graph_data, path, format).map_err(|failure| failure.refusal)
+}
+
+/// A failed explicit save, and whether it failed after the rename, when
+/// the destination may already hold the new bytes (spec §8.1).
+#[derive(Debug)]
+pub struct SaveFailure {
+    pub refusal: Refusal,
+    pub after_rename: bool,
+}
+
+/// `save`, telling a failure before the rename (destination unchanged)
+/// from one after it (destination bytes uncertain).
+pub fn save_staged(
+    graph_data: &GraphData,
+    path: &Path,
+    format: &Format,
+) -> Result<(), SaveFailure> {
+    let mut renamed = false;
+    let written = write_durable_observed(path, &encode(graph_data, format), &mut |step| {
+        renamed |= step == DurableStep::Renamed;
+    });
+    written.map_err(|e| SaveFailure {
+        refusal: write_failed(path, e),
+        after_rename: renamed,
+    })
 }
 
 /// Read and decode a saved graph. Temporary files are never read.
@@ -357,6 +382,16 @@ pub fn lock_graph_file(path: &Path) -> io::Result<File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    lock_sidecar(path)
+}
+
+/// `lock_graph_file` for a save destination: its directory must exist,
+/// as the write would need it to, and is never created.
+pub fn lock_destination(path: &Path) -> io::Result<File> {
+    lock_sidecar(path)
+}
+
+fn lock_sidecar(path: &Path) -> io::Result<File> {
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
     let file = OpenOptions::new()
