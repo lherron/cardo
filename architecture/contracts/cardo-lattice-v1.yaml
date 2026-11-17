@@ -29,7 +29,8 @@ scope: >-
   the Python operation schema declaration, no-edit batch, provider directory
   origin, unfenced Rust call registry snapshot, derived consumer boundary
   and routed owner composition approvals, write-failure effects and neutral
-  current-selector, configured-default discovery and preflight validation
+  current-selector, configured-default discovery, preflight validation and
+  protocol 3.3 inline native initialization
   amendments below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
@@ -48,6 +49,120 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: inline-native-initialization-r2
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13679
+    task_slug: inline-native-initialization
+    submission: EN-56572
+    authority: EN-56557 and EN-56571, mable for Lance
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13679/spec.md
+    draft: revision 2
+    repository_revision_reviewed: 261d638efe38a57943536ed340b5d2d97098ac6c
+    normative_sections: Entire revision 2
+    scope: >-
+      Adds optional graph.open.initial in protocol 3.3, removes GraphSpec.initial
+      staging files, and corrects file locking for source-free none and pathless
+      explicit_save openings. Resolves revision 1's F1 from EN-56565. This is
+      design approval, not source release or an implementation grade.
+    boundaries:
+      - >-
+        initial is a complete native JSON document in the selected owner's
+        declared Format, not edits or a path. initial and source together refuse
+        invalid_argument before a source read or graph installation. With
+        neither, existing empty-open behavior remains. Supplied malformed
+        content refuses through existing decode or admission errors rather than
+        opening empty. Discovery and generated help declare the optional input.
+      - >-
+        Inline initialization uses persist::decode and the same open_saved_graph
+        path as source initialization, preserving native numeric content, format
+        identity/version and graph-id checks, loaded revision, new session,
+        schema/provider admission, migrations, directory candidate validation
+        and native rules. It introduces no second decoder or unchecked
+        GraphData construction. Initialization itself is not an edit or receipt;
+        existing migration commits retain their behavior.
+      - >-
+        All durability modes admit initial under their existing restrictions.
+        none requires rebuildable, admits only observation/ingest-cursor content,
+        refuses a file source and cannot save. Authored measurement uses pathless
+        explicit_save with rebuildable false, no FileStore and no automatic
+        backing file. Inline data supplies no fallback save path. Source remains
+        explicit_save's fallback path; per_commit still requires its own path
+        and retains existing store behavior.
+      - >-
+        A source-free none or pathless explicit_save graph has no backing path:
+        graph.open creates or acquires no file lock, including no synthetic
+        managed <graph>.doms.json.lock. Existing source locks, configured
+        durability-path locks, managed persisted locks and GraphSpec saved-path
+        locks remain. The distinction uses existing arguments, not a new mode
+        or option. Same-owner live graph-name admission and later explicitly
+        requested graph.save semantics remain unchanged.
+      - >-
+        GraphSpec.initial retains its signature and saved-file precedence.
+        When initial is used, composition passes it inline and neither writes
+        nor removes .<graph>.initial.json. Existing saved-file restoration
+        continues to ignore initial. Ordinary persistence and unrelated App
+        setup/runtime bookkeeping are outside the no-initialization-write
+        promise. Owner routing, graph ownership, derived-service lifetime and
+        cooperative cleanup remain existing mechanisms; product measurement
+        publication/replacement policy remains Arris-owned.
+      - >-
+        The existing wire message-size bound is the only size limit. There is
+        no new runtime, durability mode, observation class, product vocabulary
+        or provider naming rule. Advertise protocol 3.3 consistently; existing
+        3.2 requests retain behavior and 3.2 kernels retain their unknown-input
+        refusal for initial. A new immutable protocol-3.3 tag follows independent
+        installed grading; Arris pins that graded revision. No old tag moves.
+    acceptance:
+      rows:
+        - >-
+          Actual App authored inline initialization, maintained import/proposal,
+          actual derived evaluation and close on the same owner, using pathless
+          explicit_save. Measurement-open/import/evaluation/close creates no
+          initialization/persistence file, including no synthetic .lock or other
+          measurement-created file. Cardo supplies a neutral fixture; Arris
+          supplies its product readback after Cardo's grade.
+        - Invalid native inline content refuses without a partially installed graph.
+        - source plus initial refuses invalid_argument.
+        - Actual GraphSpec.initial startup opens its content without a staged file.
+      existing_coverage: >-
+        Preserve appropriate existing check, conformance and prior coverage;
+        retain original assertions when recording honest contract alignments.
+        No additional acceptance matrix. Worker evidence and pushed source
+        precede Astra's independent installation, smoke and grade. Shared
+        installs, service restarts, tags and completion are not worker release.
+    law_disposition: >-
+      Amends cardo.lattice-v1's graph-opening and protocol-minor boundaries with
+      the optional 3.3 input and narrow backing-path locking distinction.
+      Supersedes the empty-only initialization predicate for none solely to
+      permit admitted inline observation content. Preserves rebuildable and
+      ingest_only admission, file-source semantics, persistence destinations,
+      owner isolation and cardo.projections-v1. No accepted risk is created.
+    verification:
+      method: Revision diff, authority envelopes, active contract, source and retained-data reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run by Daedalus.
+      evidence:
+        - EN-56557
+        - EN-56565
+        - EN-56571
+        - EN-56572
+        - "T-13679 spec.md revision 2, including File locking and four acceptance rows"
+        - "crates/cardo-runtime/src/core_adapter/graph_files.rs:15-35"
+        - "crates/cardo-core/src/persist.rs:108-157, 356-369"
+        - "crates/cardo-runtime/src/core_adapter.rs:1631-1718, 1931-1960"
+        - "crates/cardo-runtime/src/core_adapter/migrations.rs:217-249"
+        - "crates/cardo-core/src/graph.rs:628-707, 1187-1216"
+        - "crates/cardo-app/src/kernel/composition.rs:101-102, 210-271"
+        - "docs/cardo-lattice-v1.md:754-764"
+        - >-
+          FREQUENCY (observed, F1 predecessor): one retained synthetic
+          measure-opening.doms.json.lock in the one T-13666 replacement-opening
+          run inspected. That run opened none and closed successfully; it did
+          not exercise the unimplemented inline input. Revision 2 explicitly
+          removes this mode-independent lock path for source-free none and
+          pathless explicit_save. Resolution is design verification only.
   - id: preflight-invariant-candidate-distinction-r1
     decision: APPROVE
     decided_by: daedalus
