@@ -27,7 +27,8 @@ previous_approval:
 scope: >-
   Approves the canonical r30 lattice v1 design at ff2025c, as amended by
   the Python operation schema declaration, no-edit batch, provider directory
-  origin and unfenced Rust call registry snapshot approvals below. Section 38 and
+  origin, unfenced Rust call registry snapshot and derived consumer boundary
+  approvals below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -45,6 +46,181 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: derived-consumer-boundaries-r2
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-16
+    task: T-13667
+    task_slug: derived-consumer-boundaries
+    submission: EN-56206
+    draft: revision 2
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/spec.md
+    repository_revision_reviewed: 3eb94f6b82043205cf0e8256ca533cf84c3f6b69
+    normative_sections: "Additive public openings; Existing process read bridge; One preparation, scheduling and submit path; Same-table observation and public publication; Concrete owner, reducer and event ordering; Current result selection; Acceptance and delivery"
+    scope: >-
+      Amends sections 3.3, 3.6, 9.4 and 9.5 and owner snapshot/change
+      ordering with the integrated preparation, trigger policy, resource
+      observation and current-result capture contract. This is design
+      approval, not an implementation grade or source/build/install release.
+      Protocol remains 3.2; existing base wire shapes, operations and errors
+      remain unchanged.
+    boundaries:
+      - >-
+        App/Openings derived_with uses the submitted Send+Sync Derivation
+        plan with typed Automatic/Explicit policy, prepare and observe.
+        Prepared wraps the unchanged JobInput with an immutable opaque
+        resource witness. Existing derived(domain, schedule), three-argument
+        Fn+Send closure, defaults and unobserved readers retain their prior
+        behavior and bounds. Registry scope comes from the existing handler
+        Context; no GraphView registry mirror or Python projection is added.
+      - >-
+        One EvaluationService, existing Jobs table and JobAuthority reducer
+        with one ordered outbox remain authoritative. Observations capture
+        immutable job identity/binding/witness from that table, drop locks,
+        call the product observer, recheck scope and reduce before returning
+        state or payload. Currentness remains stored job state, never an
+        independent filter or Boolean. Changed, error, panic, missing and
+        unavailable observations conservatively obsolete only the affected
+        job; restored resources do not resurrect it. Existing cancellation,
+        late-fact and inspection retention rules remain authoritative.
+      - >-
+        ProviderReads binds exact admitted directory declarations and their
+        installed HandlerProcess endpoints to one immutable registry
+        generation. Only declared short unfenced read operations are eligible;
+        schemas and normalized replies remain authoritative. No owner self-call,
+        native/kernel route, write, long or idempotent operation, second
+        activation set, resolver, evaluation-backend borrowing or control
+        runtime supplies this capability. Staged or old endpoints cannot
+        bless a new generation.
+      - >-
+        External preparation shares one configured worker-call budget;
+        observation has an independent inclusive now+100ms deadline per job,
+        covering slot waits, registry installation, transport and delivery.
+        The enclosing private deadline cannot be extended by per-read callers.
+        Observation cannot cold-spawn/reload or kill another busy call;
+        unavailable processes conservatively fail verification. Preparation
+        recovery must fit its enclosing budget. Owner-origin read completion
+        releases existing drain accounting synchronously. Native callbacks
+        are trusted short code, panic-guarded, not preemptible Rust execution.
+      - >-
+        Policy precedes join; Skip creates no job, preparation or scheduled
+        annotation. Trigger is outside identity. Eligible automatic/explicit
+        starts share exact-full-binding join and one submit path. Preparation
+        freezes all input before any job ID/admission/event, then rechecks the
+        graph session/revision and registry generation before submission.
+        Failure admits no partial job; automatic failure reports after the
+        authored commit without reversing it. Neutral code interprets no
+        product node names or resource vocabulary.
+      - >-
+        Observe direct observed Jobs result/status/current, base job reads,
+        join candidates, scoped graph.inspect, owner snapshots/resync and
+        initial/recovery subscriptions, and new live product captures through
+        the same API. Also observe each resource-bearing successful completion
+        before public Succeeded admission and retirement can release an older
+        retained payload. Private executor messages remain facts; rejected
+        success becomes obsolete with late facts and no new payload. No IO
+        for Started, failed/canceled/obsolete completions or idle sweeps.
+        Discovery, unrelated graph queries, cancellation itself and existing
+        immutable publication operations do not observe live resources.
+      - >-
+        New Jobs.current atomically captures job ID, exact binding/context
+        and Arc payload from the newest submission-order succeeded,
+        result-present, unreleased row in the live graph/session/revision/
+        registry scope, across opaque contexts. Full-tuple join stays distinct.
+        Ineligible newer rows do not mask an eligible success; obsolete
+        inspection data never qualifies. No match is Ok(None). Existing
+        by-ID errors remain. Previously captured immutable publications keep
+        their Arcs after later live drift.
+      - >-
+        Owner-only ReadBarrier uses the same authority and an immutable
+        per-turn frame of registry, live fences and process capability.
+        Establish thread identity at actual owner entry and clear the frame
+        with RAII, including refusal/panic. Wrong-thread, stale/foreign scope
+        or recursive observed access refuses with existing invalid_target.
+        The erased observer captures only the plan; no Derived/service/Jobs/
+        graph borrow is held through observation. No table/outbox/frame/
+        request/process outer lock spans callbacks or IO. Reductions append
+        changes before exposing state under fixed table-to-outbox lock order.
+      - >-
+        Default-empty before_snapshot and after_dispatch adapter hooks preserve
+        custom adapter defaults. Capture mutable preparation changes before
+        reading snapshot cursor or resume newest/floors/replay and before
+        deciding Lagged. Prepared snapshot projection is immutable and cannot
+        observe, poll or drain. Collect replay through that cursor and register
+        the live receiver in one owner turn with no intervening publication
+        or second observation. Preparation-caused eviction follows existing
+        filtering/retention/Lagged rules. Failure advertises no covering cursor;
+        already captured changes remain authoritative. After every actual
+        dispatch/complete_work outcome, including refusal/guarded panic, flush
+        the same outbox before reply/settlement without duplicating drained
+        changes. Idempotent command replay remains claim-first with no new
+        handler/capture/barrier invocation.
+      - >-
+        Arris composition is conditional on exact current admitted owner
+        equaling the literal manifest identity; request/response identities
+        are not rewritten. Maintained provider-local resolution, grouping,
+        order/multiplicity and per-entry diagnostics remain product-owned.
+        Missing owners are not activated on demand. Historical dotted-owner
+        fixture migration and product changes are outside this Cardo scope;
+        labelled scratch packaging proves only the explicitly adapted case.
+    review_disposition:
+      F1: >-
+        Revision 2 moves mutable preparation before resume reads newest,
+        floors and replay, and separates immutable projection/registration
+        with no second observation. The r1 gap between replay collection
+        and receiver installation is removed. Existing ring-lanes law holds.
+    law_disposition: >-
+      Amends cardo.lattice-v1 sections 3.3, 3.6, 9.4 and 9.5. Supersedes
+      r20's absolute never-recomputed-on-read prohibition only by reducing
+      resource observations into the same stored state at the named boundaries.
+      Preserves eager graph/registry invalidation, r21 inspection retention,
+      owner publication and commit isolation. Adds pre-Succeeded verification
+      under Arris owner disposition EN-56150. cardo.wire-v2-ring-lanes and
+      existing wire/protocol law remain unchanged. No separate accepted risk
+      or implementation grade is created.
+    acceptance:
+      source: "T-13667 spec.md revision 2, Acceptance and delivery"
+      gates: >-
+        Requester-owned real App/process/domain acceptance covers the integrated
+        four boundaries, legacy compatibility, exact join/cross-context atomic
+        capture, pre-admission freeze/refusal, live moves, observation and
+        completion ordering, retained payloads, refusal/panic flushing,
+        idempotent capture replay, process lifecycle and inclusive deadlines.
+        Resumed first-drift observation must replay before its covering cursor
+        then deliver live without gaps/duplicates, including filtered lanes and
+        preparation-caused eviction/Lagged. Timing evidence is one-time task
+        evidence, not a recurring measured gate. Existing checks, three
+        consecutive conformance passes and 37 prior acceptances remain
+        requester-owned; installed and actual Arris acceptance remain separately
+        owned and released.
+    verification:
+      method: Submitted revisions, active contracts, supplied evidence and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-56189
+        - EN-56204
+        - EN-56206
+        - EN-56150
+        - EN-56171
+        - "T-13667 spec.md revision 2:38-286, 288-331"
+        - "T-13667 design-readback.md and phase1-evidence.json"
+        - "T-13666 source-api-inventory.md and retained neutral probe evidence"
+        - "crates/cardo-app/src/derived.rs:16-229"
+        - "crates/cardo-runtime/src/derived.rs:10-122"
+        - "crates/cardo-runtime/src/service/mod.rs:1041-1132, 1458-1510, 1615-1682, 1721-1735"
+        - "crates/cardo-runtime/src/core_adapter.rs:609-679, 2217-2271, 2321-2384"
+        - "crates/cardo-runtime/src/wire.rs:1389-1435"
+        - "crates/cardo-app/src/dir/process.rs:108-175, 243-357, 440-492"
+        - "crates/cardo-execution/src/service.rs:246-318, 444-515, 655-684"
+        - "crates/cardo-execution/src/job.rs:207-278"
+        - "crates/cardo-core/src/registry.rs:1624-1645"
+        - >-
+          FREQUENCY (estimated, proposed r1 hook has no run history): every
+          on-ring resume whose internal snapshot first emits an observation
+          change would lose that event between replay collection and receiver
+          registration. Revision 2 removes this interval by preparing before
+          the ring read; no observed runtime incidence or gate result is claimed.
   - id: unfenced-registry-snapshot-r1
     decision: APPROVE
     decided_by: daedalus
