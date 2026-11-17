@@ -145,7 +145,8 @@ impl LedgerSources {
 
     /// Discovery's `sources` (R2): `kernel` with `ring` as its retention,
     /// and each ledger source, sorted by name.
-    pub(crate) fn discovery(&self, ring: &Value) -> Value {
+    /// Public declaration projection for an App or owner discovery snapshot.
+    pub fn discovery(&self, ring: &Value) -> Value {
         let mut entries: Vec<Value> = self
             .sources
             .read()

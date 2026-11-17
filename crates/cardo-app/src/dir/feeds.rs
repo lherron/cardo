@@ -1,8 +1,7 @@
 //! Declarative app sources, on the existing ingest and program mechanisms.
 use super::{Dirs, Program, Refused, lock, programs, violation};
-use crate::parts::send;
+use crate::parts::send_to as send;
 use cardo_execution::program::{ProgramProcess, ProgramSpec};
-use cardo_runtime::service::KernelClient;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -218,7 +217,7 @@ impl Dirs {
     }
     pub(super) fn start_feeds(
         &self,
-        client: &KernelClient,
+        client: &dyn crate::parts::DirectoryCommands,
         dir: &Path,
         checked: &super::Checked,
     ) -> Vec<Program> {
@@ -246,9 +245,12 @@ impl Dirs {
                     "interval_ms": feed["interval_ms"].as_u64()
                         .unwrap_or(cardo_runtime::ingest::MIN_INTERVAL_MS)
                 });
-                let contribute =
-                    programs::contribute(client.clone(), self.staged_feeds.clone(), provider);
-                let own = client.clone();
+                let contribute = programs::contribute(
+                    client.owner_client().expect("single-owner feeds"),
+                    self.staged_feeds.clone(),
+                    provider,
+                );
+                let own = client.owner_client().expect("single-owner feeds");
                 let process = ProgramProcess::start(ProgramSpec {
                     contributions: Some(Arc::new(move |ops, caller| {
                         contribute(ops, caller)?;
@@ -273,7 +275,7 @@ impl Dirs {
             })
             .collect()
     }
-    pub(super) fn stop_feeds(&self, client: &KernelClient, name: &str) {
+    pub(super) fn stop_feeds(&self, client: &dyn crate::parts::DirectoryCommands, name: &str) {
         let feeds = lock(&self.loaded)
             .get_mut(name)
             .map(|l| std::mem::take(&mut l.feeds))

@@ -95,6 +95,8 @@ pub struct Job {
     pub binding: ExecutionBinding,
     pub state: JobState,
     pub result: Option<std::sync::Arc<Value>>,
+    /// Immutable opaque resource witness, released with the payload.
+    pub resources: Value,
     pub payload_bytes: usize,
     pub diagnostics: Vec<Value>,
     pub domain_diagnostics: Value,
@@ -132,6 +134,7 @@ impl Job {
             return;
         }
         self.result = None;
+        self.resources = Value::Null;
         self.payload_bytes = 0;
         self.inspection_retained = false;
         self.released = Some(json!({"reason": reason, "at_ns": at_ns,

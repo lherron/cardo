@@ -32,9 +32,9 @@
 use super::process::{self, HandlerProcess};
 use super::{Dirs, Program, Refused, lock, violation};
 use crate::log::Logger;
-use crate::parts::{Failed, send, send_with_directory};
-use cardo_runtime::core_adapter::{Announcement, Announcer};
-use cardo_runtime::service::{CommandOutcome, KernelClient, RequestOutcome};
+use crate::parts::{Failed, send_directory as send_with_directory, send_to as send};
+use cardo_runtime::core_adapter::Announcement;
+use cardo_runtime::service::{CommandOutcome, RequestOutcome};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -99,8 +99,9 @@ pub(crate) fn watched(relative: &Path) -> bool {
 
 /// What reloading needs once the kernel serves: the owner's event stream,
 /// the kernel log and the watcher (whose thread holds the owner's client).
+pub(crate) type Announce = Arc<dyn Fn(Announcement, Value) + Send + Sync>;
 pub(crate) struct Live {
-    pub(crate) announcer: Option<Announcer>,
+    pub(crate) announcer: Option<Announce>,
     pub(crate) log: Option<Logger>,
     pub(crate) watcher: Option<super::watch::Watcher>,
 }
@@ -149,7 +150,11 @@ impl Dirs {
     /// From now on the directories follow the reload contract: each loaded
     /// directory is watched, and each change reaches `client`'s owner,
     /// announced through `announcer`.
-    pub(crate) fn watch(self: &Arc<Self>, client: KernelClient, announcer: Option<Announcer>) {
+    pub(crate) fn watch(
+        self: &Arc<Self>,
+        client: Arc<dyn crate::parts::DirectoryCommands>,
+        announcer: Option<Announce>,
+    ) {
         let watcher = match super::watch::Watcher::start(Arc::downgrade(self), client) {
             Ok(watcher) => Some(watcher),
             Err(error) => {
@@ -215,7 +220,7 @@ impl Dirs {
     /// named) now, as the watcher would.
     pub(crate) fn reload(
         &self,
-        client: &KernelClient,
+        client: &dyn crate::parts::DirectoryCommands,
         name: Option<&str>,
     ) -> Result<Value, Refused> {
         let names: Vec<String> = match name {
@@ -247,7 +252,12 @@ impl Dirs {
 
     /// Compares directory `name` with what it last loaded, and applies what
     /// differs: its hot set, then its programs.
-    pub(crate) fn refresh(&self, client: &KernelClient, name: &str, cause: Cause) -> Value {
+    pub(crate) fn refresh(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        name: &str,
+        cause: Cause,
+    ) -> Value {
         let _changing = lock(&self.changing);
         let Some((dir, attempted)) = lock(&self.loaded)
             .get(name)
@@ -268,7 +278,13 @@ impl Dirs {
         json!({"directory": name, "hot": hot, "warm": warm})
     }
 
-    fn reload_hot(&self, client: &KernelClient, name: &str, dir: &Path, cause: Cause) -> Value {
+    fn reload_hot(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        name: &str,
+        dir: &Path,
+        cause: Cause,
+    ) -> Value {
         let at = crate::log::now();
         match self.reload_declarations(client, name, dir) {
             Ok(done) => {
@@ -312,12 +328,13 @@ impl Dirs {
     /// the reload changes nothing.
     fn reload_declarations(
         &self,
-        client: &KernelClient,
+        client: &dyn crate::parts::DirectoryCommands,
         name: &str,
         dir: &Path,
     ) -> Result<Reloaded, Refused> {
         // 1. The directory is checked as a load checks it.
         let mut checked = self.check(dir)?;
+        self.check_routed(client, dir, &checked)?;
         let identity = checked.identity.clone();
         if checked.name != name {
             return Err(Refused::one(
@@ -485,7 +502,7 @@ impl Dirs {
     /// The warm level: each program whose file changed, appeared or went.
     fn restart_programs(
         &self,
-        client: &KernelClient,
+        client: &dyn crate::parts::DirectoryCommands,
         name: &str,
         dir: &Path,
         cause: Cause,
@@ -586,7 +603,7 @@ impl Dirs {
     /// supervisor says one of them as soon as the spawn returns.
     fn restart_one(
         &self,
-        client: &KernelClient,
+        client: &dyn crate::parts::DirectoryCommands,
         name: &str,
         dir: &Path,
         stem: &str,
@@ -606,7 +623,7 @@ impl Dirs {
     fn announce(&self, kind: Announcement, detail: Value) {
         let announcer = lock(&self.live).as_ref().and_then(|l| l.announcer.clone());
         if let Some(announcer) = announcer {
-            announcer.announce(kind, detail);
+            announcer(kind, detail);
         }
     }
 

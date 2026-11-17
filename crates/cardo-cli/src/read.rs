@@ -126,7 +126,7 @@ pub fn describe(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         .exactly("describe", &["NAME"])?
         .try_into()
         .expect("one");
-    let owner = s.owner()?;
+    let owner = s.addr.owner.clone();
     let first = s.read(
         "registry.discover",
         json!({"operation": name}),

@@ -11,7 +11,6 @@
 
 use super::Dirs;
 use super::reload::Cause;
-use cardo_runtime::service::KernelClient;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 use std::path::Path;
 use std::sync::Weak;
@@ -24,7 +23,10 @@ pub(crate) struct Watcher {
 impl Watcher {
     /// Starts the watcher and its thread. The thread ends when the watcher
     /// is dropped or the directories are.
-    pub(crate) fn start(dirs: Weak<Dirs>, client: KernelClient) -> Result<Watcher, String> {
+    pub(crate) fn start(
+        dirs: Weak<Dirs>,
+        client: std::sync::Arc<dyn crate::parts::DirectoryCommands>,
+    ) -> Result<Watcher, String> {
         let (events, received) = mpsc::channel::<notify::Result<notify::Event>>();
         let inner = notify::recommended_watcher(events).map_err(|e| e.to_string())?;
         std::thread::Builder::new()
@@ -39,7 +41,7 @@ impl Watcher {
                         break;
                     };
                     for name in dirs.touched(&paths) {
-                        dirs.refresh(&client, &name, Cause::Watch);
+                        dirs.refresh(client.as_ref(), &name, Cause::Watch);
                     }
                 }
             })

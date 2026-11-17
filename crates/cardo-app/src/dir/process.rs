@@ -17,7 +17,7 @@
 
 use cardo_execution::codes;
 use cardo_execution::worker::{WorkerConfiguration, WorkerRuntime};
-use cardo_runtime::core_adapter::{CallFactory, WorkerCall};
+use cardo_runtime::core_adapter::{ContextualCallFactory, WorkerCall};
 use cardo_runtime::service::DispatchFailure;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -45,8 +45,9 @@ pub(crate) struct Launch {
 
 pub(crate) struct HandlerProcess {
     launch: Launch,
-    fork: CallFactory,
+    fork: ContextualCallFactory,
     migrations: Vec<Value>,
+    operations: Vec<Value>,
     runtime: Mutex<Option<WorkerRuntime>>,
     registry: Mutex<Option<Arc<cardo_core::RegistrySnapshot>>>,
     pid: AtomicU32,
@@ -92,6 +93,7 @@ impl HandlerProcess {
             launch,
             fork,
             migrations: loaded.migrations.clone(),
+            operations: loaded.operations.clone(),
             pid: AtomicU32::new(runtime.abort_handle().pid),
             runtime: Mutex::new(Some(runtime)),
             registry: Mutex::new(None),
@@ -103,24 +105,6 @@ impl HandlerProcess {
             retired: AtomicBool::new(false),
         };
         Ok((Arc::new(process), loaded))
-    }
-
-    fn registry(
-        &self,
-        snapshot: Arc<cardo_core::RegistrySnapshot>,
-        timeout: Duration,
-    ) -> Result<(), DispatchFailure> {
-        let changed = self
-            .registry
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .is_none_or(|old| old.generation() != snapshot.generation());
-        if changed {
-            self.call_inner("registry.snapshot", snapshot.to_json(), timeout)?;
-            *self.registry.lock().unwrap_or_else(|p| p.into_inner()) = Some(snapshot);
-        }
-        Ok(())
     }
 
     pub(crate) fn rule_graphs(&self) -> &[String] {
@@ -136,8 +120,9 @@ impl HandlerProcess {
         &self,
         input: Value,
         timeout: Duration,
+        snapshot: Arc<cardo_core::RegistrySnapshot>,
     ) -> Result<Value, DispatchFailure> {
-        self.call_inner("rules.validate", input, timeout)
+        self.call_context("rules.validate", input, timeout, Some(snapshot), false)
     }
 
     /// Refuses new calls, then waits until every admitted call's
@@ -181,6 +166,7 @@ impl HandlerProcess {
         from: u64,
         payload: Value,
         timeout: Duration,
+        snapshot: Option<Arc<cardo_core::RegistrySnapshot>>,
     ) -> Option<Result<Value, DispatchFailure>> {
         if !self
             .migrations
@@ -191,10 +177,12 @@ impl HandlerProcess {
         }
         // This is called by the owner during a registry transaction, not
         // an admitted operation; no in-flight completion is owed.
-        Some(self.call_inner(
+        Some(self.call_context(
             "handlers.migrate",
             json!({"type": type_name, "from_version": from, "payload": payload}),
             timeout,
+            snapshot,
+            false,
         ))
     }
 
@@ -238,34 +226,13 @@ impl HandlerProcess {
         }
     }
 
-    /// One call. `Ok` or `Err`, the second member says whether it was
-    /// admitted, so [`Call::finished`] releases it.
-    fn call(
+    pub(crate) fn call_context(
         &self,
         operation: &str,
         input: Value,
         timeout: Duration,
-    ) -> (Result<Value, DispatchFailure>, bool) {
-        if self.draining.load(Ordering::SeqCst) {
-            let refused = refusal(
-                "directory_unloading",
-                &format!("directory {} is unloading", self.launch.name),
-                &format!(
-                    "load the directory again with `cardo <mount> load {}`",
-                    self.launch.dir.display()
-                ),
-            );
-            return (Err(refused), false);
-        }
-        self.admitted();
-        (self.call_inner(operation, input, timeout), true)
-    }
-
-    fn call_inner(
-        &self,
-        operation: &str,
-        input: Value,
-        timeout: Duration,
+        snapshot: Option<Arc<cardo_core::RegistrySnapshot>>,
+        observation: bool,
     ) -> Result<Value, DispatchFailure> {
         // A rule queues behind the directory's handler, but that wait is
         // part of its extension-check bound, not an unbounded mutex wait.
@@ -288,11 +255,17 @@ impl HandlerProcess {
         *busy = true;
         drop(busy);
         let _turn = Turn(self);
-        let timeout = deadline.saturating_duration_since(Instant::now());
         let mut slot = self
             .runtime
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if slot.is_none() && observation {
+            return Err(refusal(
+                codes::RESOURCE_CURRENTNESS_UNAVAILABLE,
+                "resource observation cannot restart a handler process",
+                "prepare a new evaluation",
+            ));
+        }
         if slot.is_none() && self.retired.load(Ordering::SeqCst) {
             return Err(refusal(
                 "registry_generation_moved",
@@ -305,7 +278,7 @@ impl HandlerProcess {
         }
         if slot.is_none() {
             // The last one died or timed out: a fresh process, loaded again.
-            let (runtime, loaded) = spawn(&self.launch)?;
+            let (runtime, loaded) = spawn_before(&self.launch, Some(deadline))?;
             if let Some(first) = loaded.violations.first() {
                 return Err(refusal(
                     "program_unavailable",
@@ -326,16 +299,48 @@ impl HandlerProcess {
                     .unwrap_or_else(|p| p.into_inner())
                     .as_ref()
             {
-                runtime
-                    .call("registry.snapshot", snapshot.to_json())
-                    .map_err(|e| {
-                        refusal("program_unavailable", &e.to_string(), "retry the call")
-                    })?;
+                cardo_execution::worker::WorkerBackend::call_bounded(
+                    &mut runtime,
+                    "registry.snapshot",
+                    snapshot.to_json(),
+                    deadline.saturating_duration_since(Instant::now()),
+                )
+                .map_err(|e| refusal("program_unavailable", &e.to_string(), "retry the call"))?;
             }
             self.pid.store(runtime.abort_handle().pid, Ordering::SeqCst);
             *slot = Some(runtime);
         }
         let runtime = slot.as_mut().expect("started above");
+        if let Some(snapshot) = snapshot {
+            let changed = self
+                .registry
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(old, &snapshot));
+            if changed {
+                cardo_execution::worker::WorkerBackend::call_bounded(
+                    runtime,
+                    "registry.snapshot",
+                    snapshot.to_json(),
+                    deadline.saturating_duration_since(Instant::now()),
+                )
+                .map_err(|e| DispatchFailure {
+                    code: e.code,
+                    message: e.message,
+                    details: e.details,
+                })?;
+                *self.registry.lock().unwrap_or_else(|p| p.into_inner()) = Some(snapshot);
+            }
+        }
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        if timeout.is_zero() {
+            return Err(refusal(
+                codes::CALL_TIMEOUT,
+                "handler deadline elapsed",
+                "retry within the deadline",
+            ));
+        }
         match cardo_execution::worker::WorkerBackend::call_bounded(
             runtime, operation, input, timeout,
         ) {
@@ -392,6 +397,13 @@ impl HandlerProcess {
 }
 
 fn spawn(launch: &Launch) -> Result<(WorkerRuntime, Loaded), DispatchFailure> {
+    spawn_before(launch, None)
+}
+
+fn spawn_before(
+    launch: &Launch,
+    deadline: Option<Instant>,
+) -> Result<(WorkerRuntime, Loaded), DispatchFailure> {
     let unavailable = |message: String| {
         refusal(
             "handler_process_failed",
@@ -399,23 +411,32 @@ fn spawn(launch: &Launch) -> Result<(WorkerRuntime, Loaded), DispatchFailure> {
             "check the directory's interpreter starts: `cardo-proof`'s or `cardo`'s runtime.json, or CARDO_PYTHON",
         )
     };
-    let (mut runtime, _) = WorkerRuntime::start(&launch.worker, &[]).map_err(|error| {
+    let started = match deadline {
+        Some(deadline) => WorkerRuntime::start_bounded(&launch.worker, &[], deadline),
+        None => WorkerRuntime::start(&launch.worker, &[]),
+    };
+    let (mut runtime, _) = started.map_err(|error| {
         unavailable(format!(
             "the handler process of {} did not start: {error}",
             launch.name
         ))
     })?;
-    let answer = runtime
-        .call(
+    let arguments = json!({"dir": launch.dir, "name": launch.name, "app":launch.app, "socket": launch.socket, "sources":launch.sources,"ledgers":launch.ledgers});
+    let answer = match deadline {
+        Some(deadline) => cardo_execution::worker::WorkerBackend::call_bounded(
+            &mut runtime,
             "handlers.load",
-            json!({"dir": launch.dir, "name": launch.name, "app":launch.app, "socket": launch.socket, "sources":launch.sources,"ledgers":launch.ledgers}),
-        )
-        .map_err(|error| {
-            unavailable(format!(
-                "the handler process of {} did not load: {error}",
-                launch.name
-            ))
-        })?;
+            arguments,
+            deadline.saturating_duration_since(Instant::now()),
+        ),
+        None => runtime.call("handlers.load", arguments),
+    }
+    .map_err(|error| {
+        unavailable(format!(
+            "the handler process of {} did not load: {error}",
+            launch.name
+        ))
+    })?;
     let list = |key: &str| answer[key].as_array().cloned().unwrap_or_default();
     Ok((
         runtime,
@@ -442,6 +463,8 @@ pub(crate) struct Call {
     /// The last call was admitted and its completion is not yet with the
     /// owner.
     admitted: bool,
+    registry: Option<Arc<cardo_core::RegistrySnapshot>>,
+    fork: Option<ContextualCallFactory>,
 }
 
 impl Call {
@@ -449,21 +472,37 @@ impl Call {
         Call {
             process,
             admitted: false,
+            registry: None,
+            fork: None,
         }
     }
 }
 
 impl WorkerCall for Call {
+    fn owner_context(&mut self, name: &str, announcer: cardo_runtime::core_adapter::Announcer) {
+        let calls = self.process.launch.calls.for_owner(name, announcer);
+        self.fork = Some(super::long::factory(
+            self.process.launch.clone(),
+            &self.process.operations,
+            calls,
+            self.process.launch.sources.clone(),
+            self.process.launch.limit,
+            cardo_execution::worker::WorkerAbort {
+                pid: self.process.pid.load(Ordering::SeqCst),
+            },
+        ));
+    }
     fn registry(
         &mut self,
         snapshot: Arc<cardo_core::RegistrySnapshot>,
-        timeout: Duration,
+        _timeout: Duration,
     ) -> Result<(), DispatchFailure> {
-        self.process.registry(snapshot, timeout)
+        self.registry = Some(snapshot);
+        Ok(())
     }
 
-    fn fork_factory(&self) -> Option<CallFactory> {
-        Some(self.process.fork.clone())
+    fn contextual_fork_factory(&self) -> Option<ContextualCallFactory> {
+        Some(self.fork.as_ref().unwrap_or(&self.process.fork).clone())
     }
     fn migrate(
         &mut self,
@@ -472,7 +511,8 @@ impl WorkerCall for Call {
         payload: Value,
         timeout: Duration,
     ) -> Option<Result<Value, DispatchFailure>> {
-        self.process.migrate(type_name, from, payload, timeout)
+        self.process
+            .migrate(type_name, from, payload, timeout, self.registry.clone())
     }
 
     fn call(
@@ -481,9 +521,17 @@ impl WorkerCall for Call {
         input: Value,
         timeout: Duration,
     ) -> Result<Value, DispatchFailure> {
-        let (answer, admitted) = self.process.call(operation, input, timeout);
-        self.admitted = admitted;
-        answer
+        if self.process.draining.load(Ordering::SeqCst) {
+            return Err(refusal(
+                "directory_unloading",
+                "directory is unloading",
+                "retry after loading",
+            ));
+        }
+        self.process.admitted();
+        self.admitted = true;
+        self.process
+            .call_context(operation, input, timeout, self.registry.clone(), false)
     }
 
     fn finished(&mut self) {
@@ -492,9 +540,7 @@ impl WorkerCall for Call {
         }
     }
 
-    fn shutdown(&mut self) {
-        self.process.stop();
-    }
+    fn shutdown(&mut self) {} // Dirs owns the shared process lifetime.
 }
 
 /// `operations/*.py` under `dir`, so a directory with no Python starts no

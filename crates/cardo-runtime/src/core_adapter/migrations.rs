@@ -257,16 +257,31 @@ where
     ) -> Result<Prepared<D::Edit>, DispatchFailure> {
         let mut prepared = Vec::new();
         for (id, graph) in &self.graphs {
-            let edits = self.migration_edits(graph.graph_data(), context, reload, replacement)?;
-            if edits.is_empty() {
+            let stage = (|| {
+                let edits =
+                    self.migration_edits(graph.graph_data(), context, reload, replacement)?;
+                if edits.is_empty() {
+                    return Ok(None);
+                }
+                let stage = crate::guard::guarded("migration", || {
+                    graph.stage_migrations(
+                        edits,
+                        Origin::new("registry.migrate", "kernel"),
+                        context,
+                    )
+                })
+                .map_err(|p| p.refusal("migration", crate::guard::Effect::None))?
+                .map_err(refused)?;
+                self.check_migration_stage(id, stage, reload, replacement)
+                    .map(Some)
+            })()
+            .map_err(|mut error: DispatchFailure| {
+                error.details["graph"] = json!(id);
+                error
+            })?;
+            let Some(stage) = stage else {
                 continue;
-            }
-            let stage = crate::guard::guarded("migration", || {
-                graph.stage_migrations(edits, Origin::new("registry.migrate", "kernel"), context)
-            })
-            .map_err(|p| p.refusal("migration", crate::guard::Effect::None))?
-            .map_err(refused)?;
-            let stage = self.check_migration_stage(id, stage, reload, replacement)?;
+            };
             prepared.push((id.clone(), stage));
         }
         Ok(prepared)

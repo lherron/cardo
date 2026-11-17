@@ -19,8 +19,10 @@ def connect(config):
 def check(config):
     """A live multi-owner source must be qualified at load, not first run."""
     try:
-        with connect(config):
-            pass
+        with connect(config) as client:
+            if config['source'].get('owner') is None and client.call('owner.list').get('default') is None:
+                raise Refused('a graph/feed source needs a configured default or named owner',
+                              {'fix': 'set source.owner to an owner from owner.list'}, code='owner_required')
     except (OSError, Disconnected):
         pass
     except Refused as error:

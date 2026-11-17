@@ -49,7 +49,7 @@ pub fn card(s: &mut Session, words: &[String]) -> Result<(), Fail> {
             return Ok(());
         }
     }
-    let owner = s.owner()?;
+    let owner = s.addr.owner.clone();
     let result = s
         .read("registry.discover", json!({"card": true}), owner.as_deref())?
         .result;
@@ -115,6 +115,25 @@ fn search(root: &Path, terms: &[String]) -> Result<(), Fail> {
             let addr = Address::parse(&entry.mount)?;
             let mut s = Session::open(root, &addr)?;
             let listed = s.read("owner.list", json!({}), None)?.result;
+            let app_scope = s.at(None);
+            tx.execute_batch("SAVEPOINT refresh_app_scope")
+                .map_err(index_error)?;
+            match refresh(&tx, &mut s, None, &app_scope) {
+                Ok(()) => {
+                    tx.execute_batch("RELEASE refresh_app_scope")
+                        .map_err(index_error)?;
+                    live.insert(app_scope);
+                }
+                Err(Fail::Refused(error)) if error["code"] == "owner_required" => {
+                    tx.execute_batch("ROLLBACK TO refresh_app_scope; RELEASE refresh_app_scope")
+                        .map_err(index_error)?;
+                }
+                Err(error) => {
+                    tx.execute_batch("ROLLBACK TO refresh_app_scope; RELEASE refresh_app_scope")
+                        .map_err(index_error)?;
+                    errors.push(json!({"address":app_scope,"error":error.error()}));
+                }
+            }
             for owner in listed["owners"]
                 .as_array()
                 .into_iter()
@@ -124,7 +143,7 @@ fn search(root: &Path, terms: &[String]) -> Result<(), Fail> {
                 let scope = s.at(Some(owner));
                 tx.execute_batch("SAVEPOINT refresh_scope")
                     .map_err(index_error)?;
-                let updated = refresh(&tx, &mut s, owner, &scope);
+                let updated = refresh(&tx, &mut s, Some(owner), &scope);
                 match updated {
                     Ok(()) => {
                         tx.execute_batch("RELEASE refresh_scope")
@@ -177,9 +196,13 @@ fn search(root: &Path, terms: &[String]) -> Result<(), Fail> {
     Ok(())
 }
 
-fn refresh(db: &Connection, s: &mut Session, owner: &str, scope: &str) -> Result<(), Fail> {
-    let incarnation =
-        s.read("resync", json!({}), Some(owner))?.result["host_incarnation"].to_string();
+fn refresh(db: &Connection, s: &mut Session, owner: Option<&str>, scope: &str) -> Result<(), Fail> {
+    let incarnation = match owner {
+        Some(owner) => {
+            s.read("resync", json!({}), Some(owner))?.result["host_incarnation"].to_string()
+        }
+        None => json!({"pid":s.entry.pid,"started_at":s.entry.raw["started_at"]}).to_string(),
+    };
     let cached: Option<(String, String)> = db
         .query_row(
             "SELECT incarnation, generation FROM generations WHERE scope = ?1",
@@ -193,11 +216,7 @@ fn refresh(db: &Connection, s: &mut Session, owner: &str, scope: &str) -> Result
     {
         let generation: u64 = generation.parse().map_err(index_error)?;
         let delta = s
-            .read(
-                "registry.discover",
-                json!({"since": generation}),
-                Some(owner),
-            )?
+            .read("registry.discover", json!({"since": generation}), owner)?
             .result;
         if delta["generation"].as_u64() == Some(generation) {
             return Ok(());
@@ -205,12 +224,12 @@ fn refresh(db: &Connection, s: &mut Session, owner: &str, scope: &str) -> Result
     }
     // Fetch the whole scope before changing its index. A concurrent reload
     // cannot mix guide bodies from different generations into the cache.
-    let catalog = s.read("registry.discover", json!({}), Some(owner))?.result;
+    let catalog = s.read("registry.discover", json!({}), owner)?.result;
     let generation = catalog["generation"]
         .as_u64()
         .ok_or_else(|| index_error("discovery omitted generation"))?;
     let card = s
-        .read("registry.discover", json!({"card": true}), Some(owner))?
+        .read("registry.discover", json!({"card": true}), owner)?
         .result;
     let mut docs = Vec::new();
     for family in [
@@ -247,7 +266,7 @@ fn refresh(db: &Connection, s: &mut Session, owner: &str, scope: &str) -> Result
             .as_str()
             .ok_or_else(|| index_error("guide omitted name"))?;
         let got = s
-            .read("registry.discover", json!({"guide": name}), Some(owner))?
+            .read("registry.discover", json!({"guide": name}), owner)?
             .result;
         if got["generation"].as_u64() != Some(generation) {
             return Err(index_error("registry moved during search; search again"));
@@ -280,7 +299,7 @@ fn refresh(db: &Connection, s: &mut Session, owner: &str, scope: &str) -> Result
 
 /// The owner's guide list, or one guide's full text.
 pub fn guides(s: &mut Session, words: &[String]) -> Result<(), Fail> {
-    let owner = s.owner()?;
+    let owner = s.addr.owner.clone();
     let args = match words {
         [] => json!({"card": true}),
         [topic] => json!({"guide": topic}),

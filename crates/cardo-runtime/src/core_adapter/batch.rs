@@ -506,14 +506,17 @@ where
         } else {
             graph.batch_adopt_ids(&mut run.batch, &view);
         }
+        let write = entry.declaration.effect.is_write();
         let result = outcome
-            .map_err(|panic| panic.refusal(op, crate::guard::graph_call_effect()))?
+            .map_err(|panic| {
+                handler_failure(panic.refusal(op, crate::guard::graph_call_effect()), write)
+            })?
             .map_err(|error| rooted(refused(error), &wire_edits))?;
         entry
             .declaration
             .output
             .check(&result.value, "output")
-            .map_err(output_refused)?;
+            .map_err(|v| invalid_handler_output(v, write))?;
         if let Some(edits) = result.edits {
             crate::guard::guarded(op, || graph.batch_apply(&mut run.batch, edits, &context))
                 .map_err(|panic| panic.refusal(op, crate::guard::graph_call_effect()))?
@@ -580,8 +583,14 @@ where
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let index = run.next;
         let op = run.calls[index].0.op.clone();
+        let write = self
+            .context()
+            .registry()
+            .operations()
+            .get(&op)
+            .is_some_and(|e| e.declaration.effect.is_write());
         let applied = (|| {
-            let reply = completion.result?;
+            let reply = completion.result.map_err(|f| handler_failure(f, write))?;
             if run.batch.generation() != self.registry.generation() {
                 return Err(failure(
                     "registry_generation_moved",
@@ -602,7 +611,7 @@ where
                     .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
                 output
                     .check(&proposed.value, "output")
-                    .map_err(output_refused)?;
+                    .map_err(|v| invalid_handler_output(v, write))?;
                 // The lane is held for the entire batch; this snapshot's
                 // reads cannot race another commit. Decode core edits on
                 // the candidate, including nodes earlier calls created.
@@ -628,7 +637,7 @@ where
                 .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
             output
                 .check(&proposed.value, "output")
-                .map_err(output_refused)?;
+                .map_err(|v| invalid_handler_output(v, write))?;
             if proposed.generation != run.batch.generation() {
                 return Err(failure(
                     "registry_generation_moved",

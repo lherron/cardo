@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 pub(crate) struct Calls {
     inner: Arc<Mutex<State>>,
     announcer: Arc<Mutex<Option<Announcer>>>,
+    owner: Option<String>,
+    command: Option<cardo_runtime::service::CommandId>,
 }
 #[derive(Default)]
 struct State {
@@ -59,10 +61,26 @@ pub(crate) struct Ticket {
     calls: Calls,
 }
 impl Calls {
-    pub(crate) fn connect(&self, announcer: Announcer) {
-        *self.announcer.lock().expect("announcer") = Some(announcer);
+    pub(crate) fn for_owner(&self, name: &str, announcer: Announcer) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            announcer: Arc::new(Mutex::new(Some(announcer))),
+            owner: Some(name.into()),
+            command: self.command,
+        }
     }
-    fn emit(&self, kind: Announcement, detail: Value) {
+    pub(crate) fn with_command(&self, command: cardo_runtime::service::CommandId) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            announcer: self.announcer.clone(),
+            owner: self.owner.clone(),
+            command: Some(command),
+        }
+    }
+    fn emit(&self, kind: Announcement, mut detail: Value) {
+        if let Some(command) = self.command {
+            detail["__cardo_call_cause"] = json!(command);
+        }
         if let Some(announcer) = &*self.announcer.lock().expect("announcer") {
             announcer.announce(kind, detail);
         }

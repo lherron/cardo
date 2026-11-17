@@ -1202,3 +1202,20 @@ pub(super) fn with_batch(discovery: &mut Value, seconds: u64) {
         operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     }
 }
+
+/// Shared protocol-3 declaration augmentation, without any owner projection.
+pub fn protocol3(catalog: &mut Value, registry: &RegistrySnapshot, batch_seconds: u64) {
+    for operation in catalog["operations"].as_array_mut().into_iter().flatten() {
+        if let Some(entry) = operation["name"]
+            .as_str()
+            .and_then(|name| registry.operations().get(name))
+        {
+            operation["replaces"] = json!(entry.declaration.replaces);
+        }
+    }
+    for node in catalog["node_types"].as_array_mut().into_iter().flatten() {
+        node["address_fields"] = json!(crate::wire3::card::address_fields(&node["payload"]));
+    }
+    catalog["guides"] = guides(registry);
+    with_batch(catalog, batch_seconds);
+}

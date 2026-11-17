@@ -54,7 +54,7 @@ pub struct Owners {
     retirements: Mutex<BTreeMap<String, u64>>,
     /// The discoveries this wire has answered, per owner and retirement
     /// epoch, by generation: what `registry.discover {since}` diffs against.
-    seen: Mutex<BTreeMap<(String, u64), BTreeMap<u64, Value>>>,
+    seen: Mutex<BTreeMap<(Option<String>, u64), BTreeMap<u64, Value>>>,
     next: AtomicU64,
 }
 
@@ -252,10 +252,27 @@ impl Owners {
                 }),
             );
         }
-        let mut catalog = reply["result"].clone();
+        let catalog = reply["result"].clone();
         let Kind::Routed { router, operations } = &self.kind else {
             return Ok(catalog);
         };
+        self.merge_host(catalog, router.as_ref(), operations)
+    }
+    fn app_catalog(&self) -> Result<Option<Value>, Refusal> {
+        let Kind::Routed { router, operations } = &self.kind else {
+            return Ok(None);
+        };
+        router
+            .app_catalog()?
+            .map(|catalog| self.merge_host(catalog, router.as_ref(), operations))
+            .transpose()
+    }
+    fn merge_host(
+        &self,
+        mut catalog: Value,
+        router: &dyn OwnerRouter,
+        operations: &[OperationDeclaration],
+    ) -> Result<Value, Refusal> {
         let entries = catalog["operations"]
             .as_array_mut()
             .expect("discovery operations");
@@ -297,12 +314,15 @@ impl Owners {
     /// lookup of the ones kept before it.
     fn remember(
         &self,
-        name: &str,
+        name: Option<&str>,
         generation: u64,
         catalog: &Value,
         since: Option<u64>,
     ) -> Option<Value> {
-        let key = (name.to_owned(), self.epoch(name));
+        let key = (
+            name.map(str::to_owned),
+            name.map_or(0, |name| self.epoch(name)),
+        );
         let mut seen = lock(&self.seen);
         let kept = seen.entry(key).or_default();
         let before = since.and_then(|since| kept.get(&since).cloned());
@@ -568,6 +588,30 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             let answer = json!({"id": request.id, "ok": true, "result": {"detached": true}});
             let _ = send(&mut log, &answer, Some(&op));
             break;
+        }
+        if op == "registry.discover" && request.owner.is_none() && owners.default().is_none() {
+            match owners.app_catalog() {
+                Ok(Some(catalog)) => {
+                    first = false;
+                    let generation = catalog["generation"].clone();
+                    let mut answer = match Narrow::parse(&request.args) {
+                        Ok(narrow) => discovery_projection(owners, None, catalog, narrow, &request),
+                        Err(failure) => refused(request.id.clone(), failure),
+                    };
+                    answer["generation"] = generation;
+                    if send(&mut log, &answer, Some(&op)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                Ok(None) => {}
+                Err(failure) => {
+                    if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            }
         }
         let (name, endpoint) = match owners.resolve(request.owner.as_deref(), conn, single.as_ref())
         {
@@ -893,15 +937,21 @@ fn host(
     let endpoint = match (request.owner.as_deref(), owners.default()) {
         (None, None) => None,
         (owner, _) => match owners.resolve(owner, conn, single) {
-            Ok((_, endpoint)) => Some(endpoint),
+            Ok((name, endpoint)) => Some((name, endpoint)),
             Err(failure) => return names::reply_out("", refused(request.id.clone(), failure)),
         },
     };
     let result = endpoint
         .as_ref()
-        .map_or(Ok(Value::Null), |endpoint| owners.catalog(endpoint))
+        .map_or(Ok(Value::Null), |(_, endpoint)| owners.catalog(endpoint))
         .and_then(|_| {
-            router.host_op_with_caller(conn, &request.op, &request.args, request.caller.as_ref())
+            router.host_op_for_owner(
+                conn,
+                endpoint.as_ref().map(|(name, _)| name.as_str()),
+                &request.op,
+                &request.args,
+                request.caller.as_ref(),
+            )
         });
     let answer = match result {
         Ok(value) => json!({"id": request.id, "ok": true, "result": value}),
@@ -909,7 +959,7 @@ fn host(
     };
     let answer = names::reply_out("", answer);
     match endpoint {
-        Some(endpoint) => with_generation(answer, &endpoint.client),
+        Some((_, endpoint)) => with_generation(answer, &endpoint.client),
         None => answer,
     }
 }
@@ -917,7 +967,7 @@ fn host(
 /// The generation observed after answering: clients refresh their catalogue
 /// before their next call when this moves (lattice v1 §7).
 fn with_generation(mut reply: Value, client: &KernelClient) -> Value {
-    if let Ok(snapshot) = client.snapshot() {
+    if let Ok(snapshot) = client.snapshot_for_graph(None) {
         reply["generation"] = json!(snapshot.registry_generation);
     }
     reply
@@ -929,10 +979,21 @@ fn discover(owners: &Owners, name: &str, endpoint: &Endpoint, request: &Request)
         Ok(narrow) => narrow,
         Err(failure) => return refused(id, failure),
     };
-    let mut catalog = match owners.catalog(endpoint) {
+    let catalog = match owners.catalog(endpoint) {
         Ok(catalog) => catalog,
         Err(failure) => return names::reply_out("", refused(id, failure)),
     };
+    discovery_projection(owners, Some(name), catalog, narrow, request)
+}
+fn discovery_projection(
+    owners: &Owners,
+    owner: Option<&str>,
+    mut catalog: Value,
+    narrow: Narrow,
+    request: &Request,
+) -> Value {
+    let id = request.id.clone();
+    let name = owner.unwrap_or("");
     let guides: Vec<Value> = catalog["guides"].as_array().cloned().unwrap_or_default();
     let mut graphs: Vec<String> = catalog["graphs"]
         .as_array()
@@ -965,7 +1026,7 @@ fn discover(owners: &Owners, name: &str, endpoint: &Endpoint, request: &Request)
         Narrow::Since(since) => Some(since),
         _ => None,
     };
-    let previous = owners.remember(name, generation, &catalog, since);
+    let previous = owners.remember(owner, generation, &catalog, since);
     let result = match narrow {
         Narrow::Whole => Ok(catalog),
         Narrow::Operation(wanted) => entry(&catalog, "operations", "name", &wanted, "operation")
@@ -994,7 +1055,9 @@ fn discover(owners: &Owners, name: &str, endpoint: &Endpoint, request: &Request)
         Narrow::Card => {
             let card = card::owner(name, &catalog, &graphs, &guides);
             let mut body = card.to_json();
-            body["owner"] = json!(name);
+            if let Some(owner) = owner {
+                body["owner"] = json!(owner);
+            }
             let guides: Vec<Value> = guides
                 .iter()
                 .map(|guide| json!({"name": guide["name"], "provider": guide["provider"]}))

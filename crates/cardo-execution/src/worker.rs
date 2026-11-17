@@ -332,6 +332,23 @@ impl WorkerRuntime {
         configuration: &WorkerConfiguration,
         dirs: &[PathBuf],
     ) -> Result<(Self, Value), ExecutionError> {
+        Self::start_before(configuration, dirs, None)
+    }
+
+    /// Start within one enclosing deadline, including readiness and activation.
+    pub fn start_bounded(
+        configuration: &WorkerConfiguration,
+        dirs: &[PathBuf],
+        deadline: Instant,
+    ) -> Result<(Self, Value), ExecutionError> {
+        Self::start_before(configuration, dirs, Some(deadline))
+    }
+
+    fn start_before(
+        configuration: &WorkerConfiguration,
+        dirs: &[PathBuf],
+        deadline: Option<Instant>,
+    ) -> Result<(Self, Value), ExecutionError> {
         let ready = Instant::now();
         let (child, stdin, stdout) = spawn(configuration)?;
         let mut runtime = WorkerRuntime {
@@ -350,11 +367,18 @@ impl WorkerRuntime {
         };
         // The interpreter is not "ready" when the process exists; it is ready
         // when it answers. Measure the first answer, not the fork.
-        runtime.call("worker.runtime_info", json!({}))?;
+        match deadline {
+            Some(deadline) => runtime.call_bounded_inner(
+                "worker.runtime_info",
+                json!({}),
+                deadline.saturating_duration_since(Instant::now()),
+            )?,
+            None => runtime.call("worker.runtime_info", json!({}))?,
+        };
         runtime.cold.runtime_ready_ns = ready.elapsed().as_nanos();
 
         let activating = Instant::now();
-        let activated = runtime.activate(dirs)?;
+        let activated = runtime.activate_before(dirs, deadline)?;
         runtime.cold.activate_ns = activating.elapsed().as_nanos();
         Ok((runtime, activated))
     }
@@ -546,7 +570,23 @@ impl WorkerRuntime {
     }
 
     pub fn activate(&mut self, dirs: &[PathBuf]) -> Result<Value, ExecutionError> {
-        let activated = self.call_inner("worker.activate", json!({ "extension_dirs": dirs }))?;
+        self.activate_before(dirs, None)
+    }
+
+    fn activate_before(
+        &mut self,
+        dirs: &[PathBuf],
+        deadline: Option<Instant>,
+    ) -> Result<Value, ExecutionError> {
+        let arguments = json!({ "extension_dirs": dirs });
+        let activated = match deadline {
+            Some(deadline) => self.call_bounded_inner(
+                "worker.activate",
+                arguments,
+                deadline.saturating_duration_since(Instant::now()),
+            )?,
+            None => self.call_inner("worker.activate", arguments)?,
+        };
         self.last_known_types = activated
             .get("activated")
             .and_then(Value::as_array)

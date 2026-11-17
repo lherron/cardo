@@ -175,11 +175,80 @@ pub struct CancelReport {
     pub queued_jobs_preserved: Vec<String>,
 }
 
+/// The one owner-reduced table and ordered change outbox. Clones never copy jobs.
+#[derive(Clone)]
+pub struct JobAuthority {
+    jobs: Arc<Mutex<Jobs>>,
+    changes: Arc<Mutex<Vec<Value>>>,
+    started: Instant,
+}
+impl JobAuthority {
+    pub fn jobs(&self) -> Arc<Mutex<Jobs>> {
+        self.jobs.clone()
+    }
+    pub fn now_ns(&self) -> u128 {
+        self.started.elapsed().as_nanos()
+    }
+    pub fn drain(&self) -> Vec<Value> {
+        std::mem::take(&mut *self.changes.lock().expect("job changes"))
+    }
+    pub fn invalidate_jobs<F>(
+        &self,
+        reason: &str,
+        detail: Value,
+        keep_for_inspection: bool,
+        selected: F,
+    ) -> Vec<Value>
+    where
+        F: Fn(&Job) -> bool,
+    {
+        let now = self.now_ns();
+        let mut table = self.jobs.lock().expect("jobs");
+        let mut invalidated = Vec::new();
+        let mut changes = Vec::new();
+        for id in table.job_ids() {
+            let job = table.get_mut(&id).expect("present");
+            if !selected(job) {
+                continue;
+            }
+            if job.inspection_retained {
+                job.release(reason, now, None);
+                changes.push(job.status());
+                continue;
+            }
+            if !matches!(
+                job.state,
+                JobState::Queued | JobState::Running | JobState::Succeeded
+            ) {
+                continue;
+            }
+            let previous = job.state;
+            job.state = JobState::Obsolete;
+            job.cancel_requested = true;
+            job.cancel.store(true, Ordering::SeqCst);
+            job.invalidation = Some(json!({"reason": reason, "detail": detail,
+                "previous_state": previous.as_str(), "callback_still_running": !job.executor_retired, "at_ns": now}));
+            job.inspection_retained =
+                keep_for_inspection && previous == JobState::Succeeded && job.result.is_some();
+            if !job.inspection_retained {
+                job.release(reason, now, None);
+            }
+            changes.push(job.status());
+            invalidated
+                .push(json!({"job_id": id, "previous_state": previous.as_str(), "reason": reason}));
+        }
+        self.changes.lock().expect("job changes").extend(changes);
+        drop(table);
+        invalidated
+    }
+}
+
 /// The evaluation service: one executor thread, one backend, one queue.
 pub struct EvaluationService<D: ExecutionDomain> {
     jobs: Arc<Mutex<Jobs>>,
     events: (Sender<Event>, Receiver<Event>),
-    changes: Vec<Value>,
+    changes: Arc<Mutex<Vec<Value>>>,
+    completion_observer: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     waker: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     tx: Option<Sender<Command<D>>>,
     handle: Option<JoinHandle<()>>,
@@ -218,7 +287,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         EvaluationService {
             jobs: Arc::new(Mutex::new(Jobs::default())),
             events: channel(),
-            changes: Vec::new(),
+            changes: Arc::default(),
+            completion_observer: None,
             waker: Arc::new(Mutex::new(None)),
             tx: None,
             handle: None,
@@ -250,6 +320,17 @@ impl<D: ExecutionDomain> EvaluationService<D> {
                 | Event::Finished(id, now, _, _)
                 | Event::Skipped(id, now) => (id.clone(), *now),
             };
+            if matches!(&event, Event::Finished(_, _, Ok(_), _))
+                && let Some(observe) = &self.completion_observer
+            {
+                let needed = self
+                    .jobs()
+                    .get(&id)
+                    .is_some_and(|job| !job.state.terminal() && !job.resources.is_null());
+                if needed {
+                    observe(&id);
+                }
+            }
             let mut table = self.jobs();
             let before: Vec<_> = table
                 .iter()
@@ -312,14 +393,26 @@ impl<D: ExecutionDomain> EvaluationService<D> {
                     changes.push(other.status());
                 }
             }
+            self.changes.lock().expect("job changes").extend(changes);
             drop(table);
-            self.changes.extend(changes);
         }
-        std::mem::take(&mut self.changes)
+        std::mem::take(&mut *self.changes.lock().expect("job changes"))
     }
 
     pub fn next_identity_nonce(&self) -> u64 {
         self.next_job + 1
+    }
+
+    pub fn authority(&self) -> JobAuthority {
+        JobAuthority {
+            jobs: self.jobs.clone(),
+            changes: self.changes.clone(),
+            started: self.started,
+        }
+    }
+    /// Runs only before admitting a new successful completion, never on idle polls.
+    pub fn set_completion_observer(&mut self, observer: Arc<dyn Fn(&str) + Send + Sync>) {
+        self.completion_observer = Some(observer);
     }
 
     pub fn shared_jobs(&self) -> Arc<Mutex<Jobs>> {
@@ -446,6 +539,15 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         binding: ExecutionBinding,
         input: JobInput<D::Submission>,
     ) -> Result<SubmitReceipt, ExecutionError> {
+        self.submit_with_resources(binding, input, Value::Null)
+    }
+
+    pub fn submit_with_resources(
+        &mut self,
+        binding: ExecutionBinding,
+        input: JobInput<D::Submission>,
+        resources: Value,
+    ) -> Result<SubmitReceipt, ExecutionError> {
         if let Some(receipt) = self.join(&binding) {
             return Ok(receipt);
         }
@@ -465,6 +567,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
                 binding: binding.clone(),
                 state: JobState::Queued,
                 result: None,
+                resources,
                 payload_bytes: 0,
                 diagnostics: Vec::new(),
                 domain_diagnostics: Value::Null,
@@ -501,13 +604,13 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             jobs.retire(&id, self.now_ns());
             let status = jobs.get(&id).expect("present").status();
             drop(jobs);
-            self.changes.push(status);
+            self.changes.lock().expect("job changes").push(status);
             return Err(ExecutionError::new(
                 codes::INTERNAL_ERROR,
                 "executor stopped",
             ));
         }
-        self.changes.push(status);
+        self.changes.lock().expect("job changes").push(status);
         Ok(SubmitReceipt {
             job_id: id,
             state: JobState::Queued,
@@ -543,7 +646,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
     /// "finished" is exactly how obsolete work strands the queue.
     pub fn cancel(&mut self, job_id: &str) -> Result<CancelReport, ExecutionError> {
         let recorded = self.poll();
-        self.changes.extend(recorded);
+        self.changes.lock().expect("job changes").extend(recorded);
         let now = self.now_ns();
         let executing = self.executing();
         let is_executing = executing.as_deref() == Some(job_id);
@@ -587,7 +690,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             .map(|job| job.state)
             .unwrap_or(JobState::Canceled);
         let status = self.jobs().get(job_id).expect("present").status();
-        self.changes.push(status);
+        self.changes.lock().expect("job changes").push(status);
         Ok(CancelReport {
             job_id: job_id.to_string(),
             state,
@@ -644,44 +747,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
     where
         F: Fn(&Job) -> bool,
     {
-        let now = self.now_ns();
-        let mut table = self.jobs();
-        let mut invalidated = Vec::new();
-        let mut changes = Vec::new();
-        for id in table.job_ids() {
-            let job = table.get_mut(&id).expect("present");
-            if !selected(job) {
-                continue;
-            }
-            if job.inspection_retained {
-                job.release(reason, now, None);
-                changes.push(job.status());
-                continue;
-            }
-            if !matches!(
-                job.state,
-                JobState::Queued | JobState::Running | JobState::Succeeded
-            ) {
-                continue;
-            }
-            let previous = job.state;
-            job.state = JobState::Obsolete;
-            job.cancel_requested = true;
-            job.cancel.store(true, Ordering::SeqCst);
-            job.invalidation = Some(json!({"reason": reason, "detail": detail,
-                "previous_state": previous.as_str(), "callback_still_running": !job.executor_retired, "at_ns": now}));
-            job.inspection_retained =
-                keep_for_inspection && previous == JobState::Succeeded && job.result.is_some();
-            if !job.inspection_retained {
-                job.release(reason, now, None);
-            }
-            changes.push(job.status());
-            invalidated
-                .push(json!({"job_id": id, "previous_state": previous.as_str(), "reason": reason}));
-        }
-        drop(table);
-        self.changes.extend(changes);
-        invalidated
+        self.authority()
+            .invalidate_jobs(reason, detail, keep_for_inspection, selected)
     }
 
     /// Stop the evaluation backend without waiting for the provider.

@@ -2,7 +2,7 @@
 use super::process::Launch;
 use crate::calls::{Calls, Ticket};
 use cardo_execution::worker::{WorkerAbort, WorkerRuntime};
-use cardo_runtime::core_adapter::{CallFactory, WorkerCall};
+use cardo_runtime::core_adapter::{ContextualCallFactory, WorkerCall};
 use cardo_runtime::service::DispatchFailure;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ pub(super) fn factory(
     sources: Value,
     limit: usize,
     handler_abort: WorkerAbort,
-) -> CallFactory {
+) -> ContextualCallFactory {
     let timeouts: BTreeMap<String, Duration> = operations
         .iter()
         .filter(|op| op["long"] == true)
@@ -27,10 +27,11 @@ pub(super) fn factory(
             ))
         })
         .collect();
-    Arc::new(move |op, caller| {
+    Arc::new(move |op, caller, command| {
         let Some(timeout) = timeouts.get(op) else {
             return Ok(None);
         };
+        let calls = calls.with_command(command);
         let ticket = calls.admit(&launch.name, op, caller, limit, *timeout)?;
         Ok(Some(Box::new(Process {
             launch: launch.clone(),

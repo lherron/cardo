@@ -91,6 +91,22 @@ pub trait OwnerRouter: Send + Sync {
         self.host_op(conn, name, args)
     }
 
+    /// Additive owner-aware host dispatch; existing routers keep their hook.
+    fn host_op_for_owner(
+        &self,
+        conn: ConnectionId,
+        _owner: Option<&str>,
+        name: &str,
+        args: &Value,
+        caller: Option<&Value>,
+    ) -> Result<Value, Refusal> {
+        self.host_op_with_caller(conn, name, args, caller)
+    }
+    /// App-addressed discovery, independent of owner inventory.
+    fn app_catalog(&self) -> Result<Option<Value>, Refusal> {
+        Ok(None)
+    }
+
     /// Lists addresses and optional host-owned presence labels without starting owners.
     fn list(&self) -> Vec<OwnerInfo>;
     /// Resolves or starts an owner and attaches this connection's optional label.
@@ -2164,7 +2180,7 @@ pub fn graph_query(client: &KernelClient, id: Value, arguments: &Value) -> Value
         Ok(parsed) => parsed,
         Err(failure) => return refuse(failure),
     };
-    let snapshot = match client.snapshot() {
+    let snapshot = match client.snapshot_for_graph(None) {
         Ok(snapshot) => snapshot,
         Err(failure) => return error(id, &failure.code, &failure.message),
     };
@@ -2191,7 +2207,7 @@ fn inspect(client: &KernelClient, id: Value, arguments: &Value) -> Value {
             "document.inspect takes exactly document_id",
         );
     };
-    let snapshot = match client.snapshot() {
+    let snapshot = match client.snapshot_for_graph(Some(graph_id)) {
         Ok(snapshot) => snapshot,
         Err(failure) => return error(id, &failure.code, &failure.message),
     };

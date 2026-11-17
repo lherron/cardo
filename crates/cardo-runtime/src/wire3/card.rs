@@ -365,11 +365,16 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
         .collect();
     let protocol = &catalog["protocol"];
     let head = format!(
-        "{} · owner {owner} · protocol {}.{} · generation {} · graphs: {}",
+        "{} · {} · protocol {}.{} · generation {} · graphs: {}",
         if providers.is_empty() {
             "(no providers)".to_owned()
         } else {
             providers.join(", ")
+        },
+        if owner.is_empty() {
+            "App".into()
+        } else {
+            format!("owner {owner}")
         },
         protocol["major"],
         protocol["minor"],

@@ -707,6 +707,14 @@ impl<D: Rules> Graph<D> {
         }
     }
 
+    /// Check native owner invariants against a proposed registry without mutation.
+    /// Directory validators govern real load, stage and migration candidates;
+    /// a registry reload alone does not invent a candidate write. Provider schema
+    /// changes are checked by the existing migration preparation.
+    pub fn validate_current(&self, context: &Context) -> Result<(), Refusal> {
+        self.rules.validate(self.graph_data.nodes(), context)
+    }
+
     pub fn set_store(&mut self, store: Option<Box<dyn CommitStore>>) {
         self.store = store;
     }

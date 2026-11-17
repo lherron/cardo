@@ -474,6 +474,22 @@ where
         self.compose(move |adapter| adapter.derived(service));
     }
 
+    pub fn derived_with<D, P>(&mut self, domain: D, plan: P)
+    where
+        D: crate::derived::ExecutionDomain,
+        P: crate::derived::Derivation<R, D>,
+    {
+        self.provider_json(crate::derived::declarations());
+        let service =
+            crate::derived::Derived::<R, D, crate::derived::LegacySchedule<R, D>>::with_plan(
+                domain,
+                plan,
+                self.jobs.clone(),
+                self.limits.worker_call,
+            );
+        self.compose(move |adapter| adapter.derived(service));
+    }
+
     pub fn executor(&mut self, executor: Arc<dyn WorkExecutor>) {
         self.executor = Some(executor);
     }
@@ -594,6 +610,7 @@ pub struct OwnerControl {
     handle: Arc<OnceLock<RoutedHandle>>,
     keys: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync>,
     graphs: PathBuf,
+    shared: Option<Arc<AppShared>>,
 }
 impl Default for OwnerControl {
     fn default() -> Self {
@@ -601,6 +618,7 @@ impl Default for OwnerControl {
             handle: Arc::default(),
             keys: Arc::new(|| None),
             graphs: PathBuf::new(),
+            shared: None,
         }
     }
 }
@@ -634,10 +652,14 @@ impl OwnerControl {
 
 /// The owner side of a running kernel. Bind its wire with [`Kernel::bind`];
 /// stop the wire before [`Kernel::shutdown`].
+mod composition;
+pub use composition::OwnerInstance;
+use composition::{AppShared, normalize_long};
+
 pub struct Kernel {
     router: Arc<AppRouter>,
     feed_wakes: crate::feed::FeedWakes,
-    owner: Option<RuntimeOwner>,
+    owner: Option<OwnerInstance>,
     client: Option<KernelClient>,
     control: OwnerControl,
     stop_requests: Receiver<String>,
@@ -664,53 +686,7 @@ impl Kernel {
         if let Some(failure) = openings.errors.first().cloned() {
             return Err(failure);
         }
-        let mut long_names = BTreeSet::new();
-        for long in &openings.long {
-            long.validate()?;
-            if !long_names.insert(long.declaration.name.clone())
-                || openings
-                    .unfenced
-                    .iter()
-                    .any(|h| h.declaration.name == long.declaration.name)
-                || openings
-                    .bindings
-                    .iter()
-                    .any(|h| h.name == long.declaration.name)
-            {
-                return Err(Failure::new(
-                    "duplicate_operation",
-                    format!("{} has more than one handler", long.declaration.name),
-                    "give each operation exactly one handler",
-                ));
-            }
-            let name = &long.declaration.name;
-            let provider = name.split('.').next().unwrap_or(name);
-            if let Some(p) = openings
-                .providers
-                .iter_mut()
-                .find(|p| p["provider"] == provider)
-            {
-                if p["operations"].is_null() {
-                    p["operations"] = json!([]);
-                }
-                let Some(ops) = p["operations"].as_array_mut() else {
-                    return Err(Failure::new(
-                        "invalid_provider",
-                        "provider operations is not an array",
-                        "declare operations as an array",
-                    ));
-                };
-                if let Some(op) = ops.iter_mut().find(|op| op["name"] == *name) {
-                    *op = serde_json::to_value(&long.declaration).unwrap();
-                } else {
-                    ops.push(serde_json::to_value(&long.declaration).unwrap());
-                }
-            } else {
-                openings.providers.push(
-                    json!({"provider":provider,"version":"1.0.0","operations":[long.declaration]}),
-                );
-            }
-        }
+        normalize_long(&mut openings)?;
         let calls = crate::calls::Calls::default();
         let (stop_tx, stop_requests) = crossbeam_channel::unbounded();
         check_described(&openings.providers, &openings.unfenced)?;
@@ -749,65 +725,8 @@ impl Kernel {
             handle: Arc::default(),
             keys: open.clone(),
             graphs: setup.graphs.clone(),
+            shared: None,
         };
-        let unfenced = openings.unfenced;
-        if let Some(make) = openings.owners {
-            let single_only = !openings.bindings.is_empty()
-                || !openings.providers.is_empty()
-                || !openings.graphs.is_empty()
-                || !openings.dirs.is_empty()
-                || !openings.compose.is_empty()
-                || !openings.feeds.is_empty()
-                || openings.format.is_some()
-                || openings.current.is_some()
-                || openings.executor.is_some();
-            if single_only {
-                return Err(Failure::new(
-                    "owners_exclusive",
-                    "an app with an owner router also named single-owner openings",
-                    "compose rules, handlers, providers, graphs and the executor inside the router's owners",
-                ));
-            }
-            let router = AppRouter {
-                caller: openings.caller,
-                owners: Owners::Routed(make(control.clone())),
-                unfenced,
-                stop: stop_tx,
-                stop_fix: openings.stop_fix,
-                app_written: BTreeSet::new(),
-                health,
-                ingest_diagnostics: None,
-                setup: setup.clone(),
-                status: Mutex::new(json!({})),
-                known_graphs: Mutex::new(BTreeMap::new()),
-                keys: Mutex::new(keys()),
-                store: store.clone(),
-                dirs: None,
-                calls: calls.clone(),
-            };
-            return Ok(Kernel {
-                router: Arc::new(router),
-                feed_wakes: crate::feed::FeedWakes::default(),
-                owner: None,
-                client: None,
-                control,
-                stop_requests,
-                graphs: Vec::new(),
-                dirs: None,
-            });
-        }
-
-        let mut formats: BTreeSet<(String, u64)> = openings
-            .graphs
-            .iter()
-            .filter_map(|spec| spec.format.as_ref())
-            .chain(openings.format.as_ref())
-            .map(|format| (format.identity.clone(), format.version))
-            .collect();
-        // An app made of directories saves their graphs in cardo's format.
-        if formats.is_empty() && !openings.dirs.is_empty() {
-            formats.insert((DIR_FORMAT.into(), 1));
-        }
         let mut dirs = Dirs::new(
             &setup.mount,
             &openings.own_dirs,
@@ -829,344 +748,123 @@ impl Kernel {
         );
         dirs.own_requirements = openings.own_requirements.take();
         let dirs = Arc::new(dirs);
-        if formats.len() > 1 {
-            return Err(Failure::new(
-                "format_conflict",
-                format!("the graphs of one owner name {} formats", formats.len()),
-                "give every graph of one owner the same format, or serve them on separate owners",
-            ));
-        }
-        let mut adapter = CoreAdapter::<R>::new(
-            {
-                let rules = openings.rules.clone();
-                move || rules()
-            },
-            {
-                let decode = openings.decode.clone();
-                move |wire| decode(wire)
-            },
-            openings.limits.worker_call,
-        )
-        .with_sourced_app_edits(openings.app_edits)
-        .with_clock(openings.clock.clone())
-        .with_batch_seconds(openings.limits.batch_seconds)
-        .with_batch_cache(openings.limits.batch_cache);
-        if let Some((identity, version)) = formats.into_iter().next() {
-            adapter = adapter.with_format(Format::new(&identity, version));
-        }
-        for binding in openings.bindings {
-            adapter
-                .bind(binding.into_binding_with_context(store.clone(), openings.jobs.clone()))
-                .map_err(|failure| {
-                    Failure::new(
-                        &failure.code,
-                        format!("two handlers for {}", failure.message),
-                        "bind one handler per operation",
-                    )
-                })?;
-        }
-        calls.connect(adapter.announcer());
-        let long_client = Arc::new(OnceLock::new());
-        for long in &openings.long {
-            adapter.call_worker(
-                long.declaration.name.clone(),
-                long.worker(
-                    calls.clone(),
-                    long_client.clone(),
-                    openings.limits.long_calls,
-                ),
-            );
-        }
-        adapter.graphs_directory(setup.graphs.clone());
-        adapter.worker_source(dirs.source());
-        adapter.graph_validator(dirs.rules(openings.limits.worker_call));
-        adapter.registry_changed(dirs.rules_changed());
-        for (type_name, from_version, migrate) in openings.migrations {
-            adapter.migration_step(
-                &type_name,
-                from_version,
-                Arc::new(move |payload| {
-                    migrate(payload).map_err(|e| DispatchFailure {
-                        code: e.code,
-                        message: e.message,
-                        details: json!({"fix": e.fix}),
-                    })
-                }),
-            );
-        }
-        adapter.ledger_sources(openings.ledger_sources.clone());
-        if let Some(store) = &store {
-            adapter.subscriptions(store.subscriptions().clone());
-        }
-        for compose in openings.compose {
-            compose(&mut adapter);
-        }
-        let mut feed_workers = BTreeMap::new();
-        let mut feed_bindings = BTreeSet::new();
-        for feed in &openings.feeds {
-            if feed.binding.is_empty()
-                || feed.interval.is_zero()
-                || feed.interval.as_millis() > u64::MAX as u128
-                || !openings
-                    .graphs
-                    .iter()
-                    .any(|graph| graph.graph == feed.graph)
-                || !feed_bindings.insert((feed.graph.clone(), feed.binding.clone()))
-            {
-                return Err(Failure::new(
-                    "feed_invalid",
-                    "a feed needs a declared graph, unique binding and positive interval",
-                    "declare the feed graph, give each binding a distinct name and set a positive interval",
-                ));
-            }
-            let provider = openings
-                .providers
-                .iter()
-                .find(|provider| {
-                    provider["operations"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|op| op["name"] == feed.operation && op["kind"] == "ingest")
-                })
-                .and_then(|provider| provider["provider"].as_str())
-                .ok_or_else(|| {
-                    Failure::new(
-                        "feed_operation_missing",
-                        "a feed operation is not declared as ingest",
-                        "declare the ingest operation in the feed worker's provider",
-                    )
-                })?;
-            if let Some(previous) = feed_workers.insert(provider.to_owned(), feed.worker.clone()) {
-                if !Arc::ptr_eq(&previous, &feed.worker) {
-                    return Err(Failure::new(
-                        "feed_worker_conflict",
-                        "feeds in one provider named different worker factories",
-                        "share one worker factory with Arc::clone across the provider's feeds",
-                    ));
-                }
-            } else {
-                let factory = feed.worker.clone();
-                adapter.in_process_worker(provider, move || factory());
-            }
-        }
-        adapter.derived_directories(&openings.dirs);
-        let ingest_diagnostics = adapter.ingest_diagnostics();
-        let feed_waker = adapter.ingest_waker();
-        let announcer = adapter.announcer();
-        let owner = RuntimeOwner::start_with_keys(
-            adapter,
-            openings.executor.unwrap_or_else(|| Arc::new(NoWork)),
-            Box::new(Idle),
-            openings.limits.runtime(),
-            keys(),
+        let routed = openings.owners.is_some();
+        let shared = AppShared::new(
+            &openings,
+            setup.clone(),
+            dirs.clone(),
+            calls.clone(),
+            store.clone(),
+            open.clone(),
+            stop_tx.clone(),
         );
-        let client = owner.client(ClientRole::Tui);
-        let _ = long_client.set(client.clone());
-        let fail = |owner: RuntimeOwner, failure: Failure| {
-            let _ = owner.join();
-            Err(failure)
-        };
-        for declarations in openings.providers {
-            let provider = declarations["provider"].as_str().unwrap_or("?").to_string();
-            if let Err(failed) = send(&client, "registry.enable", declarations) {
-                return fail(
-                    owner,
-                    failed.into_failure(
-                        &format!("provider {provider} did not enable"),
-                        "fix the declarations the refusal names",
-                    ),
-                );
-            }
+        let mut control = control;
+        control.shared = Some(shared.clone());
+        for declarations in &openings.providers {
+            shared.enable_initial(declarations.clone())?;
         }
-        let mut graphs = Vec::new();
-        for spec in &openings.graphs {
-            let path = spec.path(&setup.graphs);
-            if spec.existing && !path.exists() {
-                return fail(
-                    owner,
-                    Failure::new(
-                        "graph_missing",
-                        format!(
-                            "graph {} requires the saved file at {}",
-                            spec.graph,
-                            path.display()
-                        ),
-                        format!(
-                            "restore the saved graph to {}, then start again",
-                            path.display()
-                        ),
-                    ),
-                );
-            }
-            let mut open = json!({"document_id": spec.graph});
-            open["durability"] = match spec.durability {
-                Durability::PerCommit => json!({"mode": "per_commit", "path": path}),
-                Durability::ExplicitSave => json!({"mode": "explicit_save", "path": path}),
-                Durability::None => json!({"mode": "none"}),
-            };
-            if let Some(history) = &spec.history {
-                open["history"] = history.clone();
-            }
-            if spec.rebuildable {
-                open["rebuildable"] = json!(true);
-                open["ingest_only"] = json!(spec.ingest_only);
-            }
-            let restore = !matches!(spec.durability, Durability::None) && path.exists();
-            // A new graph's initial document is opened as a file would be,
-            // from a scratch copy that is removed once the graph is open.
-            let mut scratch = None;
-            if restore {
-                open["source"] = json!(path);
-            } else if let Some(initial) = &spec.initial {
-                let file = setup.graphs.join(format!(".{}.initial.json", spec.graph));
-                let written = std::fs::create_dir_all(&setup.graphs)
-                    .and_then(|()| std::fs::write(&file, initial.to_string()));
-                if let Err(error) = written {
-                    return fail(
-                        owner,
-                        Failure::new(
-                            "graph_open",
-                            format!(
-                                "graph {}: its initial document could not be staged at {}: {error}",
-                                spec.graph,
-                                file.display()
-                            ),
-                            format!("make {} writable, then start again", setup.graphs.display()),
-                        ),
-                    );
-                }
-                open["source"] = json!(file);
-                scratch = Some(file);
-            }
-            let opened = send(&client, "document.open", open);
-            if let Some(file) = &scratch {
-                let _ = std::fs::remove_file(file);
-            }
-            if let Err(failed) = opened {
-                let fix = if scratch.is_some() {
-                    "fix the initial document the app gives this graph".into()
-                } else if restore {
-                    format!(
-                        "repair or move aside the saved graph at {}, then start again",
-                        path.display()
-                    )
-                } else {
-                    "fix the graph's open spec the refusal names".into()
-                };
-                return fail(
-                    owner,
-                    failed.into_failure(&format!("graph {} did not open", spec.graph), &fix),
-                );
-            }
-            graphs.push(spec.graph.clone());
-        }
-        for feed in &openings.feeds {
-            if let Err(failed) = send(
-                &client,
-                "ingest.attach",
-                json!({
-                    "document_id":feed.graph, "binding":feed.binding, "operation":feed.operation,
-                    "config":feed.config, "interval_ms":feed.interval.as_millis() as u64,
-                }),
-            ) {
-                return fail(
-                    owner,
-                    failed.into_failure(
-                        "a named feed did not attach",
-                        "fix the feed's operation, graph or config using the refusal details",
-                    ),
-                );
-            }
-        }
-        if let Some(map) = &openings.current
-            && let Err(failure) = check_current(&client, map, &graphs)
-        {
-            return fail(owner, failure);
-        }
-        // An unfenced handler may not shadow an operation the owner answers.
-        if !unfenced.is_empty() {
-            let discovery = match send(&client, "registry.discover", json!({})) {
-                Ok(discovery) => discovery,
-                Err(failed) => {
-                    return fail(
-                        owner,
-                        failed.into_failure("discovery did not answer", "report this to cardo"),
-                    );
-                }
-            };
-            let taken: BTreeSet<&str> = discovery["operations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|op| op["name"].as_str())
-                .collect();
-            if let Some(clash) = unfenced
-                .iter()
-                .find(|u| taken.contains(u.declaration.name.as_str()))
-            {
-                return fail(
-                    owner,
-                    Failure::new(
-                        "duplicate_operation",
-                        format!(
-                            "{} is both an unfenced handler and an operation the owner answers",
-                            clash.declaration.name
-                        ),
-                        "give the operation one handler",
-                    ),
-                );
-            }
-        }
+        let unfenced = std::mem::take(&mut openings.unfenced);
         dirs.host_operations(
             kernel_operations()
                 .into_iter()
                 .map(|op| op.name)
                 .chain(unfenced.iter().map(|u| u.declaration.name.clone())),
         );
-        if let Err(failure) = dirs.load_build(&client, &openings.dirs) {
-            dirs.stop_all();
-            return fail(owner, failure);
+        let caller = openings.caller.take();
+        let stop_fix = openings.stop_fix.take();
+        let app_written = openings
+            .graphs
+            .iter()
+            .filter(|g| g.app_written)
+            .map(|g| g.graph.clone())
+            .collect();
+        if !routed
+            && openings.graphs.is_empty()
+            && openings.format.is_none()
+            && !openings.dirs.is_empty()
+        {
+            openings.format = Some(Format::new(DIR_FORMAT, 1));
         }
-        dirs.load_remembered(&client);
-        // From here every loaded directory follows the reload contract.
-        dirs.watch(client.clone(), Some(announcer));
-        let owner_name = openings
-            .owner_name
-            .clone()
-            .unwrap_or_else(|| setup.owner.clone());
+        let build_dirs = std::mem::take(&mut openings.dirs);
+        // Routed owners are born only after App-shared directories are ready.
+        // Single-owner directory graphs retain their existing owner composition.
+        let (owners, instance) = if let Some(make) = openings.owners.take() {
+            if !openings.bindings.is_empty()
+                || !openings.graphs.is_empty()
+                || !openings.compose.is_empty()
+                || !openings.feeds.is_empty()
+                || openings.format.is_some()
+                || openings.current.is_some()
+                || openings.executor.is_some()
+            {
+                return Err(Failure::new(
+                    "owners_exclusive",
+                    "routed App has owner-local openings",
+                    "put graph, format, rules, feeds and derived work in each named owner's fresh Openings",
+                ));
+            }
+            dirs.load_build(shared.as_ref(), &build_dirs)?;
+            dirs.load_remembered(shared.as_ref());
+            (Owners::Routed(make(control.clone())), None)
+        } else {
+            let name = openings
+                .owner_name
+                .clone()
+                .unwrap_or_else(|| setup.owner.clone());
+            let ledger = openings.ledger_sources.clone();
+            let current = openings.current.clone();
+            let instance = shared.start_owner(&name, openings)?;
+            let client = instance.client(ClientRole::Tui);
+            dirs.load_build(&client, &build_dirs)?;
+            dirs.load_remembered(&client);
+            (
+                Owners::One {
+                    name,
+                    client,
+                    ledger,
+                    current,
+                },
+                Some(instance),
+            )
+        };
+        let event_shared = Arc::downgrade(&shared);
+        dirs.watch(
+            shared.commands(instance.as_ref()),
+            Some(Arc::new(move |kind, detail| {
+                if let Some(shared) = event_shared.upgrade() {
+                    shared.announce(kind, detail);
+                }
+            })),
+        );
+        let client = instance.as_ref().map(|i| i.client(ClientRole::Tui));
+        let graphs = instance
+            .as_ref()
+            .map(|i| i.0.graphs.clone())
+            .unwrap_or_default();
+        let ingest_diagnostics = instance.as_ref().map(|i| i.0.ingest_diagnostics.clone());
         let router = AppRouter {
-            caller: openings.caller,
-            owners: Owners::One {
-                name: owner_name,
-                client: client.clone(),
-                ledger: openings.ledger_sources,
-                current: openings.current,
-            },
+            caller,
+            owners,
             unfenced,
             stop: stop_tx,
-            stop_fix: openings.stop_fix,
-            app_written: openings
-                .graphs
-                .iter()
-                .filter(|g| g.app_written)
-                .map(|g| g.graph.clone())
-                .collect(),
+            stop_fix,
+            app_written,
             health,
-            ingest_diagnostics: Some(ingest_diagnostics),
+            ingest_diagnostics,
             setup,
             status: Mutex::new(json!({})),
             known_graphs: Mutex::new(BTreeMap::new()),
             keys: Mutex::new(keys()),
-            store: store.clone(),
+            store,
             dirs: Some(dirs.clone()),
-            calls: calls.clone(),
+            calls,
+            shared: shared.clone(),
         };
         Ok(Kernel {
             router: Arc::new(router),
-            feed_wakes: crate::feed::FeedWakes::start(openings.feeds, feed_waker),
-            owner: Some(owner),
-            client: Some(client),
+            feed_wakes: crate::feed::FeedWakes::default(),
+            owner: instance,
+            client,
             control,
             stop_requests,
             graphs,
@@ -1298,13 +996,14 @@ impl Kernel {
         } = self;
         drop(feed_wakes);
         router.calls.close(None);
+        router.shared.shutdown_owners()?;
         // Directory programs stop before the owner (§9.1); handler
         // processes are the owner's workers and stop with it.
         if let Some(dirs) = &dirs {
             dirs.stop_all();
         }
         let owned = match owner {
-            Some(owner) => owner.join().map(drop).map_err(|failure| {
+            Some(owner) => owner.shutdown().map(drop).map_err(|failure| {
                 Failure::new(
                     "owner_shutdown_failed",
                     format!("owner shutdown: {}", failure.message),
@@ -1481,6 +1180,7 @@ pub(crate) struct AppRouter {
     store: Option<cardo_store::Store>,
     dirs: Option<Arc<Dirs>>,
     calls: crate::calls::Calls,
+    shared: Arc<AppShared>,
 }
 
 const KERNEL_PROVIDER: &str = "kernel";
@@ -1655,6 +1355,7 @@ impl AppRouter {
         unfenced: &Unfenced,
         args: &Value,
         caller: Option<&Value>,
+        owner: Option<&str>,
     ) -> Result<Value, wire::Refusal> {
         let name = unfenced.declaration.name.as_str();
         let key = unfenced
@@ -1696,20 +1397,14 @@ impl AppRouter {
                 }
             }
         }
-        let client = self.default_client();
+        let client = match owner {
+            Some(name) => Some(self.select(name, None, ConnectionId::HOST)?),
+            None => self.default_client(),
+        };
         cardo_store::managed::begin_call();
         let call_store = self.store.as_ref().map(cardo_store::Store::for_call);
         let (answer, outcome) = match guard::guarded(name, || {
-            let registry = client
-                .as_ref()
-                .map(KernelClient::inspect_registry)
-                .transpose()
-                .map_err(|failure| wire::Refusal {
-                    code: failure.code,
-                    message: failure.message,
-                    details: failure.details,
-                })?
-                .flatten();
+            let registry = Some(self.shared.snapshot());
             let call = Call {
                 caller,
                 args,
@@ -1717,7 +1412,20 @@ impl AppRouter {
                 store: call_store.as_ref(),
                 registry,
             };
-            (unfenced.handler)(&call).map_err(|failure| failure_refusal(&failure, ""))
+            let value =
+                (unfenced.handler)(&call).map_err(|failure| failure_refusal(&failure, ""))?;
+            unfenced
+                .declaration
+                .output
+                .check(&value, "output")
+                .map_err(|v| {
+                    let mut failure = cardo_runtime::core_adapter::output_refused(v);
+                    if unfenced.declaration.effect.is_write() {
+                        failure.details["effect"] = json!("unknown");
+                    }
+                    failure
+                })?;
+            Ok::<Value, wire::Refusal>(value)
         }) {
             Ok(Ok(value)) => (Ok(value.clone()), CommandOutcome::Succeeded { value }),
             Ok(Err(mut refusal)) => {
@@ -1745,7 +1453,7 @@ impl AppRouter {
 
     /// `kernel.load` and `kernel.unload` (design §3.8).
     fn directory(&self, name: &str, args: &Value) -> Result<Value, wire::Refusal> {
-        let (Some(dirs), Owners::One { client, .. }) = (&self.dirs, &self.owners) else {
+        let Some(dirs) = &self.dirs else {
             return Err(failure_refusal(
                 &Failure::new(
                     "load_unsupported",
@@ -1760,6 +1468,11 @@ impl AppRouter {
             message: format!("{name} takes one string argument"),
             details: json!({}),
         };
+        let commands: Arc<dyn crate::parts::DirectoryCommands> = match &self.owners {
+            Owners::One { client, .. } => Arc::new(client.clone()),
+            Owners::Routed(_) => self.shared.clone(),
+        };
+        let client = commands.as_ref();
         let answer = if name == "kernel.load" {
             let Some(path) = args["path"].as_str() else {
                 return Err(kernel);
@@ -1889,9 +1602,22 @@ impl OwnerRouter for AppRouter {
         )
     }
 
+    fn app_catalog(&self) -> Result<Option<Value>, wire::Refusal> {
+        Ok(Some(self.shared.catalog()))
+    }
     fn host_op_with_caller(
         &self,
         conn: ConnectionId,
+        name: &str,
+        args: &Value,
+        caller: Option<&Value>,
+    ) -> Result<Value, wire::Refusal> {
+        self.host_op_for_owner(conn, None, name, args, caller)
+    }
+    fn host_op_for_owner(
+        &self,
+        conn: ConnectionId,
+        owner: Option<&str>,
         name: &str,
         args: &Value,
         caller: Option<&Value>,
@@ -1931,7 +1657,7 @@ impl OwnerRouter for AppRouter {
                     details: json!({"violations": violations}),
                 });
             }
-            return self.call_unfenced(unfenced, args, caller);
+            return self.call_unfenced(unfenced, args, caller, owner);
         }
         match &self.owners {
             Owners::Routed(router) => router.host_op_with_caller(conn, name, args, caller),
@@ -2036,6 +1762,19 @@ impl OwnerRouter for Shared {
     }
     fn caller(&self, request: &wire3::CallerRequest<'_>) -> Option<Value> {
         self.0.caller(request)
+    }
+    fn app_catalog(&self) -> Result<Option<Value>, wire::Refusal> {
+        self.0.app_catalog()
+    }
+    fn host_op_for_owner(
+        &self,
+        conn: ConnectionId,
+        owner: Option<&str>,
+        name: &str,
+        args: &Value,
+        caller: Option<&Value>,
+    ) -> Result<Value, wire::Refusal> {
+        self.0.host_op_for_owner(conn, owner, name, args, caller)
     }
     fn host_op_with_caller(
         &self,

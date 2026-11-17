@@ -330,6 +330,41 @@ impl KernelClient {
     }
     /// Capture the adapter's immutable current registry at this inspection's
     /// position in the owner loop. No command admission or settlement occurs.
+    pub fn abort_registry(&self) {
+        let (response, _) = crossbeam_channel::bounded(1);
+        let _ = self.sender.try_send(OwnerMessage::RegistryPhase {
+            phase: RegistryPhase::Abort,
+            response,
+        });
+    }
+    pub fn registry_phase(&self, phase: RegistryPhase) -> Result<(), DispatchFailure> {
+        let (response, reply) = crossbeam_channel::bounded(1);
+        let deadline = if let RegistryPhase::Prepare(update) = &phase {
+            Some((update.deadline, update.abandoned.clone()))
+        } else {
+            None
+        };
+        self.sender
+            .send(OwnerMessage::RegistryPhase { phase, response })
+            .map_err(|_| dispatch_failure("owner_unavailable", "owner stopped"))?;
+        if let Some((deadline, abandoned)) = deadline {
+            match reply.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(result) => result,
+                Err(_) => {
+                    abandoned.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Err(dispatch_failure(
+                        "invalid_input",
+                        "owner registry preflight deadline elapsed",
+                    ))
+                }
+            }
+        } else {
+            reply.recv().map_err(|_| {
+                dispatch_failure("owner_unavailable", "owner stopped during activation")
+            })?
+        }
+    }
+
     pub fn inspect_registry(
         &self,
     ) -> Result<Option<Arc<cardo_core::RegistrySnapshot>>, DispatchFailure> {
@@ -341,10 +376,28 @@ impl KernelClient {
             .recv()
             .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
     }
+    pub(crate) fn snapshot_for_graph(
+        &self,
+        graph: Option<&str>,
+    ) -> Result<ServiceSnapshot, DispatchFailure> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .send(OwnerMessage::Snapshot {
+                response,
+                observation: graph.map(|graph| Some(graph.into())),
+            })
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
+        received
+            .recv()
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
+    }
     pub fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
-            .send(OwnerMessage::Snapshot { response })
+            .send(OwnerMessage::Snapshot {
+                response,
+                observation: Some(None),
+            })
             .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
         received
             .recv()
@@ -588,6 +641,10 @@ type SubscribeParts = (
 /// The replayed lines and subscription, or the ring's `(oldest, newest)`.
 type ResumeParts = Result<(Vec<RingLine>, SubscribeParts), (ServiceSeq, ServiceSeq)>;
 enum OwnerMessage {
+    RegistryPhase {
+        phase: RegistryPhase,
+        response: Sender<Result<(), DispatchFailure>>,
+    },
     Request {
         client: ClientId,
         role: ClientRole,
@@ -604,6 +661,7 @@ enum OwnerMessage {
         response: Sender<Result<ResumeParts, AdmissionRefusal>>,
     },
     Snapshot {
+        observation: Option<Option<String>>,
         response: Sender<Result<ServiceSnapshot, DispatchFailure>>,
     },
     Registry {
@@ -730,6 +788,10 @@ struct OwnerLoop<A: DispatchAdapter> {
     pending_lifecycle: Option<PendingLifecycle>,
     pending_shutdown_policy: Option<PendingShutdownPolicy>,
     shutdown: Option<ShutdownReport>,
+    registry_held: bool,
+    registry_cause: Option<CommandId>,
+    held_attempt: Option<Arc<std::sync::atomic::AtomicBool>>,
+    deferred: VecDeque<OwnerMessage>,
 }
 impl<A: DispatchAdapter> OwnerLoop<A> {
     fn new(
@@ -773,6 +835,10 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             pending_lifecycle: None,
             pending_shutdown_policy: None,
             shutdown: None,
+            registry_held: false,
+            registry_cause: None,
+            held_attempt: None,
+            deferred: VecDeque::new(),
         }
     }
     fn run(mut self) -> Result<ShutdownReport, OwnerFailure> {
@@ -785,6 +851,12 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         // fast with a disconnected queue.
         while let Ok(message) = self.input.try_recv() {
             match message {
+                OwnerMessage::RegistryPhase { response, .. } => {
+                    let _ = response.send(Err(dispatch_failure(
+                        "owner_unavailable",
+                        "runtime owner stopped",
+                    )));
+                }
                 OwnerMessage::Request { response, .. } => {
                     let _ =
                         response.send(Err(refusal("owner_unavailable", "runtime owner stopped")));
@@ -832,6 +904,31 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         let interval = Duration::from_millis(self.config.control_poll_millis.max(1));
         let mut polled = Instant::now();
         loop {
+            if self.registry_held {
+                if self
+                    .held_attempt
+                    .as_ref()
+                    .is_some_and(|attempt| attempt.load(std::sync::atomic::Ordering::SeqCst))
+                {
+                    let _ = self.adapter.registry_phase(RegistryPhase::Abort);
+                    self.registry_held = false;
+                    self.held_attempt = None;
+                    continue;
+                }
+                match self.input.recv_timeout(Duration::from_millis(10)) {
+                    Ok(message @ OwnerMessage::RegistryPhase { .. }) => self.handle(message),
+                    Ok(message) => self.deferred.push_back(message),
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                        self.force_owner_loss()?
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                }
+                continue;
+            }
+            if let Some(message) = self.deferred.pop_front() {
+                self.handle(message);
+                continue;
+            }
             self.drain_work();
             self.drain_lifecycle()?;
             if self.shutdown.is_some() {
@@ -881,6 +978,49 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     }
     fn handle(&mut self, message: OwnerMessage) {
         match message {
+            OwnerMessage::RegistryPhase { phase, response } => {
+                let preparation = if let RegistryPhase::Prepare(update) = &phase {
+                    Some(update.clone())
+                } else {
+                    None
+                };
+                if let Some(update) = &preparation {
+                    if update.abandoned.load(std::sync::atomic::Ordering::SeqCst)
+                        || Instant::now() >= update.deadline
+                    {
+                        let _ = response.send(Err(dispatch_failure(
+                            "invalid_input",
+                            "abandoned registry preflight",
+                        )));
+                        return;
+                    }
+                    self.registry_held = true;
+                    self.registry_cause = Some(update.cause);
+                    self.held_attempt = Some(update.abandoned.clone());
+                }
+                let release = matches!(phase, RegistryPhase::Release | RegistryPhase::Abort);
+                let mut result = self.adapter.registry_phase(phase);
+                if preparation.as_ref().is_some_and(|update| {
+                    update.abandoned.load(std::sync::atomic::Ordering::SeqCst)
+                        || Instant::now() >= update.deadline
+                }) {
+                    let _ = self.adapter.registry_phase(RegistryPhase::Abort);
+                    self.registry_held = false;
+                    result = Err(dispatch_failure(
+                        "invalid_input",
+                        "abandoned registry preflight",
+                    ));
+                }
+                let result = result.map(|changes| {
+                    self.capture_all(changes, self.registry_cause);
+                });
+                if release {
+                    self.registry_cause = None;
+                    self.registry_held = false;
+                    self.held_attempt = None;
+                }
+                let _ = response.send(result);
+            }
             OwnerMessage::Request {
                 client,
                 role,
@@ -919,8 +1059,23 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             OwnerMessage::Discovery { response } => {
                 let _ = response.send(self.adapter.inspect_discovery());
             }
-            OwnerMessage::Snapshot { response } => {
-                let _ = response.send(self.snapshot());
+            OwnerMessage::Snapshot {
+                response,
+                observation,
+            } => {
+                let result = match observation {
+                    Some(None) => self.snapshot(),
+                    Some(Some(graph)) => {
+                        self.adapter
+                            .before_graph_snapshot(&graph)
+                            .and_then(|changes| {
+                                self.capture_all(changes, None);
+                                self.snapshot_prepared()
+                            })
+                    }
+                    None => self.snapshot_prepared(),
+                };
+                let _ = response.send(result);
             }
             OwnerMessage::Unsubscribe { id } => {
                 if self.subscribers.remove(&id).is_some() {
@@ -1058,6 +1213,8 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 }
             }
         };
+        let finalized = self.adapter.after_dispatch();
+        self.capture_all(finalized, Some(id));
         match result {
             Ok(report) => {
                 self.capture_all(report.changes, Some(id));
@@ -1461,7 +1618,10 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             return;
         }
         cardo_store::managed::enter_call(&self.live[&command_id].store_writes);
-        match self.adapter.complete_work(completion) {
+        let result = self.adapter.complete_work(completion);
+        let finalized = self.adapter.after_dispatch();
+        self.capture_all(finalized, Some(command_id));
+        match result {
             Ok(report) => {
                 self.capture_all(report.changes, Some(command_id));
                 if self
@@ -1613,11 +1773,16 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         }
     }
     fn subscribe(&mut self) -> Result<SubscribeParts, AdmissionRefusal> {
+        self.prepare_snapshot()
+            .map_err(|e| refusal(&e.code, &e.message))?;
+        self.subscribe_prepared()
+    }
+    fn subscribe_prepared(&mut self) -> Result<SubscribeParts, AdmissionRefusal> {
         if self.availability == Availability::Unavailable {
             return Err(refusal("unavailable", "runtime owner unavailable"));
         }
         let snapshot = self
-            .snapshot()
+            .snapshot_prepared()
             .map_err(|error| refusal(&error.code, &error.message))?;
         let (sender, receiver) =
             crossbeam_channel::bounded(self.config.subscription_capacity.max(1));
@@ -1644,6 +1809,8 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         after: ServiceSeq,
         graphs: Option<&BTreeSet<String>>,
     ) -> Result<ResumeParts, AdmissionRefusal> {
+        self.prepare_snapshot()
+            .map_err(|e| refusal(&e.code, &e.message))?;
         let newest = self.seq;
         let mut lanes = vec![&self.kernel_lane];
         let mut floor = 0;
@@ -1679,7 +1846,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             .cloned()
             .collect();
         lines.sort_by_key(|line| line.cursor);
-        Ok(Ok((lines, self.subscribe()?)))
+        Ok(Ok((lines, self.subscribe_prepared()?)))
     }
     /// Files the change's line in its graph's lane, or the kernel
     /// lane when that graph has none (wire v2 §3.6 L1, L2).
@@ -1718,7 +1885,16 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         }
         bytes
     }
+    fn prepare_snapshot(&mut self) -> Result<(), DispatchFailure> {
+        let changes = self.adapter.before_snapshot()?;
+        self.capture_all(changes, None);
+        Ok(())
+    }
     fn snapshot(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
+        self.prepare_snapshot()?;
+        self.snapshot_prepared()
+    }
+    fn snapshot_prepared(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
         let snapshot = self.adapter.snapshot()?;
         Ok(ServiceSnapshot {
             cursor: self.seq,
@@ -1731,8 +1907,14 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         })
     }
     fn capture_all(&mut self, changes: Vec<AdapterChange>, cause: Option<CommandId>) {
-        for change in changes {
-            self.capture(change, cause);
+        for mut change in changes {
+            let attributed = change
+                .detail
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|detail| detail.remove("__cardo_call_cause"))
+                .and_then(|value| serde_json::from_value(value).ok());
+            self.capture(change, attributed.or(cause));
         }
     }
     fn capture(&mut self, change: AdapterChange, cause: Option<CommandId>) {

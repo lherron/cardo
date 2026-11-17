@@ -36,6 +36,8 @@ use std::time::Duration;
 /// One replaceable, bounded extension call. The process backend kills a timed
 /// out child; the owner discards its staged candidate on every error.
 pub trait WorkerCall: Send {
+    fn owner_context(&mut self, _name: &str, _announcer: Announcer) {}
+
     /// Install this call's immutable registry generation. Directory processes
     /// send it once per generation, never as part of each operation's input.
     fn registry(
@@ -55,6 +57,13 @@ pub trait WorkerCall: Send {
     /// Captured without taking the serial worker lock at dispatch time.
     fn fork_factory(&self) -> Option<CallFactory> {
         None
+    }
+    /// Existing factories ignore owner-event attribution unless they opt in.
+    fn contextual_fork_factory(&self) -> Option<ContextualCallFactory> {
+        self.fork_factory().map(|factory| {
+            Arc::new(move |op: &str, caller: &Value, _command| factory(op, caller))
+                as ContextualCallFactory
+        })
     }
     /// Independent work supplies a cancellation signal before its thread starts.
     fn call_cancel(&self) -> Option<CallCancel> {
@@ -165,7 +174,24 @@ where
     graph_files: BTreeMap<String, Vec<std::fs::File>>,
     graphs_directory: Option<PathBuf>,
     derived: Option<Box<dyn crate::derived::DerivedWork<D>>>,
+    provider_reads: Option<
+        Arc<
+            dyn Fn(Arc<cardo_core::RegistrySnapshot>) -> crate::derived::ProviderReads
+                + Send
+                + Sync,
+        >,
+    >,
     registry: Registry,
+    owner_name: Option<String>,
+    registry_coordinator:
+        Option<Arc<dyn Fn(KernelCommand) -> Result<Value, DispatchFailure> + Send + Sync>>,
+    registry_prepared: Option<(
+        Arc<RegistryUpdate>,
+        Option<WorkerInstance>,
+        Vec<(String, Stage<D::Edit>)>,
+        Vec<AdapterChange>,
+        BTreeMap<String, cardo_core::WholeGraphFence>,
+    )>,
     migrations: BTreeMap<(String, Option<u64>), migrations::Migration>,
     rules: Arc<dyn Fn() -> D + Send + Sync>,
     decode_edits: Arc<dyn Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync>,
@@ -250,10 +276,16 @@ pub type WorkerFactory = Arc<dyn Fn() -> Box<dyn WorkerCall> + Send + Sync>;
 pub type CallFactory =
     Arc<dyn Fn(&str, &Value) -> Result<Option<Box<dyn WorkerCall>>, DispatchFailure> + Send + Sync>;
 
+pub type ContextualCallFactory = Arc<
+    dyn Fn(&str, &Value, CommandId) -> Result<Option<Box<dyn WorkerCall>>, DispatchFailure>
+        + Send
+        + Sync,
+>;
+
 pub type CallCancel = Arc<dyn Fn() -> DispatchFailure + Send + Sync>;
 
 struct WorkerInstance {
-    fork: Option<CallFactory>,
+    fork: Option<ContextualCallFactory>,
     call: Arc<Mutex<Box<dyn WorkerCall>>>,
     /// `None` for an in-process worker, which no one can kill.
     abort: Option<WorkerAbort>,
@@ -270,6 +302,9 @@ struct StageCheck {
 }
 
 enum Pending<E> {
+    Registry {
+        command: KernelCommand,
+    },
     Operation {
         graph_id: String,
         target: Target,
@@ -306,7 +341,7 @@ impl<E> Pending<E> {
         match self {
             Pending::Operation { graph_id, .. } | Pending::Check { graph_id, .. } => Some(graph_id),
             Pending::Batch { run, .. } => Some(run.graph_id()),
-            Pending::Sourced(_) => None,
+            Pending::Sourced(_) | Pending::Registry { .. } => None,
         }
     }
 }
@@ -381,7 +416,11 @@ where
             graph_files: BTreeMap::new(),
             graphs_directory: None,
             derived: None,
+            provider_reads: None,
             migrations: BTreeMap::new(),
+            owner_name: None,
+            registry_coordinator: None,
+            registry_prepared: None,
             registry: Registry::with_base(vec![discovery::base_declarations(
                 ingest::cursor_declarations(),
             )])
@@ -498,7 +537,7 @@ where
         self.call_workers.insert(
             operation,
             WorkerInstance {
-                fork: call.fork_factory(),
+                fork: call.contextual_fork_factory(),
                 abort: call.abort_handle(),
                 call: Arc::new(Mutex::new(call)),
             },
@@ -551,7 +590,7 @@ where
             };
             self.sourced.insert(provider.into());
             return Ok(Some(WorkerInstance {
-                fork: call.fork_factory(),
+                fork: call.contextual_fork_factory(),
                 abort: call.abort_handle(),
                 call: Arc::new(Mutex::new(call)),
             }));
@@ -581,6 +620,68 @@ where
             })
             .expect("spawn a worker retire thread");
     }
+    pub fn owner_name(&mut self, name: &str) {
+        self.owner_name = Some(name.into());
+    }
+    pub fn registry_catalog(&self) -> Registry {
+        self.registry.clone()
+    }
+    pub fn app_registry(
+        &mut self,
+        registry: Registry,
+        coordinator: Arc<dyn Fn(KernelCommand) -> Result<Value, DispatchFailure> + Send + Sync>,
+    ) {
+        self.registry = registry;
+        self.registry_coordinator = Some(coordinator);
+    }
+    pub fn app_endpoints(
+        &mut self,
+        endpoints: &BTreeMap<String, WorkerFactory>,
+    ) -> Result<(), DispatchFailure> {
+        for (provider, factory) in endpoints {
+            let mut call = factory();
+            if let Some(name) = &self.owner_name {
+                call.owner_context(name, self.announcer());
+            }
+            call.registry(self.registry.snapshot(), self.timeout)?;
+            self.sourced.insert(provider.clone());
+            self.workers.insert(
+                provider.clone(),
+                WorkerInstance {
+                    fork: call.contextual_fork_factory(),
+                    abort: call.abort_handle(),
+                    call: Arc::new(Mutex::new(call)),
+                },
+            );
+        }
+        Ok(())
+    }
+    pub fn ready_app_workers(&mut self) -> Result<(), DispatchFailure> {
+        let providers: BTreeSet<_> = self
+            .registry
+            .snapshot()
+            .operations()
+            .iter()
+            .filter(|(name, entry)| {
+                entry.provider != "cardo"
+                    && self.bindings.get(name).is_none()
+                    && !self.call_workers.contains_key(*name)
+                    && !(self.derived.is_some() && entry.provider == "job")
+            })
+            .map(|(_, entry)| entry.provider.clone())
+            .collect();
+        for provider in providers {
+            if self.workers.contains_key(&provider) {
+                continue;
+            }
+            let worker = self
+                .start_worker(&provider)?
+                .ok_or_else(|| failure("worker_configuration_missing", &provider))?;
+            self.workers.insert(provider, worker);
+        }
+        self.publish_registry();
+        Ok(())
+    }
     /// Product-supplied process environment used by declared source entries.
     pub fn source_worker(&mut self, provider: impl Into<String>, config: WorkerConfiguration) {
         self.source_workers.insert(provider.into(), config);
@@ -603,10 +704,40 @@ where
         }
     }
 
+    pub fn provider_reads(
+        &mut self,
+        reads: Arc<
+            dyn Fn(Arc<cardo_core::RegistrySnapshot>) -> crate::derived::ProviderReads
+                + Send
+                + Sync,
+        >,
+    ) {
+        self.provider_reads = Some(reads);
+    }
+    fn derived_frame(&self) -> Option<crate::derived::OwnerFrameGuard> {
+        let service = self.derived.as_ref()?;
+        let registry = self.registry.snapshot();
+        let reads = self
+            .provider_reads
+            .as_ref()
+            .map(|factory| factory(registry.clone()))
+            .unwrap_or_default();
+        service.enter_frame(crate::derived::OwnerFrame {
+            registry,
+            fences: self
+                .graphs
+                .iter()
+                .map(|(id, graph)| (id.clone(), graph.fence()))
+                .collect(),
+            reads,
+        })
+    }
+
     /// All graph-changing paths (including worker and ingest commits) pass
     /// their changes here before the owner publishes them. Replacements
     /// made by future load/reload operations use GraphReplaced too.
     fn derived_changes(&mut self, changes: &mut Vec<AdapterChange>) -> Option<Value> {
+        let _frame = self.derived_frame();
         let service = self.derived.as_mut()?;
         let mut scheduled = None;
         let mut jobs = Vec::new();
@@ -644,27 +775,21 @@ where
     fn wire_discovery(&self, protocol3: bool) -> Value {
         let mut discovery = self.discovery();
         if protocol3 {
-            let registry = self.registry.snapshot();
-            for operation in discovery["operations"].as_array_mut().into_iter().flatten() {
-                if let Some(entry) = operation["name"]
-                    .as_str()
-                    .and_then(|name| registry.operations().get(name))
-                {
-                    operation["replaces"] = json!(entry.declaration.replaces);
-                }
-            }
-            for t in discovery["node_types"].as_array_mut().into_iter().flatten() {
-                t["address_fields"] = json!(crate::wire3::card::address_fields(&t["payload"]));
-            }
-            discovery["guides"] = discovery::guides(&self.registry.snapshot());
+            discovery::protocol3(
+                &mut discovery,
+                &self.registry.snapshot(),
+                self.batch_seconds(),
+            );
             discovery["graphs"] = json!(self.graphs.keys().collect::<Vec<_>>());
             discovery["feeds"] = self.app_feed_declarations();
-            discovery::with_batch(&mut discovery, self.batch_seconds());
         }
         discovery
     }
 
     fn derived_report(&mut self, report: &mut AdapterDispatchReport) {
+        // A commit may have moved the graph since dispatch entry. Completion
+        // publication must observe the post-commit scope through the whole report.
+        let _frame = self.derived_frame();
         self.invalidate_batch_changes(&report.changes);
         if let Some(scheduled) = self.derived_changes(&mut report.changes)
             && let AdapterDisposition::Complete(CommandOutcome::Succeeded { value }) =
@@ -1213,6 +1338,13 @@ where
             .remove(&completion.work_id)
             .ok_or_else(|| failure("unexpected_work", "work is no longer pending"))?;
         match pending {
+            Pending::Registry { .. } => Ok(AdapterDispatchReport {
+                disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                    value: completion.result?,
+                }),
+                changes: Vec::new(),
+                shutdown_persistence: None,
+            }),
             Pending::Batch { run, output } => self.complete_batch_worker(completion, run, output),
             Pending::Sourced(sourced) => {
                 self.complete_sourced(completion.command_id, sourced, completion.result)
@@ -1233,12 +1365,13 @@ where
                         "provider generation changed during operation",
                     ));
                 }
-                let reply = completion.result?;
+                let write = read_fence.is_none();
+                let reply = completion.result.map_err(|f| handler_failure(f, write))?;
                 let proposed: ProposedBatch = serde_json::from_value(reply)
                     .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
                 output
                     .check(&proposed.value, "output")
-                    .map_err(output_refused)?;
+                    .map_err(|v| invalid_handler_output(v, write))?;
                 if proposed.generation != generation {
                     return Err(failure(
                         "registry_generation_moved",
@@ -1374,6 +1507,7 @@ where
         fence: Option<TargetFence>,
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        let _frame = self.derived_frame();
         // Waking, detaching and reading status never write, so they do not
         // wait for the lane.
         // A sourced handler's call takes no lane; its commit does.
@@ -1428,6 +1562,32 @@ where
         fence: Option<TargetFence>,
         command: KernelCommand,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        if self.registry_coordinator.is_some()
+            && matches!(
+                command.operation.as_str(),
+                "registry.enable" | "registry.reload" | "registry.disable"
+            )
+        {
+            if fence.is_some() {
+                return Err(failure("invalid_target", "registry change is not guarded"));
+            }
+            let work = WorkRequest {
+                work_id: uuid::Uuid::new_v4(),
+                command_id,
+                kind: "app.registry".into(),
+                input: Value::Null,
+                fence: None,
+            };
+            let mut command = command;
+            command.cause = Some(json!(command_id));
+            self.pending
+                .insert(work.work_id, Pending::Registry { command });
+            return Ok(AdapterDispatchReport {
+                disposition: AdapterDisposition::Pending(work),
+                changes: Vec::new(),
+                shutdown_persistence: None,
+            });
+        }
         let KernelCommand {
             provider_directory,
             connection,
@@ -1947,14 +2107,19 @@ where
                             (binding.handler)(graph, &context, arguments)
                         })
                         .map_err(|panic| {
-                            panic.refusal(&operation, crate::guard::graph_call_effect())
+                            handler_failure(
+                                panic.refusal(&operation, crate::guard::graph_call_effect()),
+                                entry.declaration.effect.is_write(),
+                            )
                         })?
                         .map_err(|error| rooted(refused(error), &wire_edits))?;
                         entry
                             .declaration
                             .output
                             .check(&result.value, "output")
-                            .map_err(output_refused)?;
+                            .map_err(|v| {
+                                invalid_handler_output(v, entry.declaration.effect.is_write())
+                            })?;
                         if !entry.declaration.effect.is_write() {
                             if result.edits.is_some() {
                                 return Err(failure(
@@ -2073,6 +2238,155 @@ where
                     && !(entry.declaration.long && crate::redproof::broken("long_serial"))
             })
     }
+    fn registry_phase(
+        &mut self,
+        phase: RegistryPhase,
+    ) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        match phase {
+            RegistryPhase::Prepare(update) => {
+                if self.registry_prepared.is_some() {
+                    return Err(failure("invalid_input", "activation already prepared"));
+                }
+                let mut replacement = update
+                    .worker
+                    .as_ref()
+                    .map(|factory| {
+                        let mut call = factory();
+                        if let Some(name) = &self.owner_name {
+                            call.owner_context(name, self.announcer());
+                        }
+                        call.registry(update.registry.snapshot(), self.timeout)?;
+                        Ok(WorkerInstance {
+                            fork: call.contextual_fork_factory(),
+                            abort: call.abort_handle(),
+                            call: Arc::new(Mutex::new(call)),
+                        })
+                    })
+                    .transpose()?;
+                if update.enabled && update.worker.is_none() {
+                    // Reuse the owner's configured native/backend opening. Staging
+                    // must not change its serving sourced/native classification.
+                    let sourced = self.sourced.contains(&update.provider);
+                    let started = self.start_worker(&update.provider);
+                    if sourced {
+                        self.sourced.insert(update.provider.clone());
+                    } else {
+                        self.sourced.remove(&update.provider);
+                    }
+                    replacement = started?;
+                }
+                let prepared = if update.enabled {
+                    self.prepare_migrations(
+                        &update.registry.context(),
+                        Some(&update.provider),
+                        replacement.as_ref(),
+                    )?
+                } else {
+                    Vec::new()
+                };
+                if update.enabled {
+                    for (id, graph) in &self.graphs {
+                        if prepared.iter().any(|(prepared_id, _)| prepared_id == id) {
+                            continue;
+                        }
+                        crate::guard::guarded("registry.preflight", || {
+                            graph.validate_current(&update.registry.context())
+                        })
+                        .map_err(|panic| {
+                            panic.refusal("registry.preflight", crate::guard::Effect::None)
+                        })?
+                        .map_err(|error| {
+                            let mut failure = refused(error);
+                            failure.details["graph"] = json!(id);
+                            failure
+                        })?;
+                    }
+                }
+                self.registry_prepared = Some((
+                    update,
+                    replacement,
+                    prepared,
+                    Vec::new(),
+                    self.graphs
+                        .iter()
+                        .map(|(id, graph)| (id.clone(), graph.fence()))
+                        .collect(),
+                ));
+                Ok(Vec::new())
+            }
+            RegistryPhase::Check => {
+                let (_, _, _, _, fences) = self
+                    .registry_prepared
+                    .as_ref()
+                    .ok_or_else(|| failure("invalid_input", "activation not prepared"))?;
+                if *fences
+                    != self
+                        .graphs
+                        .iter()
+                        .map(|(id, graph)| (id.clone(), graph.fence()))
+                        .collect()
+                {
+                    return Err(failure(
+                        "invalid_input",
+                        "owner graph scope moved during registry preparation",
+                    ));
+                }
+                Ok(Vec::new())
+            }
+            RegistryPhase::Commit => {
+                let (update, replacement, prepared, mut changes, fences) = self
+                    .registry_prepared
+                    .take()
+                    .ok_or_else(|| failure("invalid_input", "activation not prepared"))?;
+                self.commit_migrations(prepared, &update.registry.context(), &mut changes)?;
+                self.registry_prepared = Some((update, replacement, Vec::new(), changes, fences));
+                Ok(Vec::new())
+            }
+            RegistryPhase::Publish => {
+                let (update, replacement, _, mut changes, _) = self
+                    .registry_prepared
+                    .take()
+                    .ok_or_else(|| failure("invalid_input", "activation not prepared"))?;
+                self.registry = update.registry.clone();
+                self.invalidate_batch_prefixes(None);
+                if update.enabled {
+                    if let Some(worker) = replacement {
+                        if update.worker.is_some() {
+                            self.sourced.insert(update.provider.clone());
+                        } else {
+                            self.sourced.remove(&update.provider);
+                        }
+                        if let Some(old) = self.workers.insert(update.provider.clone(), worker) {
+                            Self::retire_worker(old);
+                        }
+                    }
+                } else {
+                    self.sourced.remove(&update.provider);
+                    if let Some(old) = self.workers.remove(&update.provider) {
+                        Self::retire_worker(old);
+                    }
+                    self.stop_provider_sources(&update.provider);
+                }
+                changes.push(Self::change(
+                    ChangeKind::RegistryChanged,
+                    None,
+                    None,
+                    Some(self.registry.generation()),
+                ));
+                if update.reload {
+                    self.wake_provider(&update.provider, &mut changes);
+                }
+                let _frame = self.derived_frame();
+                self.derived_changes(&mut changes);
+                Ok(changes)
+            }
+            RegistryPhase::Release => Ok(Vec::new()),
+            RegistryPhase::Abort => {
+                self.registry_prepared = None;
+                Ok(Vec::new())
+            }
+        }
+    }
     fn idempotency(&self, command: &KernelCommand) -> Option<IdempotencyKey> {
         let snapshot = self.registry.snapshot();
         let declared = snapshot
@@ -2099,6 +2413,28 @@ where
         _: &dyn WorkExecutor,
     ) -> Result<(), ExecutorFailure> {
         self.completion = Some(completion.clone());
+        if work.kind == "app.registry" {
+            let coordinator = self.registry_coordinator.clone().expect("App coordinator");
+            let command = match self.pending.get(&work.work_id) {
+                Some(Pending::Registry { command }) => command.clone(),
+                _ => unreachable!("pending App registry command"),
+            };
+            thread::Builder::new()
+                .name("cardo-registry-call".into())
+                .spawn(move || {
+                    let result = coordinator(command);
+                    let _ = completion.send(WorkCompletion {
+                        command_id: work.command_id,
+                        work_id: work.work_id,
+                        result,
+                    });
+                })
+                .map_err(|e| ExecutorFailure {
+                    code: "worker_start_failed".into(),
+                    message: e.to_string(),
+                })?;
+            return Ok(());
+        }
         if work.kind == QUEUED_WORK_KIND {
             return Ok(());
         }
@@ -2117,7 +2453,7 @@ where
         let independent = instance
             .fork
             .as_ref()
-            .map(|fork| fork(&operation, &work.input["caller"]))
+            .map(|fork| fork(&operation, &work.input["caller"], work.command_id))
             .transpose();
         let independent = match independent {
             Ok(value) => value.flatten(),
@@ -2233,6 +2569,7 @@ where
         &mut self,
         completion: WorkCompletion,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        let _frame = self.derived_frame();
         self.call_cancels
             .lock()
             .expect("call cancels")
@@ -2319,6 +2656,7 @@ where
         })
     }
     fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+        let _frame = self.derived_frame();
         let mut changes = self.poll_ingest();
         while let Ok((kind, detail)) = self.announced.1.try_recv() {
             let kind = match kind {
@@ -2331,6 +2669,7 @@ where
             let generation = detail["generation"].as_u64();
             changes.push(Self::change(kind, None, Some(detail), generation));
         }
+        let _current_frame = self.derived_frame();
         self.derived_changes(&mut changes);
         if let Some(service) = &mut self.derived {
             changes.extend(service.poll());
@@ -2351,6 +2690,30 @@ where
         Ok(Some(metadata))
     }
 
+    fn before_snapshot(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        let _frame = self.derived_frame();
+        if let Some(service) = &mut self.derived {
+            service.observe(crate::derived::Which::All)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+    fn before_graph_snapshot(
+        &mut self,
+        graph: &str,
+    ) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        let _frame = self.derived_frame();
+        if let Some(service) = &mut self.derived {
+            service.observe(crate::derived::Which::Graph(graph.into()))
+        } else {
+            Ok(Vec::new())
+        }
+    }
+    fn after_dispatch(&mut self) -> Vec<AdapterChange> {
+        self.derived
+            .as_mut()
+            .map_or_else(Vec::new, |service| service.drain_changes())
+    }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         // A snapshot's readback also names the declared node types and
         // hierarchies, which `document.query` checks `type` against and
@@ -2405,6 +2768,28 @@ fn failure(code: &str, message: &str) -> DispatchFailure {
 /// Schema evidence kept in process until the protocol writer renders it.
 /// Protocol 2 removes this private field and retains its legacy empty details.
 pub(crate) const OUTPUT_VIOLATIONS: &str = "__cardo_output_violations";
+
+// Only failures at the handler boundary imply an untracked service effect.
+// Ordinary returned refusals retain managed-store accounting and release keys.
+fn handler_failure(mut failure: DispatchFailure, write: bool) -> DispatchFailure {
+    if write
+        && ((failure.code == "handler_panicked" && failure.details["panic"].is_object())
+            || (failure.code == "handler_failed" && failure.details["traceback"].is_string())
+            || (failure.code == "extension_callback_failed"
+                && failure.details["traceback"].is_string()))
+    {
+        failure.details["effect"] = json!("unknown");
+    }
+    failure
+}
+
+fn invalid_handler_output(violations: Vec<Violation>, write: bool) -> DispatchFailure {
+    let mut failure = output_refused(violations);
+    if write {
+        failure.details["effect"] = json!("unknown");
+    }
+    failure
+}
 
 /// An invalid handler result, retaining the legacy message for protocol 2.
 pub fn output_refused(violations: Vec<Violation>) -> DispatchFailure {
@@ -2552,7 +2937,7 @@ fn rooted(mut failure: DispatchFailure, edits: &Value) -> DispatchFailure {
 
 /// A refused activation, with each declaration path re-rooted from the
 /// registry's `node_type:name` to the request's `node_types[i]`.
-fn activation_rooted(mut failure: DispatchFailure, declarations: &Value) -> DispatchFailure {
+pub fn activation_rooted(mut failure: DispatchFailure, declarations: &Value) -> DispatchFailure {
     if failure.code != "activation_refused" {
         return failure;
     }

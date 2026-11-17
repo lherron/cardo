@@ -2,7 +2,7 @@
 use crate::calls::{Calls, Ticket};
 use crate::{Cancel, Failure};
 use cardo_core::{OperationDeclaration, OperationFences};
-use cardo_runtime::core_adapter::{CallFactory, WorkerCall};
+use cardo_runtime::core_adapter::WorkerCall;
 use cardo_runtime::guard::{self, Effect};
 use cardo_runtime::service::{DispatchFailure, KernelClient};
 use serde_json::{Value, json};
@@ -100,12 +100,15 @@ impl WorkerCall for RustWorker {
     fn call_cancel(&self) -> Option<cardo_runtime::core_adapter::CallCancel> {
         self.ticket.as_ref().map(|ticket| ticket.cancel_handle())
     }
-    fn fork_factory(&self) -> Option<CallFactory> {
+    fn contextual_fork_factory(
+        &self,
+    ) -> Option<cardo_runtime::core_adapter::ContextualCallFactory> {
         let handler = self.handler.clone();
         let calls = self.calls.clone();
         let client = self.client.clone();
         let limit = self.limit;
-        Some(Arc::new(move |op, caller| {
+        Some(Arc::new(move |op, caller, command| {
+            let calls = calls.with_command(command);
             let ticket = calls.admit(
                 "rust",
                 op,
@@ -141,7 +144,13 @@ impl WorkerCall for RustWorker {
                     .output
                     .check(&value, "output")
                     .map(|()| json!({"value":value}))
-                    .map_err(cardo_runtime::core_adapter::output_refused),
+                    .map_err(|v| {
+                        let mut failure = cardo_runtime::core_adapter::output_refused(v);
+                        if self.handler.declaration.effect.is_write() {
+                            failure.details["effect"] = json!("unknown");
+                        }
+                        failure
+                    }),
                 Ok(Err(failure)) => Err(failure.refusal("")),
                 Err(panic) => Err(panic.refusal(op, Effect::Unknown)),
             }

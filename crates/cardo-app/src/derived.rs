@@ -5,7 +5,53 @@ use cardo_execution::worker::BackendStart;
 use cardo_execution::{EvaluationService, ExecutionBinding, ExecutionError, JobState};
 pub use cardo_execution::{ExecutionDomain, JobContext, JobInput, JobOutput};
 use cardo_runtime::derived::DerivedWork;
-pub use cardo_runtime::derived::{Jobs, Which};
+pub use cardo_runtime::derived::{
+    CapturedJob, Jobs, ObservationInput, ProviderReads, ResourceVerdict, Which,
+};
+use cardo_runtime::derived::{OwnerFrame, OwnerFrameGuard};
+#[derive(Clone, Copy, Debug)]
+pub enum StartTrigger {
+    Automatic,
+    Explicit,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleDecision {
+    Skip,
+    Evaluate,
+}
+pub struct Prepared<S> {
+    pub input: JobInput<S>,
+    pub resources: Value,
+}
+pub trait Derivation<R: Rules, D: ExecutionDomain>: Send + Sync + 'static {
+    fn policy(
+        &self,
+        graph: &Graph<R>,
+        registry: &RegistryView,
+        context: &Value,
+        trigger: StartTrigger,
+    ) -> Result<ScheduleDecision, Refusal>;
+    fn prepare(
+        &self,
+        graph: &Graph<R>,
+        registry: &RegistryView,
+        context: &Value,
+        reads: &ProviderReads,
+    ) -> Result<Option<Prepared<D::Submission>>, Refusal>;
+    fn observe(
+        &self,
+        job: &ObservationInput<'_>,
+        reads: &ProviderReads,
+        deadline: std::time::Instant,
+    ) -> Result<ResourceVerdict, Refusal>;
+}
+pub type LegacySchedule<R, D> =
+    fn(
+        &Graph<R>,
+        &RegistryView,
+        &Value,
+    ) -> Result<Option<JobInput<<D as ExecutionDomain>::Submission>>, Refusal>;
+
 use cardo_runtime::service::{AdapterChange, ChangeKind, DispatchFailure, JobReadback, OwnerWaker};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -17,7 +63,9 @@ pub struct Derived<R: Rules, D: ExecutionDomain, F> {
     service: EvaluationService<D>,
     start: BackendStart,
     directories: Vec<std::path::PathBuf>,
-    schedule: F,
+    schedule: Option<F>,
+    plan: Option<Arc<dyn Derivation<R, D>>>,
+    preparation_budget: std::time::Duration,
     jobs: Jobs,
     pending: Vec<AdapterChange>,
     _rules: std::marker::PhantomData<fn() -> R>,
@@ -25,7 +73,7 @@ pub struct Derived<R: Rules, D: ExecutionDomain, F> {
 
 impl<R, D, F> Derived<R, D, F>
 where
-    R: Rules,
+    R: Rules + 'static,
     D: ExecutionDomain,
     F: Fn(&Graph<R>, &RegistryView, &Value) -> Result<Option<JobInput<D::Submission>>, Refusal>
         + Send
@@ -39,7 +87,51 @@ where
             service,
             directories: Vec::new(),
             start,
-            schedule,
+            schedule: Some(schedule),
+            plan: None,
+            preparation_budget: std::time::Duration::from_secs(30),
+            jobs,
+            pending: Vec::new(),
+            _rules: std::marker::PhantomData,
+        }
+    }
+    pub fn with_plan(
+        domain: D,
+        plan: impl Derivation<R, D>,
+        jobs: Jobs,
+        budget: std::time::Duration,
+    ) -> Self {
+        let start = domain.backend_start();
+        let mut service = EvaluationService::new(domain);
+        let plan: Arc<dyn Derivation<R, D>> = Arc::new(plan);
+        let observer = plan.clone();
+        jobs.observed(
+            service.authority(),
+            Arc::new(move |job, reads, deadline| {
+                observer
+                    .observe(job, reads, deadline)
+                    .map_err(cardo_runtime::core_adapter::refused)
+            }),
+        );
+        let completion_jobs = jobs.clone();
+        let authority = service.authority();
+        service.set_completion_observer(Arc::new(move |id| {
+            if completion_jobs.observe(Which::Job(id.into())).is_err() {
+                authority.invalidate_jobs(
+                    "resource_changed",
+                    json!({"reason":"owner_observation_unavailable"}),
+                    true,
+                    |job| job.job_id == id,
+                );
+            }
+        }));
+        Self {
+            service,
+            start,
+            directories: Vec::new(),
+            schedule: None,
+            plan: Some(plan),
+            preparation_budget: budget,
             jobs,
             pending: Vec::new(),
             _rules: std::marker::PhantomData,
@@ -50,7 +142,19 @@ where
         graph: &Graph<R>,
         registry: &RegistryView,
         context: &Value,
+        trigger: StartTrigger,
     ) -> Result<Option<Value>, DispatchFailure> {
+        if let Some(plan) = &self.plan {
+            let policy = cardo_runtime::guard::guarded("derived.policy", || {
+                plan.policy(graph, registry, context, trigger)
+            })
+            .map_err(|panic| panic.refusal("derived.policy", cardo_runtime::guard::Effect::None))?
+            .map_err(cardo_runtime::core_adapter::refused)?;
+            if policy == ScheduleDecision::Skip {
+                return Ok(None);
+            }
+            self.jobs.observe(Which::Graph(graph.graph_id().into()))?;
+        }
         let binding = ExecutionBinding {
             fence: graph.fence(),
             registry_generation: registry.generation(),
@@ -65,20 +169,61 @@ where
                 json!({"job_id": receipt.job_id, "binding": binding.to_wire()}),
             ));
         }
-        let input = cardo_runtime::guard::guarded("derived.schedule", || {
-            (self.schedule)(graph, registry, context)
+        let prepared = cardo_runtime::guard::guarded("derived.prepare", || {
+            if let Some(plan) = &self.plan {
+                let frame = self
+                    .jobs
+                    .frame()
+                    .map_err(|e| Refusal::invalid(e.code, e.message))?
+                    .ok_or_else(|| {
+                        Refusal::invalid(
+                            "invalid_target",
+                            "derived preparation requires its owner frame",
+                        )
+                    })?;
+                let deadline = std::time::Instant::now() + self.preparation_budget;
+                plan.prepare(
+                    graph,
+                    registry,
+                    context,
+                    &frame.reads.bounded(deadline, false),
+                )
+            } else {
+                (self.schedule.as_ref().expect("legacy schedule"))(graph, registry, context).map(
+                    |input| {
+                        input.map(|input| Prepared {
+                            input,
+                            resources: Value::Null,
+                        })
+                    },
+                )
+            }
         })
-        .map_err(|panic| panic.refusal("derived.schedule", cardo_runtime::guard::Effect::None))?
-        .map_err(cardo_runtime::core_adapter::refused)?;
-        let Some(input) = input else {
+        .map_err(|panic| panic.refusal("derived.prepare", cardo_runtime::guard::Effect::None))?
+        .map_err(|error| {
+            let mut failure = cardo_runtime::core_adapter::refused(error);
+            failure.details["job_created"] = json!(false);
+            failure
+        })?;
+        let Some(prepared) = prepared else {
             return Ok(None);
         };
+        if let Some(frame) = self.jobs.frame()?
+            && (frame.fences.get(&binding.fence.graph_id) != Some(&binding.fence)
+                || frame.registry.generation() != registry.generation())
+        {
+            return Err(failure(
+                "invalid_target",
+                "derived preparation scope moved",
+                json!({"job_created":false}),
+            ));
+        }
         self.service
             .ensure(&self.directories, self.start.clone())
             .map_err(execution_failure)?;
         let receipt = self
             .service
-            .submit(binding.clone(), input)
+            .submit_with_resources(binding.clone(), prepared.input, prepared.resources)
             .map_err(execution_failure)?;
         Ok(Some(
             json!({"job_id": receipt.job_id, "binding": binding.to_wire()}),
@@ -110,7 +255,7 @@ where
 
 impl<R, D, F> DerivedWork<R> for Derived<R, D, F>
 where
-    R: Rules,
+    R: Rules + 'static,
     D: ExecutionDomain,
     F: Fn(&Graph<R>, &RegistryView, &Value) -> Result<Option<JobInput<D::Submission>>, Refusal>
         + Send
@@ -142,9 +287,11 @@ where
             self.service.reload(&self.directories);
         }
         let scheduled = if schedule {
-            graph.and_then(|graph| match self.start(graph, registry, &json!({})) {
-                Ok(receipt) => receipt,
-                Err(error) => Some(json!({"error": error})),
+            graph.and_then(|graph| {
+                match self.start(graph, registry, &json!({}), StartTrigger::Automatic) {
+                    Ok(receipt) => receipt,
+                    Err(error) => Some(json!({"error": error})),
+                }
             })
         } else {
             None
@@ -170,10 +317,14 @@ where
                 graph,
                 registry,
                 arguments.get("context").unwrap_or(&json!({})),
+                StartTrigger::Explicit,
             )?
             .unwrap_or_else(|| json!({"scheduled": false}))
         } else {
             let id = arguments["job_id"].as_str().unwrap_or("");
+            if operation != "job.cancel" {
+                self.jobs.observe(Which::Job(id.into()))?;
+            }
             if operation == "job.cancel" {
                 let report = self.service.cancel(id).map_err(execution_failure)?;
                 json!({"job_id": id, "state": report.state.as_str(), "was_executing": report.was_executing,
@@ -224,6 +375,18 @@ where
             self.service.reload(&self.directories);
         }
     }
+    fn enter_frame(&self, frame: OwnerFrame) -> Option<OwnerFrameGuard> {
+        self.plan.as_ref().map(|_| self.jobs.enter_frame(frame))
+    }
+    fn observe(&mut self, which: Which) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        self.jobs.observe(which)?;
+        Ok(self.drain_changes())
+    }
+    fn drain_changes(&mut self) -> Vec<AdapterChange> {
+        self.pending
+            .extend(self.service.authority().drain().into_iter().map(change));
+        std::mem::take(&mut self.pending)
+    }
     fn shutdown(&mut self) {
         self.service.shutdown();
     }
@@ -250,7 +413,7 @@ fn change(status: Value) -> AdapterChange {
         graph: None,
         persistence: None,
         registry_generation: None,
-        graph_id: None,
+        graph_id: binding["fence"]["graph"].as_str().map(str::to_owned),
         job: Some(JobReadback {
             job_id: status["job_id"].as_str().unwrap_or("").into(),
             graph_id: binding["fence"]["graph"].as_str().unwrap_or("").into(),

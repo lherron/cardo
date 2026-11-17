@@ -35,13 +35,12 @@ mod validation;
 pub(crate) use validation::validate;
 mod watch;
 
-use crate::parts::{send, send_with_directory};
+use crate::parts::{send_directory as send_with_directory, send_to as send};
 use crate::record;
 use crate::service::Failure;
 use cardo_execution::interpreter::{self, Pin};
 use cardo_execution::program::{ProgramProcess, ProgramSpec};
-use cardo_runtime::core_adapter::WorkerSource;
-use cardo_runtime::service::{DispatchFailure, KernelClient};
+use cardo_runtime::service::DispatchFailure;
 use process::{HandlerProcess, Launch};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -205,7 +204,6 @@ pub(crate) struct Dirs {
     pin: Mutex<Option<Pin>>,
     /// Handler processes waiting for `registry.enable` to take them.
     staged: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
-    rules_generation: Arc<std::sync::atomic::AtomicU64>,
     staged_rules: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     rule_processes: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     staged_programs: programs::Staged,
@@ -257,7 +255,6 @@ impl Dirs {
             staged_rules: Arc::default(),
             staged_programs: Arc::default(),
             staged_feeds: Arc::default(),
-            rules_generation: Arc::default(),
             loaded: Mutex::default(),
             changing: Mutex::default(),
             host_operations: Mutex::default(),
@@ -284,28 +281,91 @@ impl Dirs {
             .map_or_else(|| name.to_owned(), |app| format!("{app}.{name}"))
     }
 
-    /// The owner's worker source: a directory's staged handler process.
-    pub(crate) fn source(&self) -> WorkerSource {
-        let staged = self.staged.clone();
-        let rules = self.staged_rules.clone();
-        let programs = self.staged_programs.clone();
-        let feeds = self.staged_feeds.clone();
-        Arc::new(move |provider: &str| {
-            if let Some(process) = lock(&staged).remove(provider) {
-                lock(&rules).insert(provider.into(), process.clone());
-                return Some(Box::new(process::Call::new(process))
-                    as Box<dyn cardo_runtime::core_adapter::WorkerCall>);
-            }
-            if let Some(caller) = lock(&feeds).remove(provider) {
-                return Some(Box::new(feeds::Call(programs::Call(caller)))
-                    as Box<dyn cardo_runtime::core_adapter::WorkerCall>);
-            }
-            lock(&programs).remove(provider).map(|caller| {
-                Box::new(programs::Call(caller)) as Box<dyn cardo_runtime::core_adapter::WorkerCall>
+    pub(crate) fn staged_endpoint(
+        &self,
+        provider: &str,
+    ) -> Option<cardo_runtime::core_adapter::WorkerFactory> {
+        if let Some(process) = self.candidate_process(provider) {
+            return Some(Arc::new(move || {
+                Box::new(process::Call::new(process.clone()))
+            }));
+        }
+        if let Some(caller) = lock(&self.staged_feeds).get(provider).cloned() {
+            return Some(Arc::new(move || {
+                Box::new(feeds::Call(programs::Call(caller.clone())))
+            }));
+        }
+        lock(&self.staged_programs)
+            .get(provider)
+            .cloned()
+            .map(|caller| {
+                Arc::new(move || {
+                    Box::new(programs::Call(caller.clone()))
+                        as Box<dyn cardo_runtime::core_adapter::WorkerCall>
+                }) as cardo_runtime::core_adapter::WorkerFactory
             })
-        })
+    }
+    pub(crate) fn reads_from(
+        snapshot: Arc<cardo_core::RegistrySnapshot>,
+        processes: BTreeMap<String, Arc<HandlerProcess>>,
+    ) -> cardo_runtime::derived::ProviderReads {
+        cardo_runtime::derived::ProviderReads::new(
+            move |provider, operation, arguments, deadline, observation| {
+                let invalid = |reason: &str| DispatchFailure {
+                    code: "invalid_input".into(),
+                    message: "provider read refused".into(),
+                    details: json!({"reason":reason,"provider":provider,"operation":operation}),
+                };
+                let entry = snapshot
+                    .operations()
+                    .get(operation)
+                    .ok_or_else(|| invalid("operation_unknown"))?;
+                if entry.provider != provider
+                    || entry.declaration.effect.is_write()
+                    || entry.declaration.long
+                    || entry.declaration.idempotency.is_some()
+                    || !entry.declaration.kind.is_command()
+                    || !matches!(entry.declaration.fences, cardo_core::OperationFences::None)
+                {
+                    return Err(invalid("read_capability_required"));
+                }
+                entry
+                    .declaration
+                    .input
+                    .check(&arguments, "input")
+                    .map_err(|_| invalid("input_schema"))?;
+                let process = processes
+                    .get(provider)
+                    .ok_or_else(|| invalid("provider_unavailable"))?;
+                let value = process.call_context(
+                    operation,
+                    json!({"arguments":arguments}),
+                    deadline.saturating_duration_since(std::time::Instant::now()),
+                    Some(snapshot.clone()),
+                    observation,
+                )?;
+                let value = value
+                    .get("value")
+                    .cloned()
+                    .ok_or_else(|| invalid("worker_result_invalid"))?;
+                entry
+                    .declaration
+                    .output
+                    .check(&value, "output")
+                    .map_err(cardo_runtime::core_adapter::output_refused)?;
+                Ok(value)
+            },
+        )
     }
 
+    pub(crate) fn candidate_process(&self, provider: &str) -> Option<Arc<HandlerProcess>> {
+        lock(&self.staged).get(provider).cloned().or_else(|| {
+            lock(&self.loaded)
+                .values()
+                .find(|loaded| self.provider_name(&loaded.name, &loaded.path) == provider)
+                .and_then(|loaded| loaded.process.clone())
+        })
+    }
     pub(crate) fn host_operations(&self, names: impl IntoIterator<Item = String>) {
         lock(&self.host_operations).extend(names);
     }
@@ -519,7 +579,7 @@ impl Dirs {
     /// Loads the build-time directories; any that refuses refuses the start.
     pub(crate) fn load_build(
         &self,
-        client: &KernelClient,
+        client: &dyn crate::parts::DirectoryCommands,
         dirs: &[PathBuf],
     ) -> Result<(), Failure> {
         for dir in dirs {
@@ -531,7 +591,7 @@ impl Dirs {
 
     /// Loads the directories the instance remembers. One that refuses is
     /// reported by `status` and kept, and the app serves without it.
-    pub(crate) fn load_remembered(&self, client: &KernelClient) {
+    pub(crate) fn load_remembered(&self, client: &dyn crate::parts::DirectoryCommands) {
         let Ok(bytes) = std::fs::read(&self.remembered) else {
             return;
         };
@@ -578,7 +638,7 @@ impl Dirs {
     /// `kernel.load {path}`.
     pub(crate) fn load_at_run_time(
         &self,
-        client: &KernelClient,
+        client: &dyn crate::parts::DirectoryCommands,
         path: &Path,
     ) -> Result<Value, Refused> {
         let name = self.load(client, path, Origin::Load)?;
@@ -592,7 +652,28 @@ impl Dirs {
         )
     }
 
-    fn load(&self, client: &KernelClient, path: &Path, origin: Origin) -> Result<String, Refused> {
+    fn check_routed(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        dir: &Path,
+        checked: &Checked,
+    ) -> Result<(), Refused> {
+        if client.routed()
+            && (!checked.graphs.is_empty()
+                || !checked.feeds.is_empty()
+                || !reload::program_files(dir).is_empty())
+        {
+            return Err(Refused::one(dir, "app.json", "invalid_input", "routed App directories cannot declare graphs, programs or feeds".into(), "declare these in an existing named-owner composition or serve this directory on a single-owner App".into()));
+        }
+        Ok(())
+    }
+
+    fn load(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        path: &Path,
+        origin: Origin,
+    ) -> Result<String, Refused> {
         let _changing = lock(&self.changing);
         let dir = std::fs::canonicalize(path).map_err(|error| {
             Refused::one(
@@ -605,6 +686,7 @@ impl Dirs {
         })?;
         let hot = reload::hot_files(&dir);
         let mut checked = self.check(&dir)?;
+        self.check_routed(client, &dir, &checked)?;
         let identity = checked.identity.clone();
         let name = checked.name.clone();
         self.ledgers.check(&dir, &checked.ledgers)?;
@@ -752,7 +834,7 @@ impl Dirs {
     /// the operations, types and open graphs a directory may not take.
     fn taken(
         &self,
-        client: &KernelClient,
+        client: &dyn crate::parts::DirectoryCommands,
         dir: &Path,
         own: Option<&str>,
     ) -> Result<Taken, Refused> {
@@ -809,7 +891,7 @@ impl Dirs {
     /// state when it is saved there.
     fn open_graph(
         &self,
-        client: &KernelClient,
+        client: &dyn crate::parts::DirectoryCommands,
         dir: &Path,
         graph: &Value,
     ) -> Result<String, Refused> {
@@ -848,13 +930,18 @@ impl Dirs {
 
     /// Saves (when it is saved on request) and closes one graph; what it
     /// saved stays in the instance's state.
-    fn close_graph(client: &KernelClient, graph: &str) -> bool {
+    fn close_graph(client: &dyn crate::parts::DirectoryCommands, graph: &str) -> bool {
         // per_commit graphs refuse save_mode: every commit is saved.
         let _ = send(client, "document.save", json!({"document_id": graph}));
         send(client, "document.close", json!({"document_id": graph})).is_ok()
     }
 
-    fn start_programs(&self, client: &KernelClient, name: &str, dir: &Path) -> Vec<Program> {
+    fn start_programs(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        name: &str,
+        dir: &Path,
+    ) -> Vec<Program> {
         reload::program_files(dir)
             .into_iter()
             .filter_map(|(stem, source)| {
@@ -867,13 +954,14 @@ impl Dirs {
     /// called on each of its state changes.
     fn start_program(
         &self,
-        client: &KernelClient,
+        client: &dyn crate::parts::DirectoryCommands,
         name: &str,
         dir: &Path,
         stem: &str,
         source: Vec<u8>,
         updated: impl Fn() + Send + Sync + 'static,
     ) -> Option<Program> {
+        let client = client.owner_client()?;
         let pin = self.interpreter(dir).ok()?;
         let programs = dir.join("programs");
         let config = json!({"socket": self.socket, "mount": self.mount, "dir": dir,
@@ -901,7 +989,11 @@ impl Dirs {
     }
 
     /// `kernel.unload {name}`, in §3.8's order.
-    pub(crate) fn unload(&self, client: &KernelClient, name: &str) -> Result<Value, Refused> {
+    pub(crate) fn unload(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        name: &str,
+    ) -> Result<Value, Refused> {
         let _changing = lock(&self.changing);
         let here = Path::new(name);
         let Some((process, graphs, loaded_from)) = lock(&self.loaded)

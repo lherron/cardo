@@ -23,8 +23,8 @@
 
 pub use crate::args::{Args, Paths, default_root, mount};
 pub use crate::kernel::{
-    Call, Durability, GraphSpec, Handler, Kernel, Migration, Openings, OwnerControl, Setup,
-    Unfenced, Wire, decode_core_edits,
+    Call, Durability, GraphSpec, Handler, Kernel, Migration, Openings, OwnerControl, OwnerInstance,
+    Setup, Unfenced, Wire, decode_core_edits,
 };
 pub use crate::log::Logger;
 use crate::process::program;
@@ -174,6 +174,56 @@ pub enum Failed {
     /// The command was answered with something other than success: refused,
     /// failed or uncertain.
     Outcome(RequestOutcome),
+}
+
+pub(crate) trait DirectoryCommands: Send + Sync {
+    fn command(&self, command: KernelCommand) -> Result<Value, Failed>;
+    fn owner_client(&self) -> Option<KernelClient> {
+        None
+    }
+    fn routed(&self) -> bool {
+        false
+    }
+}
+impl DirectoryCommands for KernelClient {
+    fn command(&self, command: KernelCommand) -> Result<Value, Failed> {
+        let reply = self
+            .request(Request::Command(CommandRequest::Unguarded(command)))
+            .map_err(Failed::NotAdmitted)?
+            .reply
+            .recv()
+            .map_err(|_| Failed::NoReply)?;
+        match reply.outcome {
+            RequestOutcome::Command(CommandOutcome::Succeeded { value }) => Ok(value),
+            other => Err(Failed::Outcome(other)),
+        }
+    }
+    fn owner_client(&self) -> Option<KernelClient> {
+        Some(self.clone())
+    }
+}
+pub(crate) fn send_to(
+    client: &dyn DirectoryCommands,
+    operation: &str,
+    arguments: Value,
+) -> Result<Value, Failed> {
+    send_directory(client, operation, arguments, None)
+}
+pub(crate) fn send_directory(
+    client: &dyn DirectoryCommands,
+    operation: &str,
+    arguments: Value,
+    provider_directory: Option<PathBuf>,
+) -> Result<Value, Failed> {
+    client.command(KernelCommand {
+        provider_directory,
+        connection: None,
+        caller: None,
+        operation: operation.into(),
+        arguments,
+        persistence: None,
+        cause: None,
+    })
 }
 
 /// Sends one unguarded command and blocks on its reply. `Ok` carries the

@@ -664,11 +664,11 @@ def _error(exc):
 
 class Context:
     """Per-call caller, with capabilities supplied by the handler kind."""
-    def __init__(self, socket, progress, ledgers=None, caller=None):
+    def __init__(self, socket, progress, ledgers=None, caller=None, owner=None):
         self.caller = caller
         if socket:
             from cardo import mount
-            self.app = mount(socket=socket)
+            self.app = mount(socket=socket, owner=owner)
         self._progress = progress
         self._ledgers = ledgers
 
@@ -743,7 +743,7 @@ def main(independent=False):
                     context = Context(process.socket if entry["long"] else None,
                         lambda value: worker._write(channel, {"id": request_id, "progress": value}),
                         process.ledgers if entry["graph"] is None or entry["long"] else None,
-                        args.get("caller"))
+                        args.get("caller"), args.get("owner"))
                 result = process.call(op, args, context)
             else:
                 worker._write(channel, {"id": request_id, "ok": False, "error": {

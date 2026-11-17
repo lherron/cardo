@@ -482,7 +482,40 @@ pub struct AdapterCancelReport {
     pub disposition: AdapterCancelDisposition,
     pub changes: Vec<AdapterChange>,
 }
+/// Internal App activation, serialized through each existing owner actor.
+#[derive(Clone)]
+pub struct RegistryUpdate {
+    pub cause: CommandId,
+    pub registry: cardo_core::Registry,
+    pub provider: String,
+    pub worker: Option<crate::core_adapter::WorkerFactory>,
+    pub enabled: bool,
+    pub reload: bool,
+    pub deadline: std::time::Instant,
+    pub abandoned: Arc<std::sync::atomic::AtomicBool>,
+}
+#[derive(Clone)]
+pub enum RegistryPhase {
+    Prepare(Arc<RegistryUpdate>),
+    Check,
+    Commit,
+    Publish,
+    Release,
+    Abort,
+}
+
 pub trait DispatchAdapter: Send + 'static {
+    fn registry_phase(
+        &mut self,
+        _phase: RegistryPhase,
+    ) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        Err(DispatchFailure {
+            code: "invalid_input".into(),
+            message: "adapter has no App registry composition".into(),
+            details: json!({}),
+        })
+    }
+
     /// Whether this command publishes a result settlement event. Candidate
     /// previews can answer without adding anything to the event stream.
     fn emits_settlement(&self, _command: &KernelCommand) -> bool {
@@ -562,6 +595,20 @@ pub trait DispatchAdapter: Send + 'static {
         &mut self,
     ) -> Result<Option<Arc<cardo_core::RegistrySnapshot>>, DispatchFailure> {
         Ok(None)
+    }
+    /// Reduce public-consumer observations before reading a snapshot or ring cursor.
+    fn before_snapshot(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        Ok(Vec::new())
+    }
+    /// Flush owner-side changes even if a dispatch refused or its handler panicked.
+    fn before_graph_snapshot(
+        &mut self,
+        _graph: &str,
+    ) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        self.before_snapshot()
+    }
+    fn after_dispatch(&mut self) -> Vec<AdapterChange> {
+        Vec::new()
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure>;
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure>;

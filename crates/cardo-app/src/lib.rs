@@ -384,6 +384,15 @@ where
         self
     }
 
+    pub fn derived_with<D, P>(mut self, domain: D, plan: P) -> Self
+    where
+        D: derived::ExecutionDomain,
+        P: derived::Derivation<R, D>,
+    {
+        self.openings.derived_with(domain, plan);
+        self
+    }
+
     /// Passes an existing command executor to the owner unchanged.
     /// Derived work uses [`Self::derived`].
     pub fn executor(mut self, executor: Arc<dyn WorkExecutor>) -> Self {

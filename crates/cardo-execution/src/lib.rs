@@ -37,8 +37,8 @@ pub use job::{
     RetainedBytes,
 };
 pub use service::{
-    CancelReport, EvaluationService, ExecutionDomain, JobContext, JobInput, JobOutput,
-    SubmitReceipt, unknown_job,
+    CancelReport, EvaluationService, ExecutionDomain, JobAuthority, JobContext, JobInput,
+    JobOutput, SubmitReceipt, unknown_job,
 };
 pub use worker::{
     BackendStart, ColdActivation, ReplacementReport, RuntimeResources, TransferBytes, Transport,

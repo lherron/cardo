@@ -23,10 +23,12 @@
 mod agent_serve;
 mod app;
 mod batch_fixture;
+mod boundaries_fixture;
 mod caller_fixture;
 mod cli_fixture;
 mod conversion_fixture;
 mod derived;
+mod effects_fixture;
 mod feed_fixture;
 mod fixture;
 mod ledger;
@@ -130,6 +132,8 @@ fn main() {
         ["long-fixture", ..] => long_fixture::run(),
         ["caller-fixture", ..] => std::process::exit(caller_fixture::run().0),
         ["store-fixture", ..] => std::process::exit(store_fixture::run().0),
+        ["boundaries-fixture", ..] => std::process::exit(boundaries_fixture::run().0),
+        ["effects-fixture", ..] => std::process::exit(effects_fixture::run().0),
         ["derived-app", ..] => std::process::exit(derived::run().0),
         ["fixture-app", ..] => std::process::exit(fixture::run().0),
         ["registry", rest @ ..] => fixture::registry(rest),

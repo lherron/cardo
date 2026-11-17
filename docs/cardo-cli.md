@@ -10,6 +10,7 @@ Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `re
 
 - The mount is the name of a registry record, `<root>/run/cardo/kernels/<mount>.json` (design §4): `<app>` or `<app>:<instance>`. `--root` defaults to `~/praesidium/var`. There is no current app, no `use`, and no environment variable that selects one.
 - A record is used only when it is live: its pid runs and holds the single-instance lock beside its socket. A mount with no record, or a record that is not live, exits 75.
+- Help, guide, describe and discovery reads pass only an explicitly addressed owner; without one, normal Apps answer from the shared App catalog, even with no default. Unqualified multi-owner `card` keeps its owner enumeration. Graph reads, writes, resync and streams still need an owner.
 - `@<owner>` names the owner on every request (wire v3 §2). Without it the CLI asks `owner.list` and uses the default owner, or the only one; on a kernel with several and no default it sends no owner and the kernel refuses `owner_required`, whose fix the CLI rewrites to the addresses to use (`address one owner: m@a or m@b`).
 - `/<graph>` names the graph. Without it a command uses the one graph its owner has open (read with `resync`); none, or several, refuse `graph_required` with the graphs in `details`. A write whose `--fence` names a graph uses that graph.
 - `cardo ls [--all]` prints one row per owner of every live kernel, `address` first (`cardo-proof:routed@a`), with its graphs, protocol, pid and uptime. `--all` adds records that are not live, with their state.
@@ -129,3 +130,5 @@ node, field, address and `dangling`, `unreachable` or a routing refusal.
 Without `/graph`, it scans every graph of the addressed owner.
 `cardo <m> resolve ID FIELD` returns `{address, node}` from the destination,
 sending the stored owner on the request. Neither command changes a graph.
+
+Discovery compatibility: an actual configured default, including a single-owner App, retains default-owner discovery and card identity. With no configured default, ownerless discovery uses the shared App catalog, including zero or multiple active owners; it never chooses a first or sole frame. Named discovery is unchanged. `Call.registry` always captures the App registry.

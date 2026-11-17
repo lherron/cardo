@@ -25,10 +25,7 @@
 //! another command holds it parks and commits when the lane is handed on.
 
 use super::node_verbs;
-use super::{
-    CoreAdapter, LaneWork, Pending, WorkerCall, failure, input_refused, output_refused, refused,
-    rooted,
-};
+use super::{CoreAdapter, LaneWork, Pending, WorkerCall, failure, input_refused, refused, rooted};
 use crate::service::*;
 use cardo_core::graph::{Origin, Rules};
 use cardo_core::{
@@ -50,6 +47,7 @@ pub(super) struct Sourced {
     operation: String,
     generation: u64,
     output: Schema,
+    write: bool,
     cause: Option<Value>,
 }
 
@@ -184,6 +182,7 @@ where
             }
         };
         input["caller"] = json!(caller);
+        input["owner"] = json!(self.owner_name);
         let mut report = self.worker_request(
             command_id,
             &provider,
@@ -195,6 +194,7 @@ where
                 operation: operation.into(),
                 generation: context.generation(),
                 output: declaration.output.clone(),
+                write,
                 cause,
             }),
         )?;
@@ -211,13 +211,13 @@ where
         sourced: Sourced,
         reply: Result<Value, DispatchFailure>,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        let reply = reply?;
+        let reply = reply.map_err(|f| super::handler_failure(f, sourced.write))?;
         let reply: Reply = serde_json::from_value(reply)
             .map_err(|e| failure("worker_result_invalid", &e.to_string()))?;
         sourced
             .output
             .check(&reply.value, "output")
-            .map_err(output_refused)?;
+            .map_err(|v| super::invalid_handler_output(v, sourced.write))?;
         let on = match sourced.graph {
             None => return Ok(answered(reply.value, None)),
             Some(on) if !on.write => return Ok(answered(reply.value, Some(on.fence))),
