@@ -30,7 +30,7 @@ scope: >-
   origin, unfenced Rust call registry snapshot, derived consumer boundary
   and routed owner composition approvals, write-failure effects and neutral
   current-selector, configured-default discovery, preflight validation and
-  protocol 3.3 inline native initialization
+  protocol 3.3 inline native initialization and protocol 3.4 nullable map values
   amendments below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
@@ -49,6 +49,117 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: nullable-map-values-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13680
+    task_slug: nullable-map-values
+    submission: EN-56715
+    authority: EN-56714, mable for Lance
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13680/spec.md
+    draft: revision 1
+    repository_revision_reviewed: e5f3c597de77b17f8b80813fb8c20a0f63f22ba9
+    normative_sections: Entire revision 1
+    scope: >-
+      Adds optional MapSchema.nullable_values and its integrated declaration,
+      checker, discovery and SDK projection semantics in protocol 3.4.
+      This is design approval, not source release or an implementation grade.
+    boundaries:
+      - >-
+        nullable_values is boolean, defaults to false and is omitted when false
+        in canonical serialization. With true, explicit null entries are
+        admitted and retained verbatim; every non-null entry still passes the
+        existing child schema including nested constraints. False or absent
+        retains existing child refusal semantics. Validation neither removes
+        null entries nor invents missing keys or transforms responses.
+      - >-
+        The map itself remains a JSON object, with arbitrary string keys, and
+        remains non-null except under an enclosing object's existing named
+        nullable policy. Json remains non-null. Existing object.nullable
+        semantics and the prohibition on references in map value schemas
+        remain. Malformed declarations refuse under existing core admission.
+        No general nullable kind, root/array-item nullability, union grammar,
+        size cap or product branch is introduced.
+      - >-
+        Rust MapSchema, core admission/checker, actual discovery serialization,
+        shared Python explicit input/output declarations, annotation inference
+        and maintained JSON-schema/client projection change together using the
+        existing Schema representation and checker. Preserve deep copies,
+        descriptions and constraints. Identify downstream Rust struct-literal
+        adaptations; omitted new Rust fields are not source compatible.
+      - >-
+        dict[str, Optional[X]] and dict[str, X | None] retain the child schema
+        and infer nullable_values true. Ordinary typed maps retain false or
+        omitted behavior. Recursive explicit-versus-annotation compatibility
+        requires known map value nullability to agree, with absence meaning
+        false. Opaque Any/dict keeps its existing explicit-schema opening.
+        Root parameter requiredness, nullability and prose retain existing
+        authority. No new array/null-union inference is introduced.
+      - >-
+        JSON-schema projection admits the child value projection or null in
+        additionalProperties only when true; the map type stays object.
+        Client validation, callable schema/help and core output validation
+        agree, and adapters retain null entries. Old false/absent declarations
+        and other constraints retain their behavior.
+      - >-
+        Advertise protocol 3.4 consistently under the additive-minor law.
+        Existing 3.3 requests/declarations retain behavior; older kernels may
+        refuse the new field. Immutable protocol-3.3 remains f2ecc35. A new
+        protocol-3.4 tag follows independent installed grading, with the exact
+        graded revision supplied to Arris. No old tag moves, lattice switch
+        or protocol 2 retirement follows.
+    acceptance:
+      rows:
+        - >-
+          Real App mixed string-and-null map input/output round trip, covering
+          Optional-map inference and explicit public schemas, with unchanged
+          contents and retained admitted schemas/kernel response.
+        - >-
+          Wrong non-null value and absent flag refuse through existing
+          input/output-schema behavior with graph state preserved; retain
+          ordinary non-null map shape and constraints within this row.
+        - >-
+          Actual discovery and SDK JSON-schema/client projection retain
+          nullable values and typed non-null checking, with installed CLI
+          describe/manual-call evidence and no shadow schema.
+      existing_coverage: >-
+        Preserve installed red and appropriate ordinary check, conformance,
+        prior and UI coverage with matching source/binaries and fresh scratch.
+        Exactly three new rows; no added matrix, timing window or cap.
+        Retain original identity assertions when aligning advertised minors,
+        without weakening older-client compatibility thresholds. Worker
+        delivers pushed source and durable evidence from a private install;
+        Astra owns canonical install, independent grade, tag and completion.
+        Arris owns embedded/null-successor product parity and final grade.
+    law_disposition: >-
+      Amends cardo.lattice-v1 sections 3.3, 6.1 and 10 and extends the existing
+      explicit-null exception solely to opted-in map entries. The prior
+      object-only null predicate in core-semantics section 3.3 is superseded
+      within that narrow scope. Preserves child validation, reference
+      prohibition, core authority and other nullability boundaries. No
+      accepted risk or independent invariant record is created.
+    verification:
+      method: Submitted spec, authority envelope, active contract, source and retained-data reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run by Daedalus.
+      evidence:
+        - EN-56714
+        - EN-56715
+        - "T-13680 spec.md revision 1"
+        - "crates/cardo-core/src/schema.rs:19-35, 208-217, 519-527, 752-758, 867-880"
+        - "crates/cardo-execution/python/cardo/handlers.py:272-321, 443-459"
+        - "crates/cardo-execution/python/cardo/schema.py:29-39, 75-124"
+        - "crates/cardo-execution/python/cardo/live.py:213-222, 291-296"
+        - "crates/cardo-runtime/src/core_adapter/discovery.rs:965-966"
+        - "docs/cardo-core-semantics-v1.md:211-218"
+        - "docs/cardo-lattice-v1.md:166-189, 539-543, 754-764"
+        - >-
+          FREQUENCY (observed predecessor): one output_schema failure in the
+          one retained T-13666/installed-head/replacement-parity.json run
+          inspected, at f2ecc35; the embedded-image case follows five
+          completed cases. This establishes the grammar gap, not acceptance
+          of the unimplemented nullable map amendment.
   - id: inline-native-initialization-r2
     decision: APPROVE
     decided_by: daedalus
