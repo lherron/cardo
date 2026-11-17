@@ -401,7 +401,7 @@ All modes that write use one routine (RULED C-24856):
 4. **Sync the directory**, so the rename itself survives a crash.
 5. Only then acknowledge.
 
-A failure leaves the existing destination unchanged. Only per-commit mode claims crash durability for every acknowledged commit; explicit save claims it for the save alone.
+A failure before rename leaves the existing destination unchanged. A directory-sync failure after rename may leave changed destination bytes and is reported as uncertain, without a claim of unchanged bytes or a confirmed new saved baseline. Only per-commit mode claims crash durability for every acknowledged commit; explicit save claims it for the save alone. Protocol 3.5 explicit-save baseline, destination lock handoff and guarded lifecycle actions are owned by wire v3 §8.1; they do not add recovery machinery.
 
 - Graphs persist independently. There is no atomic save across graphs.
 - cardo defines one generic native codec. Apps own only their format identity and version.
