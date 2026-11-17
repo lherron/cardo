@@ -77,6 +77,7 @@ Daedalus's approval records. Each names the contract it approves, pins the commi
 | [cardo-projections-v1.yaml](../architecture/contracts/cardo-projections-v1.yaml) | record | | |
 | [cardo-subscriptions-v1.yaml](../architecture/contracts/cardo-subscriptions-v1.yaml) | record | | |
 | [cardo-upsert-keyed-targets-v1.yaml](../architecture/contracts/cardo-upsert-keyed-targets-v1.yaml) | record | | |
+| [cardo-ui-binding-owner-v1.yaml](../architecture/contracts/cardo-ui-binding-owner-v1.yaml) | record | | |
 | [cardo-wire-v2-as-built-amendments.yaml](../architecture/contracts/cardo-wire-v2-as-built-amendments.yaml) | record | | |
 | [cardo-wire-v2-cause.yaml](../architecture/contracts/cardo-wire-v2-cause.yaml) | record | | |
 | [cardo-wire-v2-held-answers.yaml](../architecture/contracts/cardo-wire-v2-held-answers.yaml) | record | | |

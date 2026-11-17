@@ -1,0 +1,65 @@
+id: cardo.ui-binding-owner-v1
+kind: contract
+status: active
+owner: cardo
+title: Optional owner identity in UI leaf bindings
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-11-17
+task: T-13597
+task_slug: loggia-addresses-kernel-owners
+
+approved_source:
+  draft: revision1
+  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13597/cardo-binding-owner-spec.md
+  submission: EN-56326
+  repository_revision_reviewed: c7669fc9719291b24b1f00c539e57b7dabe582d7
+  destinations:
+    - crates/ui-domain/src/lib.rs
+    - docs/cardo-wire-v2.md section 4.2
+
+scope: >-
+  Approves the submitted optional leaf.binding.owner schema amendment only.
+  This is the Cardo producer contract for persisted binding identity, separate
+  from Loggia's consumer implementation and the T-13667 lattice amendment.
+  Design approval does not assert implementation or installed acceptance.
+
+boundaries:
+  - >-
+    The closed leaf.binding object admits one additional optional string,
+    owner, described as "The owner on the bound mount; absent uses the mount's
+    existing default routing." Absence retains every current meaning. It has
+    no default, null union, nonempty, syntax or length constraint. Explicit
+    null and nonstring values are refused by existing schema validation;
+    other unknown binding fields remain refused.
+  - >-
+    owner is ordinary persisted identity beside the existing binding fields.
+    Cardo validates its string shape and preserves its exact value. The kernel
+    never resolves or selects that owner; owner addressing, availability and
+    binding liveness remain host/wire concerns under cardo.ecosystem-v1.
+  - >-
+    The mount node schema, pane law, existing binding fields, UI format and
+    schema version remain unchanged. No owner inventory, lifecycle or
+    selection state is persisted. No wire envelope, protocol version or
+    migration is introduced.
+
+verification:
+  method: Submitted proposal, source and existing-contract reading.
+  gates_run: []
+  implementation_grade: Not assessed; no build, test, install or gate run.
+  evidence:
+    - "crates/ui-domain/src/lib.rs:129-145, 248-270, 444-459, 551-618, 701-720"
+    - "crates/cardo-core/src/schema.rs:81-95, 692-719, 737-764"
+    - "crates/cardo-core/src/persist.rs:68-103, 126-145"
+    - "crates/cardo-ui/src/main.rs:22-28"
+    - "docs/cardo-wire-v2.md:352-368"
+    - architecture/contracts/cardo-ecosystem-v1.yaml
+    - architecture/contracts/cardo-lattice-v1.yaml
+    - /Users/lherron/praesidium/var/wrkq-artifacts/T-13597/cardo-binding-owner-spec.md
+    - /Users/lherron/praesidium/var/wrkq-artifacts/T-13597/spec.md section 5
+
+law_disposition: >-
+  Creates cardo.ui-binding-owner-v1 and amends the UI leaf binding schema in
+  wire v2 section 4.2 by admitting optional owner identity. Preserves
+  cardo.ecosystem-v1's host-owned routing/liveness and kernel shape-validation
+  boundary. No lattice contract, T-13667 amendment or accepted risk changes.
