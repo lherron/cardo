@@ -30,9 +30,10 @@ scope: >-
   origin, unfenced Rust call registry snapshot, derived consumer boundary
   and routed owner composition approvals, write-failure effects and neutral
   current-selector, configured-default discovery, preflight validation and
-  protocol 3.3 inline native initialization, protocol 3.4 nullable map values
-  and protocol 3.5 explicit-save lifecycle amendments below. Section 38 and
-  its section 10 amendment add optional top-level target in protocol 3.2,
+  protocol 3.3 inline native initialization, protocol 3.4 nullable map values,
+  protocol 3.5 explicit-save lifecycle and protocol 3.6 whole-graph fenced
+  save amendments below. Section 38 and its section 10 amendment add
+  optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
   preserved. R29 was rejected; r30 resolves its older-kernel refusal flaw.
@@ -49,6 +50,77 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: whole-graph-fenced-save-r2
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13698
+    task_slug: fenced-save
+    submission: EN-57255
+    authority: EN-57242, mable for Lance
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13698/spec.md
+    draft: revision 2
+    repository_revision_reviewed: 09f2400da675de9683a85f7cbdebc5c272e7ccec
+    normative_sections: Entire revision 2
+    scope: >-
+      Protocol 3.6 permits an optional existing whole-graph request fence on
+      explicit save, save-as and copy. Protocol 3 graph.save, Python directory
+      Long calls through ctx.app and native Guarded document.save use the
+      same owner admission.
+    boundaries:
+      - >-
+        At execution in the existing owner lane, check graph identity and
+        argument agreement, session and revision before destination decoding,
+        path resolution, lock acquisition or writing. Refuse partial, malformed
+        and node-scoped fences. Use existing stale refusals with current-field
+        guidance. A refused fence leaves graph and persistence facts, active
+        destination and locks intact and creates no file or sidecar.
+      - >-
+        An admitted fence binds the saved native bytes to the observed graph
+        session and revision. Unfenced save continues to use the named graph
+        at owner execution. Existing destination locking, writer, confirmed
+        baseline publication, copy lock lifetime and post-rename uncertainty
+        rules apply. Save and copy add no authored receipt or revision.
+      - >-
+        Protocol 2 rejects parsed fences on document.save with its existing
+        invalid_target refusal at the wire boundary before owner submission.
+        Target parse errors and unfenced save behavior are preserved. The
+        exception uses the existing wire dialect distinction. Native guarded
+        calls remain subject to native host-incarnation and owner admission.
+      - >-
+        Advertise protocol 3.6. Maintained CLI and public Python require 3.6
+        or later for fenced save and never retry it without its fence. Raw
+        protocol 3.5 retains invalid_target. The existing protocol 3.5 threshold
+        applies to unfenced copy. The request envelope, operation inputs and
+        disk format retain their existing shapes.
+    acceptance:
+      rows:
+        - Current fence saves observed content, including copy and native and directory parity.
+        - Stale session refuses before destination or sidecar creation.
+        - Stale revision refuses before file effects, with invalid fence cases in this row.
+        - Unfenced compatibility, older 3.5 refusal and protocol 2 refusal and success controls.
+      release: >-
+        Mable primary independently grades the four installed rows under
+        EN-57246. Tag protocol-3.6 at the graded revision and release the Arris
+        binding only after PASS. Protocol-3.5 remains at 09f2400.
+    law_disposition: >-
+      Amends cardo.lattice-v1 save admission and the wire v3 built-in save
+      exception in sections 4, 5 and 8. Preserves explicit-save-lifecycle-r1,
+      explicit-save-copy-r2 and the protocol 2 contract. Resolves revision 1 F1
+      (EN-57251) at protocol 2 wire admission.
+    verification:
+      method: Revision 2 and diff, authority envelopes, contract and source reading.
+      gates_run: []
+      evidence:
+        - EN-57242
+        - EN-57246
+        - EN-57251
+        - EN-57255
+        - "docs/cardo-wire-v2.md:103"
+        - "crates/cardo-runtime/src/wire.rs:1135, 1791-1801, 1968-2021"
+        - "crates/cardo-runtime/src/wire3/mod.rs:832-846"
+        - "crates/cardo-runtime/src/service/mod.rs:1203-1212"
+        - "crates/cardo-runtime/src/core_adapter.rs:934-1034, 1524-1547, 2032-2151"
   - id: explicit-save-copy-r2
     decision: APPROVE
     decided_by: daedalus
