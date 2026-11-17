@@ -391,7 +391,7 @@ Each graph declares one durability mode when it is opened:
 
 - **Per-commit** (for example cardo-ui's `ui` graph): the store write happens inside commit, after all checks and before the swap. A store failure refuses the commit and leaves state unchanged.
 - **Explicit save** (arris): commits live in memory until a `save` operation runs.
-- **None** (rebuildable graphs only, §2.12): never persisted; re-ingested on start.
+- **None** (rebuildable graphs only, §2.12): never persisted; re-ingested on start or initialized with admitted inline observation content.
 
 All modes that write use one routine (RULED C-24856):
 1. Write a temporary file in the destination directory.
@@ -409,7 +409,7 @@ A failure leaves the existing destination unchanged. Only per-commit mode claims
 **In `cardo_core::persist`:**
 - **Per-commit:** attach `FileStore::new(path, format)` with `Graph::set_store`. Commit, undo and redo each write before the swap.
 - **Explicit save:** `save(graph_data, path, format)`.
-- **Load:** `load(path, format)` returns the `GraphData`, and `Graph::open` or `load` admits it. The graph keeps its id and revision and starts a new session.
+- **Load:** `load(path, format)` returns the `GraphData`, and `Graph::open` or `load` admits it. The graph keeps its id and revision and starts a new session. Runtime inline initialization calls `decode(bytes, format)` and the same saved-graph admission, including migrations and rules. It is not an edit or a synthetic receipt. Source-free `none` and pathless explicit-save openings create no file lock or backing file; actual source/durability paths and managed persisted graphs retain their locks.
 - **The routine** is `write_durable(path, bytes)`.
   - Its temp file is `.<name>.cardo-tmp.<pid>.<nanos>`, created with `create_new`, then full-synced with `File::sync_all`. On Apple platforms std implements that as `fcntl(F_FULLFSYNC)`.
   - A failure before the rename removes the temp file.

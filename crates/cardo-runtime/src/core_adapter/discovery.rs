@@ -561,12 +561,14 @@ fn built_ins() -> Vec<BuiltIn> {
             Graph,
             Write,
             "open a document. durability is {mode: explicit_save, path?} | {mode: per_commit, \
-             path} | {mode: none}; history is the undo policy; source loads a saved file",
+             path} | {mode: none}; history is the undo policy; source loads a saved file; \
+             initial is a native JSON document, mutually exclusive with source",
             object(
                 &[
                     ("document_id", text()),
                     ("history", any()),
                     ("source", text()),
+                    ("initial", any()),
                     ("durability", any()),
                     ("rebuildable", flag()),
                     ("ingest_only", flag()),

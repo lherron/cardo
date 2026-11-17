@@ -378,7 +378,7 @@ enum Durability {
     PerCommit {
         path: PathBuf,
     },
-    /// Never persisted; the graph opens empty (rebuildable only).
+    /// Never persisted; admits rebuildable inline content or opens empty.
     None,
 }
 #[derive(Deserialize)]
@@ -1628,8 +1628,19 @@ where
                 if fence.is_some() {
                     return Err(failure("invalid_target", "open is not guarded"));
                 }
+                // Keep the native JSON value out of typed argument conversion.
+                // Presence includes null, which must reach the codec and refuse.
+                let initial = arguments
+                    .as_object_mut()
+                    .and_then(|args| args.remove("initial"));
                 let args: OpenArgs = serde_json::from_value(arguments)
                     .map_err(|e| failure("invalid_input", &e.to_string()))?;
+                if args.source.is_some() && initial.is_some() {
+                    return Err(failure(
+                        "invalid_argument",
+                        "source and initial are mutually exclusive",
+                    ));
+                }
                 if self.graphs.contains_key(&args.graph_id) {
                     return Err(failure("document_open", "already open"));
                 }
@@ -1649,23 +1660,30 @@ where
                     if args.source.is_some() {
                         return Err(failure(
                             "invalid_argument",
-                            "a durability none document opens empty; it takes no source",
+                            "a durability none document takes no file source",
                         ));
                     }
                 }
                 let held_files = self.lock_graph_files(&args)?;
                 let policy = args.history.unwrap_or(HistoryPolicy::Full);
                 let mut migration_stage = None;
-                let mut graph = if let Some(source) = &args.source {
+                let mut graph = if args.source.is_some() || initial.is_some() {
                     let format = self
                         .format
                         .as_ref()
-                        .ok_or_else(|| failure("format_required", "open from file"))?;
-                    let graph_data = persist::load(source, format).map_err(refused)?;
+                        .ok_or_else(|| failure("format_required", "open native document"))?;
+                    let graph_data = if let Some(initial) = initial {
+                        let bytes =
+                            serde_json::to_vec(&initial).expect("native initial content is JSON");
+                        persist::decode(&bytes, format)
+                    } else {
+                        persist::load(args.source.as_ref().expect("native source"), format)
+                    }
+                    .map_err(refused)?;
                     if graph_data.graph_id() != args.graph_id {
                         return Err(failure(
                             "document_id_mismatch",
-                            "file and open argument differ",
+                            "native document and open argument differ",
                         ));
                     }
                     let (graph, stage) =

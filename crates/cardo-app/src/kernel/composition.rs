@@ -240,38 +240,14 @@ where
             open["ingest_only"] = json!(spec.ingest_only);
         }
         let restore = !matches!(spec.durability, Durability::None) && path.exists();
-        // A new graph's initial document is opened as a file would be,
-        // from a scratch copy that is removed once the graph is open.
-        let mut scratch = None;
         if restore {
             open["source"] = json!(path);
         } else if let Some(initial) = &spec.initial {
-            let file = setup.graphs.join(format!(".{}.initial.json", spec.graph));
-            let written = std::fs::create_dir_all(&setup.graphs)
-                .and_then(|()| std::fs::write(&file, initial.to_string()));
-            if let Err(error) = written {
-                return fail(
-                    owner,
-                    Failure::new(
-                        "graph_open",
-                        format!(
-                            "graph {}: its initial document could not be staged at {}: {error}",
-                            spec.graph,
-                            file.display()
-                        ),
-                        format!("make {} writable, then start again", setup.graphs.display()),
-                    ),
-                );
-            }
-            open["source"] = json!(file);
-            scratch = Some(file);
+            open["initial"] = initial.clone();
         }
         let opened = send(&client, "document.open", open);
-        if let Some(file) = &scratch {
-            let _ = std::fs::remove_file(file);
-        }
         if let Err(failed) = opened {
-            let fix = if scratch.is_some() {
+            let fix = if !restore && spec.initial.is_some() {
                 "fix the initial document the app gives this graph".into()
             } else if restore {
                 format!(

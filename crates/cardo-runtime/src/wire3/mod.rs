@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The protocol this module speaks, as discovery reports it.
-pub const PROTOCOL: (u64, u64) = (3, 2);
+pub const PROTOCOL: (u64, u64) = (3, 3);
 
 /// The original protocol 3 envelope and its connection, before admission.
 pub struct CallerRequest<'a> {

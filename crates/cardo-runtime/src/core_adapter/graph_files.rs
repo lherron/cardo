@@ -13,6 +13,16 @@ where
     }
 
     pub(super) fn lock_graph_files(&self, args: &OpenArgs) -> Result<Vec<File>, DispatchFailure> {
+        // Source-free memory graphs have no file to protect, including at
+        // the synthetic managed location. Saved GraphSpec paths still lock.
+        if args.source.is_none()
+            && matches!(
+                args.durability,
+                Durability::None | Durability::ExplicitSave { path: None }
+            )
+        {
+            return Ok(Vec::new());
+        }
         let mut paths = BTreeSet::new();
         if let Some(dir) = &self.graphs_directory {
             paths.insert(dir.join(format!("{}.doms.json", args.graph_id)));
