@@ -28,7 +28,8 @@ scope: >-
   Approves the canonical r30 lattice v1 design at ff2025c, as amended by
   the Python operation schema declaration, no-edit batch, provider directory
   origin, unfenced Rust call registry snapshot, derived consumer boundary
-  and routed owner composition approvals below. Section 38 and
+  and routed owner composition approvals and the write-failure effects
+  amendment below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -46,6 +47,92 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: declared-write-failure-effects-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13667
+    task_slug: derived-consumer-boundaries
+    submission: EN-56351
+    authority: EN-56350, mable for Lance
+    draft: write-failure-effects r1, narrow amendment to integrated revision 4
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/write-failure-effects-r1.md
+    repository_revision_reviewed: 42a9208dbb2427eaec94f94823309e2b510aa4c1
+    normative_sections: "Normative behavior; Exactly scoped acceptance"
+    scope: >-
+      Amends handler failure-effect classification and existing uncertain-key
+      settlement only. Integrated revision 4 remains approved. No new public
+      API, product marker, wire field, operation or protocol version is added;
+      this is design approval, not implementation or installed acceptance.
+    boundaries:
+      - >-
+        A panic or output-schema failure from any handler declared effect
+        write is effect unknown, including when no managed-store or graph
+        mutation occurred. The conservative classification does not depend on
+        whether mutation preceded the panic. Existing uncertain-key settlement
+        retains a claimed key; same-key retry refuses uncertain without invoking
+        the handler. App host/unfenced, fenced Rust and directory/program paths
+        cannot bypass this classification at the named boundaries.
+      - >-
+        An ordinary returned refusal retains existing settlement: without
+        tracked effects the key is released; existing actual managed-write
+        uncertainty is preserved. Classification occurs at panic/output-failure
+        boundaries, or through an equivalent existing mechanism before
+        settlement. Blindly marking the call-writes carrier on entry is not
+        equivalent when it turns ordinary untracked refusals uncertain.
+      - >-
+        Existing call accounting, metadata and key settlement remain the sole
+        authority. No product-callable marker, dummy store write, reset API,
+        second key table or product-provided effect field is introduced.
+        Read handlers, successful replay, graph rollback and Long cancellation/
+        timeout retain their existing behavior. No service rollback or atomic
+        graph-plus-service transaction is promised. Already-unknown paths
+        require no behavioral change.
+    law_disposition: >-
+      Amends cardo.lattice-v1's r18 effect-dependent panic settlement and
+      section 9.1: declared-write handler panic/output failure can no longer
+      qualify for known-none merely because no managed write was tracked.
+      Preserves the existing no-release-while-uncertain invariant, ordinary
+      returned-refusal exception and graph/store separation. Owner construction,
+      ring ordering and excluded persistence recovery are unchanged. No separate
+      accepted-risk record or additional acceptance scope is created.
+    acceptance:
+      source: "T-13667 write-failure-effects-r1.md, Exactly scoped acceptance"
+      rows: >-
+        Exactly three requester-run real-App rows, using a neutral service
+        collection without store edits: append then panic then same-key retry;
+        append then invalid output then same-key retry; ordinary unmutating
+        refusal then same-key retry as the released-key control. Preserve actual
+        baseline responses/collection readback before implementation, then green
+        results. No panic-timing falsifier, public marker, extra scope gate,
+        service recovery or disk-failure test. Existing revision 4 validation
+        remains. Product reliance follows implementation and independent
+        installed acceptance, not this design ruling.
+    verification:
+      method: Narrow proposal, authority envelope, active contract and source reading during concurrent revision 4 implementation.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-56350
+        - EN-56351
+        - "crates/cardo-runtime/src/guard.rs:42-54, 78-92"
+        - "crates/cardo-store/src/managed.rs:15-38"
+        - "crates/cardo-runtime/src/keys.rs:105-147, 168-185"
+        - "crates/cardo-runtime/src/service/mod.rs:1806-1816 (working tree)"
+        - "crates/cardo-runtime/src/core_adapter.rs:1950-1972, 2434-2448 (working tree)"
+        - "crates/cardo-runtime/src/core_adapter/sourced.rs:171-220"
+        - "crates/cardo-app/src/kernel.rs:1706-1748 (working tree)"
+        - "crates/cardo-app/src/long.rs:125-149"
+        - "crates/cardo-app/src/calls.rs:235-266"
+        - "crates/cardo-execution/python/cardo/handlers.py:646-662, 739-758"
+        - >-
+          FREQUENCY (estimated, no runtime history supplied for the proposed
+          reproductions): every run of a fenced declared-write handler that
+          appends only to an untracked service, then panics or fails output
+          validation, can release its key under the existing source path and
+          invoke again on retry. This is a source-derived conditional path,
+          not a claimed observed incident rate; the three real-App rows remain
+          requester-owned evidence.
   - id: derived-consumer-boundaries-r4-owner-composition
     decision: APPROVE
     decided_by: daedalus
@@ -1907,8 +1994,10 @@ boundaries:
     record the panic. Cardo commit-code and other owner panics remain fatal.
     Managed-store effects remain a separate transaction boundary.
   - >-
-    Handler-panicked carries effect. A known-none graph operation with no
-    store write or rolled-back store writes releases its idempotency key.
+    Handler-panicked carries effect. Declared-write handler panic and output
+    failure are unknown under declared-write-failure-effects-r1, even without
+    tracked writes. Outside that amendment, a known-none graph operation with
+    no store write or rolled-back store writes releases its idempotency key.
     Unknown effects retain uncertain keys and repeats never perform; every
     panicked unfenced operation is unknown. A store handle records writes
     not rolled back. Cancel and timeout also carry none/unknown as specified
