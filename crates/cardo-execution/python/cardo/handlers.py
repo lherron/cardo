@@ -150,7 +150,9 @@ _OPERATORS = {"eq", "ne", "gt", "gte", "lt", "lte", "in", "exists"}
 
 
 class Graph:
-    """A read-only snapshot of one graph. Every node it hands out is
+    """A read-only snapshot of one graph. ``graph.registry`` is the deeply
+    read-only registry snapshot current at the call, shared with ctx.registry.
+    Every node it hands out is
     recorded; the reads are the premise of what the handler proposes, so a
     node it read that another client changes before the commit refuses the
     call `stale_read`."""
@@ -598,6 +600,7 @@ class _Process:
         if entry.get("context"):
             context = context or Context(None, None)
             context.caller = args.get("caller")
+            context.registry = self.registry
             arguments = {**arguments, "ctx": context}
         if declaration["fences"] == "none":
             result = _invoke(entry["function"], arguments)
@@ -671,7 +674,12 @@ def _error(exc):
 
 
 class Context:
-    """Per-call caller, with capabilities supplied by the handler kind."""
+    """Per-call caller, with capabilities supplied by the handler kind.
+
+    ``ctx.registry`` is the deeply read-only snapshot current at this call,
+    shared with graph.registry: {generation, providers: {identity: {identity,
+    version, metadata, types: {name: declaration}}}}. Absent metadata is {}.
+    Unfenced, graph and long handlers all receive it without a kernel call."""
     def __init__(self, socket, progress, ledgers=None, caller=None, owner=None):
         self.caller = caller
         if socket:

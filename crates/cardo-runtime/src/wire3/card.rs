@@ -387,6 +387,25 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
     );
     fit(owner_budget(operations.len(), types.len()), |cut| {
         let mut body = Vec::new();
+        for provider in catalog["providers"].as_array().into_iter().flatten() {
+            let name = provider["name"].as_str().unwrap_or("");
+            if name == "cardo" {
+                continue;
+            }
+            let mut hints = Vec::new();
+            if provider["metadata"].is_object() {
+                hints.push("provider metadata: cardo <mount> op registry.discover");
+            }
+            if types
+                .iter()
+                .any(|t| t["provider"] == name && t["metadata"].is_object())
+            {
+                hints.push("type metadata: cardo <mount> describe <type>");
+            }
+            if !hints.is_empty() {
+                body.push(format!("{name}: metadata exists; {}.", hints.join("; ")));
+            }
+        }
         section(
             &mut body,
             "types",
@@ -431,7 +450,7 @@ const BASE_TEXT: &[&str] = &[
     "address  cardo <mount>[@<owner>][/<graph>] <verb>. @owner when a kernel has several owners and no default; /graph when the owner serves several graphs.",
     "create   cardo new DIR makes an app, handler and guide; cardo check DIR; cardo serve DIR. cardo new --help explains. Optional rules.py checks its graphs.",
     "learn    <mount> card: its types and operations; describe NAME: one in full, with examples; help TOPIC: a guide.",
-    "author   cardo help types | cardo help operations | cardo help rules; cardo help errors lists base refusals.",
+    "author   cardo help types | cardo help operations | cardo help rules | cardo help checks; cardo help errors lists base refusals.",
     "fences   every read prints a fence and a write presents it (--fence TOKEN); a stale one is refused and nothing changes: read again.",
     "writes   an app's operations, or node.* on its generic types; a commit moves the revision by one and answers a receipt.",
     "refusal  {code, message, details: {violations: [{path, rule, message, fix}]}}, printed `code: path: message -- fix: ...`.",

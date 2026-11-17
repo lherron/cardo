@@ -17,7 +17,7 @@ def main():
     base = Path(sys.argv[1])
     # Imported files may print; stdout remains one machine-readable result.
     with contextlib.redirect_stdout(sys.stderr):
-        result = _Process().load({"dir": str(base), "name": sys.argv[2]})
+        result = _Process().load({"dir": str(base), "name": sys.argv[2], "app": sys.argv[3] if len(sys.argv) > 3 else None})
         for index, path in enumerate(sorted(base.rglob("*.py"))):
             relative = path.relative_to(base)
             if relative == Path("rules.py") or "__pycache__" in relative.parts or (relative.parts[0] in ("operations", "checks") and len(relative.parts) == 2):

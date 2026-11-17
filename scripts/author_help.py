@@ -9,7 +9,7 @@ import typing
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'crates/cardo-execution/python'))
-from cardo import handlers, rules
+from cardo import handlers, rules, checks
 from cardo.schema import json_schema
 
 
@@ -110,6 +110,15 @@ def types():
                  '  example: ' + json.dumps(row['example'], separators=(',', ':')),
                  '  value schema: ' + json.dumps(json_schema(row['example']), separators=(',', ':'))]
         text.extend('  '+f['name']+': '+f['description'] for f in row['keys'] if f['description'])
+    declarations = (ROOT / 'crates/cardo-core/src/registry.rs').read_text()
+    node = re.search(r'pub struct NodeTypeDeclaration \{(.*?)\n\}', declarations, re.S)[1]
+    for key in ('validate', 'metadata'):
+        description = re.search(r'((?:    ///[^\n]*\n|    #\[[^\n]*\n)*)    pub ' + key + r':', node)[1]
+        text.append(key + ': ' + prose(' '.join(re.findall(r'/// ?(.*)', description))))
+    directory = (ROOT / 'crates/cardo-app/src/dir.rs').read_text()
+    assert '"metadata"' in re.search(r'const APP_FIELDS.*?;', directory, re.S)[0]
+    text.append('app.json metadata: optional opaque JSON object, published with the declaration generation; read with cardo <mount> op registry.discover. Type metadata: cardo <mount> describe <type>.')
+    text.append('validate: true requires a same-named check; see cardo help checks.')
     text.append('Targets: ' + ', '.join(re.findall(r'pub (\w+):', structs['Targets'])))
     for name in ('OnDelete', 'Cardinality'):
         body = re.search(r'pub enum '+name+r' \{(.*?)\n\}', source, re.S)[1]
@@ -122,7 +131,8 @@ def operations():
             api(handlers.operation), api(handlers.Refusal),
             'raise Refusal("item_missing", "No item with that id", "query the items and use an id it lists")',
             api(handlers.Graph.get), api(handlers.Graph.query), api(handlers.Graph.new_id),
-            api(handlers.Graph.propose), 'ctx.caller (ctx is excluded from the input schema)', fixes(handlers._declare),
+            api(handlers.Graph.propose), prose(inspect.getdoc(handlers.Graph)),
+            prose(inspect.getdoc(handlers.Context)), 'ctx.caller (ctx is excluded from the input schema)', fixes(handlers._declare),
             'annotations -> schema (nullable permits null; only a default makes a parameter optional):']
     annotations = [str, int, float, bool, list[str], dict[str, int], dict, typing.Any,
                    typing.Literal['low', 'medium', 'high'], str | None, dict[str, str | None]]
@@ -134,8 +144,13 @@ def operations():
 
 def rule_help():
     return {'text': '\n'.join(['rules.py: validate(graph, changes)', api(rules.Changes),
-        api(rules.Violation), api(handlers.Graph.nodes), fixes(rules.load), fixes(rules.validate)])}
+        api(rules.Violation), 'Per-value validate: true checks: cardo help checks; handler registry and metadata: graph.registry and ctx.registry (cardo help operations).', api(handlers.Graph.nodes), fixes(rules.load), fixes(rules.validate)])}
+
+
+def check_help():
+    return {'text': '\n'.join([prose(inspect.getdoc(checks)), api(checks.check),
+        api(rules.Violation), fixes(checks.load), fixes(checks.run)])}
 
 
 if __name__ == '__main__':
-    Path(sys.argv[1]).write_text(json.dumps({'types': types(), 'operations': operations(), 'rules': rule_help()}))
+    Path(sys.argv[1]).write_text(json.dumps({'types': types(), 'operations': operations(), 'rules': rule_help(), 'checks': check_help()}))

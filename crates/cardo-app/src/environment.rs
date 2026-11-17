@@ -215,8 +215,13 @@ fn command(command: &mut Command) -> Result<(), Value> {
 
 /// Check without a running kernel; one diagnostic per violation.
 pub fn check(root: &Path, dir: &Path) -> Vec<Value> {
+    check_for_app(root, dir, None)
+}
+
+/// Offline own-directory admission for `cardo check --app`.
+pub fn check_for_app(root: &Path, dir: &Path, app: Option<&str>) -> Vec<Value> {
     match fs::canonicalize(dir) {
-        Ok(dir) => super::dir::validate(root, &dir),
+        Ok(dir) => super::dir::validate(root, &dir, app),
         Err(e) => vec![io(e)],
     }
 }

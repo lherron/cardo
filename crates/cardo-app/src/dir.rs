@@ -663,7 +663,7 @@ impl Dirs {
                 || !checked.feeds.is_empty()
                 || !reload::program_files(dir).is_empty())
         {
-            return Err(Refused::one(dir, "app.json", "invalid_input", "routed App directories cannot declare graphs, programs or feeds".into(), "declare these in an existing named-owner composition or serve this directory on a single-owner App".into()));
+            return Err(Refused::one(dir, "app.json", "invalid_input", "routed App directories cannot declare graphs, programs or feeds".into(), "serve this directory alone with cardo serve DIR, or load it into an app that has one owner".into()));
         }
         Ok(())
     }
@@ -1238,11 +1238,7 @@ const APP_FIELDS: &[&str] = &[
 ];
 const GRAPH_FIELDS: &[&str] = &["graph", "durability", "history"];
 
-/// Reads `dir` and checks it as §3.1 says, one violation per problem.
-fn check(dir: &Path) -> Result<Checked, Refused> {
-    check_for(dir, None)
-}
-
+/// Reads `dir` with the same admission for live and offline own directories.
 fn check_for(dir: &Path, own_app: Option<&str>) -> Result<Checked, Refused> {
     let mut bad = Vec::new();
     let mut push = |path: &str, rule: &str, message: String, fix: &str| {

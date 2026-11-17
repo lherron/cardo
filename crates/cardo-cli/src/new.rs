@@ -15,21 +15,11 @@ Next: cardo check DIR
       cardo serve DIR
 Then: cardo <name> card
       cardo <name> help <name>-start
-Authoring: cardo help types | cardo help operations | cardo help rules.
+Authoring: cardo help types | cardo help operations | cardo help rules | cardo help checks.
 The generated guide walks through create, query, patch, undo and the handler.
 Optional rules.py defines validate(graph, changes) returning [] or a list of
 Violation(path, rule, message, fix); it validates this directory's graphs.
-Protocol 3.1: app.json and a type may carry opaque metadata objects. Graph handlers
-read graph.registry, a deeply read-only snapshot of all loaded providers and types.
-Value predicates belong in checks/*.py: from cardo import check, Violation;
-@check(name) def predicate(value, registry) returns [] or violations. A type with
-validate: true requires a check of its own name. Checks run before commit and dry
-run (batch included), in every graph; they have no graph/client and write nothing.
-Rust hosts may prepare {provider, check, value, path} checks through Rules::checks.
-A Rust App lists its own directories with .own_dir(path), which does not load;
-also use .dir(path) or runtime load. Their provider is <app>.<directory>, and their
-declarations may use <app>.<thing> or <directory>.<thing>. cardo serve has no own
-directories. Checks reload hot; put @check in checks/, never operations/.";
+";
 
 pub fn help() -> String {
     HELP.replace(
@@ -138,7 +128,7 @@ def finish(graph: Graph, id: str) -> dict:
     )?;
     let guide = r#"# Start with APP
 
-Authoring: `cardo help types`, `cardo help operations`, `cardo help rules`.
+Authoring: `cardo help types`, `cardo help operations`, `cardo help rules`, `cardo help checks`.
 
 Check this directory with `cardo check DIR`, then run `cardo serve DIR`.
 Keep that process running.
@@ -177,35 +167,8 @@ or deadline refuses the commit and leaves the graph unchanged. Undo and redo
 restore earlier snapshots without rerunning rules. rules.py reloads hot, as do
 types, operations, checks and guides. `cardo APP status` reports reload failures.
 
-Protocol 3.1 also supports value predicates in `checks/*.py` (only there):
-
-```python
-from cardo import check, Violation
-
-@check("APP.item")
-def item(value, registry):
-    return [] if value["payload"]["title"].strip() else [
-        Violation("payload.title", "title_required", "Title is blank", "Set a nonempty title.")]
-```
-
-Add `"validate": true` to the item type to require this check for every changed
-or created node in any graph. A missing same-named check refuses directory load.
-Checks run before commit and ordinary or batch dry runs, receive one value and
-the deeply read-only registry, and may read only their directory's files. They
-have no graph or client and write nothing; they do not run on saved-file load.
-Host Rust rules can prepare `{provider, check, value, path}` checks; a missing
-provider/check refuses `check_missing`.
-
-`app.json` and type declarations may carry opaque `metadata` objects. A graph
-handler reads the full loaded registry through `graph.registry`, shaped
-`{generation, providers: {identity: {identity, version, metadata, types: {name: declaration}}}}`.
-Absent metadata is `{}`. Full discovery includes metadata; the card omits it.
-Load, hot reload and unload update metadata with the declaration generation.
-
-A Rust host can list this path with `.own_dir(path)` without loading it, then
-use `.dir(path)` or runtime `load`. An own directory's provider identity is
-`<app>.<directory>` and its declarations may use either prefix. Other directories
-use their own name; `cardo serve DIR` has no own directories.
+See `cardo help checks` for per-value predicates and `cardo help types` for
+type declarations and metadata.
 "#;
     std::fs::write(
         path.join(format!("guides/{name}-start.md")),

@@ -13,7 +13,13 @@ def check(name):
 
     Return [] to accept, or Violation(path, rule, message, fix) values (or
     equivalent dictionaries). The registry is deeply read-only; no graph or
-    kernel client is supplied. Checks may read their directory's own files.
+    kernel client is supplied. Checks may read their directory's own files; they cannot read other nodes,
+    write or call the kernel. A type's validate: true requires a same-named
+    check and runs it for every created or changed node in any graph before
+    commit and ordinary or batch dry runs. Missing checks refuse load. Checks
+    do not run on saved-file load or migration rewrites; changing checks does
+    not recheck saved nodes. Checks reload hot with declarations.
+    Put @check in checks/*.py only, never operations/.
     """
     def decorate(function):
         _DECLARED.append((name, function))

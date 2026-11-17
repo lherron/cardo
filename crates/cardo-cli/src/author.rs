@@ -1,7 +1,7 @@
 //! Offline topics generated from the enforcing schema and Python APIs.
 use serde_json::{Value, json};
 
-pub const TOPICS: &[&str] = &["types", "operations", "rules", "errors"];
+pub const TOPICS: &[&str] = &["types", "operations", "rules", "checks", "errors"];
 
 pub fn topic(name: &str) -> Option<String> {
     if name == "errors" {

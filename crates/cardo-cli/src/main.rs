@@ -47,7 +47,7 @@ cardo [--root DIR] <app>[:instance] start [ARGS]
 cardo run [SCRIPT|-] [--timeout S] [--max-output BYTES]  run Python once
 cardo new DIR                         scaffold a declared app (new --help)
 cardo serve DIR [--root DIR] [--instance NAME] [--socket PATH]
-cardo [--root DIR] check DIR
+cardo [--root DIR] check DIR [--app NAME]
 cardo [--root DIR] deps install DIR
 cardo [--root DIR] graphs move FROM[@OWNER]/GRAPH TO[@OWNER]
 cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …

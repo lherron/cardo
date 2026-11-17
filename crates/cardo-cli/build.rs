@@ -4,6 +4,8 @@ fn main() {
         "build.rs",
         "../../scripts/author_help.py",
         "../cardo-core/src/schema.rs",
+        "../cardo-core/src/registry.rs",
+        "../cardo-app/src/dir.rs",
         "../cardo-execution/python/cardo",
     ] {
         println!("cargo:rerun-if-changed={source}");

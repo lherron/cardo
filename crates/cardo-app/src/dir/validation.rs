@@ -1,12 +1,12 @@
-use super::{check, violation};
+use super::{check_for, violation};
 use serde_json::Value;
 use std::path::Path;
 
 /// Offline validation: declarations and all Python files, with no kernel or
 /// program supervisor. The scratch interpreter sees the current environment.
-pub(crate) fn validate(root: &Path, dir: &Path) -> Vec<Value> {
+pub(crate) fn validate(root: &Path, dir: &Path, app: Option<&str>) -> Vec<Value> {
     let mut bad = Vec::new();
-    let mut checked = match check(dir) {
+    let mut checked = match check_for(dir, app) {
         Ok(checked) => Some(checked),
         Err(refused) => {
             bad.extend(refused.violations);
@@ -31,6 +31,7 @@ pub(crate) fn validate(root: &Path, dir: &Path) -> Vec<Value> {
             .args(["-m", &config.module])
             .arg(dir)
             .arg(&name)
+            .args(app)
             .env("PYTHONPATH", &config.python_path)
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .output()

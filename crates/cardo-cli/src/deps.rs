@@ -23,10 +23,22 @@ pub fn install(root: &Path, words: &[String]) -> Result<(), Fail> {
 }
 
 pub fn check(root: &Path, words: &[String]) -> Result<(), Fail> {
-    let [dir] = words else {
-        return Err(Fail::Usage("check DIR".into()));
+    let (dir, app) = match words {
+        [dir] => (dir, None),
+        [dir, flag, app] if flag == "--app" => (dir, Some(app.as_str())),
+        _ => return Err(Fail::Usage("check DIR [--app NAME]".into())),
     };
-    let violations = cardo_app::environment::check(root, Path::new(dir));
+    let mut violations = cardo_app::environment::check_for_app(root, Path::new(dir), app);
+    if app.is_none() {
+        for violation in &mut violations {
+            if violation["rule"] == "foreign_prefix" {
+                let fix = violation["fix"].as_str().unwrap_or("");
+                violation["fix"] = json!(format!(
+                    "{fix}; for an app's own directory use cardo check DIR --app <name>"
+                ));
+            }
+        }
+    }
     if !violations.is_empty() {
         return Err(refused(violations));
     }
