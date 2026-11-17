@@ -266,12 +266,7 @@ where
                     "",
                 )
             })?;
-            let runs = self.batch_call_runs(
-                index,
-                &call,
-                &target,
-                connection.as_ref().is_some_and(|c| c.protocol3),
-            )?;
+            let runs = self.batch_call_runs(index, &call, &target)?;
             parsed.push((call, runs));
         }
         let context = self.context();
@@ -337,7 +332,6 @@ where
         index: usize,
         call: &Call,
         target: &Target,
-        protocol3: bool,
     ) -> Result<Runs, DispatchFailure> {
         let op = call.op.as_str();
         let Some(args) = call.args.as_object() else {
@@ -347,8 +341,11 @@ where
                 op,
             ));
         };
+        // A call never carries a fence: the batch carries it (§5.7). So a
+        // non-base operation's declared `target` is its input on every route
+        // into a batch, native, wire, cached or not (§5.8).
         let registry = self.registry.snapshot();
-        let target_input = protocol3 && registry.operations().get(op).is_some_and(|entry|
+        let target_input = registry.operations().get(op).is_some_and(|entry|
             entry.provider != "cardo" && matches!(&entry.declaration.input, cardo_core::Schema::Object(schema) if schema.fields.contains_key("target")));
         if let Some(key) = ["document_id", "target"]
             .into_iter()
