@@ -563,6 +563,10 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
                 string().described("The mount a resource leaf reads from."),
             ),
             (
+                "owner",
+                string().described("The owner on the bound mount; absent uses the mount's existing default routing."),
+            ),
+            (
                 "document_id",
                 string().described("The graph on that mount, when it serves several."),
             ),
