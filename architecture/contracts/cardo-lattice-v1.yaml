@@ -49,6 +49,83 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: explicit-save-copy-r2
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13695
+    task_slug: explicit-save-lifecycle
+    submission: EN-57182
+    authority: EN-57176, mable for Lance
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13695/spec.md
+    draft: revision 2, copy amendment only
+    repository_revision_reviewed: 5d0b4ff
+    normative_sections: Section 2 Copy amendment and acceptance row 7
+    scope: >-
+      Adds optional copy:boolean to existing graph.save and native document.save
+      in protocol 3.5. The explicit-save-lifecycle-r1 approval remains in force;
+      revision 2 changes only copy behavior and adds one acceptance row. This is
+      design approval, not an implementation grade or installed release.
+    boundaries:
+      - >-
+        Absent or false copy preserves ordinary save/save-as. True requires an
+        explicit path, otherwise invalid_argument before writing. A normalized
+        destination equal to the graph's active destination refuses
+        invalid_argument with details.fix saying use a plain save. Nonboolean
+        copy refuses invalid_input. Existing explicit-save mode, format, graph
+        existence and target restrictions remain.
+      - >-
+        Copy writes the current graph's native bytes and native identity using
+        the existing codec, durable writer and save-as destination locking.
+        Acquire destination ownership before writing; refused acquisition writes
+        nothing. Hold a copy-only lock through outcome settlement and release it
+        afterward. Borrowed handles remain owned for their original purpose;
+        active-destination and other retained ownership are untouched.
+      - >-
+        Neither success nor failure changes active destination, confirmed saved
+        baseline/revision, dirty, session, graph revision, history or receipts.
+        No persistence-state change is emitted. Post-rename failure retains
+        effect unknown and persistence_uncertain reporting, but releases the
+        copy-only handle because no new active destination is retained. Existing
+        uncertainty handles are never dropped by copy. No retry or recovery
+        mechanism is introduced.
+      - >-
+        Every explicit-save author and public socket/Python/native/CLI route
+        reaches the same owner behavior through existing operations/helpers.
+        No product native-file producer, new verb, replacement capability,
+        codec version or additional protocol minor is introduced.
+    acceptance:
+      added_row: >-
+        Row 7 on the same real App proves valid current native bytes at the
+        explicit destination, unchanged active destination/saved baseline and
+        revision/dirty, no receipt or revision change, destination lock covering
+        the write through observed acquisition or separate-process refusal,
+        and copy-only lock release afterward. Missing-path and own-active
+        destination refusals belong to that row.
+      preserved: >-
+        Existing six rows and implementation/independent install/grade/tag
+        boundaries remain unchanged. Seven one-time task acceptance rows total;
+        no new matrix or recurring acceptance gate.
+    law_disposition: >-
+      Amends cardo.lattice-v1 through explicit-save-copy-r2, adding the narrow
+      copy exception to explicit-save-lifecycle-r1's save destination/baseline
+      publication and attempted-destination lock-retention rules. Ordinary
+      save/save-as, guard and replacement semantics retain their prior approval.
+      No new accepted risk or independent invariant record is created.
+      Requester integrates the owning docs before releasing the save landing.
+    verification:
+      method: Complete revision 2, archived revision 1 diff, authority envelopes, active approval, integrated docs and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run by Daedalus.
+      evidence:
+        - EN-57176
+        - EN-57182
+        - "T-13695 spec.md revision 2, Copy amendment and acceptance row 7"
+        - "T-13695 spec-r1-approved.md, preserved revision 1"
+        - "crates/cardo-runtime/src/core_adapter.rs:1949-1978"
+        - "crates/cardo-runtime/src/core_adapter/graph_files.rs:15-45"
+        - "crates/cardo-core/src/persist.rs:86-103, 148-150, 210-258, 354-369"
+        - "docs/cardo-wire-v3.md:330-356 at 5d0b4ff"
   - id: explicit-save-lifecycle-r1
     decision: APPROVE
     decided_by: daedalus
@@ -57,7 +134,8 @@ amendments:
     task_slug: explicit-save-lifecycle
     submission: EN-57151
     authority: EN-57143, mable for Lance
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13695/spec.md
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13695/spec-r1-approved.md
+    submitted_source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13695/spec.md
     draft: revision 1
     repository_revision_reviewed: 8d85fe582ace22df4a34dbf50e6066f895443c19
     normative_sections: Entire revision 1
