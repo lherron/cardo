@@ -31,9 +31,9 @@ scope: >-
   and routed owner composition approvals, write-failure effects and neutral
   current-selector, configured-default discovery, preflight validation and
   protocol 3.3 inline native initialization, protocol 3.4 nullable map values,
-  protocol 3.5 explicit-save lifecycle and protocol 3.6 whole-graph fenced
-  save amendments below. Section 38 and its section 10 amendment add
-  optional top-level target in protocol 3.2,
+  protocol 3.5 explicit-save lifecycle, protocol 3.6 whole-graph fenced save
+  and protocol 3.7 owner history readback amendments below. Section 38 and
+  its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
   preserved. R29 was rejected; r30 resolves its older-kernel refusal flaw.
@@ -50,6 +50,71 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: owner-history-readback-r1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13700
+    task_slug: history-readback
+    submission: EN-57402
+    authority: EN-57398, mable for Lance
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13700/spec.md
+    draft: revision 1
+    repository_revision_reviewed: 0e4644ff6f482303f7eda28684d8ec9da6593015
+    normative_sections: Entire revision 1
+    scope: >-
+      Protocol 3.7 adds optional history with nonnegative undo_depth and
+      redo_depth to graph.inspect, each graph in resync, native graph
+      readbacks and directory graph-handler snapshots.
+    boundaries:
+      - >-
+        Depths count retained entries in the existing owner history under
+        Full, Bounded or None. Capture both from the same owner state as the
+        graph identity, session and revision. Omission denotes an unavailable
+        observation, including on older hosts, and zero is a measured count.
+        Full snapshots and graph-specific change readbacks use the same owner
+        source. Receipts continue to describe their acknowledged state.
+      - >-
+        Direct and sourced directory graph snapshots carry the owner fact.
+        Batch worker nodes come from the candidate prefix, and history comes
+        from the committed graph named by the supplied fence. Candidate-only
+        rule validators may omit history. Python exposes a deeply read-only
+        graph.history mapping when present and None when unavailable.
+      - >-
+        History observation confers no ownership, reservation or action
+        authority. Undo and redo retain their existing owner admission and
+        whole-graph fence semantics. Load and replacement retain their new
+        session and history reset semantics. Protocol 2 request admission and
+        history writes retain their behavior, with the optional shared read
+        projection permitted by the submitted design.
+    acceptance:
+      rows:
+        - Exact depths and matching fences after a commit, undo and redo.
+        - Correct current depths and fence on a fresh client before a local receipt.
+        - A stale observed fence refuses undo after foreign state movement without graph, history or file effects.
+      release: >-
+        Grade these three rows against the actual serving revision and protocol
+        on a real App across socket, public Python directory snapshot and native
+        readback where its type differs. Astra independently grades the canonical
+        install before tagging protocol-3.7 at the graded revision and releasing
+        the binding. Earlier tags retain their revisions.
+    law_disposition: >-
+      Amends cardo.lattice-v1 with the protocol 3.7 owner readback projection.
+      Preserves core history, guarded undo and redo, and persistence semantics.
+    verification:
+      method: Submitted revision, authority envelopes, active contracts, source and prior run reading.
+      gates_run: []
+      evidence:
+        - "crates/cardo-core/src/graph.rs:742-754,1065-1080,1367-1426,1485-1495"
+        - "crates/cardo-runtime/src/core_adapter.rs:852-967,2198,2249-2274,2364-2378,2918-2948"
+        - "crates/cardo-runtime/src/core_adapter/sourced.rs:152-182"
+        - "crates/cardo-runtime/src/core_adapter/batch.rs:528-558"
+        - "crates/cardo-runtime/src/wire.rs:2143-2167,2201-2261"
+        - "crates/cardo-runtime/src/wire3/names.rs:348-357,394-416"
+        - "crates/cardo-app/src/dir/rules.rs:23-35"
+        - "T-13693 history-route-probe.json and history-route-disposition/disposition.md"
+        - "T-13699 astra-grade/run-after.json"
+
   - id: whole-graph-fenced-save-r2
     decision: APPROVE
     decided_by: daedalus
