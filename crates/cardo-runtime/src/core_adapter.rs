@@ -1758,7 +1758,9 @@ where
                             .format
                             .clone()
                             .ok_or_else(|| failure("format_required", "per-commit document"))?;
-                        graph.set_store(Some(Box::new(FileStore::new(path.clone(), format))));
+                        // The store writes the file whose lock the graph owns.
+                        let identity = graph_files::normalize(path);
+                        graph.set_store(Some(Box::new(FileStore::new(identity, format))));
                         graph_files::Mode::PerCommit { path: path.clone() }
                     }
                     Durability::None => graph_files::Mode::None,
@@ -2103,7 +2105,9 @@ where
                     .graphs
                     .get(&id)
                     .ok_or_else(|| failure("document_unknown", &id))?;
-                match persist::save_staged(graph.graph_data(), &target.given, format) {
+                // Written at its identity, the file whose sidecar is held: a
+                // symlink's target, never the link entry itself.
+                match persist::save_staged(graph.graph_data(), &target.identity, format) {
                     // A copy's lock covers its write only (§8.1.2.1).
                     Ok(()) if args.copy => drop(handle),
                     Ok(()) => {

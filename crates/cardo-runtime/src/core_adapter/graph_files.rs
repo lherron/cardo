@@ -32,9 +32,9 @@ pub(super) enum Mode {
 
 #[derive(Clone)]
 pub(super) struct Destination {
-    /// As the caller named it: written to and reported.
+    /// As the caller named it: reported, never written through.
     pub(super) given: PathBuf,
-    /// Its identity for lock accounting and equality.
+    /// Its identity for lock accounting and equality, and the file written.
     pub(super) identity: PathBuf,
 }
 
