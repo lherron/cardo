@@ -6,7 +6,7 @@ It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fe
 
 **The grader** is `conformance/wire_suite.py --protocol 3`. It uses only the Python standard library and talks to a kernel over a Unix socket, never through an in-process API. Each section below is one conformance class, a function of the same name in the suite. A break mode is a `conformance/break_proxy.py --mode` value.
 
-The current minor is **3.6**. Additive members by minor (unknown optional response members are ignored; an older kernel may refuse a new request/declaration member):
+The current minor is **3.7**. Additive members by minor (unknown optional response members are ignored; an older kernel may refuse a new request/declaration member):
 
 | Minor | Members and behavior | Contract |
 |---|---|---|
@@ -16,6 +16,7 @@ The current minor is **3.6**. Additive members by minor (unknown optional respon
 | 3.4 | Optional map schema `nullable_values` (false by default); true admits null entries, distinct from absent keys. | §4 |
 | 3.5 | Per-graph persistence facts, destination lock handoff, optional guarded close and same-id admitted replacement. | §8.1 |
 | 3.6 | Optional existing whole-graph outer fence for save, save-as and copy; unfenced behavior unchanged. | §8.2 |
+| 3.7 | Optional same-state `history: {undo_depth, redo_depth}` on graph readbacks and directory graph snapshots; no request member changes. | §6.1 |
 
 Own-directory identity, shipped requirements, immutable Rust directory origins, maintained derivation and owner construction are loader/Rust openings, not additional wire members. See lattice §3.7.1, §3.13, §3.14 and §9.
 
@@ -298,6 +299,16 @@ The legacy form is `args.target = {"fence": {"kind": "whole_graph", "graph", "se
 
 **Class assertions** are the four rules above. Break: `--mode revision` reports a commit one revision further than it landed.
 
+### 6.1 History readback (protocol 3.7)
+
+`graph.inspect`, each available `resync` graph, native `GraphReadback`s (snapshots and graph-specific change readbacks, including receipt and open events' `readback`) and directory graph-handler snapshots carry optional `history: {undo_depth, redo_depth}`. Both are nonnegative integers: the owner's counts of retained undo and redo entries, read from the same owner state as the readback's graph, session, revision and fence. Full and change readbacks of one state agree.
+
+- **Retained counts.** The graph's history policy applies: `full` keeps every step, `{"bounded": n}` at most `n` undo entries, `none` keeps nothing, so both counts are 0. Open, load and same-id replacement start a new session with empty history, as before. A commit clears redo.
+- **Optional.** Absence means the owner gave no observation: an older host (3.6 and earlier), a closed graph, a synthetic readback, or a candidate-only rule validator snapshot. `0` is a measured count. A client never substitutes zeros, a receipt's `undo_depth`/`redo_depth` (those describe the receipt's own acknowledged state) or revision arithmetic for an absent observation, and a 3.7 client does not infer history from a 3.6 host.
+- **No authority.** A depth grants no ownership, reservation or transaction, and no right to undo another client's step. `graph.undo` and `graph.redo` keep their whole-graph fence admission: a fence observed before another client moved the graph refuses `stale_revision` (or `stale_session` after a replacement) whatever the current depths, and the refusal changes nothing.
+- **Batches.** A batch worker call's snapshot holds the candidate prefix's nodes under the committed graph's fence; its `history` describes that committed graph, never a hypothetical prefix commit. Dry runs, stages and candidates gain no receipt or history.
+- **Protocol 2.** Its inspect/resync are the same shared read projection and may carry the member, as they carry `persistence`. No protocol 2 request, admission or history write changes.
+
 ## 7. Atomic batches (class `atomicity`)
 
 A batch commits whole or not at all. The suite sends a batch whose second edit is invalid; the kernel refuses it and leaves the graph unchanged, including the valid first edit. Break: `--mode atomicity` commits the first edit of a batch the kernel refused.
@@ -448,9 +459,9 @@ The reply is `{"id", "ok": true, "result": {"cursor", "host_incarnation"[, "repl
 - **Overflow** of a live subscriber: the stream emits the events already queued, then `{"event": {"kind": "lag", "after": <last delivered cursor>}}`, and closes. `events.subscribe {after}` with that cursor resumes without a resync when the gap is on the ring.
 - A close makes older cursors lag: a resume whose cursor predates the newest close refuses `lag` unless it names only graphs whose lanes predate the close.
 
-**`resync`** takes no arguments (`invalid_argument` otherwise) and answers `{cursor, host_incarnation, graphs}` from one owner snapshot. `graphs` is keyed by graph name; each available entry is `graph.inspect`'s result `{graph, session, revision, fence, registry_generation, nodes}` plus `bootstrapping` where the graph has the flag; an unavailable entry has the identity and revision fields and `error: {code, message, details}` in place of `nodes`, and `graph.inspect` refuses that graph with the same error. To recover without a cursor on the ring: subscribe, resync, then discard stream events at or before the resync cursor.
+**`resync`** takes no arguments (`invalid_argument` otherwise) and answers `{cursor, host_incarnation, graphs}` from one owner snapshot. `graphs` is keyed by graph name; each available entry is `graph.inspect`'s result `{graph, session, revision, fence, registry_generation, nodes}` plus `bootstrapping` where the graph has the flag and the optional `persistence` and `history` (§6.1); an unavailable entry has the identity and revision fields and `error: {code, message, details}` in place of `nodes`, and `graph.inspect` refuses that graph with the same error. To recover without a cursor on the ring: subscribe, resync, then discard stream events at or before the resync cursor.
 
-**`graph.inspect {graph}`** is the readback: `{graph, session, revision, fence, registry_generation, nodes}`; it takes exactly `graph` (`invalid_input` otherwise) and refuses `graph_unknown` for a graph that is not open.
+**`graph.inspect {graph}`** is the readback: `{graph, session, revision, fence, registry_generation, nodes}`, plus `persistence` (§8.1.1) and, since 3.7, `history` (§6.1) where the owner supplies them; it takes exactly `graph` (`invalid_input` otherwise) and refuses `graph_unknown` for a graph that is not open.
 
 **Class assertions.**
 1. Subscribe, read `c0`; commit three times elsewhere; close. `{after: c0, kinds: ["receipt"]}` replays exactly 3, equal as parsed JSON to the lines the first stream saw, in order, with `cursor ≥` the third receipt's; a fourth commit arrives live.
@@ -679,7 +690,7 @@ Each Python call starts a separate process from its directory's interpreter and 
 
 ## 32. Thin receipts
 
-A graph readback has `extent` `full` or `changed`. Full readbacks carry `authored: {"nodes": [...]}`; changed readbacks carry `authored: {"changed": [...]}` and omit `nodes`; `authored` keeps its Rust result envelope (`{"Ok": ...}` or `{"Err": ...}`). Receipt events (worker completion, undo and redo, ingest commits and resets) carry changed readbacks under `readback`: the whole post-commit node of every surviving id in `detail.created ∪ detail.touched`, once each, in id order; apply `detail.deleted` first, then upsert `authored.changed`. `graph.opened` is full; `graph.closed` and `ingest.source` carry an empty changed list; snapshots, `resync` and `graph.inspect` are full. Seed a cache from a full read and patch it on every receipt; close clears it and open reseeds it. `query.subscribe` deletes then upserts with the node-local row projection, equal to a full re-filter. `conformance/thin_receipts.py` records the size, delta, query, ring/perf and reset gates as JSON artifacts.
+A graph readback has `extent` `full` or `changed`. Full readbacks carry `authored: {"nodes": [...]}`; changed readbacks carry `authored: {"changed": [...]}` and omit `nodes`; `authored` keeps its Rust result envelope (`{"Ok": ...}` or `{"Err": ...}`). Receipt events (worker completion, undo and redo, ingest commits and resets) carry changed readbacks under `readback`: the whole post-commit node of every surviving id in `detail.created ∪ detail.touched`, once each, in id order; apply `detail.deleted` first, then upsert `authored.changed`. `graph.opened` is full; `graph.closed` and `ingest.source` carry an empty changed list; snapshots, `resync` and `graph.inspect` are full. Since 3.7 every readback of an open graph, full or changed, carries the same-state `history` (§6.1); `graph.closed` carries none. Seed a cache from a full read and patch it on every receipt; close clears it and open reseeds it. `query.subscribe` deletes then upserts with the node-local row projection, equal to a full re-filter. `conformance/thin_receipts.py` records the size, delta, query, ring/perf and reset gates as JSON artifacts.
 
 ## 33. Explicitly unsupported
 
