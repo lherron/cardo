@@ -27,8 +27,8 @@ previous_approval:
 scope: >-
   Approves the canonical r30 lattice v1 design at ff2025c, as amended by
   the Python operation schema declaration, no-edit batch, provider directory
-  origin, unfenced Rust call registry snapshot and derived consumer boundary
-  approvals below. Section 38 and
+  origin, unfenced Rust call registry snapshot, derived consumer boundary
+  and routed owner composition approvals below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -46,6 +46,186 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: derived-consumer-boundaries-r4-owner-composition
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-17
+    task: T-13667
+    task_slug: derived-consumer-boundaries
+    submission: EN-56319
+    draft: revision 4, superseding the unruled revision 3 submission EN-56299
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/spec.md
+    repository_revision_reviewed: 3eb94f6b82043205cf0e8256ca533cf84c3f6b69
+    prior_approval_record: c7669fc
+    normative_sections: "Integrated routed-owner composition, including Named calls and unchanged base wire semantics, Explicitly unsupported on routed Apps and Additional real-process acceptance"
+    scope: >-
+      Approves integrated revision 4. Retains revision 2's G1-G4 and
+      replay/resume boundaries while adding per-owner public construction
+      over App-shared registry/process authority, global activation and
+      App-scope ownerless discovery. This is design approval only, not an
+      implementation grade or source/build/install release. Protocol stays
+      3.2 with existing wire operations, errors and response shapes.
+    boundaries:
+      - >-
+        Public OwnerControl.start_owner consumes fresh Openings with existing
+        Rules+Send and Edit:Send bounds, extracting the same owner-building
+        path used once by single-owner App. FnOnce composition, domains and
+        legacy Send-only closures need neither Clone nor Sync. Cloneable
+        OwnerInstance guards share one RuntimeOwner with once-only joined
+        shutdown; duplicate live names refuse and revival has fresh sessions,
+        incarnation, jobs and frame. Router owns inventory and selection.
+      - >-
+        App owns the shared Registry, Dirs, environment, store, Calls and
+        directory processes. Each owner owns graphs/paths/format/rules,
+        bindings, migrations, feeds, executor and its own derived service,
+        JobAuthority, ReadBarrier, OwnerFrame and event ring. Equal graph/job
+        strings do not cross owner scope. Child declarations must match
+        already App-admitted declarations; child private directories,
+        environments, routers and different provider sets refuse. Single-owner
+        startup extracts its declarations automatically. Existing App store
+        and operation/key idempotency semantics are not namespaced anew.
+      - >-
+        App-declared Rust Long handlers are installed on every constructed
+        owner with separate worker/client cells alongside nonconflicting
+        owner handlers, through existing Handler::Long. Duplicate owner
+        implementations refuse. Owner retirement stops local work and drops
+        borrowed directory handles without killing shared handlers, retiring
+        providers or closing global Calls. App shutdown stops admission and
+        calls, joins all remaining owners/local work, then disposes shared
+        handlers once. Shared directory slot counts do not multiply by owner.
+        Selected-owner call events reach that owner's announcer/ring, never
+        a last-connected global announcer; App-only calls remain App-global.
+      - >-
+        One App activation stages one immutable declaration/endpoint bundle.
+        Wire and in-process registry mutations enter the same coordinator;
+        App owners hold immutable views rather than independently mutable
+        registries. Standalone low-level CoreAdapter may retain local behavior.
+        Activation serializes start/stop membership, quiesces active owners at
+        actor boundaries, reserves commit/publication lanes and captures fences.
+        Participant-origin requests suspend through pending-work continuations;
+        no actor waits synchronously for its own preparation. Existing limits
+        bound admission/preparation; abandoned attempts cannot later park an
+        owner or install an aborted candidate. Long finalization remains runnable.
+      - >-
+        Candidate migrations/schema/rules/checks preflight every active owner
+        using explicitly pinned candidate context/endpoints without serving
+        mutation. Any ordinary preflight refusal names owner/graph and leaves
+        every graph, serving generation and directory process unchanged.
+        Recheck fences/membership before persistence. Successful prepared
+        migrations commit sequentially; all owners then install the exact same
+        bundle, reduce local invalidations and capture local migration/registry/
+        job events before serving resumes. App registry reads and directory
+        metadata share that publication barrier; no new App generation is
+        exposed while an owner can still admit old-generation work. Lazy/stopped
+        owners validate saved graphs only at next start against current App
+        declarations; refusal affects only that start. Existing immutable old
+        reads may finish; old-generation proposals cannot commit.
+      - >-
+        Shared-process registry installation and invocation occupy one
+        serialized slot against the captured bundle. Snapshot/candidate identity,
+        not generation alone or mutable staged-name lookup, selects context;
+        rejected candidates can share the same next generation number. Candidate
+        context is invocation data, not publication. Reuse slot/deadline/drain
+        lifecycle; retire replaced shared endpoints once after admitted-call
+        drain. Revision 2's resource deadlines and no-cold-spawn rules hold.
+      - >-
+        A defaulted OwnerRouter.host_op_for_owner forwards to existing host
+        dispatch for custom implementations. Wire passes the resolved owner
+        into App host invocation. App Rust Call.registry captures the current
+        immutable shared App snapshot independently of owner/default presence.
+        Call.client remains optional and belongs only to a named/configured
+        owner; graph-client work without selection refuses owner_required.
+        Explicit unknown owners refuse owner_unknown. Stored-answer idempotent
+        replay invokes no new handler or registry capture. No snapshot is a
+        lease across subsequent client calls.
+      - >-
+        Ownerless registry.discover on normal App reads one immutable current
+        shared catalog even with zero active owners or no default. Whole,
+        operation/type/guide/card and since reads use existing shapes without
+        fabricating an owner, graph list, fence, job or result; private origins
+        gain no new public wire fields. App and named-owner history/cache scopes
+        remain separate. An optional defaulted App-catalog router hook supplies
+        this authority; None preserves bare-router fallback. Named discovery
+        still resolves its owner. Discovery does not start an owner or observe
+        resources. CLI discovery-backed help/guides/describe pass the address's
+        optional explicit owner without preselection; unqualified multi-owner
+        card enumeration remains. Discovery success implies no default owner.
+      - >-
+        Graph operations, resync and subscriptions retain owner routing and
+        owner_required with multiple owners/no default. owner.list.default,
+        incarnation and stream-closure rules remain authoritative; no shared
+        cursor, owner-change event or persistent selection is added. Rust Long
+        uses owner-local client cells; Python Long carries selected owner in
+        internal per-invocation metadata into ctx.app, never product arguments
+        or shared process-global selection. Ownerless graph calls refuse;
+        short Python self-call and Python Jobs projections remain excluded.
+        Service clients stay optional; nested cancellation gains no cascade.
+      - >-
+        On routed Apps, directories declaring graphs, programs or feeds refuse
+        before publication. The fix names actual owner composition or
+        single-owner serving; there is no Openings.program method, template,
+        replication or fan-out framework. Other supported declarations load
+        App-wide. Single-owner behavior remains, apart from explicit discovery
+        amendments. Only the routed-feature refusal is gated. Under EN-56238,
+        persistence failure after migration commit begins is explicitly
+        unsupported: fatal stop/log, next-start preflight, no cross-owner
+        rollback, recovery state, falsifier or disk-failure acceptance gate.
+    law_disposition: >-
+      Amends cardo.lattice-v1 sections 3.3, 3.6, 5.4, 9.2, 9.4 and 9.5 and
+      discovery/help semantics. Clarifies revision 2 authority as per-owner
+      over App-shared activation. Supersedes unfenced-registry-snapshot-r1's
+      default-owner source/None rule for normal App Call.registry, and the
+      owner-local-only discovery requirement for normal App ownerless requests.
+      Named routing, bare-router fallback, graph/fence isolation, existing
+      idempotency and cardo.wire-v2-ring-lanes remain unchanged. Revision 2's
+      substantive G1-G4 and F1 resolution remain in force. Proxy dispositions
+      EN-56227/56238/56251 bound scope; no new recovery obligation or separate
+      accepted-risk record is created. Revision 3 received no ruling.
+    acceptance:
+      source: "T-13667 spec.md revision 4, Additional real-process acceptance and Acceptance and delivery"
+      gates: >-
+        Requester-owned neutral real routed App/process proof covers fresh
+        public factories with nonclone/Send-only values, A/B scope isolation,
+        shared generation/process identities, active-owner refusal atomicity
+        and successful publication, membership exclusion/lazy start, pinned
+        process contexts, both Long routes and owner-selected nested calls,
+        owner retirement/revival, event routing and one shared shutdown.
+        Ownerless App discovery/help/guide/describe and narrow/since/card reads
+        cover zero/multiple owners without owner-state leakage; named routing,
+        owner-required graph/stream routes, bare-router fallback and existing
+        behavior outside the explicit amendment remain. Unsupported routed
+        graph/program/feed directory contributions are refusal-only coverage.
+        All revision 2 acceptance remains requester-owned; no implementation
+        or installed-product result is asserted by this record.
+    verification:
+      method: Submitted r2/r3/r4 deltas, proxy rulings, active contracts, forward audit and source reading.
+      gates_run: []
+      implementation_grade: Not assessed; no build, test, install or gate run.
+      evidence:
+        - EN-56227
+        - EN-56238
+        - EN-56251
+        - EN-56299
+        - EN-56303
+        - EN-56319
+        - "T-13667 spec.md revision 4:24-29, 289-503"
+        - "T-13667 owner-composition-design.md, subordinate to normative revision 4"
+        - "T-13669 map.md S7-1/S7-2/S7-7 and report.md"
+        - "crates/cardo-app/src/kernel.rs:221-262, 608-633, 651-797, 839-1085, 1291-1318, 1559-1567, 1653-1740, 1892-1937"
+        - "crates/cardo-runtime/src/wire.rs:78-158"
+        - "crates/cardo-runtime/src/wire3/mod.rs:181-190, 572-591, 868-914, 926-1005"
+        - "crates/cardo-runtime/src/service/mod.rs:398-463, 483-510"
+        - "crates/cardo-runtime/src/core_adapter.rs:1590-1668, 2076-2088, 2386-2394"
+        - "crates/cardo-runtime/src/core_adapter/migrations.rs:252-327"
+        - "crates/cardo-app/src/dir.rs:287-305"
+        - "crates/cardo-app/src/dir/rules.rs:12-52"
+        - "crates/cardo-app/src/dir/reload.rs:1-30"
+        - "crates/cardo-app/src/long.rs:14-26, 77-149"
+        - "crates/cardo-app/src/calls.rs:11-26, 62-112, 180-184, 253-277"
+        - "crates/cardo-execution/python/cardo/handlers.py:665-673, 739-747"
+        - "crates/cardo-execution/python/cardo/live.py:99-123"
+        - "crates/cardo-cli/src/session.rs:53-79"
+        - "crates/cardo-cli/src/help.rs:31-57, 281-295"
   - id: derived-consumer-boundaries-r2
     decision: APPROVE
     decided_by: daedalus
@@ -54,7 +234,7 @@ amendments:
     task_slug: derived-consumer-boundaries
     submission: EN-56206
     draft: revision 2
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/spec.md
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/spec-r2.md
     repository_revision_reviewed: 3eb94f6b82043205cf0e8256ca533cf84c3f6b69
     normative_sections: "Additive public openings; Existing process read bridge; One preparation, scheduling and submit path; Same-table observation and public publication; Concrete owner, reducer and event ordering; Current result selection; Acceptance and delivery"
     scope: >-
@@ -1677,8 +1857,10 @@ boundaries:
     Missing owners resolve to the sole or default owner; a multi-owner
     kernel without a default refuses owner_required with live choices and
     a fix. Unknown owners refuse owner_unknown. A subscription names its
-    owner once and its stream stays with that owner. Discovery remains
-    owner-local. CLI fence tokens include the owner and mismatched mount,
+    owner once and its stream stays with that owner. Named discovery remains
+    owner-local; normal App ownerless discovery reads its shared catalog under
+    derived-consumer-boundaries-r4-owner-composition, without implying a default
+    or inventing owner-local state. CLI fence tokens include the owner and mismatched mount,
     owner or graph is refused before sending. CLI inventory lists owners
     from the live owner.list surface rather than the process registry.
   - >-
