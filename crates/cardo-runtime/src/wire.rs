@@ -542,6 +542,12 @@ pub(crate) fn socket_server(
         std::fs::remove_file(socket)?;
     }
     let listener = UnixListener::bind(socket)?;
+    // Owner-only whatever the umask: a kernel socket has no reason for
+    // group or other access. Set before the server accepts anything.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    }
     Ok(WireServer {
         client,
         routed,

@@ -667,3 +667,26 @@ fn call(client: &KernelClient, operation: &str, arguments: Value) -> Value {
         other => panic!("{operation}: {other:?}"),
     }
 }
+
+/// A kernel socket is owner-only whatever the process umask (Foundry
+/// stage B, T-13727): no group or other bits.
+#[test]
+fn a_kernel_socket_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_owner, client) = host();
+    let dir = std::env::temp_dir().join(format!("cardo-mode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("socket dir");
+    let socket = dir.join("m.sock");
+    let _server = wire::bind(client, &socket).expect("bind");
+    let mode = std::fs::metadata(&socket)
+        .expect("socket")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        mode & 0o077,
+        0,
+        "socket mode {mode:o} has group or other bits"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
