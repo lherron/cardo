@@ -44,9 +44,10 @@ impl ExecutionDomain for Domain {
             ));
         }
         let code = backend.call("fixture.code", json!({}))?;
+        let directories = backend.call("fixture.directories", json!({}))?;
         Ok(JobOutput {
             result: json!({"job_id": job.job_id, "revision": job.binding.fence.revision,
-            "captured": input.worker, "private": input.private, "code": code, "padding": "x".repeat(input.worker["payload_bytes"].as_u64().unwrap_or(4096).min(32*1024*1024) as usize)}),
+            "captured": input.worker, "private": input.private, "code": code, "directories": directories, "padding": "x".repeat(input.worker["payload_bytes"].as_u64().unwrap_or(4096).min(32*1024*1024) as usize)}),
             diagnostics: json!({"evaluated": 1, "reused": 0}),
         })
     }

@@ -142,6 +142,23 @@ def run(binary, only, broken=False):
     check(obsolete.get('cause') is not None and obsolete.get('cause')==changed.get('cause'),'reload: invalidation shares the reload change set',{'registry_cause':changed.get('cause'),'job_cause':obsolete.get('cause')})
     new=start()['job_id']
     check(new!=old and wait(new)['state']=='succeeded','reload: a job at the new generation succeeds',status(new))
+   if only in (None,'load'):
+    # A directory loaded while the app serves reaches the derived worker as
+    # one loaded at start does, and leaves it on unload (lattice §9 table).
+    extension=root+'/loadedext'
+    os.makedirs(extension,exist_ok=True)
+    with open(extension+'/app.json','w') as f: f.write('{"name": "loadedext"}')
+    def directories():
+     commit(delay_ms=0); job=start()['job_id']; done=wait(job)
+     check(done['state']=='succeeded','load: job succeeded',done)
+     r=result(job); assert r.get('ok'), r; return r['result']['result']['directories']
+    before=directories()
+    w.ok('kernel.load',{'path':extension})
+    loaded=directories()
+    check('loadedext' not in before and 'loadedext' in loaded,'load: a directory loaded at run time reaches the derived worker',{'before':before,'loaded':loaded})
+    w.ok('kernel.unload',{'name':'loadedext'})
+    unloaded=directories()
+    check('loadedext' not in unloaded,'load: an unloaded directory leaves the derived worker',{'unloaded':unloaded})
    w.ok('kernel.stop');p.wait(timeout=15)
   finally:
    if proxy is not None: proxy.terminate();proxy.wait(timeout=10)
@@ -156,9 +173,12 @@ if __name__=='__main__':
  args=parser.parse_args()
  for case, assertion in [('eager','eager: old running job obsolete before second response'),
                          ('session','session: close/open invalidates old job'),
-                         ('reload','reload: directory hot reload obsoletes the old job')]:
+                         ('reload','reload: directory hot reload obsoletes the old job'),
+                         ('load','load: a directory loaded at run time reaches the derived worker')]:
   run(args.binary,case)
-  if args.prove_red:
+  # load has no break-proxy mode: its red is the pre-fix host itself, whose
+  # worker never saw a run-time-loaded directory.
+  if args.prove_red and case!='load':
    try: run(args.binary,case,True)
    except AssertionError as error:
     if assertion not in str(error): raise

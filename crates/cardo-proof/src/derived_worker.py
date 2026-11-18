@@ -4,11 +4,13 @@ import runpy
 from cardo import worker
 
 EVALUATE = None
+DIRECTORIES = []
 
 
 def activate(args):
-    global EVALUATE
+    global EVALUATE, DIRECTORIES
     directories = args['extension_dirs']
+    DIRECTORIES = [os.path.basename(d.rstrip('/')) for d in directories]
     assert directories, 'derived service did not receive app directories'
     EVALUATE = runpy.run_path(os.path.join(directories[0], 'evaluation.py'))['evaluate']
     return {'activated': []}
@@ -21,4 +23,5 @@ worker.serve({
     'worker.deactivate': lambda args: {},
     'worker.shutdown': lambda args: {},
     'fixture.code': lambda args: EVALUATE(),
+    'fixture.directories': lambda args: DIRECTORIES,
 })

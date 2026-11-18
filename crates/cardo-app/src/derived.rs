@@ -284,7 +284,21 @@ where
             }
         });
         if reason == "registry_changed" {
-            self.service.reload(&self.directories);
+            // A directory loaded or unloaded at run time changes the registry
+            // without changing the App's start directories; its generation
+            // names every directory provider (lattice §9 table, Directories).
+            let mut directories = self.directories.clone();
+            let canonical = |path: &std::path::Path| path.canonicalize().unwrap_or(path.into());
+            let mut known: Vec<_> = directories.iter().map(|d| canonical(d)).collect();
+            for provider in registry.providers().keys() {
+                if let Some(dir) = registry.provider_directory(provider)
+                    && !known.contains(&canonical(dir))
+                {
+                    known.push(canonical(dir));
+                    directories.push(dir.to_path_buf());
+                }
+            }
+            self.service.reload(&directories);
         }
         let scheduled = if schedule {
             graph.and_then(|graph| {
