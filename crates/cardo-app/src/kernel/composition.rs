@@ -182,7 +182,9 @@ where
             adapter.in_process_worker(provider, move || factory());
         }
     }
-    adapter.ready_app_workers().map_err(dispatch_failure)?;
+    adapter
+        .ready_app_workers(shared.routed)
+        .map_err(dispatch_failure)?;
     let directories: BTreeSet<_> = shared
         .build_directories
         .iter()

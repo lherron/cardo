@@ -662,7 +662,13 @@ where
         }
         Ok(())
     }
-    pub fn ready_app_workers(&mut self) -> Result<(), DispatchFailure> {
+    /// Starts a worker for each provider with operations this owner has no
+    /// local handler for. A single-owner App must serve its whole registry,
+    /// so a provider without a worker refuses. A routed App's owners serve
+    /// different parts of the shared registry (lattice §9.2.2): an
+    /// operation with no local handler and no worker is unserved on that
+    /// owner, and a call to it refuses `worker_unknown`.
+    pub fn ready_app_workers(&mut self, routed: bool) -> Result<(), DispatchFailure> {
         let providers: BTreeSet<_> = self
             .registry
             .snapshot()
@@ -680,10 +686,13 @@ where
             if self.workers.contains_key(&provider) {
                 continue;
             }
-            let worker = self
-                .start_worker(&provider)?
-                .ok_or_else(|| failure("worker_configuration_missing", &provider))?;
-            self.workers.insert(provider, worker);
+            match self.start_worker(&provider)? {
+                Some(worker) => {
+                    self.workers.insert(provider, worker);
+                }
+                None if routed => {}
+                None => return Err(failure("worker_configuration_missing", &provider)),
+            }
         }
         self.publish_registry();
         Ok(())
