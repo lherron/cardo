@@ -227,7 +227,8 @@ pub(crate) fn send_directory(
 }
 
 /// Sends one unguarded command and blocks on its reply. `Ok` carries the
-/// success value; anything else is a [`Failed`] holding what came back.
+/// value of a successful write or read; anything else is a [`Failed`]
+/// holding what came back.
 pub fn send(client: &KernelClient, operation: &str, arguments: Value) -> Result<Value, Failed> {
     send_with_directory(client, operation, arguments, None)
 }
@@ -255,7 +256,9 @@ pub(crate) fn send_with_directory(
         .recv()
         .map_err(|_| Failed::NoReply)?;
     match reply.outcome {
-        RequestOutcome::Command(CommandOutcome::Succeeded { value }) => Ok(value),
+        RequestOutcome::Command(
+            CommandOutcome::Succeeded { value } | CommandOutcome::Read { value, .. },
+        ) => Ok(value),
         other => Err(Failed::Outcome(other)),
     }
 }
