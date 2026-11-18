@@ -92,3 +92,23 @@ fn a_stem_with_no_letter_or_digit_refuses_before_launch_with_the_instance_remedy
     assert!(err.contains("pass --instance NAME"), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_flag_first_never_names_an_instance() {
+    // `cardo probe start --help` named instance "help" and launched it.
+    for flag in ["--help", "--empty", "-h"] {
+        let root = root("flag");
+        let (code, out, err) = cardo(&root, &["probe", "start", flag]);
+        assert_eq!(code, 2, "{flag}: {out} {err}");
+        assert!(
+            err.contains("is a flag") && err.contains("--instance NAME"),
+            "{flag}: {err}"
+        );
+        assert!(
+            !root.join("run").join("probe:help").exists()
+                && !root.join("run").join("probe:empty").exists(),
+            "{flag} launched an instance"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -105,15 +105,22 @@ pub fn start(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> 
     let instance = match (instance, record["start"]["instance_from"].as_str()) {
         (Some(i), _) => Some(i),
         (None, None) => None,
-        (None, Some("first_arg_stem")) => Some(
-            cardo_app::args::instance_from_path(Path::new(words.first().ok_or_else(|| {
+        (None, Some("first_arg_stem")) => {
+            let first = words.first().ok_or_else(|| {
                 Fail::Usage(
                     "this app needs a path argument to name its instance; or pass --instance NAME"
                         .into(),
                 )
-            })?))
-            .map_err(Fail::Usage)?,
-        ),
+            })?;
+            // A flag is not a path: `start --help` must not name instance "help".
+            if first.starts_with('-') {
+                return Err(Fail::Usage(format!(
+                    "the first argument {first:?} is a flag, not a path to name the instance from; \
+                     put the file first, or pass --instance NAME"
+                )));
+            }
+            Some(cardo_app::args::instance_from_path(Path::new(first)).map_err(Fail::Usage)?)
+        }
         (_, Some(other)) => {
             return Err(Fail::Usage(format!(
                 "unsupported instance_from {other:?}; use first_arg_stem or omit it"
