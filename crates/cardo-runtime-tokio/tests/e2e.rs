@@ -11,7 +11,7 @@ use cardo_core::schema::{ObjectSchema, Schema};
 use cardo_core::{Format, OperationDeclaration, OperationKind, ProviderDeclarations};
 use cardo_runtime::core_adapter::{CoreAdapter, OperationBinding, OperationResult};
 use cardo_runtime::service::*;
-use cardo_runtime::wire;
+use cardo_runtime::wire3 as wire;
 use cardo_runtime_tokio::{AsyncKernelClient, Resumed, Resumption, spawn_wire};
 use crossbeam_channel::Sender;
 use serde_json::{Value, json};
@@ -476,7 +476,7 @@ fn a_wire_task_stops_from_async_code_and_closes_its_connections() {
     let dir = std::env::temp_dir().join(format!("crt-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("socket dir");
     let socket = dir.join("w.sock");
-    let server = wire::bind(client, &socket).expect("bind");
+    let server = wire::bind(client, "test", &socket).expect("bind");
     runtime().block_on(async {
         let task = spawn_wire(server);
         let mut subscribed =

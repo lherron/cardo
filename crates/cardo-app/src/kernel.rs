@@ -25,8 +25,7 @@ use cardo_runtime::operation::GraphHandler;
 use cardo_runtime::service::{
     ClientRole, CommandOutcome, DispatchFailure, KernelClient, RuntimeOwner, WorkExecutor,
 };
-use cardo_runtime::wire::{self, ConnectionId, OwnerInfo, OwnerRouter, RoutedHandle};
-use cardo_runtime::wire3::{self, Current};
+use cardo_runtime::wire3::{self, ConnectionId, Current, OwnerInfo, OwnerRouter, RoutedHandle};
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1020,7 +1019,7 @@ impl Kernel {
 
 /// The served wire: stop it, then join it, from any thread or runtime.
 pub struct Wire {
-    stop: wire::WireStop,
+    stop: wire3::WireStop,
     thread: Option<JoinHandle<std::io::Result<()>>>,
     ended: Receiver<()>,
 }
@@ -1356,7 +1355,7 @@ impl AppRouter {
         args: &Value,
         caller: Option<&Value>,
         owner: Option<&str>,
-    ) -> Result<Value, wire::Refusal> {
+    ) -> Result<Value, wire3::Refusal> {
         let name = unfenced.declaration.name.as_str();
         let key = unfenced
             .declaration
@@ -1371,7 +1370,7 @@ impl AppRouter {
             });
         let command = uuid::Uuid::new_v4();
         if let Some(key) = &key {
-            let keyed = |code: &str, message: &str, fix: &str| wire::Refusal {
+            let keyed = |code: &str, message: &str, fix: &str| wire3::Refusal {
                 code: code.into(),
                 message: message.into(),
                 details: json!({"operation": key.scope, "key": key.key, "violations": [{
@@ -1425,7 +1424,7 @@ impl AppRouter {
                     }
                     failure
                 })?;
-            Ok::<Value, wire::Refusal>(value)
+            Ok::<Value, wire3::Refusal>(value)
         }) {
             Ok(Ok(value)) => (Ok(value.clone()), CommandOutcome::Succeeded { value }),
             Ok(Err(mut refusal)) => {
@@ -1452,7 +1451,7 @@ impl AppRouter {
     }
 
     /// `kernel.load` and `kernel.unload` (design §3.8).
-    fn directory(&self, name: &str, args: &Value) -> Result<Value, wire::Refusal> {
+    fn directory(&self, name: &str, args: &Value) -> Result<Value, wire3::Refusal> {
         let Some(dirs) = &self.dirs else {
             return Err(failure_refusal(
                 &Failure::new(
@@ -1463,7 +1462,7 @@ impl AppRouter {
                 "",
             ));
         };
-        let kernel = wire::Refusal {
+        let kernel = wire3::Refusal {
             code: "invalid_input".into(),
             message: format!("{name} takes one string argument"),
             details: json!({}),
@@ -1513,12 +1512,12 @@ impl OwnerRouter for AppRouter {
         name: &str,
         label: Option<&str>,
         conn: ConnectionId,
-    ) -> Result<KernelClient, wire::Refusal> {
+    ) -> Result<KernelClient, wire3::Refusal> {
         let client = match &self.owners {
             Owners::One {
                 name: own, client, ..
             } if own == name => Ok(client.clone()),
-            Owners::One { name: own, .. } => Err(wire::Refusal {
+            Owners::One { name: own, .. } => Err(wire3::Refusal {
                 code: "owner_unknown".into(),
                 message: format!("unknown owner {name}"),
                 details: json!({"owners": [own]}),
@@ -1591,7 +1590,7 @@ impl OwnerRouter for AppRouter {
         conn: ConnectionId,
         name: &str,
         args: &Value,
-    ) -> Result<Value, wire::Refusal> {
+    ) -> Result<Value, wire3::Refusal> {
         self.host_op_with_caller(conn, name, args, None)
     }
 
@@ -1602,7 +1601,7 @@ impl OwnerRouter for AppRouter {
         )
     }
 
-    fn app_catalog(&self) -> Result<Option<Value>, wire::Refusal> {
+    fn app_catalog(&self) -> Result<Option<Value>, wire3::Refusal> {
         Ok(Some(self.shared.catalog()))
     }
     fn host_op_with_caller(
@@ -1611,7 +1610,7 @@ impl OwnerRouter for AppRouter {
         name: &str,
         args: &Value,
         caller: Option<&Value>,
-    ) -> Result<Value, wire::Refusal> {
+    ) -> Result<Value, wire3::Refusal> {
         self.host_op_for_owner(conn, None, name, args, caller)
     }
     fn host_op_for_owner(
@@ -1621,7 +1620,7 @@ impl OwnerRouter for AppRouter {
         name: &str,
         args: &Value,
         caller: Option<&Value>,
-    ) -> Result<Value, wire::Refusal> {
+    ) -> Result<Value, wire3::Refusal> {
         match name {
             "call.list" => return Ok(self.calls.list()),
             "call.cancel" => return self.calls.cancel(args["call"].as_str().unwrap_or("")),
@@ -1651,7 +1650,7 @@ impl OwnerRouter for AppRouter {
                         "fix": v.fix.clone().unwrap_or_else(|| json!(
                             "send input that matches the operation's input schema in registry.discover"))}))
                     .collect();
-                return Err(wire::Refusal {
+                return Err(wire3::Refusal {
                     code: "invalid_input".into(),
                     message: format!("{name}'s input does not match its schema"),
                     details: json!({"violations": violations}),
@@ -1661,7 +1660,7 @@ impl OwnerRouter for AppRouter {
         }
         match &self.owners {
             Owners::Routed(router) => router.host_op_with_caller(conn, name, args, caller),
-            Owners::One { .. } => Err(wire::Refusal {
+            Owners::One { .. } => Err(wire3::Refusal {
                 code: "unknown_operation".into(),
                 message: name.into(),
                 details: json!({}),
@@ -1678,13 +1677,6 @@ impl OwnerRouter for AppRouter {
         }
     }
 
-    fn selection_required(&self) -> Option<Value> {
-        match &self.owners {
-            Owners::Routed(router) => router.selection_required(),
-            Owners::One { .. } => None,
-        }
-    }
-
     fn graph_metadata(&self, owner: &str) -> Value {
         let mut metadata = match &self.owners {
             Owners::Routed(router) => router.graph_metadata(owner),
@@ -1695,7 +1687,7 @@ impl OwnerRouter for AppRouter {
         }
         metadata
     }
-    fn admit_graph_write(&self, owner: &str, graph: &str) -> Result<(), wire::Refusal> {
+    fn admit_graph_write(&self, owner: &str, graph: &str) -> Result<(), wire3::Refusal> {
         if self.app_written.contains(graph) {
             return Err(Failure::new(
                 "graph_read_only",
@@ -1726,7 +1718,7 @@ impl OwnerRouter for AppRouter {
 
 /// A refusal on the wire from a [`Failure`], with its fix as the one
 /// violation's fix (§6.2).
-fn failure_refusal(failure: &Failure, path: &str) -> wire::Refusal {
+fn failure_refusal(failure: &Failure, path: &str) -> wire3::Refusal {
     failure.refusal(path)
 }
 
@@ -1742,7 +1734,7 @@ impl OwnerRouter for Shared {
         name: &str,
         label: Option<&str>,
         conn: ConnectionId,
-    ) -> Result<KernelClient, wire::Refusal> {
+    ) -> Result<KernelClient, wire3::Refusal> {
         self.0.select(name, label, conn)
     }
     fn release(&self, conn: ConnectionId) {
@@ -1763,7 +1755,7 @@ impl OwnerRouter for Shared {
     fn caller(&self, request: &wire3::CallerRequest<'_>) -> Option<Value> {
         self.0.caller(request)
     }
-    fn app_catalog(&self) -> Result<Option<Value>, wire::Refusal> {
+    fn app_catalog(&self) -> Result<Option<Value>, wire3::Refusal> {
         self.0.app_catalog()
     }
     fn host_op_for_owner(
@@ -1773,7 +1765,7 @@ impl OwnerRouter for Shared {
         name: &str,
         args: &Value,
         caller: Option<&Value>,
-    ) -> Result<Value, wire::Refusal> {
+    ) -> Result<Value, wire3::Refusal> {
         self.0.host_op_for_owner(conn, owner, name, args, caller)
     }
     fn host_op_with_caller(
@@ -1782,7 +1774,7 @@ impl OwnerRouter for Shared {
         name: &str,
         args: &Value,
         caller: Option<&Value>,
-    ) -> Result<Value, wire::Refusal> {
+    ) -> Result<Value, wire3::Refusal> {
         self.0.host_op_with_caller(conn, name, args, caller)
     }
     fn host_op(
@@ -1790,19 +1782,16 @@ impl OwnerRouter for Shared {
         conn: ConnectionId,
         name: &str,
         args: &Value,
-    ) -> Result<Value, wire::Refusal> {
+    ) -> Result<Value, wire3::Refusal> {
         self.0.host_op(conn, name, args)
     }
     fn host_answered(&self, conn: ConnectionId, name: &str) {
         self.0.host_answered(conn, name)
     }
-    fn selection_required(&self) -> Option<Value> {
-        self.0.selection_required()
-    }
     fn graph_metadata(&self, owner: &str) -> Value {
         self.0.graph_metadata(owner)
     }
-    fn admit_graph_write(&self, owner: &str, graph: &str) -> Result<(), wire::Refusal> {
+    fn admit_graph_write(&self, owner: &str, graph: &str) -> Result<(), wire3::Refusal> {
         self.0.admit_graph_write(owner, graph)
     }
     fn current_graph(&self, name: &str) -> Option<Current> {

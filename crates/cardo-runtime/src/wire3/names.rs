@@ -13,8 +13,8 @@
 //! or the code's own advice. A provider's violation with none is logged as
 //! `provider_contract_violation` and receives a discovery/readback remedy.
 
+use super::transport::{Refusal, refusal};
 use crate::perf;
-use crate::wire::{Refusal, refusal};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::sync::LazyLock;

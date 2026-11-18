@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-operator-arris",
-  "revision": 17,
+  "revision": 19,
   "nodes": [
     {
       "id": "adapter",
@@ -1802,7 +1802,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 17,
+      "updated_revision": 19,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1812,9 +1812,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "An operator reaches cardo only through the product that mounts it",
+        "plane_index": 0,
         "order": 0,
-        "order_authored": true,
+        "display_name": "An operator reaches cardo only through the product that mounts it",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1823,8 +1824,7 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
         "aspect_check": {
@@ -1858,7 +1858,7 @@
           "title": "diagram.title"
         },
         "stamp": "2026-11-15",
-        "subtitle": "As built 2026-11-15, arris pins cardo 6a2dcf2 · compare the extend frame",
+        "subtitle": "Historical protocol 2 embedding · Arris pin 6a2dcf2 on 2026-11-15 · see the extend diagram for the current path",
         "theme": "transit",
         "title": "Embed: an operator reaches cardo only through Arris's own verbs"
       }
@@ -2196,7 +2196,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 17,
+      "updated_revision": 19,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2206,9 +2206,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "stamp",
+        "plane_index": 0,
         "order": 3,
-        "order_authored": true,
+        "display_name": "stamp",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2217,13 +2218,12 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "silver"
+            "style": "silver",
+            "slot": "colour"
           }
         ]
       },
@@ -2245,7 +2245,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 17,
+      "updated_revision": 19,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2255,9 +2255,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "subtitle",
+        "plane_index": 0,
         "order": 2,
-        "order_authored": true,
+        "display_name": "subtitle",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2266,13 +2267,12 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -2284,7 +2284,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 14.0,
-        "text": "As built 2026-11-15, arris pins cardo 6a2dcf2 · compare the extend frame",
+        "text": "Historical protocol 2 embedding · Arris pin 6a2dcf2 on 2026-11-15 · see the extend diagram for the current path",
         "tracking": 0.0
       }
     },
@@ -2294,7 +2294,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 17,
+      "updated_revision": 19,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2304,9 +2304,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "title",
+        "plane_index": 0,
         "order": 1,
-        "order_authored": true,
+        "display_name": "title",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2315,13 +2316,12 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "graphite"
+            "style": "graphite",
+            "slot": "colour"
           }
         ]
       },

@@ -11,7 +11,6 @@
 //! the log, `kernel.status`, `kernel.health`, `kernel.stop` and the
 //! ordered shutdown. Its one owner is named `ui`.
 //!
-//! Protocol 2 is served by `cardo-ui-p2` (`src/bin/cardo-ui-p2.rs`) until it is retired.
 
 use cardo_app::{App, Exit, GraphSpec, Limits};
 use cardo_core::Format;

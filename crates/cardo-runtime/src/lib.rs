@@ -16,8 +16,16 @@ pub mod perf;
 mod query;
 #[doc(hidden)]
 pub mod redproof;
-pub mod wire;
 pub mod wire3;
+
+/// Shared Rust router and server types. Bind a socket through [`wire3`].
+pub mod wire {
+    pub use crate::wire3::transport::Current;
+    pub use crate::wire3::{
+        ConnectionId, OwnerInfo, OwnerRouter, Refusal, RoutedHandle, WireServer, WireStop,
+        in_process_built_in,
+    };
+}
 
 pub mod service;
 

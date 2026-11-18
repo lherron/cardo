@@ -23,7 +23,6 @@ check:
     cargo machete
 
 # Install what this repo ships: the cardo CLI and the proof driver.
-# `install-ui` stays its own step while Loggia moves to cardo-ui-p2.
 install: install-cli install-proof
 
 # Install the cardo CLI (docs/cardo-cli.md, T-13539): `cardo <mount> <verb> …`
@@ -65,24 +64,15 @@ install-proof prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
     install -m 0755 {{mac_release}}/cardo-proof {{prefix}}/bin/cardo-proof
     {{prefix}}/bin/cardo-proof install-python {{prefix}}/lib/cardo-proof {{python}}
 
-# Install the ui-domain reference app beside cardo-proof (wire v2 §4, T-10990):
-# `cardo-ui [--socket PATH] [--root DIR]` serves protocol 3 as a cardo-app App;
-# `cardo-ui-p2 serve --socket PATH [--state DIR]` serves protocol 2 for Loggia
-# until it converts (T-13538).
+# Install the protocol 3 UI reference app beside cardo-proof.
 install-ui prefix=(env_var('HOME') / ".cargo"):
-    {{rbuild}} --mac --pull {{mac_release}}/cardo-ui --pull {{mac_release}}/cardo-ui-p2 cargo build --release --locked -p cardo-ui
+    {{rbuild}} --mac --pull {{mac_release}}/cardo-ui cargo build --release --locked -p cardo-ui
     install -d {{prefix}}/bin
     install -m 0755 {{mac_release}}/cardo-ui {{prefix}}/bin/cardo-ui
-    install -m 0755 {{mac_release}}/cardo-ui-p2 {{prefix}}/bin/cardo-ui-p2
 
-# Grade the reference hosts: the cardo wire on both protocols (protocol 2:
-# docs/cardo-wire-v1.md and v2, T-08877; protocol 3: docs/cardo-wire-v3.md,
-# T-13537) and the cardo-agent effect wire (docs/cardo-agent-v1.md §3.6). The effect suite
-# owns its served processes (it SIGKILLs them), then proves every class red
-# behind its break and leaves one <class>.red.log each in `red_logs`. The wire
-# red leg (docs/cardo-wire-v2.md §0) proves each wire v2 class red behind
-# break_proxy.py and leaves its <class>.red.log in `wire_red_logs`; protocol 3's
-# red leg (docs/cardo-wire-v3.md §0) leaves its logs in `wire_red_logs`/v3. A host
+# Grade the reference hosts on protocol 3 (docs/cardo-wire-v3.md) and the
+# cardo-agent effect wire (docs/cardo-agent-v1.md §3.6). Each red leg
+# exercises its corresponding break and leaves the assertion log. A host
 # break (projections v1 §8) needs cardo-proof's redproof build, kept beside
 # the shipped one as target/debug/cardo-proof-redproof. The legs share nothing
 # and conformance/gate.py runs them all at once, each wire leg on its own
@@ -94,8 +84,8 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     {{rbuild}} --mac --pull {{mac_debug}}/cardo-proof cargo build --locked -p cardo-proof --features redproof
     mkdir -p target/debug
     cp -cf {{mac_debug}}/cardo-proof target/debug/cardo-proof-redproof
-    {{rbuild}} --mac --pull {{mac_debug}}/cardo --pull {{mac_debug}}/cardo-proof --pull {{mac_debug}}/cardo-ui --pull {{mac_debug}}/cardo-ui-p2 cargo build --locked -p cardo-cli -p cardo-proof -p cardo-ui
-    cp -cf {{mac_debug}}/cardo {{mac_debug}}/cardo-proof {{mac_debug}}/cardo-ui {{mac_debug}}/cardo-ui-p2 target/debug/
+    {{rbuild}} --mac --pull {{mac_debug}}/cardo --pull {{mac_debug}}/cardo-proof --pull {{mac_debug}}/cardo-ui cargo build --locked -p cardo-cli -p cardo-proof -p cardo-ui
+    cp -cf {{mac_debug}}/cardo {{mac_debug}}/cardo-proof {{mac_debug}}/cardo-ui target/debug/
     export CARDO_PROOF_PYTHON="${CARDO_PROOF_PYTHON:-$(command -v python3)}"
     export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
     work=$(mktemp -d /tmp/cardo-wire.XXXXXX)
@@ -103,27 +93,13 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     python3 conformance/gate.py --bin-dir target/debug --work "$work" --wire-red-logs "{{wire_red_logs}}" \
         --red-logs "{{red_logs}}" --program-red-logs var/program-red
 
-# Grade other projects' installed kernels against this checkout's suite. They
-# trail cardo by a pin, so a class assertion added here can turn one red until
-# its owner bumps. That is a report to route to the owning project, not
-# cardo's own gate, so it is not part of `conformance`. Every leg runs; the
-# exit status is red if any leg is.
-conformance-live wire_red_logs="var/wire-red":
+# Grade the installed Praesidium kernel read-only.
+conformance-live:
     #!/usr/bin/env bash
-    set -uo pipefail
+    set -euo pipefail
     work=$(mktemp -d /tmp/cardo-live.XXXXXX)
     trap 'rm -rf "$work"' EXIT
-    status=0
-    # aspd's raspd kernel (agent-spaces T-11835): the system aspd namespace's
-    # selected release's raspd on a private socket over a fake Bun aspd;
-    # skips, saying why, where that release carries no raspd.
-    python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs" || status=1
-    python3 conformance/wire_suite.py --target aspd --workdir "$work/aspd-docs-red" \
-        --prove-red --log-dir "{{wire_red_logs}}/aspd" || status=1
-    # HRC's projection moved to the praesidium kernel (P-00919, T-12361).
-    # Read-only live profile; no scratch mutation or red-break fixture.
-    python3 conformance/wire_suite.py --target praesidium --workdir "$work/praesidium-docs" || status=1
-    exit $status
+    python3 conformance/wire_suite.py --target praesidium --workdir "$work"
 
 # Red-prove cardo-store's guards (docs/cardo-subscriptions-v1.md §10). Runs the
 # guard tests green with the `redproof` feature built in, then each break

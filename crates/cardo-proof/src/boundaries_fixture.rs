@@ -7,7 +7,7 @@ use cardo_core::graph_data::{Candidate, Node};
 use cardo_core::{Context, CoreEdit, CoreRules, Format, Graph, Refusal, Rules};
 use cardo_execution::{ExecutionBinding, ExecutionError, worker::WorkerBackend};
 use cardo_runtime::service::{ClientRole, DispatchFailure, KernelClient};
-use cardo_runtime::wire::{ConnectionId, OwnerInfo, OwnerRouter};
+use cardo_runtime::wire3::{ConnectionId, OwnerInfo, OwnerRouter};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

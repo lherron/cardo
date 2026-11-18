@@ -33,7 +33,7 @@ use cardo_runtime::service::{
     OwnerFailure, ReplyWaiter, Request, RingLine, RuntimeOwner, ServiceSeq, ServiceSnapshot,
     ShutdownReport, Subscription,
 };
-use cardo_runtime::wire::{WireServer, WireStop};
+use cardo_runtime::wire3::{WireServer, WireStop};
 use cardo_store::subscribe::{CursoredHandle, SubscriptionStatus};
 use futures_core::Stream;
 use std::collections::BTreeSet;

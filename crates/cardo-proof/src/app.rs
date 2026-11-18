@@ -1,9 +1,9 @@
-//! `cardo-proof serve --protocol 3 [--routed [--no-default]] [--ledger PATH
+//! `cardo-proof serve [--routed [--no-default]] [--ledger PATH
 //! [--subscriptions | --clock FILE]]` with the standard arguments
 //! (`--socket`, `--root`, `--instance`): the reference host as an `App`
 //! (`docs/cardo-app-guide.md`), on protocol 3 only.
 //!
-//! The composition is `serve.rs`'s, through cardo-app's openings: the
+//! The host uses cardo-app's openings: the
 //! nonvisual rules and handlers, the `nvext` and `nvingest` workers and the
 //! terminal attacher on the owner (`compose`, `attacher`), the ledger as a
 //! ledger source, and its cursored consumers as a service. It loads
@@ -20,7 +20,7 @@ use nonvisual_domain::{NonvisualRules, bindings, contribution, decode_edits};
 use std::path::PathBuf;
 
 const USAGE: &str =
-    "serve --protocol 3 [--routed [--no-default]] [--ledger PATH [--subscriptions | --clock FILE]]";
+    "serve [--routed [--no-default]] [--ledger PATH [--subscriptions | --clock FILE]]";
 
 #[derive(Default)]
 struct Options {
@@ -85,7 +85,6 @@ pub fn serve() -> Exit {
                 ProofRouter::new_managed(
                     worker_dir,
                     default,
-                    true,
                     move |name| control.retire(name),
                     root,
                 )
@@ -118,7 +117,7 @@ pub fn serve() -> Exit {
         .attacher(terminal::TYPE, terminal::attach)
         .ledger_sources(sources)
         .provider(&contribution());
-    for declarations in declarations(true) {
+    for declarations in declarations() {
         app = app.provider_json(declarations);
     }
     let seat_model = options.ledger.clone();

@@ -8,7 +8,7 @@
 //!
 //! Usage: `cardo-proof [--out DIR]`. `--crash-child PATH` is the internal
 //! child the crash leg SIGKILLs mid-commit. `cardo-proof serve --socket PATH`
-//! serves the same composition on the cardo wire (`serve.rs`, T-08877).
+//! serves the same composition on the cardo wire (`app.rs`, T-08877).
 //! `cardo-proof serve --agent-socket PATH` is the cardo-agent effect-wire
 //! reference host (`agent_serve.rs`, cardo-agent v1 §3.6). `--ledger PATH`
 //! also serves an S2 ledger as a ledger source, which `cardo-proof ledger
@@ -70,10 +70,7 @@ const CRASH_ACKS: u64 = 25;
 
 fn main() {
     cardo_runtime::declare_component("cardo-proof").expect("declare component");
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if serve::take_protocol(&mut args) {
-        std::process::exit(app::serve().0);
-    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()
         .map(String::as_str)
@@ -96,39 +93,10 @@ fn main() {
         ["--crash-child", path] => crash_child(Path::new(path)),
         [] => run(default_out()),
         ["--out", out] => run(PathBuf::from(out)),
-        ["serve", "--socket", socket, "--routed"] => serve::serve_routed(Path::new(socket), true),
-        ["serve", "--socket", socket, "--routed", "--no-default"] => {
-            serve::serve_routed(Path::new(socket), false)
-        }
-        ["serve", "--socket", socket] => serve::serve(Path::new(socket), None, false, None),
-        ["serve", "--socket", socket, "--ledger", path] => {
-            serve::serve(Path::new(socket), Some(Path::new(path)), false, None)
-        }
-        [
-            "serve",
-            "--socket",
-            socket,
-            "--ledger",
-            path,
-            "--clock",
-            clock,
-        ] => serve::serve(
-            Path::new(socket),
-            Some(Path::new(path)),
-            false,
-            Some(Path::new(clock)),
-        ),
-        [
-            "serve",
-            "--socket",
-            socket,
-            "--ledger",
-            path,
-            "--subscriptions",
-        ] => serve::serve(Path::new(socket), Some(Path::new(path)), true, None),
         ["ledger", "--ledger", path, verb, value] => ledger::command(Path::new(path), verb, value),
         ["seats", "--ledger", path, args @ ..] => seats::command(Path::new(path), args),
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
+        ["serve", ..] => std::process::exit(app::serve().0),
         ["long-fixture", ..] => long_fixture::run(),
         ["caller-fixture", ..] => std::process::exit(caller_fixture::run().0),
         ["store-fixture", ..] => std::process::exit(store_fixture::run().0),
@@ -139,7 +107,7 @@ fn main() {
         ["registry", rest @ ..] => fixture::registry(rest),
         _ => {
             eprintln!(
-                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--routed [--no-default]] [--ledger PATH [--subscriptions | --clock FILE]] [--protocol 2|3] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH (append|poison|delete|prune N | register NAME | cause DOC)"
+                "usage: cardo-proof [--out DIR] | cardo-proof serve --socket PATH [--routed [--no-default]] [--ledger PATH [--subscriptions | --clock FILE]] [--protocol 3] | cardo-proof serve --agent-socket PATH | cardo-proof ledger --ledger PATH (append|poison|delete|prune N | register NAME | cause DOC)"
             );
             std::process::exit(2);
         }
@@ -157,50 +125,18 @@ fn default_out() -> PathBuf {
 /// worker directory is given, and the `nvingest` worker too when `ingest`.
 /// The nonvisual provider is enabled.
 fn start_runtime(worker_dir: Option<&Path>, ingest: bool) -> (RuntimeOwner, KernelClient) {
-    start_runtime_with(
-        worker_dir,
-        ingest,
-        Default::default(),
-        None,
-        None,
-        cardo_runtime::clock::system(),
-    )
-}
-
-/// [`start_runtime`], declaring `sources` in discovery (wire v2 §3.7), and
-/// `subscriptions` when given (subscriptions spec §7).
-fn start_runtime_with(
-    worker_dir: Option<&Path>,
-    ingest: bool,
-    sources: cardo_runtime::ledger::LedgerSources,
-    subscriptions: Option<cardo_store::subscribe::SubscriptionRegistry>,
-    seat_model: Option<&Path>,
-    clock: cardo_runtime::clock::Clock,
-) -> (RuntimeOwner, KernelClient) {
-    start_runtime_with_graphs(
-        worker_dir,
-        ingest,
-        sources,
-        subscriptions,
-        seat_model,
-        clock,
-        None,
-    )
+    start_runtime_with_graphs(worker_dir, ingest, Default::default(), None)
 }
 
 fn start_runtime_with_graphs(
     worker_dir: Option<&Path>,
     ingest: bool,
     sources: cardo_runtime::ledger::LedgerSources,
-    subscriptions: Option<cardo_store::subscribe::SubscriptionRegistry>,
-    seat_model: Option<&Path>,
-    clock: cardo_runtime::clock::Clock,
     graphs: Option<&Path>,
 ) -> (RuntimeOwner, KernelClient) {
     let mut adapter =
         CoreAdapter::<NonvisualRules>::new(|| NonvisualRules, decode_edits, CALL_TIMEOUT)
-            .with_format(Format::new("nonvisual", 1))
-            .with_clock(clock.clone());
+            .with_format(Format::new("nonvisual", 1));
     if let Some(graphs) = graphs {
         adapter.graphs_directory(graphs);
     }
@@ -216,12 +152,6 @@ fn start_runtime_with_graphs(
     }
 
     adapter.ledger_sources(sources);
-    if let Some(path) = seat_model {
-        seats::register(&mut adapter, path, clock);
-    }
-    if let Some(registry) = subscriptions {
-        adapter.subscriptions(registry);
-    }
     let owner = RuntimeOwner::start(
         adapter,
         Arc::new(NoWork),

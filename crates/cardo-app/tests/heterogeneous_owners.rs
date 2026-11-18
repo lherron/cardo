@@ -6,7 +6,7 @@ use cardo_app::parts::{Openings, OwnerInstance, decode_core_edits};
 use cardo_app::{App, Durability, GraphHandler, GraphSpec, OperationResult};
 use cardo_core::{CoreRules, Format};
 use cardo_runtime::service::*;
-use cardo_runtime::wire::{ConnectionId, OwnerInfo, OwnerRouter};
+use cardo_runtime::wire3::{ConnectionId, OwnerInfo, OwnerRouter};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 

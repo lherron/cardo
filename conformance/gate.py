@@ -99,16 +99,13 @@ def warm_binaries(bin_dir, work, timeout):
     These are setup fixtures only. Each still has to serve its actual socket;
     warm-up cannot convert a failed host or a class failure into a pass.
     """
-    commands = [('proof', 'cardo-proof', ['serve'], False),
-                ('redproof', 'cardo-proof-redproof', ['serve'], False),
-                ('ui', 'cardo-ui', [], True),
-                ('ui-p2', 'cardo-ui-p2', ['serve'], False)]
+    commands = [('proof', 'cardo-proof', ['serve'], True),
+                ('redproof', 'cardo-proof-redproof', ['serve'], True),
+                ('ui', 'cardo-ui', [], True)]
     for label, binary, verbs, app in commands:
         root = os.path.join(work, 'warm', label)
         path = os.path.join(root, 'host.sock')
         flags = ['--root', os.path.join(root, 'root')] if app else []
-        if label == 'ui-p2':
-            flags += ['--state', os.path.join(root, 'state')]
         argv = [os.path.join(bin_dir, binary), *verbs, '--socket', path, *flags]
         print(f'SETUP warm {binary}: starting (bound {timeout:g}s)', flush=True)
         host = launch_host(argv, path, os.path.join(root, 'serve.log'))
@@ -134,7 +131,7 @@ def warm_binaries(bin_dir, work, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--bin-dir", required=True, help="holds cardo-proof, cardo-ui, cardo-ui-p2 and cardo-proof-redproof")
+    parser.add_argument("--bin-dir", required=True, help="holds cardo-proof, cardo-ui and cardo-proof-redproof")
     parser.add_argument("--work", required=True, help="an empty scratch directory, short (AF_UNIX path limit)")
     parser.add_argument("--wire-red-logs", required=True)
     parser.add_argument("--red-logs", required=True)
@@ -151,10 +148,9 @@ def main():
         return 1
     proof = os.path.join(args.bin_dir, "cardo-proof")
     ui = os.path.join(args.bin_dir, "cardo-ui")
-    ui_p2 = os.path.join(args.bin_dir, "cardo-ui-p2")
     hosts = []
 
-    def serve(short, count, argv, protocol):
+    def serve(short, count, argv):
         """count hosts for one leg, each in its own directory; answers their sockets.
         A protocol 3 host is a cardo-app App with its own --root (T-13538)."""
         sockets = []
@@ -163,24 +159,19 @@ def main():
             os.makedirs(directory)
             path = os.path.join(directory, "host.sock")
             head = 2 if argv[1:2] == ["serve"] else 1
-            flags = ["--state", os.path.join(directory, "state")] if argv[0] == ui_p2 else []
-            flags += ["--root", os.path.join(directory, "root")] if protocol == 3 else []
+            flags = ["--root", os.path.join(directory, "root")]
             hosts.append(launch_host([*argv[:head], "--socket", path, *flags, *argv[head:]],
                                      path, os.path.join(directory, "serve.log")))
             sockets.append(path)
         return sockets
 
-    def wire(leg, target, protocol, count, red_logs=None):
+    def wire(leg, target, count, red_logs=None):
         # Directories stay short: the classes that serve their own hosts put
         # sockets several levels below the workdir (AF_UNIX path limit).
-        short = f"{protocol}{target[-2:]}" + ("r" if red_logs else "")  # 2do, 3uir, ...
-        if target == "cardo":
-            argv = [proof, "serve", "--routed"] + (["--protocol", "3"] if protocol == 3 else [])
-        else:
-            argv = [ui] if protocol == 3 else [ui_p2, "serve"]
-        sockets = serve(short, count, argv, protocol)
+        short = f"3{target[-2:]}" + ("r" if red_logs else "")  # 3do, 3uir, ...
+        argv = [proof, "serve", "--routed"] if target == "cardo" else [ui]
+        sockets = serve(short, count, argv)
         command = [sys.executable, os.path.join(HERE, "wire_suite.py"), "--target", target]
-        command += ["--protocol", "3"] if protocol == 3 else []
         for path in sockets:
             command += ["--socket", path]
         command += ["--workdir", os.path.join(args.work, short)]
@@ -192,7 +183,7 @@ def main():
         """discovery_suite.py (wire v3 §4.1 to §4.3) on a protocol 3 host of its own."""
         short = f"d{target[-2:]}" + ("r" if red_logs else "")  # ddo, duir
         argv = [proof, "serve", "--protocol", "3"] if target == "cardo" else [ui]
-        sockets = serve(short, 1, argv, 3)
+        sockets = serve(short, 1, argv)
         command = [sys.executable, os.path.join(HERE, "discovery_suite.py"), "--target", target,
                    "--socket", sockets[0], "--workdir", os.path.join(args.work, short)]
         if red_logs:
@@ -201,14 +192,10 @@ def main():
 
     red = args.wire_red_logs
     legs = [
-        wire("v2-cardo", "cardo", 2, GREEN_HOSTS),
-        wire("v2-cardo-red", "cardo", 2, RED_HOSTS, red),
-        wire("v2-ui", "cardo-ui", 2, 1),
-        wire("v2-ui-red", "cardo-ui", 2, 1, os.path.join(red, "cardo-ui")),
-        wire("v3-cardo", "cardo", 3, GREEN_HOSTS),
-        wire("v3-cardo-red", "cardo", 3, RED_HOSTS, os.path.join(red, "v3")),
-        wire("v3-ui", "cardo-ui", 3, 1),
-        wire("v3-ui-red", "cardo-ui", 3, 1, os.path.join(red, "v3", "cardo-ui")),
+        wire("v3-cardo", "cardo", GREEN_HOSTS),
+        wire("v3-cardo-red", "cardo", RED_HOSTS, os.path.join(red, "v3")),
+        wire("v3-ui", "cardo-ui", 1),
+        wire("v3-ui-red", "cardo-ui", 1, os.path.join(red, "v3", "cardo-ui")),
         discovery("v3-disc", "cardo"),
         discovery("v3-disc-red", "cardo", os.path.join(red, "v3", "discovery")),
         discovery("v3-disc-ui", "cardo-ui"),

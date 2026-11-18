@@ -61,7 +61,7 @@ use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::core_adapter::resources::Attachment;
 use cardo_runtime::ledger::LedgerSources;
 use cardo_runtime::service::{DispatchFailure, WorkExecutor};
-use cardo_runtime::wire::OwnerRouter;
+use cardo_runtime::wire3::OwnerRouter;
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 use std::path::PathBuf;

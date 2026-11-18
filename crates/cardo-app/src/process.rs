@@ -2,27 +2,10 @@
 //! setup that exits on failure. [`App::run`](crate::App::run) applies them
 //! for every app. [`parts`](crate::parts) never uses them, so an embedder's
 //! process stays its own (design `cardo-lattice-v1.md` §9.4).
-//!
-//! A protocol 2 reference host (`cardo-ui-p2`, `cardo-proof serve` without
-//! `--protocol 3`) composes them by hand with [`run`], in this order:
-//!
-//! ```text
-//! let _lock = Lock::acquire(socket)?;                 // exit 75 when held
-//! let triggers = vec![Shutdown::on_signal()];         // before the ready line
-//! let owner = RuntimeOwner::start(adapter, Arc::new(NoWork), Box::new(Idle),
-//!                                 Limits::default().runtime());
-//! let client = owner.client(ClientRole::Tui);
-//! expect_ok(&client, "registry.enable", declarations);
-//! let server = wire::bind(client, socket)?;
-//! ready_line(socket, json!({}));
-//! run(server, owner, triggers, Duration::from_secs(10))?;
-//! ```
-//!
-//! That composition goes with protocol 2 (T-13544).
 
 use crate::parts::{Failed, send};
 use cardo_runtime::service::*;
-use cardo_runtime::wire::WireServer;
+use cardo_runtime::wire3::WireServer;
 use crossbeam_channel::Sender;
 use serde_json::Value;
 use std::io::{self, Read, Write};

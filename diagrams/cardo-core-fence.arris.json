@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-core-fence",
-  "revision": 7,
+  "revision": 9,
   "nodes": [
     {
       "id": "agent",
@@ -1630,7 +1630,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1640,9 +1640,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "cardo-core: one transaction authority per document",
+        "plane_index": 0,
         "order": 0,
-        "order_authored": true,
+        "display_name": "cardo-core: one transaction authority per document",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1651,8 +1652,7 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
         "direction": "LR",
@@ -1661,8 +1661,8 @@
           "subtitle": "diagram.subtitle",
           "title": "diagram.title"
         },
-        "subtitle": "Core owns doms, identity, both fences, history and receipts. Domains own edit meaning. A write presents a whole-document or node-scoped target.",
-        "title": "cardo-core: one transaction authority per document"
+        "subtitle": "Core owns graph data, identity, fences, history and receipts. Domains own edit meaning.",
+        "title": "Cardo core owns transactions per graph"
       }
     },
     {
@@ -1671,7 +1671,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1681,9 +1681,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "subtitle",
+        "plane_index": 0,
         "order": 2,
-        "order_authored": true,
+        "display_name": "subtitle",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1692,8 +1693,7 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true
       },
       "payload": {
         "align": "left",
@@ -1703,7 +1703,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 15.0,
-        "text": "Core owns doms, identity, both fences, history and receipts. Domains own edit meaning. A write presents a whole-document or node-scoped target."
+        "text": "Core owns graph data, identity, fences, history and receipts. Domains own edit meaning."
       }
     },
     {
@@ -1712,7 +1712,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": null
@@ -1722,9 +1722,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "title",
+        "plane_index": 0,
         "order": 1,
-        "order_authored": true,
+        "display_name": "title",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1733,8 +1734,7 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true
       },
       "payload": {
         "align": "left",
@@ -1744,7 +1744,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 30.0,
-        "text": "cardo-core: one transaction authority per document"
+        "text": "Cardo core owns transactions per graph"
       }
     },
     {
@@ -2123,7 +2123,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 7,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2199,7 +2199,7 @@
             },
             "placement": {
               "kind": "route-fraction",
-              "fraction": 0.4812,
+              "fraction": 0.4869,
               "offset": [
                 0.0,
                 0.0
@@ -2987,7 +2987,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "fence.group"
@@ -2997,9 +2997,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Whole-document fence (A3)",
+        "plane_index": 0,
         "order": 31,
-        "order_authored": true,
+        "display_name": "Whole-graph fence",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -3008,12 +3009,12 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "document_id survives save / reopen; session remints on load; revision advances on commit, undo and redo.",
-        "name": "Whole-document fence (A3)",
+        "body": "Graph name survives save and reopen. Session remints on load; revision advances on commit, undo and redo.",
+        "bullets": [],
+        "name": "Whole-graph fence",
         "presentation": {
           "caption": "fence.caption",
           "group": "fence.group",
@@ -3027,7 +3028,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "fence.group"
@@ -3037,16 +3038,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "fence.shape"
-          }
-        ],
-        "display_name": "fence.caption",
+        "plane_index": 0,
         "order": 30,
-        "order_authored": true,
+        "display_name": "fence.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -3055,8 +3050,14 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "fence.shape",
+            "output_port": "caption"
+          }
+        ]
       },
       "payload": {
         "align": "left",
@@ -3068,15 +3069,15 @@
         "padding": 12.0,
         "runs": [
           {
-            "end": 25,
+            "start": 0,
+            "end": 17,
             "face": "sans.bold",
             "fill": "#b85c38",
-            "size": 15.0,
-            "start": 0
+            "size": 15.0
           }
         ],
         "size": 12.0,
-        "text": "Whole-document fence (A3)\ndocument_id survives save / reopen; session remints on load; revision advances on commit, undo and redo.",
+        "text": "Whole-graph fence\nGraph name survives save and reopen. Session remints on load; revision advances on commit, undo and redo.",
         "vertical_align": "center"
       }
     },
@@ -3086,7 +3087,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 5,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "core.group"
@@ -3096,9 +3097,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Whole-document fence (A3)",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Whole-graph fence"
       },
       "payload": {}
     },
@@ -3108,7 +3109,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 6,
+      "updated_revision": 9,
       "hierarchies": {
         "group": {
           "parent": "fence.group"
@@ -3118,6 +3119,19 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 29,
+        "display_name": "Whole-graph fence",
+        "provider_version": "0.6.0",
+        "placement": {
+          "transform": {
+            "translate": [
+              1260.87,
+              179.24
+            ]
+          }
+        },
+        "order_authored": true,
         "attachments": {
           "geometry": {
             "parameters": {},
@@ -3125,20 +3139,7 @@
             "type": "arris.attachment.box"
           },
           "ports": []
-        },
-        "display_name": "Whole-document fence (A3)",
-        "order": 29,
-        "order_authored": true,
-        "placement": {
-          "transform": {
-            "translate": [
-              1265.87,
-              179.24
-            ]
-          }
-        },
-        "plane_index": 0,
-        "provider_version": "0.6.0"
+        }
       },
       "payload": {
         "corner_radius": 8.0,
@@ -3147,7 +3148,7 @@
         "opacity": 1.0,
         "stroke": "#d9a08a",
         "stroke_width": 1.5,
-        "width": 250.0
+        "width": 260.0
       }
     },
     {

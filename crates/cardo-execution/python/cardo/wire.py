@@ -1,7 +1,7 @@
 """A cardo kernel's wire, from Python (docs/cardo-programs-v1.md §4.2).
 
     client = wire.connect(socket_path, program=program)
-    result = client.call("document.inspect", {"document_id": "d-1"})
+    result = client.call("graph.inspect", {"graph": "d-1"})
     rows, fence = client.query("d-1", type="metric")
     for change in client.watch("d-1", type="metric"):
         ...
@@ -434,30 +434,30 @@ class Client:
             self._fail(Disconnected("a call was interrupted"))
             raise
 
-    def query(self, document_id, type=None, where=None, fields=None, order=None, limit=None,
+    def query(self, graph, type=None, where=None, fields=None, order=None, limit=None,
               timeout=None):
-        """document.query, following `after` to the last page. Answers
+        """graph.query, following `after` to the last page. Answers
         Rows(rows, fence); a commit between pages refuses stale_page."""
-        args = {"document_id": document_id}
+        args = {"graph": graph}
         for key, value in (("type", type), ("where", where), ("fields", fields),
                            ("order", order), ("limit", limit)):
             if value is not None:
                 args[key] = value
         rows, fence = [], None
         while True:
-            result = self.call("document.query", args, timeout)
+            result = self.call("graph.query", args, timeout)
             rows.extend(result.get("rows") or [])
             fence = result.get("fence")
             if not result.get("next"):
                 return Rows(rows, fence)
             args = dict(args, after=result["next"])
 
-    def open_watch(self, document_id, type=None, where=None, fields=None):
+    def open_watch(self, graph, type=None, where=None, fields=None):
         """A Watch for query.subscribe on a connection of its own. Opening
         sends nothing; the first wait() that includes it subscribes."""
         if not self._opener.reconnects:
             raise Disconnected("watch needs a connection of its own; this client has one")
-        args = {"document_id": document_id}
+        args = {"graph": graph}
         for key, value in (("type", type), ("where", where), ("fields", fields)):
             if value is not None:
                 args[key] = value
@@ -482,10 +482,10 @@ class Client:
         """open_follow plus wait on that follow, yielding Event values."""
         return self._follow(self.open_follow(source, filter, after))
 
-    def watch(self, document_id, type=None, where=None, fields=None):
+    def watch(self, graph, type=None, where=None, fields=None):
         """open_watch plus wait() on that one watch: yields Change values,
         a reset first, and a reset again after every re-subscribe."""
-        return self._follow(self.open_watch(document_id, type, where, fields))
+        return self._follow(self.open_watch(graph, type, where, fields))
 
     def _follow(self, stream):
         try:

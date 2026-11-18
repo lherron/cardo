@@ -186,7 +186,6 @@ dependencies = [
  "cardo-app",
  "cardo-core",
  "cardo-runtime",
- "serde_json",
  "ui-domain",
 ]
 

@@ -10,7 +10,7 @@
 //! `cardo-subscriptions-v1.md` §5.4). The ring is never consulted for a
 //! ledger source, and the owner thread never reads one.
 
-use crate::wire::Socket;
+use crate::wire3::transport::Socket;
 use cardo_store::ledger::{LedgerRow, LedgerSource, ReadBatch, SourceError};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -40,7 +40,7 @@ struct Registered {
 
 /// The ledger sources a kernel serves (§3.7 R1). The product builds one and
 /// hands clones to [`CoreAdapter::ledger_sources`](crate::core_adapter::CoreAdapter::ledger_sources)
-/// for discovery and to [`WireServer::with_ledger_sources`](crate::wire::WireServer::with_ledger_sources)
+/// for discovery and to [`WireServer::with_ledger_sources`](crate::wire3::WireServer::with_ledger_sources)
 /// to serve them.
 #[derive(Clone, Default)]
 pub struct LedgerSources {
@@ -408,7 +408,7 @@ pub(crate) fn stream_until<R, T>(
 fn write_lines(writer: &Mutex<Socket>, lines: &[Value]) -> io::Result<()> {
     let mut socket = writer.lock().unwrap_or_else(PoisonError::into_inner);
     for line in lines {
-        crate::wire::write_line(&mut socket, line)?;
+        crate::wire3::transport::write_line(&mut socket, line)?;
     }
     Ok(())
 }

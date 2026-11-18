@@ -1,29 +1,21 @@
 //! Protocol 3 of the cardo wire (`docs/cardo-wire-v3.md`).
 //!
-//! The same JSON Lines socket as protocol 2, served from the same owners,
-//! with three differences a client sees. The wire speaks the graph
-//! vocabulary (`graph.*` operations, `graph` for the graph's name, the
-//! `whole_graph` fence; `names.rs` is the one place it meets the owner's
-//! protocol 2 names). The owner is named on each request: an optional
-//! top-level `owner`, so nothing is selected per connection and
-//! `owner.select` is gone (design `cardo-lattice-v1.md` §5.4). Every
-//! violation in a refusal carries a `fix` sentence (§6.2).
-//!
-//! A host binds a protocol 3 socket with [`bind`] (one owner, named) or
-//! [`bind_routed`] (an [`OwnerRouter`]'s owners) and runs the returned
-//! [`WireServer`] exactly as a protocol 2 one. The socket plumbing, held
-//! answers and subscription streams are `crate::wire`'s.
+//! Binds a JSON Lines Unix socket over a single owner or a routed inventory.
+//! Each request names its owner independently. The transport dispatches to
+//! the runtime owner and renders its result in the protocol's vocabulary.
 
 pub mod card;
 mod names;
+pub(crate) mod transport;
+
+pub use transport::{
+    ConnectionId, OwnerInfo, OwnerRouter, Refusal, RoutedHandle, WireServer, WireStop,
+    in_process_built_in,
+};
 
 use crate::ledger;
 use crate::perf;
 use crate::service::KernelClient;
-use crate::wire::{
-    self, ConnectionId, Endpoint, HeldCall, HeldCalls, OwnerInfo, OwnerRouter, Refusal, RequestLog,
-    Socket, WireServer, lock, refusal, refused, write_line,
-};
 use cardo_core::OperationDeclaration;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +24,9 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use transport::{
+    Endpoint, HeldCall, HeldCalls, RequestLog, Socket, lock, refusal, refused, write_line,
+};
 
 /// The protocol this module speaks, as discovery reports it.
 pub const PROTOCOL: (u64, u64) = (3, 7);
@@ -75,10 +70,9 @@ pub fn bind(client: KernelClient, owner: &str, socket: &Path) -> io::Result<Wire
     if owner.is_empty() {
         return Err(io::Error::other("an owner name is non-empty"));
     }
-    wire::socket_server(
+    transport::socket_server(
         Some(client),
-        Some(Arc::new(Owners::new(Kind::One(owner.into())))),
-        None,
+        Arc::new(Owners::new(Kind::One(owner.into()))),
         socket,
     )
 }
@@ -103,13 +97,12 @@ pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Res
             )));
         }
     }
-    wire::socket_server(
+    transport::socket_server(
         None,
-        Some(Arc::new(Owners::new(Kind::Routed {
+        Arc::new(Owners::new(Kind::Routed {
             router: Box::new(router),
             operations,
-        }))),
-        None,
+        })),
         socket,
     )
 }
@@ -200,7 +193,7 @@ impl Owners {
                     name.clone(),
                     Endpoint {
                         client,
-                        current: router.current(&name),
+                        current: None,
                         ledger: router.ledger_sources(&name),
                     },
                 ))
@@ -225,16 +218,14 @@ impl Owners {
     /// `graphs`) where the owner gives them.
     fn catalog(&self, endpoint: &Endpoint) -> Result<Value, Refusal> {
         let discover = |args: Value| {
-            wire::dispatch(
+            transport::dispatch(
                 &endpoint.client,
                 None,
                 Value::Null,
                 "registry.discover",
                 args,
                 None,
-                false,
             )
-            .0
         };
         let mut reply = match endpoint.client.inspect_discovery() {
             Ok(Some(catalog)) => json!({"ok": true, "result": catalog}),
@@ -394,7 +385,7 @@ impl Request {
         let request: Map<String, Value> = match serde_json::from_str(line) {
             Ok(Value::Object(request)) => request,
             _ => {
-                return Err(wire::error(
+                return Err(transport::error(
                     Value::Null,
                     "malformed_request",
                     "not a JSON object",
@@ -402,7 +393,7 @@ impl Request {
             }
         };
         let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let malformed = |message: &str| wire::error(id.clone(), "malformed_request", message);
+        let malformed = |message: &str| transport::error(id.clone(), "malformed_request", message);
         if let Some(key) = request.keys().find(|key| {
             !matches!(
                 key.as_str(),
@@ -487,7 +478,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
     let mut first = true;
     loop {
         held.capacity();
-        let Some(line) = wire::read_line(&mut reader) else {
+        let Some(line) = transport::read_line(&mut reader) else {
             break;
         };
         let started = perf::Timer::start();
@@ -516,7 +507,8 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         };
         let Ok(line) = String::from_utf8(line) else {
             first = false;
-            let answer = wire::error(Value::Null, "malformed_request", "the line is not UTF-8");
+            let answer =
+                transport::error(Value::Null, "malformed_request", "the line is not UTF-8");
             if send(&mut log, &answer, None).is_err() {
                 break;
             }
@@ -550,7 +542,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         ) && let Some(target) = &request.target
         {
             if request.args.get("target").is_some() {
-                let answer = wire::error(
+                let answer = transport::error(
                     request.id,
                     "invalid_argument",
                     "give the fence once, at the top level or in args.target",
@@ -658,7 +650,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 &ended,
             ) {
                 Subscribe::Refused(answer) => {
-                    first = wire::reusable(&answer);
+                    first = transport::reusable(&answer);
                     let answer = names::reply_out(&op, answer);
                     if send(&mut log, &answer, Some(&op)).is_err() {
                         break;
@@ -714,7 +706,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                     && entry["input"]["fields"].get("target").is_some()
             });
         if !target_input && request.target.is_some() && request.args.get("target").is_some() {
-            let answer = wire::error(
+            let answer = transport::error(
                 request.id,
                 "invalid_argument",
                 "give the fence once, at the top level or in args.target",
@@ -749,7 +741,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                     entry["name"] == op2 && entry["effect"] == "write" && entry["fences"] != "none"
                 })
         {
-            let mut answer = wire::error(
+            let mut answer = transport::error(
                 request.id,
                 "target_required",
                 "a write to a graph presents the fence returned by a read of that graph",
@@ -788,8 +780,10 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             .any(|entry| entry["name"] == op2 && entry["effect"] == "write")
             || matches!(op2.as_str(), "document.undo" | "document.redo");
         if op2 == "resync" {
-            let answer =
-                names::reply_out(&op2, wire::resync_jobs(&endpoint.client, request.id, &args));
+            let answer = names::reply_out(
+                &op2,
+                transport::resync_jobs(&endpoint.client, request.id, &args),
+            );
             if send(&mut log, &answer, Some(&op)).is_err() {
                 break;
             }
@@ -829,7 +823,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 Ok(())
             }
         };
-        let (answer, _) = wire::dispatch_connected(
+        let (answer, _) = transport::dispatch_connected(
             &endpoint.client,
             Some(&current),
             request.id,
@@ -838,7 +832,6 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             request.cause,
             request.caller,
             Some(&mut pending),
-            false,
             Some(&admit),
             Some(connection.clone()),
             envelope_target.as_ref().filter(|_| target_input),
@@ -846,7 +839,6 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         );
         if let Some((id, submitted)) = pending {
             held.submit(HeldCall {
-                read_fence: true,
                 id,
                 client: endpoint.client.clone(),
                 command_id: submitted.command_id,
@@ -898,7 +890,7 @@ fn host_call(owners: &Owners, args: &Value) -> Option<Refusal> {
 
 fn owner_list(owners: &Owners, request: &Request) -> Value {
     if request.args.as_object().is_none_or(|args| !args.is_empty()) {
-        return wire::error(
+        return transport::error(
             request.id.clone(),
             "invalid_argument",
             "owner.list takes no arguments",
@@ -921,14 +913,14 @@ fn host(
         unreachable!("host operations are routed");
     };
     let Some(args) = request.args.as_object() else {
-        return wire::error(
+        return transport::error(
             request.id.clone(),
             "invalid_argument",
             "args must be an object",
         );
     };
     if args.contains_key("target") || request.target.is_some() {
-        return wire::error(
+        return transport::error(
             request.id.clone(),
             "invalid_argument",
             "host operations take no fence",
@@ -1258,9 +1250,9 @@ fn subscribe<R: Read + AsRawFd>(
         };
     }
     let accepted = if op == "query.subscribe" {
-        wire::query_subscribe_request(client, line)
+        transport::query_subscribe_request(client, line)
     } else {
-        wire::subscribe_request(client, line)
+        transport::subscribe_request(client, line)
     };
     let (reply, subscription, mut render, replay) = match accepted {
         Ok(accepted) => accepted,
@@ -1285,10 +1277,10 @@ fn subscribe<R: Read + AsRawFd>(
         return Subscribe::Streamed(Ended::Gone);
     }
     log.open(&reply);
-    let render: wire::Render =
+    let render: transport::Render =
         Box::new(move |change| render(change).into_iter().map(names::line_out).collect());
     let stream = lock(writer).clone();
-    Subscribe::Streamed(wire::subscribed(
+    Subscribe::Streamed(transport::subscribed(
         reader,
         stream,
         subscription,
@@ -1308,7 +1300,7 @@ fn subscribed_requests(
     ended: &dyn Fn() -> bool,
 ) -> Ended {
     loop {
-        let line = match wire::polled_line(reader, ended) {
+        let line = match transport::polled_line(reader, ended) {
             Err(()) => return Ended::Retired,
             Ok(Some(line)) => line,
             Ok(None) => return Ended::Gone,
@@ -1320,7 +1312,7 @@ fn subscribed_requests(
         let mut log = RequestLog::new(&line);
         let reply = match Request::parse(&line) {
             Ok(request) if request.op == "owner.list" => owner_list(owners, &request),
-            Ok(request) => wire::error(
+            Ok(request) => transport::error(
                 request.id,
                 "connection_subscribed",
                 "connection is subscribed",
@@ -1330,7 +1322,7 @@ fn subscribed_requests(
                     .ok()
                     .and_then(|value| value.get("id").cloned())
                     .unwrap_or(Value::Null);
-                wire::error(id, "connection_subscribed", "connection is subscribed")
+                transport::error(id, "connection_subscribed", "connection is subscribed")
             }
         };
         let mut reply = with_generation(reply, client);

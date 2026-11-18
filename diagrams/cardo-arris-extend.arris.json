@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-arris-extend",
-  "revision": 19,
+  "revision": 21,
   "nodes": [
     {
       "id": "app",
@@ -2025,7 +2025,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 18,
+      "updated_revision": 21,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2082,10 +2082,10 @@
           "subtitle": "diagram.subtitle",
           "title": "diagram.title"
         },
-        "stamp": "2026-11-15",
-        "subtitle": "To-be, lattice v1 · approved design, not yet built · compare the embed frame",
+        "stamp": "2026-11-18",
+        "subtitle": "Arris on lattice v1 · protocol 3 application · paired with the historical embed diagram",
         "theme": "transit",
-        "title": "Extend: an operator reaches Arris through cardo's own surface"
+        "title": "An operator reaches Arris through Cardo"
       }
     },
     {
@@ -2518,7 +2518,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 18,
+      "updated_revision": 21,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2557,7 +2557,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 9.5,
-        "text": "2026-11-15",
+        "text": "2026-11-18",
         "tracking": 0.9
       }
     },
@@ -2567,7 +2567,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 18,
+      "updated_revision": 21,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2606,7 +2606,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 14.0,
-        "text": "To-be, lattice v1 · approved design, not yet built · compare the embed frame",
+        "text": "Arris on lattice v1 · protocol 3 application · paired with the historical embed diagram",
         "tracking": 0.0
       }
     },
@@ -2616,7 +2616,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 18,
+      "updated_revision": 21,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2655,7 +2655,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 28.0,
-        "text": "Extend: an operator reaches Arris through cardo's own surface",
+        "text": "An operator reaches Arris through Cardo",
         "tracking": -0.4
       }
     },

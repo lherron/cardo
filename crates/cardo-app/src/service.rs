@@ -54,14 +54,14 @@ impl Failure {
         self
     }
 
-    pub(crate) fn refusal(&self, path: &str) -> cardo_runtime::wire::Refusal {
+    pub(crate) fn refusal(&self, path: &str) -> cardo_runtime::wire3::Refusal {
         let mut details = self.details.as_deref().cloned().unwrap_or_default();
         details.insert(
             "violations".into(),
             json!([{"path":path, "rule":self.code,
             "message":self.message, "fix":self.fix}]),
         );
-        cardo_runtime::wire::Refusal {
+        cardo_runtime::wire3::Refusal {
             code: self.code.clone(),
             message: self.message.clone(),
             details: Value::Object(details),

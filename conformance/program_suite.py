@@ -289,12 +289,12 @@ def record(p, **entry):
 
 
 class Missing(wire.Refused):
-    """the hand-written table's class for document_unknown"""
-    code = 'document_unknown'
+    """the hand-written table's class for graph_unknown"""
+    code = 'graph_unknown'
 
 
 class Table:
-    ERRORS = {'document_unknown': Missing}
+    ERRORS = {'graph_unknown': Missing}
 
 
 class Listed:
@@ -305,16 +305,16 @@ def over_leg(p, cfg):
     read_fd = os.open(cfg['to_program'], os.O_RDONLY | os.O_NONBLOCK)
     write_fd = os.open(cfg['from_program'], os.O_WRONLY)
     client = wire.over(read_fd, write_fd, program=p, table=Table)
-    session = client.call('document.inspect', {'document_id': cfg['document']})['session']
+    session = client.call('graph.inspect', {'graph': cfg['document']})['session']
     try:
-        client.call('document.inspect', {'document_id': cfg['document'] + '-missing'})
+        client.call('graph.inspect', {'graph': cfg['document'] + '-missing'})
         refused = None
     except wire.Refused as e:
         refused = type(e).__name__
     # Table has no OPERATIONS, so a product operation goes to the kernel,
     # which answers it (here a refusal for its missing target).
     try:
-        client.call('nonvisual.inspect', {'document_id': cfg['document']})
+        client.call('nonvisual.inspect', {'graph': cfg['document']})
         product = {'answered': True}
     except wire.Refused as e:
         product = {'code': e.code, 'request_id': e.request_id}
@@ -324,7 +324,7 @@ def over_leg(p, cfg):
     errors = []
     for _ in range(2):
         try:
-            client.call('document.inspect', {'document_id': cfg['document']})
+            client.call('graph.inspect', {'graph': cfg['document']})
             errors.append(None)
         except Exception as e:
             errors.append(type(e).__name__)
@@ -348,25 +348,25 @@ def main(p):
     if cfg['mode'] == 'held':
         record(p, calling=True)
         try:
-            client.call('document.inspect', {'document_id': 'held'})
+            client.call('graph.inspect', {'graph': 'held'})
             record(p, held='answered')
         except wire.CallTimeout:
             record(p, held='CallTimeout')
         while True:
             p.wait(1)
     try:
-        client.call('document.open', {'document_id': cfg['document'],
+        client.call('graph.open', {'graph': cfg['document'],
                                       'durability': {'mode': 'explicit_save', 'path': cfg['path']}})
-    except operations.DocumentOpen:
+    except operations.GraphOpen:
         pass
     if cfg['mode'] == 'watch':
         try:
-            client.call('document.inspect', {'document_id': cfg['document'] + '-missing'})
+            client.call('graph.inspect', {'graph': cfg['document'] + '-missing'})
         except wire.Refused as e:
             record(p, refused=type(e).__name__, code=e.code, named=type(e) is operations.ERRORS.get(e.code))
         listed = wire.connect(cfg['socket'], table=Listed, client='program-suite/1', caller='program:wire-probe')
         try:
-            listed.call('nonvisual.unlisted', {'document_id': cfg['document']})
+            listed.call('nonvisual.unlisted', {'graph': cfg['document']})
             record(p, unlisted='sent')
         except wire.Refused as e:
             record(p, unlisted={'code': e.code, 'request_id': e.request_id})
@@ -496,27 +496,30 @@ class Raw:
         self.file = self.sock.makefile('rw', encoding='utf-8')
         self.n = 0
 
-    def call(self, op, args=None):
+    def call(self, op, args=None, *, target=None):
         self.n += 1
-        self.file.write(json.dumps({'id': self.n, 'op': op, 'args': args or {}}) + '\n')
+        request = {'id': self.n, 'op': op, 'args': args or {}}
+        if target is not None:
+            request['target'] = target
+        self.file.write(json.dumps(request) + '\n')
         self.file.flush()
         reply = json.loads(self.file.readline())
         assert reply.get('id') == self.n, reply
         return reply
 
-    def ok(self, op, args=None):
-        reply = self.call(op, args)
+    def ok(self, op, args=None, *, target=None):
+        reply = self.call(op, args, target=target)
         assert reply.get('ok') is True, reply
         return reply
 
     def fence(self, doc):
-        head = self.ok('document.inspect', {'document_id': doc})['result']
-        return {'kind': 'whole_document', 'document_id': doc, 'session': head['session'], 'revision': head['revision']}
+        head = self.ok('graph.inspect', {'graph': doc})['result']
+        return {'kind': 'whole_graph', 'graph': doc, 'session': head['session'], 'revision': head['revision']}
 
     def put(self, doc, node_id, value, family='metric'):
         return self.ok('nonvisual.apply_batch', {
-            'edits': [{'kind': 'nonvisual.put', 'id': node_id, 'family': family, 'value': value}],
-            'target': {'fence': self.fence(doc)}})
+            'edits': [{'kind': 'nonvisual.put', 'id': node_id, 'family': family, 'value': value}]},
+            target={'fence': self.fence(doc)})
 
     def flood(self, doc, commits):
         """`commits` pipelined writes, replies read beside them."""
@@ -528,17 +531,17 @@ class Raw:
         reader.start()
         for i in range(commits):
             writer.file.write(json.dumps({'id': i, 'op': 'nonvisual.apply_batch', 'args': {
-                'edits': [{'kind': 'nonvisual.put', 'id': 'flood', 'family': 'metric', 'value': i}],
-                'target': {'fence': dict(fence, revision=fence['revision'] + i)}}}) + '\n')
+                'edits': [{'kind': 'nonvisual.put', 'id': 'flood', 'family': 'metric', 'value': i}]},
+                'target': {'fence': dict(fence, revision=fence['revision'] + i)}}) + '\n')
         writer.file.flush()
         reader.join()
         writer.sock.close()
         return [r for r in replies if not r.get('ok')]
 
     def query(self, doc, type='metric'):
-        args, rows = {'document_id': doc, 'type': type}, []
+        args, rows = {'graph': doc, 'type': type}, []
         while True:
-            result = self.ok('document.query', args)['result']
+            result = self.ok('graph.query', args)['result']
             rows += result['rows']
             if not result.get('next'):
                 return rows, result['fence']
@@ -650,7 +653,7 @@ def g4(suite, broken):
         bridge = h.bridge
         refused = eventually(lambda: seen(h, 'refused'), 10)
         assert refused, 'G4 setup: the program made its bad call'
-        assert refused[0]['refused'] == 'DocumentUnknown' and refused[0]['named'], \
+        assert refused[0]['refused'] == 'GraphUnknown' and refused[0]['named'], \
             f'G4 a bad call raises the named Refused subclass: {refused[0]}'
         over = eventually(lambda: seen(h, 'over'), 10)
         assert over and over[0]['over']['session'] and over[0]['over']['refused'] == 'Missing', \
@@ -676,7 +679,7 @@ def g4(suite, broken):
         labelled = [line['data'] for line in host_requests(h)
                     if line['data'].get('client') == 'program-suite/1'
                     and line['data'].get('caller') == 'program:wire-probe']
-        assert {'document.open', 'document.inspect'} <= {data['op'] for data in labelled}, \
+        assert {'graph.open', 'graph.inspect'} <= {data['op'] for data in labelled}, \
             f"G4 the client's requests carry its client and caller labels: {[d['op'] for d in labelled]}"
         pid, doc = first[0]['pid'], 'watch-doc'
         raw = Raw(h.socket)
@@ -698,13 +701,13 @@ def g4(suite, broken):
         (h.dir / 'stall').unlink()
         relisted = eventually(lambda: [r for r in seen(h, 'change', mark) if r['change']['reset']], 15)
         assert relisted and relisted[0]['pid'] == pid and same_rows(relisted[0]['change'], raw, doc), \
-            f'G4 after lag the next reset equals document.query at its fence: {len(seen(h, "change", mark))} changes ' \
+            f'G4 after lag the next reset equals graph.query at its fence: {len(seen(h, "change", mark))} changes ' \
             f'since the flood, resets {[r["change"]["fence"] for r in relisted or []][:1]}'
         mark = len(records(h))
         h.proxy.cut()
         cut = eventually(lambda: seen(h, 'change', mark), 10)
         assert cut and cut[0]['pid'] == pid and cut[0]['change']['reset'] and same_rows(cut[0]['change'], raw, doc), \
-            f'G4 after a cut the next change is a reset equal to document.query: {cut[:1]}'
+            f'G4 after a cut the next change is a reset equal to graph.query: {cut[:1]}'
         status = h.status()
         assert status['restarts'] == 0 and status['pid'] == pid, f'G4 the program ran throughout: {status}'
     finally:
@@ -747,7 +750,7 @@ def g4_several(suite):
         cut = eventually(lambda: firsts(mark), 10)
         assert cut and all(cut[t]['pid'] == pid and cut[t]['change']['reset'] and same_rows(cut[t]['change'], raw, doc, t)
                            for t in ('metric', 'ledger')), \
-            f'G4 several: after a cut each watch yields its own reset equal to document.query: {cut or records(h)[mark:]}'
+            f'G4 several: after a cut each watch yields its own reset equal to graph.query: {cut or records(h)[mark:]}'
         status = h.status()
         assert status['restarts'] == 0 and status['pid'] == pid, f'G4 several: the program ran throughout: {status}'
     finally:
@@ -1077,7 +1080,7 @@ def sleep(seconds: float) -> str:
 def inspect() -> dict:
     """Read while the main loop has stopped making progress."""
     with wire.connect(p.config['socket'], program=p) as own:
-        return own.call('document.inspect', {'document_id': p.config['document']})
+        return own.call('graph.inspect', {'graph': p.config['document']})
 
 
 def main(program):
@@ -1086,9 +1089,9 @@ def main(program):
     cfg = p.config
     client = connect(p, cfg)
     try:
-        client.call('document.open', {'document_id': cfg['document'],
+        client.call('graph.open', {'graph': cfg['document'],
                                     'durability': {'mode': 'explicit_save', 'path': cfg['path']}})
-    except operations.DocumentOpen:
+    except operations.GraphOpen:
         pass
     record(p, served=True)
     if cfg['mode'] == 'hang':
@@ -1241,7 +1244,7 @@ WIRE_GATES = {
     'G6': (g6, 'G6 handler replies cannot hide silent loop'),
     'G2-watch': (g2_watch, 'G2-watch a program idle on a quiet watch is not restarted'),
     'G2-call': (g2_call, 'G2-call a program waiting on a call held past the deadline is not restarted'),
-    'G4': (g4, 'G4 after lag the next reset equals document.query at its fence'),
+    'G4': (g4, 'G4 after lag the next reset equals graph.query at its fence'),
 }
 
 

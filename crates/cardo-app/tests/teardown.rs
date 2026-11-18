@@ -8,7 +8,7 @@ use cardo_app::process::{Shutdown, ready_line};
 use cardo_core::Format;
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::service::*;
-use cardo_runtime::wire;
+use cardo_runtime::wire3 as wire;
 use crossbeam_channel::Sender;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read};
@@ -75,7 +75,7 @@ fn child() {
         lifecycle,
         Limits::default().runtime(),
     );
-    let server = wire::bind(owner.client(ClientRole::Tui), socket).unwrap();
+    let server = wire::bind(owner.client(ClientRole::Tui), "test", socket).unwrap();
     ready_line(socket, json!({}));
     cardo_app::process::run(server, owner, triggers, WATCHDOG).unwrap();
     std::process::exit(0);

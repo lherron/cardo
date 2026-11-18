@@ -11,14 +11,8 @@ description = "Reference app serving the `ui` graph on the cardo wire"
 name = "cardo-ui"
 path = "src/main.rs"
 
-# Protocol 2, for Loggia until it converts (T-13538); goes with protocol 2 (T-13544).
-[[bin]]
-name = "cardo-ui-p2"
-path = "src/bin/cardo-ui-p2.rs"
-
 [dependencies]
 cardo-core = { path = "../cardo-core" }
 cardo-app = { path = "../cardo-app" }
 cardo-runtime = { path = "../cardo-runtime" }
-serde_json.workspace = true
 ui-domain = { path = "../ui-domain" }

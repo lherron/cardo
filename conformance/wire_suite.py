@@ -1,59 +1,22 @@
 #!/usr/bin/env python3
-"""The cardo wire conformance suite (T-08877): black-box, stdlib only.
+"""Black-box conformance for the Cardo protocol 3 Unix socket.
 
-It talks to a running host over its Unix socket, never to an in-process API.
-The contract it grades is docs/cardo-wire-v1.md.
-
-    wire_suite.py --target cardo|cardo-ui|arris --socket PATH --workdir DIR [--class NAME]
-    wire_suite.py --target foundry --fixture FILE --socket PATH --workdir DIR
-    wire_suite.py --target aspd --workdir DIR [--aspd-release DIR]
+    wire_suite.py --target cardo|cardo-ui --socket PATH --workdir DIR [--class NAME]
     wire_suite.py --target praesidium --workdir DIR [--socket PATH]
+    wire_suite.py --profile PATH --socket PATH --workdir DIR
     wire_suite.py ... --prove-red [--log-dir DIR]
-    wire_suite.py --target cardo|cardo-ui --protocol 3 ...
 
---protocol 3 grades docs/cardo-wire-v3.md against a host serving protocol 3
-(`serve ... --protocol 3`): requests are built and replies read in its names
-(Vocab, below), the hosts the suite serves itself get `--protocol 3`, and the
-`owners` class grades per-request owner addressing. Protocol 2 is the
-default and is graded exactly as before.
-
-praesidium grades the installed max3 projection read-only (P-00919, T-12361),
-including attach descriptors without executing their argv. It starts no host.
-See praesidium_live.py and the dated ecosystem contract coverage amendment.
-aspd serves raspd (agent-spaces' aspd front door) from an ASP release
-over a fake Bun aspd (aspd_fake.py); without a release carrying raspd it skips.
-
-A profile's WIRE (1 or 2) says which discovery shape it speaks; the wire v2
-checks (docs/cardo-wire-v2.md) grade only where WIRE == 2. --prove-red runs
-each RED_CLASSES class through break_proxy.py --mode <class> in front of the
-socket, requires it red, and writes <class>.red.log into --log-dir.
-
-The praesidium target is a separate focused live suite, with its coverage
-limits listed in praesidium_live.py. On served targets, every assertion class
-runs against every target. A target's PROFILE (below)
-may rename operations and codes and encode the fence its own way; it never
-skips a class or loosens an assertion. The only target-specific checks are
-the named projection cells in each profile's CELLS. One exception is derived,
-never declared: a kernel whose discovery declares no client write op (no
-non-cardo command op with effect write and fences_on document) reports
-fence, revision, atomicity and persistence as N/A (wire v2 §0 ruling,
-T-10998), counted apart from green and red; likewise node_verbs where it
-declares no edits: generic type, and resources where it declares no
-attachable type (wire v2 §18). One declared exception stands beside it: the
-aspd profile's query and replay, which need the suite's own rows, and raspd's
-document holds only what raspd observed (AspdProfile names the reason, and
-its aspd_projection cell grades those reads over raspd's rows; agent-spaces
-T-11835, by the campaign owner's ruling). The arris profile is the
-one home of the arris projection table: its code map, load-receipt keys,
-revision offset and cells are enumerated here and nowhere else.
-
-For arris, DIR must lie inside the serve's --workspace. Exit status is 0
-when every class holds and 1 when any class is red.
+A product may load its own file exporting Profile(workdir), or import grade
+and supply its own profile and process lifecycle. The praesidium target is a
+read-only probe of the installed kernel. See praesidium_live.py for coverage.
+--prove-red runs the corresponding breaks and requires a class assertion to
+fail. The suite exits nonzero on a failed grade.
 """
 
 import argparse
 import contextlib
 import copy
+import importlib.util
 import itertools
 import json
 import os
@@ -70,7 +33,6 @@ import time
 import traceback
 import uuid
 
-import aspd_fake
 import harness
 import praesidium_live
 from attribution import identify
@@ -84,11 +46,7 @@ ATTRIBUTION = identify("cardo-wire-suite", "cardo-wire-suite")
 PROTOCOL_MINOR = 7
 
 class Vocab:
-    """The names the wire speaks on the protocol the suite grades. On
-    protocol 2 every name is cardo-wire-v2.md's; on protocol 3 it is
-    cardo-wire-v3.md's (`graph` for `document`). The suite builds requests and
-    reads replies through these names, so a kernel graded on 3 is graded on
-    3's spelling. Set once, in main, before any class runs."""
+    """Protocol 3 spellings used by the suite and its product profiles."""
 
     OPS = ("open", "close", "save", "inspect", "query", "undo", "redo")
     CODES = {"document_unknown": "graph_unknown", "document_open": "graph_open",
@@ -98,39 +56,32 @@ class Vocab:
     KINDS = {"document.opened": "graph.opened", "document.closed": "graph.closed",
              "document.replaced": "graph.replaced", "document.bootstrapping": "graph.bootstrapping"}
 
-    def __init__(self):
-        self.set(2)
+    protocol = 3
+    v3 = True
+    G = DOC = "graph"
+    GS = "graphs"
+    WHOLE = "whole_graph"
+    READBACK = "readback"
 
     def set(self, protocol):
-        self.protocol = protocol
-        v3 = protocol == 3
-        self.G = "graph" if v3 else "document_id"        # the address field
-        self.GS = "graphs" if v3 else "documents"        # subscribe filter, resync key
-        self.WHOLE = "whole_graph" if v3 else "whole_document"
-        self.DOC = "graph" if v3 else "document"         # fences_on, ring.per
-        self.READBACK = "readback" if v3 else "document"  # an event body's readback
-
-    @property
-    def v3(self):
-        return self.protocol == 3
+        if protocol != 3:
+            raise ValueError("the suite grades protocol 3")
 
     def op(self, name):
         family, _, verb = name.partition(".")
-        return f"graph.{verb}" if self.v3 and family == "document" and verb in self.OPS else name
+        return f"graph.{verb}" if family == "document" and verb in self.OPS else name
 
     def code(self, code):
-        return self.CODES.get(code, code) if self.v3 else code
+        return self.CODES.get(code, code)
 
     def kind(self, kind):
-        return self.KINDS.get(kind, kind) if self.v3 else kind
+        return self.KINDS.get(kind, kind)
 
     def host_flags(self, argv):
         """What a host the suite serves needs to speak this protocol. A
         protocol 3 host is a cardo-app App: cardo-proof selects it with
         --protocol 3, and each gets a root of its own beside its socket
         (T-13538)."""
-        if not self.v3:
-            return []
         flags = ["--protocol", "3"] if "serve" in argv else []
         socket_path = argv[argv.index("--socket") + 1]
         return flags + ["--root", os.path.join(os.path.dirname(socket_path), "root")]
@@ -147,7 +98,7 @@ class Wire(harness.Wire):
     @classmethod
     def observe(cls, response):
         super().observe(response)
-        if V.v3 and isinstance(response, dict) and response.get("ok") is False:
+        if isinstance(response, dict) and response.get("ok") is False:
             with Wire.refusal_lock:
                 Wire.refusal_examples.append(copy.deepcopy(response.get("error")))
         return response
@@ -160,7 +111,7 @@ class Wire(harness.Wire):
 
     def call(self, op, args=None):
         response = super().call(op, args)
-        if V.v3 and op == "graph.open" and response.get("ok"):
+        if op == "graph.open" and response.get("ok"):
             self.graph_modes[(args or {}).get("graph")] = dict(args or {})
         return response
 
@@ -434,11 +385,11 @@ class Profile:
         return node.get("payload") == replacement["payload"]
 
     def query_fence(self, doc):
-        return {**({"kind": V.WHOLE} if V.v3 else {}),
+        return {"kind": V.WHOLE,
                 V.G: doc["id"], "session": doc["session"], "revision": doc["revision"]}
 
     def write_at_read_fence(self, run, doc, fence, edits):
-        return run.wire.call(self.write_op, dict(edits=edits, target={"fence": fence if V.v3 else dict(kind=V.WHOLE, **fence)}))
+        return run.wire.call(self.write_op, dict(edits=edits, target={"fence": fence}))
 
     def fence_revision(self, fence):
         return fence["revision"]
@@ -554,7 +505,7 @@ class Profile:
 
 class CardoProfile(Profile):
     name = "cardo"
-    # The wire version this target speaks; the v2 classes run only on 2.
+    # Existing product profiles inherit this legacy grade capability marker.
     WIRE = 2
     format = "nonvisual"
     # A read operation the target declares beside the write op (wire v2 §1.2).
@@ -902,182 +853,6 @@ class ReferenceStamp(KeyedCase):
             self.p.idempotent_reload(run.wire)
 
 
-class FoundryProfile(CardoProfile):
-    """foundry-kernel: the Foundry domain on cardo. Observations are written
-    only by ingest, so its discovery declares no client write op and the
-    four client-write classes grade N/A. query and replay write through the
-    kernel's own ingest operation in fixture mode: the kernel is started with
-    FOUNDRY_WRKP_FIXTURE=<--fixture>, and a write appends ingest edits to that
-    file and wakes this profile's binding on the class's scratch document."""
-
-    name = "foundry"
-    format = "foundry"
-    redproof_host = False
-    # foundry moved to the collective rev (12bd05d, T-12070), so it reports
-    # the per-document ring and the per-operation `idempotency` key like
-    # cardo-proof; it declares no keyed operation of its own.
-    idempotent_op = None
-    host_binary = None
-    read_op = "situation.read"
-    # Foundry's fleet kernel declares one ingest operation per shard
-    # (foundry_wrkp_0 to foundry_wrkp_3); the suite writes through the first.
-    write_op = "foundry_wrkp_0.ingest"
-    edit_kinds = ["upsert", "remove_by_key"]
-    BINDING = "wiresuite"
-    AT = "2026-10-15T00:00:00Z"
-    # The query class's rows: a metric is a fitkit.finding (the suite's id in
-    # `subject`, its value in the json `detail`), a ledger a metric.window
-    # (id in `group`, value in `load`).
-    query_types = {"metric": "fitkit.finding", "ledger": "metric.window"}
-    # Per type: the key field carrying the suite's id, the value's field, the
-    # rest of the natural key and the required payload.
-    TYPES = {
-        "fitkit.finding": ("subject", "detail", {"entry": "wiresuite"},
-                           {"measured": 0, "threshold": 0, "since": AT, "mode": "live", "disposition": "remediate"}),
-        "metric.window": ("group", "load", {"series": "wiresuite"},
-                          {"n": 0, "p50": 0, "p90": 0, "max": 0, "count": 0, "last_at": AT}),
-    }
-    # A node-type-only provider for the generation class: foundry composes no
-    # worker for a provider the suite brings.
-    GENERATION_FIXTURE = {"provider": "wiresuite-gen", "version": "1", "node_types": [{
-        "name": "wiresuite.gen", "schema_version": 1, "root": True,
-        "payload": {"kind": "object", "fields": {"label": {"kind": "string"}}}}]}
-    # Retain GEN for product profiles that use the generation fixture directly.
-    GEN = GENERATION_FIXTURE
-    CELLS = []
-    EXTRA = []
-
-    def __init__(self, workdir, fixture):
-        super().__init__(workdir)
-        self.fixture = fixture
-        self.attached = None
-        self.types = {}
-
-    def value_path(self, field):
-        return f"detail.{field}"
-
-    def lines(self):
-        with open(self.fixture) as handle:
-            return sum(1 for line in handle if line.strip())
-
-    def settle(self, wire, claim):
-        """Wait until every binding has consumed the fixture and is idle (the
-        kernel's own observations binding reads the same file)."""
-        def behind():
-            lines = self.lines()
-            return [{key: b.get(key) for key in ("binding", V.G, "state", "cursor", "last_error")}
-                    for b in wire.ok("ingest.status")["result"]["bindings"]
-                    if b["state"] != "idle" or b["current_run"] is not None or b["cursor"] != lines]
-        deadline = time.time() + 30
-        while behind():
-            check(time.time() < deadline, f"{claim} within 30 s", behind())
-            time.sleep(0.05)
-
-    def open(self, wire, document_id):
-        if self.attached:  # one fixture feeds one scratch binding at a time
-            wire.call("ingest.detach", {V.G: self.attached, "binding": self.BINDING})
-        open(self.fixture, "w").close()
-        doc = super().open(wire, document_id)
-        wire.ok("ingest.attach", {V.G: document_id, "binding": self.BINDING, "operation": self.write_op,
-                                  "config": {"project": "wiresuite", "wrkp_bin": "wrkp"}, "interval_ms": 3600000})
-        self.attached = document_id
-        self.settle(wire, "the scratch binding bootstraps")
-        doc["revision"] = wire.ok(V.op("document.inspect"), {V.G: document_id})["result"]["revision"]
-        return doc
-
-    def write(self, run, doc, edits, args=None):
-        check(args is None, "foundry writes only through ingest; a fenced write needs a client write op", args)
-        wire = run.wire
-        before = wire.ok("resync")["result"]["cursor"]
-        revision = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]["revision"]
-        with open(self.fixture, "a") as handle:  # one write, so the source never sees half a batch
-            handle.write("".join(json.dumps(edit) + "\n" for edit in edits))
-        wire.ok("ingest.wake", {V.G: doc["id"], "binding": self.BINDING})
-        self.settle(wire, "the binding ingests the written lines")
-        stream = Stream(run.socket_path, {"after": before, V.GS: [doc["id"]], "kinds": ["receipt"]})
-        try:
-            receipts = wait_for(lambda: len(stream.of("receipt")) >= stream.response["result"]["replayed"]
-                                and stream.of("receipt"), 5, "the write's receipt is on the ring",
-                                lambda: stream.response)
-        finally:
-            stream.close()
-        receipt = receipts[-1][1]["detail"]
-        check(receipt["revision_after"] == revision + 1, "one ingest write commits exactly once",
-              {"before": revision, "receipts": [r[1]["detail"]["revision_after"] for r in receipts]})
-        return {"id": "ingest", "ok": True, "receipt": receipt}
-
-    def pipeline(self, run, doc, head, commits):
-        refused = []
-        for _ in range(commits):
-            response = self.write(run, doc, [self.put_edit("o", self.query_types["ledger"], {"name": "o"})])
-            if not response.get("ok"):
-                refused.append(response)
-        return refused
-
-    def key(self, node_id):
-        id_field, _, rest, _ = self.TYPES[self.types[node_id]]
-        return dict(rest, **{id_field: node_id})
-
-    def put_edit(self, node_id, node_type, value):
-        self.types[node_id] = node_type
-        _, value_field, _, fill = self.TYPES[node_type]
-        key = self.key(node_id)
-        return {"kind": "upsert", "type": node_type, "key": key, "payload": dict(fill, **key, **{value_field: value}),
-                "domain": {"observed_at": self.AT, "writer_scope": ""}}
-
-    def new_edit(self, node_id):
-        return self.put_edit(node_id, self.query_types["metric"], 1)
-
-    def remove_edit(self, node_id):
-        return {"kind": "remove_by_key", "type": self.types[node_id], "key": self.key(node_id)}
-
-    def logical(self, row):
-        """The suite's node id for a row; None for the binding's cursor node."""
-        spec = self.TYPES.get(row["type"])
-        return row["payload"][spec[0]] if spec else None
-
-    def setup(self, wire):
-        wire.call("registry.disable", {"provider": "wiresuite-gen"})  # a crashed earlier run may have left it
-        wire.ok("registry.enable", self.GEN)
-
-    def provider_declared(self, wire):
-        return any(t["name"] == "wiresuite.gen" for t in wire.ok(self.discover_op)["result"]["node_types"])
-
-    # resources (wire v2 §18, Foundry): a work.seat row
-    # is a seat as HRC last reported it, one row per seat across births. HRC
-    # starts the seat's terminal and Foundry forwards HRC's attach descriptor,
-    # so no fixture can put a terminal behind a row the suite ingests.
-    attach_type = "work.seat"
-    owns_terminal = False
-    NO_TERMINAL = "HRC owns a Foundry seat's terminal; its descriptor is graded by praesidium_live.py"
-
-    def _node_id(self, run, doc, node_type, field, value):
-        ids = [node_id for node_id, node in _nodes(run, doc)[2].items()
-               if node["type"] == node_type and node["payload"].get(field) == value]
-        check(len(ids) == 1, f"one {node_type} node has {field} {value!r}", ids)
-        return ids[0]
-
-    def attach_node(self, run, doc, node_id, socket_path, session, window):
-        # `project` names the kernel's opened project.
-        edit = {"kind": "upsert", "type": "work.seat", "key": {"seat": node_id},
-                "payload": {"project": "foundry", "seat": node_id, "generation": 1,
-                            "session": node_id, "status": "started"},
-                "domain": {"observed_at": self.AT, "writer_scope": ""}}
-        doc["revision"] = self.write(run, doc, [edit])["receipt"]["revision_after"]
-        return self._node_id(run, doc, "work.seat", "seat", node_id)
-
-    def plain_node(self, run, doc):
-        response = self.write(run, doc, [self.put_edit("plain-1", self.query_types["metric"], 1)])
-        doc["revision"] = response["receipt"]["revision_after"]
-        return self._node_id(run, doc, "fitkit.finding", "subject", "plain-1")
-
-    def provider_off(self, wire):
-        return wire.ok("registry.disable", {"provider": "wiresuite-gen"})["result"]["generation"]
-
-    def provider_on(self, wire):
-        return wire.ok("registry.enable", self.GEN)["result"]["generation"]
-
-
 class ServedLifecycle:
     """A profile-owned process on a disposable root, with optional upstream."""
 
@@ -1112,13 +887,32 @@ class ServedLifecycle:
             shutil.rmtree(self.scratch, ignore_errors=True)
 
 
-class ServedProductProfile(ServedLifecycle, FoundryProfile):
+class ServedProductProfile(ServedLifecycle, CardoProfile):
     """An ingest-only product served on a private root over a fake upstream."""
 
     serves_ledger = False
+    redproof_host = False
+    idempotent_op = None
+    edit_kinds = ["upsert", "remove_by_key"]
+    BINDING = "wiresuite"
+    GENERATION_FIXTURE = {"provider": "wiresuite-gen", "version": "1", "node_types": [{
+        "name": "wiresuite.gen", "schema_version": 1, "root": True,
+        "payload": {"kind": "object", "fields": {"label": {"kind": "string"}}}}]}
+    GEN = GENERATION_FIXTURE
+    CELLS = []
+    EXTRA = []
 
     def __init__(self, workdir):
-        super().__init__(workdir, None)
+        super().__init__(workdir)
+        self.attached = None
+
+    def pipeline(self, run, doc, head, commits):
+        refused = []
+        for _ in range(commits):
+            response = self.write(run, doc, [self.put_edit("o", self.query_types["ledger"], {"name": "o"})])
+            if not response.get("ok"):
+                refused.append(response)
+        return refused
 
     def setup(self, wire):
         sources = wire.ok(self.discover_op)["result"].get("sources", [])
@@ -1126,148 +920,25 @@ class ServedProductProfile(ServedLifecycle, FoundryProfile):
               f"{os.path.basename(self.host_binary)} declares no ledger source "
               "(else the durable classes are gradable: revisit serves_ledger)",
               sources)
-        super().setup(wire)
+        wire.call("registry.disable", {"provider": "wiresuite-gen"})
+        wire.ok("registry.enable", self.GEN)
+
+    def provider_declared(self, wire):
+        return any(t["name"] == "wiresuite.gen" for t in wire.ok(self.discover_op)["result"]["node_types"])
+
+    def provider_off(self, wire):
+        return wire.ok("registry.disable", {"provider": "wiresuite-gen"})["result"]["generation"]
+
+    def provider_on(self, wire):
+        return wire.ok("registry.enable", self.GEN)["result"]["generation"]
 
     def binding(self, wire):
         bindings = wire.ok("ingest.status", {V.G: self.attached})["result"]["bindings"]
         return next((b for b in bindings if b["binding"] == self.BINDING), None)
 
 
-class AspdProfile(ServedProductProfile):
-    """raspd: aspd's Rust front door (agent-spaces crates/raspd, T-11835),
-    from an ASP release, unmodified. Its embedded kernel projects raspd's own
-    service state (serving release, Bun upstream health, per-op native,
-    relayed and upstream_failed counts, recent compiles) into an ingest-only
-    document through its aspd.observe operation.
-
-    The suite serves its own raspd on a private root in front of aspd_fake.py,
-    a fake Bun aspd. The only way to change what raspd observes is aspc
-    traffic, so a write is one aspc request into raspd's aspc socket, then a
-    wake of this profile's binding on the class's scratch document: one
-    observation change, one commit. That carries the restart class, which
-    needs commits and not particular rows. query and replay need the suite's
-    own rows (named, valued, deleted), which aspc traffic cannot write; they
-    are N/A here, and the aspd_projection cell grades the same reads (query,
-    where, order, subscribe diffs, resume) over the rows raspd produces."""
-
-    name = "aspd"
-    format = "aspd"
-    RING = CardoProfile.RING
-    IDEMPOTENCY_KEY = True
-    read_op = "document.inspect"  # spelled at use: V.op(p.read_op)
-    write_op = "aspd.observe"
-    SCRATCH = "ws-aspd."
-    LOG = "raspd.log"
-    CELLS = ["aspd_projection"]
-    NO_SUITE_ROWS = ("aspd's rows are raspd's own observations; aspc traffic cannot write, "
-                     "value or delete the suite's rows (aspd_projection grades these reads)")
-    # The system aspd namespace's selected release, when the --aspd-release
-    # flag names none.
-    ACTIVE = os.path.expanduser("~/praesidium/var/aspd/service/active.json")
-
-    def __init__(self, workdir, release):
-        super().__init__(workdir)
-        self.release = release
-        # The release's launcher, an absolute path, so the host classes'
-        # join(REPO, "target", "debug", host_binary) answers it unchanged.
-        self.host_binary = os.path.join(release, "raspd") if release else None
-
-    @classmethod
-    def installed_release(cls):
-        try:
-            with open(cls.ACTIVE) as handle:
-                return json.load(handle)["releasePath"]
-        except (OSError, ValueError, KeyError):
-            return None
-
-    def make_fake(self, scratch):
-        # raspd's usage metrics stay in the scratch, for this host and the
-        # restart class's own (they inherit this environment).
-        os.environ["ASP_USAGE_METRICS_VAR_ROOT"] = os.path.join(scratch, "var")
-        return aspd_fake.FakeAspd(os.path.join(scratch, "bun.sock")).start()
-
-    def host_socket(self, work):
-        return os.path.join(work, "raspd-kernel.sock")
-
-    def aspc_socket(self, kernel_socket):
-        """raspd's aspc socket beside its kernel socket (under --prove-red,
-        beside the break proxy, which sits in the same directory)."""
-        return os.path.join(os.path.dirname(kernel_socket), "aspd.sock")
-
-    def serve_argv(self, binary, socket_path, state):
-        work = os.path.dirname(socket_path)
-        return [binary, "serve", "--socket", self.aspc_socket(socket_path), "--upstream", self.fake.path,
-                "--kernel-socket", socket_path, "--log", os.path.join(work, "raspd-requests.log")]
-
-    def unavailable(self, name):
-        if name in ("query", "replay"):
-            return self.NO_SUITE_ROWS
-        return None
-
-    def aspc(self, kernel_socket, method, params=None):
-        """One aspc request to the raspd beside `kernel_socket`; answers its reply."""
-        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        conn.settimeout(30)
-        conn.connect(self.aspc_socket(kernel_socket))
-        try:
-            request = {**ATTRIBUTION, "jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
-            conn.sendall((json.dumps(request) + "\n").encode())
-            reply = conn.makefile("r").readline()
-        finally:
-            conn.close()
-        check(reply, f"raspd answers {method}", None)
-        return json.loads(reply)
-
-    def settle(self, wire, claim, runs=None):
-        """Our binding idle with every run settled (and at least `runs`)."""
-        def behind():
-            binding = self.binding(wire)
-            done = (binding and binding["state"] == "idle" and binding["current_run"] is None
-                    and binding["runs"]["started"] == binding["runs"]["settled"]
-                    and (runs is None or binding["runs"]["settled"] >= runs))
-            return None if done else {"binding": binding}
-        deadline = time.time() + 30
-        while behind():
-            check(time.time() < deadline, f"{claim} within 30 s", behind())
-            time.sleep(0.05)
-
-    def open(self, wire, document_id):
-        if self.attached:  # one scratch binding at a time
-            wire.call("ingest.detach", {V.G: self.attached, "binding": self.BINDING})
-        doc = CardoProfile.open(self, wire, document_id)
-        wire.ok("ingest.attach", {V.G: document_id, "binding": self.BINDING, "operation": self.write_op,
-                                  "config": {}, "interval_ms": 3600000})
-        self.attached = document_id
-        self.settle(wire, "the scratch binding bootstraps", runs=1)
-        doc["revision"] = wire.ok(V.op("document.inspect"), {V.G: document_id})["result"]["revision"]
-        return doc
-
-    def write(self, run, doc, edits, args=None):
-        # Read the commit from ingest.status and the document.
-        check(args is None, "aspd writes only through ingest; a fenced write needs a client write op", args)
-        wire = run.wire
-        revision = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]["revision"]
-        before = self.binding(wire)
-        for _ in edits:
-            self.aspc(run.socket_path, "health")
-        wire.ok("ingest.wake", {V.G: doc["id"], "binding": self.BINDING})
-        self.settle(wire, "the binding ingests the request", runs=before["runs"]["settled"] + 1)
-        after = self.binding(wire)
-        last = after["last_run"] or {}
-        now_at = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]["revision"]
-        check(after["runs"]["settled"] == before["runs"]["settled"] + 1 and last.get("result") == "committed"
-              and now_at == revision + 1, "one aspc request commits exactly once",
-              {"before": revision, "after": now_at, "runs": [before["runs"], after["runs"]], "last_run": last})
-        return {"id": "ingest", "ok": True, "receipt": {"receipt_id": last["receipt_id"], "revision_after": now_at}}
-
-    def new_edit(self, node_id):
-        return {"aspd": "health", "node": node_id}
-
-    def put_edit(self, node_id, node_type, value):
-        return {"aspd": "health", "node": node_id}
-
-    def remove_edit(self, node_id):
-        raise NotImplementedError(self.NO_SUITE_ROWS)
+# Product runners may register their own projection cell here.
+aspd_projection = None
 
 
 class UiProfile(CardoProfile):
@@ -1331,15 +1002,10 @@ class UiProfile(CardoProfile):
     serves_ledger = False
     redproof_host = False
 
-    @property
-    def host_binary(self):
-        """cardo-ui is a protocol 3 App; protocol 2 is cardo-ui-p2 (T-13538)."""
-        return "cardo-ui" if V.v3 else "cardo-ui-p2"
+    host_binary = "cardo-ui"
 
     def serve_argv(self, binary, socket_path, state):
-        if V.v3:
-            return [binary, "--socket", socket_path]
-        return [binary, "serve", "--socket", socket_path, "--state", state]
+        return [binary, "--socket", socket_path]
 
     # node_verbs: leaf and mount are generic; the pane law owns the rest.
     verb_type = "leaf"
@@ -1423,211 +1089,6 @@ class UiProfile(CardoProfile):
             "operations": operations,
         }
 
-    EXTRA = []
-
-
-class ArrisProfile(Profile):
-    name = "arris"
-    WIRE = 2
-    read_op = "document.inspect"  # spelled at use: V.op(p.read_op)
-    edit_kinds = []  # Arris's edit vocabulary is on discovery.geometry_contract.
-    stale_codes = ["revision_conflict", "session_mismatch"]
-    # arris projects cardo's discovery unchanged, so the ring is cardo's shape.
-    RING = CardoProfile.RING
-    # arris's flat fence (session_token, expected_revision) is unknown
-    # arguments to cardo's document.query, which names the key (query.rs:79).
-    QUERY_FENCE_REFUSAL = "invalid_argument"
-    # Arris declares no keyed operation; the idempotency class grades N/A.
-    IDEMPOTENCY_KEY = False
-    idempotent_op = None
-    query_types = {"metric": "arris.text", "ledger": "arris.group"}
-
-    def query_fence(self, doc):
-        return self.fenced(doc, {})
-
-    def write_at_read_fence(self, run, doc, fence, edits):
-        # No field translation: the read fence itself is presented verbatim.
-        return run.wire.call(self.write_op, dict(edits=edits, **fence))
-
-    def fence_revision(self, fence):
-        return fence["expected_revision"]
-
-    def session_field(self):
-        return "session_token"
-
-    def builtin_operations(self):
-        # Arris's existing lifecycle vocabulary; absent verbs are not added
-        # to its protocol merely to imitate the reference host.
-        aliases = {V.op("document.open"): "document.create", V.op("document.undo"): "history.undo",
-                   V.op("document.redo"): "history.redo", "registry.enable": "provider.enable",
-                   "registry.disable": "provider.disable", "registry.reload": "provider.reload"}
-        absent = {V.op("document.close"), "ids.provision", "registry.reload"}
-        result = {}
-        for name, (fences, effect) in built_ins().items():
-            if name in absent:
-                continue
-            actual = aliases.get(name, name)
-            provider = "cardo" if actual in {V.op("document.query"), "query.subscribe", "registry.discover", "resync", "events.subscribe"} else "arris"
-            result[name] = (actual, provider, fences, effect)
-        return result
-
-    def discovery_lifecycle(self, run):
-        before = _discover(run)
-        mine = lambda d: {entry["name"] for entry in d["node_types"] if entry["provider"] == self.PROVIDER}
-        expected = mine(before)
-        check(expected, "the profile provider declares node types", before["providers"])
-        self.provider_off(run.wire)
-        try:
-            check(not mine(_discover(run)), "disabling a provider removes its node types", expected)
-        finally:
-            self.provider_on(run.wire)
-        check(mine(_discover(run)) == expected, "enabling restores every provider node type", expected)
-
-    def reset_session(self, wire, doc):
-        path = os.path.join(self.workdir, "query-reset.arris.json")
-        self.save(wire, doc, path)
-        session, revision = self.load(wire, doc, path)
-        return self.query_fence(dict(id=doc["id"], session=session, revision=revision))
-
-    def logical(self, row):
-        return None if row["type"] in ("arris.page", "arris.defs") else row["id"]
-
-    def value_path(self, field):
-        return {"name": "text", "n": "size"}.get(field, field)
-
-    def put_edit(self, node_id, node_type, value):
-        if node_type == "arris.group":
-            exists = node_id in self.query_nodes
-            self.query_nodes.add(node_id)
-            return {"kind": "rename_group" if exists else "create_group", "group_id": node_id,
-                    "display_name": value.get("name", node_id)}
-        payload = {"text": value.get("name", node_id), "size": value.get("n", 1), "face": "sans"}
-        exists = node_id in self.query_nodes
-        self.query_nodes.add(node_id)
-        return ({"kind": "set_properties", "object_id": node_id, "properties": payload} if exists else
-                {"kind": "create_object", "object_id": node_id, "type": node_type, "payload": payload})
-
-    def remove_edit(self, node_id):
-        self.query_nodes.discard(node_id)
-        return {"kind": "delete_object", "object_id": node_id}
-    format = "arris"
-    # Wire = core + 1: a created document is wire revision 1 and core 0, and
-    # the saved file carries the core revision (arris-kernel-arris-domain
-    # src/revision.rs).
-    created_revision = 1
-    write_op = "mutation.apply_batch"
-    discover_op = "registry.discover"
-    # cardo guard rule -> arris legacy code.
-    codes = {
-        "unknown_operation": "unknown_operation",
-        "stale_revision": "revision_conflict",
-        "stale_session": "session_mismatch",
-        "wrong_document": "document_not_active",
-        "fence_missing": "session_mismatch",
-        "unknown_argument": "invalid_argument",
-        "history_unavailable": "history_unavailable",
-        "batch_refused": "edit_rejected",
-        "format_unsupported": "invalid_argument",
-    }
-    # Every load receipt carries these, zero or empty when the document has none.
-    LOAD_RECEIPT_KEYS = ["edge_count", "edges", "unavailable_edge_requirements", "surface_count", "surfaces"]
-    PROVIDER = "arris.architecture"
-    PROVIDER_TYPE = "architecture.component"
-
-    def __init__(self, workdir):
-        self.workdir = workdir
-        self.query_nodes = set()
-
-    def open(self, wire, document_id):
-        self.query_nodes.clear()
-        active = wire.call(V.op("document.inspect"))
-        if active.get("ok"):
-            previous = active["result"][V.G]
-            wire.ok(V.op("document.save"), {V.G: previous, "path": os.path.join(self.workdir, "previous.arris.json")})
-        result = wire.ok("document.create", {V.G: document_id, "page": {"width": 100, "height": 100}})["result"]
-        return {"id": document_id, "session": result["session_token"], "revision": result["revision"]}
-
-    def inspect(self, wire, doc):
-        result = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]
-        ids = {group["group_id"] for group in result.get("groups", [])}
-        ids |= {obj["object_id"] for obj in result["objects"]}
-        return result["session_token"], result["revision"], ids
-
-    def fenced(self, doc, args, session=None, revision=None, document_id=None):
-        return dict(
-            args,
-            **{V.G: document_id or doc["id"]},
-            session_token=session or doc["session"],
-            expected_revision=doc["revision"] if revision is None else revision,
-        )
-
-    def unfenced(self, doc, args):
-        return dict(args, **{V.G: doc["id"]}, expected_revision=doc["revision"])
-
-    def new_edit(self, node_id):
-        return {"kind": "create_group", "group_id": node_id, "display_name": node_id}
-
-    def bad_edit(self):
-        return {"kind": "create_group", "group_id": "orphan", "display_name": "orphan", "parent_group": "no-such-group"}
-
-    def committed_revision(self, response):
-        return response["result"]["revision"]
-
-    def receipt_id(self, response):
-        return response["result"]["receipt_id"]
-
-    def undo(self, wire, doc, redo=False):
-        return wire.call("history.redo" if redo else "history.undo", self.fenced(doc, {}))
-
-    def discovered(self, wire):
-        entries = wire.ok(self.discover_op)["result"]["operations"]
-        return [(entry["name"], entry["input"]) for entry in entries]
-
-    def save(self, wire, doc, path):
-        wire.ok(V.op("document.save"), {V.G: doc["id"], "path": path})
-
-    def load(self, wire, doc, path):
-        result = wire.ok("document.load", {"path": path})["result"]
-        return result["session_token"], result["revision"]
-
-    def load_foreign(self, wire, doc, path, file_document_id):
-        self.save(wire, doc, os.path.join(self.workdir, "before-foreign.arris.json"))
-        return wire.call("document.load", {"path": path})
-
-    def provider_declared(self, wire):
-        types = wire.ok("discovery.list_types")["result"]["types"]
-        return any(entry["type"] == self.PROVIDER_TYPE for entry in types)
-
-    def provider_directory(self, wire):
-        providers = wire.ok("provider.inspect")["result"]["providers"]
-        return next(p["directory"] for p in providers if p["identity"] == self.PROVIDER)
-
-    def provider_off(self, wire):
-        self.directory = self.provider_directory(wire)
-        return wire.ok("provider.disable", {"identity": self.PROVIDER})["result"]["epoch"]
-
-    def provider_on(self, wire):
-        return wire.ok("provider.enable", {"directory": self.directory})["result"]["epoch"]
-
-    @staticmethod
-    def surface(surface_id, owner):
-        return {"kind": "create_surface", "surface": {
-            "surface_id": surface_id, "display_name": surface_id,
-            "placement": {"owner": owner, "order": 0, "transform": {"translate": [0, 0]}},
-            "contour": [{"op": "move", "to": [0, 0]}, {"op": "line", "to": [10, 0]},
-                        {"op": "line", "to": [10, 10]}, {"op": "close"}],
-            "paints": [{"paint": "solid", "colour": "#ffffff"}],
-        }}
-
-    CELLS = [
-        "arris_wire_is_core_plus_one",
-        "arris_load_receipt_shape_is_fixed",
-        "arris_refuses_a_cross_kind_duplicate_id_with_a_fix",
-        "arris_load_refuses_missing_parent_group",
-        "arris_load_refuses_unknown_owner",
-        "arris_load_refuses_native_invalid",
-        "arris_load_refuses_envelope_version_unsupported",
-    ]
     EXTRA = []
 
 
@@ -1718,12 +1179,11 @@ def envelope(run):
         response = wire.line(json.dumps({"id": request_id, "op": p.discover_op, "args": {}}))
         check(response.get("id") == request_id and response.get("ok") is True,
               "a success echoes the caller's id verbatim", response)
-        allowed = {"id", "ok", "result", "receipt"} | ({"generation"} if V.v3 else set())
+        allowed = {"id", "ok", "result", "receipt"} | {"generation"}
         check(set(response) <= allowed and "result" in response,
               "a success line is {id, ok, result[, receipt, generation]}", sorted(response))
-        if V.v3:
-            check(type(response.get("generation")) is int and response["generation"] == response["result"]["generation"],
-                  "an owner-bound success carries its registry generation", response)
+        check(type(response.get("generation")) is int and response["generation"] == response["result"]["generation"],
+              "an owner-bound success carries its registry generation", response)
     response = wire.line("this is not json")
     check(response.get("ok") is False and response.get("id") is None,
           "an unparseable line answers ok:false with id null", response)
@@ -1738,14 +1198,13 @@ def envelope(run):
     response = wire.line(json.dumps({"id": "e-3", "args": {}}))
     check(response.get("ok") is False and response["error"].get("code") == "malformed_request",
           "a request without op is malformed_request", response)
-    wire.refused("trial.begin", {}, "unknown_operation" if V.v3 else p.codes["unknown_operation"], "the removed trial operation")
-    error = wire.refused("no.such.operation", {}, "unknown_operation" if V.v3 else p.codes["unknown_operation"], "an unknown operation")
+    wire.refused("trial.begin", {}, "unknown_operation", "the removed trial operation")
+    error = wire.refused("no.such.operation", {}, "unknown_operation", "an unknown operation")
     check(isinstance(error.get("message"), str) and error["message"], "a refusal carries a message", error)
-    if V.v3:
-        response = wire.line(json.dumps({"id": "e-generation", "op": "no.such.operation", "args": {}}))
-        check(type(response.get("generation")) is int,
-              "an owner-bound refusal carries its registry generation", response)
-        _envelope_owner(run)
+    response = wire.line(json.dumps({"id": "e-generation", "op": "no.such.operation", "args": {}}))
+    check(type(response.get("generation")) is int,
+          "an owner-bound refusal carries its registry generation", response)
+    _envelope_owner(run)
 
 
 def _envelope_owner(run):
@@ -1776,8 +1235,8 @@ def _envelope_owner(run):
 def discovery(run):
     if run.p.WIRE == 2:
         run.wire.line("{")  # exercise the envelope refusal even in an isolated red leg
-    if run.p.WIRE == 2:  # first, so its break shows the v2 checks going red
-        _discovery_v2(run)
+    if run.p.WIRE == 2:  # grade the wire contract before the profile projection
+        _discovery_contract(run)
     if run.p.name in ("cardo", "cardo-ui"):
         rows = run.wire.ok("registry.discover")["result"]["operations"]
         inspect_rows = [row for row in rows if row["name"] == V.op("document.inspect")]
@@ -1795,7 +1254,7 @@ def discovery(run):
         _observed_errors_declared(run)
 
 
-# --- discovery, wire v2 §1 -------------------------------------------------------------
+# --- discovery, wire v3 §4 -------------------------------------------------------------
 
 DISCOVERY_KEYS = {"generation", "providers", "ring", "operations", "node_types", "node_families",
                   "hierarchies", "edit_kinds", "errors", "fence_kinds"}
@@ -1815,7 +1274,7 @@ def built_ins():
         "registry.discover": (NONE, READ), "registry.enable": (NONE, WRITE), "registry.disable": (NONE, WRITE),
         "registry.reload": (NONE, WRITE), "resync": (NONE, READ), "events.subscribe": (NONE, READ),
         "session.shutdown": (NONE, READ),
-        **({"graph.batch": (V.DOC, WRITE)} if V.v3 else {}),
+        "graph.batch": (V.DOC, WRITE),
     }
 # A suite-owned provider: check 8 enables and disables it, and a bad hint on
 # it must refuse activation. It declares no operation, which would need a
@@ -1862,27 +1321,24 @@ def _observed_errors_declared(run):
     check(not missing, "every observed refusal code is declared in discovery", missing)
 
 
-def _discovery_v2(run):
+def _discovery_contract(run):
     p = run.p
     result = _discover(run)
     # 1. one object with exactly the §1.1 keys
     # `sources` (§3.7) is optional: a kernel that has not taken it (arris) omits it.
     # So is `subscriptions` (subscriptions §7): only a kernel given a registry has it.
-    marker = "protocol" if V.v3 else "wire"
+    marker = "protocol"
     # Protocol 3 adds the batch deadline (§7.1) and declared app-feed edges (lattice §7.1).
-    batch_key = {"batch_seconds_max", "feeds"} if V.v3 else set()
+    batch_key = {"batch_seconds_max", "feeds"}
     # The owner's pure read also feeds app status and graph moves. These
     # internal members, like card inputs, must never expand public discovery.
     internal_keys = {"guides", "graphs", "unavailable", "graphs_directory"}
     check(isinstance(result, dict) and internal_keys.isdisjoint(result)
           and set(result) - {"sources", "subscriptions"} == DISCOVERY_KEYS | {marker} | batch_key,
-          "discovery answers one object with exactly the wire v2 keys",
+          "discovery answers one object with exactly the protocol 3 keys",
           sorted(result) if isinstance(result, dict) else result)
-    if V.v3:
-        check(result["protocol"] == {"major": 3, "minor": PROTOCOL_MINOR}, f"the shape marker is protocol: {{major: 3, minor: {PROTOCOL_MINOR}}}",
-              result["protocol"])
-    else:
-        check(result["wire"] == 2, "the shape marker is wire: 2", result["wire"])
+    check(result["protocol"] == {"major": 3, "minor": PROTOCOL_MINOR}, f"the shape marker is protocol: {{major: 3, minor: {PROTOCOL_MINOR}}}",
+          result["protocol"])
     check(isinstance(result["generation"], int), "discovery carries the registry generation", result["generation"])
     for family, key in [("operations", "name"), ("node_types", "name"), ("node_families", "name"),
                         ("hierarchies", "name"), ("edit_kinds", "name"), ("errors", "code"), ("providers", "name")]:
@@ -1923,7 +1379,7 @@ def _discovery_v2(run):
     check(node_types, "node_types is non-empty", node_types)
     hierarchies = set(_named(result["hierarchies"]))
     for entry in node_types:
-        check(NODE_TYPE_KEYS <= set(entry), f"node type {entry.get('name')} carries every wire v2 key",
+        check(NODE_TYPE_KEYS <= set(entry), f"node type {entry.get('name')} carries every required wire key",
               sorted(NODE_TYPE_KEYS - set(entry)))
         check(entry["payload"].get("kind") == "object", f"node type {entry['name']}'s payload is an object", entry)
         check(entry["edits"] in ("generic", "domain_only"), f"node type {entry['name']}'s edits is an enum", entry)
@@ -1941,7 +1397,7 @@ def _discovery_v2(run):
               f"edit kind {name} has an object schema", kind)
     # 6. the error vocabulary
     errors = _named(result["errors"], "code")
-    for code in p.stale_codes + ["lag"] + (["owner_required", "owner_unknown"] if V.v3 else []):
+    for code in p.stale_codes + ["lag"] + ["owner_required", "owner_unknown"]:
         check(code in errors and isinstance(errors[code].get("description"), str) and errors[code]["description"],
               f"error {code} is declared with a description", sorted(errors))
     # 7. the ring bound (the replay class cross-checks it against behaviour)
@@ -1987,7 +1443,7 @@ def fence(run):
     p = run.p
     doc = run.doc("fence")
     run.commit(doc, "n-1")
-    if V.v3 and p.name == "cardo":
+    if p.name == "cardo":
         read = run.wire.ok(p.read_op, {"graph": doc["id"]})
         check(read.get("fence") == p.query_fence(doc),
               "a provider read without a fence returns the fence it read", read)
@@ -2004,11 +1460,10 @@ def fence(run):
                       "a write naming another document")
     error = run.refused_write(doc, p.unfenced(doc, edits), "fence_missing",
                       "a write without a session fence (never last-write-wins)")
-    if V.v3:
-        check("read" in error["message"] and any(
-            v.get("path") == "target.fence" and "graph.query" in v.get("fix", "")
-            and "args.target.fence" in v.get("fix", "") for v in error["details"].get("violations", [])),
-            "a missing fence explains how to read and send the fence", error)
+    check("read" in error["message"] and any(
+        v.get("path") == "target.fence" and "graph.query" in v.get("fix", "")
+        and "args.target.fence" in v.get("fix", "") for v in error["details"].get("violations", [])),
+        "a missing fence explains how to read and send the fence", error)
     run.refused_write(doc, dict(p.fenced(doc, edits), unknown_argument=1), "unknown_argument",
                       "a write with an undeclared argument")
     run.commit(doc, "n-2")
@@ -2140,7 +1595,7 @@ RED_CLASSES = ["envelope", "fence", "revision", "atomicity", "persistence", "gen
                "idempotency", "subscriptions"]
 
 
-# --- wire v2 classes (docs/cardo-wire-v2.md), graded only where WIRE == 2 ----------
+# --- socket classes (docs/cardo-wire-v3.md) ----------
 
 
 ROW_KEYS = {"id", "type", "revision", "payload", "domain", "links"}
@@ -2192,8 +1647,6 @@ def client_write_ops(run):
 
 def graph_available(run):
     """A graph/type/ingest surface, as discovered before lifecycle probes."""
-    if not V.v3:
-        return True
     catalog = _discover(run)
     fixture = getattr(run.p, "GENERATION_FIXTURE", None)
     fixture_providers = {PROBE["provider"]}
@@ -2210,8 +1663,6 @@ def graph_available(run):
 
 def history_refusal(run, doc):
     """The graph policy the host advertised or the profile actually opened."""
-    if not V.v3:
-        return None
     if run.wire.graph_modes.get(doc["id"], {}).get("ingest_only"):
         return "projection_read_only"
     graphs = run.wire.ok("kernel.status")["result"].get("graphs", [])
@@ -3278,11 +2729,10 @@ def _violations(error, claim):
           and all(isinstance(v, dict) and isinstance(v.get("path"), str) and isinstance(v.get("rule"), str)
                   and isinstance(v.get("message"), str) and v["message"] for v in violations),
           f"{claim}: details.violations lists {{path, rule, message}}", error)
-    if V.v3:
-        # Protocol 3: every violation is {path, rule, message, fix}, fix one
-        # sentence saying what to send instead ("" only from a provider).
-        check(all(set(v) == {"path", "rule", "message", "fix"} and isinstance(v["fix"], str) for v in violations),
-              f"{claim}: every violation is exactly {{path, rule, message, fix}} with a string fix", error)
+    # Protocol 3: every violation is {path, rule, message, fix}, fix one
+    # sentence saying what to send instead ("" only from a provider).
+    check(all(set(v) == {"path", "rule", "message", "fix"} and isinstance(v["fix"], str) for v in violations),
+          f"{claim}: every violation is exactly {{path, rule, message, fix}} with a string fix", error)
     return violations
 
 
@@ -3299,7 +2749,7 @@ def _refused(run, doc, edits, claim, code=None):
 def _detail_payload(error):
     """Protocol 3 adds mandatory refusal diagnostics beside operation evidence."""
     details = error.get("details") or {}
-    return {k: v for k, v in details.items() if not (V.v3 and k == "violations")}
+    return {k: v for k, v in details.items() if k != "violations"}
 
 
 def refusal_shape(run):
@@ -3342,16 +2792,10 @@ def refusal_detail(run):
     error = _refused(run, doc, [p.new_edit("fine"), bad_schema],
                      "a payload field of the wrong kind", "schema_refused")
     first = _violations(error, "schema_refused")[0]
-    if V.v3:
-        check((first["path"] == f"edits[1].payload.{field}" if create_supported else first["path"].endswith(f".{field}")) and first["rule"].startswith("schema/")
-              and first["fix"] and "string" in first["fix"],
-              "the violation's path names the edit index and field, its rule is schema/*, and its fix names the "
-              "expected kind", first)
-    else:
-        check(first["path"] == f"edits[1].payload.{field}" and first["rule"].startswith("schema/")
-              and isinstance(first.get("fix"), dict) and "expected" in first["fix"],
-              "the violation's path names the edit index and field, its rule is schema/*, and it carries fix.expected",
-              first)
+    check((first["path"] == f"edits[1].payload.{field}" if create_supported else first["path"].endswith(f".{field}")) and first["rule"].startswith("schema/")
+          and first["fix"] and "string" in first["fix"],
+          "the violation's path names the edit index and field, its rule is schema/*, and its fix names the "
+          "expected kind", first)
     # Decode-time schema checking can collect independent edit errors. Core
     # upsert validates the candidate as it applies each edit and stops at
     # the first invalid payload, so prove each supported bad edit separately.
@@ -3375,14 +2819,9 @@ def refusal_detail(run):
     error = run.refused_write(doc, p.fenced(doc, {"edits": [p.new_edit("late")]}, revision=doc["revision"] + 1),
                               "stale_revision", "a write at a future revision")
     stale = _violations(error, "stale_revision")
-    if V.v3:
-        check(len(stale) == 1 and stale[0]["path"] == "target.fence.revision" and stale[0]["rule"] == "stale_revision"
-              and str(doc["revision"]) in stale[0]["fix"],
-              "stale_revision is one violation at target.fence.revision whose fix names the current revision", error)
-    else:
-        check(len(stale) == 1 and stale[0]["path"] == "target.fence.revision" and stale[0]["rule"] == "stale_revision"
-              and stale[0].get("fix") == {"use": doc["revision"]},
-              "stale_revision is one violation at target.fence.revision with fix.use the current revision", error)
+    check(len(stale) == 1 and stale[0]["path"] == "target.fence.revision" and stale[0]["rule"] == "stale_revision"
+          and str(doc["revision"]) in stale[0]["fix"],
+          "stale_revision is one violation at target.fence.revision whose fix names the current revision", error)
     if not create_supported:
         print(f"N/A   {p.name} refusal_detail duplicate create: no create-by-id edit is declared; upsert replaces a held key")
     else:
@@ -3395,13 +2834,8 @@ def refusal_detail(run):
         error = _refused(run, doc, [p.create_edit("dup", keyed, payload)], "a create of a held key",
                          "natural_key_conflict")
         conflict = _violations(error, "natural_key_conflict")[0]
-        if V.v3:
-            check(conflict["rule"] == "natural_key_conflict" and len(existing) == 1 and existing[0] in conflict["fix"],
-                  "natural_key_conflict's fix names the existing node id", {"error": error, "held": existing})
-        else:
-            check(conflict["rule"] == "natural_key_conflict" and existing == [conflict.get("fix", {}).get("use")]
-                  and conflict["fix"].get("key") == {field: key},
-                  "natural_key_conflict's fix carries the key and the existing node id", {"error": error, "held": existing})
+        check(conflict["rule"] == "natural_key_conflict" and len(existing) == 1 and existing[0] in conflict["fix"],
+              "natural_key_conflict's fix names the existing node id", {"error": error, "held": existing})
     # 5. a refused activation names the declaration field
     run.wire.call("registry.disable", {"provider": PROBE["provider"]})
     bad = json.loads(json.dumps(PROBE))
@@ -3421,11 +2855,7 @@ def refusal_detail(run):
     # 7. a refusal with nothing to say keeps details {}, and v1's classes are
     #    unaffected
     response = wire.line("this is not json")
-    if V.v3:
-        _violations(response["error"], "a malformed line carries the one refusal shape")
-    else:
-        check(response.get("ok") is False and response["error"] == dict(response["error"], details={}),
-              "a malformed line still refuses with details {}", response)
+    _violations(response["error"], "a malformed line carries the one refusal shape")
     for earlier in (envelope, fence):
         earlier(run)
 
@@ -3939,7 +3369,7 @@ def _declared_field(run, op):
     return declaration["field"]
 
 
-V2_CLASSES = [query, replay, restart, durable, subscriptions, cause, node_verbs, refusal_detail, resources,
+SOCKET_CLASSES = [query, replay, restart, durable, subscriptions, cause, node_verbs, refusal_detail, resources,
               idempotency]
 
 
@@ -3952,9 +3382,7 @@ class Stream:
 
     def __init__(self, path, args=None, read=True, op="events.subscribe", owner=None):
         # Protocol 3 names the owner on the subscribe itself (wire v3).
-        self.wire = Wire(path, owner=owner if V.v3 else None)
-        if owner is not None and not V.v3:
-            self.wire.ok("owner.select", {"name": owner})
+        self.wire = Wire(path, owner=owner)
         self.response = self.wire.call(op, args or {})
         self.wire.sock.settimeout(None)
         self.events, self.closed = [], False
@@ -4783,7 +4211,7 @@ def ingest_ledger(run):
 # It serves its own host with a ledger, as durable does, and its break is
 # drop_cursor_write (projections v1 §8).
 DURABLE_CLASSES.append("ingest_ledger")
-V2_CLASSES.append(ingest_ledger)
+SOCKET_CLASSES.append(ingest_ledger)
 RED_CLASSES.append("ingest_ledger")
 # A red class whose break_proxy mode isn't its own name.
 RED_BREAKS = {"ingest_ledger": "drop_cursor_write"}
@@ -5227,7 +4655,7 @@ def bootstrapping(run):
 # Both serve their own host with a ledger, as ingest_ledger does. F2 has a
 # break per leg, each red on its own leg's claim (projections v1 §8).
 DURABLE_CLASSES.extend(["rebuild_live", "bootstrapping"])
-V2_CLASSES.extend([rebuild_live, bootstrapping])
+SOCKET_CLASSES.extend([rebuild_live, bootstrapping])
 RED_CLASSES.extend(["rebuild_live", "bootstrapping"])
 # A red class with several breaks: (mode, the class assertion it must fail on).
 RED_LEGS = {
@@ -5498,7 +4926,7 @@ def keyed_relink(run):
 # Each serves its own seat host with a ledger, as ingest_ledger does.
 KEYED_CLASSES = [keyed_one_batch, keyed_unknown_target, keyed_cascade, keyed_relink]
 DURABLE_CLASSES.extend(f.__name__ for f in KEYED_CLASSES)
-V2_CLASSES.extend(KEYED_CLASSES)
+SOCKET_CLASSES.extend(KEYED_CLASSES)
 
 
 # --- perf (wire v2 §14) ------------------------------------------------------------
@@ -5601,7 +5029,7 @@ def perf(run):
     check(b["uptime_ms"] > a["uptime_ms"], "uptime_ms grows", {"a": a["uptime_ms"], "b": b["uptime_ms"]})
 
 
-V2_CLASSES.append(perf)
+SOCKET_CLASSES.append(perf)
 RED_CLASSES.append("perf")
 HOST_BREAKS.add("no_span")
 RED_BREAKS["perf"] = "no_span"
@@ -5611,267 +5039,12 @@ RED_CLAIMS["perf"] = "inspect calls are counted"
 # --- projection cells -----------------------------------------------------------
 
 
-def arris_wire_is_core_plus_one(run):
-    p = run.p
-    doc = run.doc("offset")
-    run.commit(doc, "x")
-    path = run.path(f"{doc['id']}.json")
-    p.save(run.wire, doc, path)
-    with open(path) as handle:
-        saved = json.load(handle)
-    check(doc["revision"] == 2 and saved["revision"] == 1, "wire revision 2 is saved as core revision 1",
-          {"wire": doc["revision"], "file": saved["revision"]})
-
-
-def _arris_native(run, stem):
-    """A saved native with a group and a surface, for load cells."""
-    p = run.p
-    doc = run.doc(stem)
-    response = run.wire.call(p.write_op, p.fenced(doc, {"edits": [p.new_edit("g-1"), p.surface("s-1", "page-1")]}))
-    check(response.get("ok") is True, "the load-cell native is authored", response)
-    doc["revision"] += 1
-    path = run.path(f"{doc['id']}.json")
-    p.save(run.wire, doc, path)
-    with open(path) as handle:
-        return doc, json.load(handle)
-
-
-def _arris_load_refusal(run, stem, mutate):
-    doc, native = _arris_native(run, stem)
-    mutate(native)
-    path = run.path(f"{doc['id']}-bad.json")
-    with open(path, "w") as handle:
-        json.dump(native, handle)
-    before = run.state(doc)
-    response = run.wire.call("document.load", {"path": path})
-    run.unchanged(doc, before, f"a refused load ({stem})")
-    return response
-
-
-def _node(native, node_id):
-    return next(node for node in native["nodes"] if node["id"] == node_id)
-
-
-def arris_load_receipt_shape_is_fixed(run):
-    doc = run.doc("receipt")
-    path = run.path(f"{doc['id']}.json")
-    run.p.save(run.wire, doc, path)
-    result = run.wire.ok("document.load", {"path": path})["result"]
-    missing = [key for key in ArrisProfile.LOAD_RECEIPT_KEYS if key not in result]
-    check(not missing, "an empty document's load receipt still reports edges and surfaces", missing)
-    check(result["edge_count"] == 0 and result["edges"] == [] and result["surface_count"] == 0
-          and result["surfaces"] == [] and result["unavailable_edge_requirements"] == [],
-          "they are zero and empty", {key: result[key] for key in ArrisProfile.LOAD_RECEIPT_KEYS})
-
-
-def arris_refuses_a_cross_kind_duplicate_id_with_a_fix(run):
-    p = run.p
-    doc = run.doc("namespace")
-    edits = [p.new_edit("same"), {"kind": "create_style", "style": {
-        "style_id": "same", "display_name": "Same", "kind": "colour", "value": {"colour": "#ffffff"}}}]
-    error = run.refused_write(doc, p.fenced(doc, {"edits": edits}), "batch_refused", "a group and a style sharing an id")
-    check(error["details"].get("reason") == "duplicate_node_id" and error["details"].get("detail", {}).get("fix"),
-          "the refusal is duplicate_node_id with a fix", error)
-
-
-def arris_load_refuses_missing_parent_group(run):
-    def mutate(native):
-        _node(native, "s-1")["hierarchies"]["group"]["parent"] = "no-such-group"
-    response = _arris_load_refusal(run, "parent", mutate)
-    check(response.get("ok") is False and response["error"]["code"] == "edit_rejected"
-          and response["error"]["details"].get("reason") == "missing_parent_group",
-          "membership naming a group the file lacks refuses edit_rejected/missing_parent_group", response)
-
-
-def arris_load_refuses_unknown_owner(run):
-    def mutate(native):
-        _node(native, "s-1")["hierarchies"]["owner"]["parent"] = "no-such-owner"
-    response = _arris_load_refusal(run, "owner", mutate)
-    check(response.get("ok") is False and response["error"]["code"] == "edit_rejected"
-          and response["error"]["details"].get("reason") == "unknown_owner",
-          "a placement owner the file lacks refuses edit_rejected/unknown_owner", response)
-
-
-def arris_load_refuses_native_invalid(run):
-    def mutate(native):
-        native["nodes"].append(dict(_node(native, "g-1")))
-    response = _arris_load_refusal(run, "duplicate", mutate)
-    check(response.get("ok") is False and response["error"]["code"] == "invalid_argument"
-          and response["error"]["details"].get("reason") == "native_invalid",
-          "a duplicate node id in the file refuses invalid_argument/native_invalid", response)
-
-
-def arris_load_refuses_envelope_version_unsupported(run):
-    def mutate(native):
-        native["format"], native["format_version"] = "arris.prototype.document", 10
-    response = _arris_load_refusal(run, "legacy", mutate)
-    error = response.get("error") or {}
-    detail = error.get("details", {}).get("detail", {})
-    check(response.get("ok") is False and error.get("code") == "invalid_argument"
-          and error["details"].get("reason") == "envelope_version_unsupported",
-          "a pre-cardo native refuses invalid_argument/envelope_version_unsupported", response)
-    check(detail.get("found_format") == "arris.prototype.document" and detail.get("found_version") == 10
-          and detail.get("fix"), "the detail names found_format, found_version and a fix", detail)
-
-
-# --- aspd cell (agent-spaces T-11835) ----------------------------------------------
-
-
-def _aspd_rows(run, node_type, where=None):
-    args = {V.G: "aspd", "type": node_type}
-    if where:
-        args["where"] = where
-    return run.wire.ok(V.op("document.query"), args)["result"]["rows"]
-
-
-def _aspd_op(run, op):
-    rows = _aspd_rows(run, "aspd.op", {"op": op})
-    return rows[0]["payload"] if rows else {"op": op, "native": 0, "relayed": 0, "upstreamFailed": 0}
-
-
-def aspd_projection(run):
-    """raspd's own document over the rows raspd produces, driven only by aspc
-    traffic into the suite's raspd and its fake Bun: the serving release;
-    native, relayed and upstream_failed counts per op; compile rows named by
-    the plans Bun answered; one commit per drained batch; document.query
-    where and order; a query.subscribe diff; events.subscribe resume over
-    those commits; and the upstream-health transition when Bun goes away
-    and comes back."""
-    p, wire, kernel = run.p, run.wire, run.socket_path
-    with open(os.path.join(p.release, "release.json")) as handle:
-        release = json.load(handle)
-
-    # 1. The serving release, and the raspd that answers version.
-    service = wait_for(lambda: _aspd_rows(run, "aspd.service"), 10, "the aspd document carries its service row")
-    service = service[0]["payload"]
-    check(service["releaseId"] == release["releaseId"] and service["sourceCommit"] == release["sourceCommit"]
-          and service["role"] == "front", "the service row names the serving release", service)
-    front = p.aspc(kernel, "version")["result"]["frontDoor"]
-    check(front["name"] == "raspd" and front["sourceCommit"] == service["raspdSourceCommit"],
-          "the service row names the raspd that answers version", [front, service])
-
-    # 2. Native vs relayed, per op.
-    ops = ["aspc.hello", "health", "aspc.resolveRuntimeDeclaration", "aspc.compileHarnessInvocation"]
-
-    # raspd's own document picks up aspc traffic on its wake poll (250 ms),
-    # so a request an earlier cell sent (perf's `health`) may land after this
-    # cell starts. Take the baseline only once the counts hold still for
-    # longer than that poll; otherwise the delta below is off by that request.
-    def settled_counts():
-        first = {op: _aspd_op(run, op) for op in ops}
-        time.sleep(0.4)
-        second = {op: _aspd_op(run, op) for op in ops}
-        return second if second == first else None
-    base = wait_for(settled_counts, 10, "the aspd op counts hold still before the baseline read",
-                    lambda: {op: _aspd_op(run, op) for op in ops})
-    hello = {"clientInfo": {"name": "wiresuite"}, "protocolVersions": ["aspc/0.1"]}
-    for _ in range(2):
-        check(p.aspc(kernel, "aspc.hello", hello)["result"]["protocolVersion"] == "aspc/0.1", "hello answers", None)
-    for _ in range(3):
-        p.aspc(kernel, "health")
-    check(p.aspc(kernel, "aspc.resolveRuntimeDeclaration")["result"] == {"ok": True}, "resolve is relayed", None)
-    compiles = [f"wiresuite-{uuid.uuid4().hex[:8]}-{n}" for n in range(2)]
-    for compile_id in compiles:
-        reply = p.aspc(kernel, "aspc.compileHarnessInvocation", {"compileRequest": {"identity": {"runtimeId": compile_id}}})
-        check(reply["result"]["plan"]["compileId"] == compile_id, "the compile is relayed", reply)
-    delta = {"aspc.hello": ("native", 2), "health": ("native", 3), "aspc.resolveRuntimeDeclaration": ("relayed", 1),
-             "aspc.compileHarnessInvocation": ("relayed", 2)}
-
-    def counted():
-        now = {op: _aspd_op(run, op) for op in ops}
-        return now if all(now[op][field] == base[op][field] + n and now[op]["upstreamFailed"] == base[op]["upstreamFailed"]
-                          for op, (field, n) in delta.items()) else None
-    wait_for(counted, 10, "each op counts what raspd served natively and what Bun answered",
-             lambda: {op: _aspd_op(run, op) for op in ops})
-
-    # 3. Compile rows, named by the plans Bun answered.
-    for compile_id in compiles:
-        rows = _aspd_rows(run, "aspd.compile", {"compileId": compile_id})
-        check(len(rows) == 1 and rows[0]["payload"]["planHash"] == f"sha256:{compile_id}"
-              and rows[0]["payload"]["recipe"] == "fake-recipe" and rows[0]["payload"]["outcome"] == "ok"
-              and rows[0]["payload"]["servedBy"] == "bun", "a compile row carries its plan's id, hash and recipe", rows)
-
-    # 4. Order on a numeric path.
-    ordered = wire.ok(V.op("document.query"), {V.G: "aspd", "type": "aspd.op",
-                                         "order": [{"field": "native", "dir": "desc"}]})["result"]["rows"]
-    natives = [row["payload"]["native"] for row in ordered]
-    check(len(natives) >= len(ops) and natives == sorted(natives, reverse=True),
-          "order desc on native orders numerically", natives)
-
-    # 5. query.subscribe: a health request yields a diff upserting its row.
-    stream = Stream(kernel, {V.G: "aspd", "type": "aspd.op", "where": {"op": "health"}},
-                    op="query.subscribe")
-    try:
-        check(stream.response.get("ok") is True, "query.subscribe succeeds", stream.response)
-        before = stream.response["result"]["rows"][0]["payload"]["native"]
-        p.aspc(kernel, "health")
-        diff = wait_for(lambda: stream.diffs() and stream.diffs()[0], 10, "a health request yields a diff",
-                        lambda: stream.events)
-        check([row["payload"]["native"] for row in diff.get("upsert", [])] == [before + 1] and diff.get("remove") == [],
-              "the diff upserts the health row, one more native", diff)
-    finally:
-        stream.close()
-
-    # 6. events.subscribe resumes the receipts after a cursor.
-    cursor = wire.ok("resync")["result"]["cursor"]
-    for n in range(3):
-        target = _aspd_op(run, "health")["native"] + 1
-        p.aspc(kernel, "health")
-        wait_for(lambda: _aspd_op(run, "health")["native"] == target, 10, f"health request {n} commits")
-    resumed = Stream(kernel, {"after": cursor, V.GS: ["aspd"], "kinds": ["receipt"]})
-    try:
-        check(resumed.response.get("ok") is True and resumed.response["result"].get("replayed", 0) >= 3,
-              "events.subscribe {after} replays the receipts since", resumed.response)
-        receipts = wait_for(lambda: len(resumed.of("receipt")) >= 3 and resumed.of("receipt"), 5,
-                            "the replayed receipts arrive", lambda: resumed.events)
-        revisions = [event["detail"]["revision_after"] for _, event in receipts]
-        check(revisions == sorted(set(revisions)), "replayed receipts are in commit order", revisions)
-    finally:
-        resumed.close()
-
-    # 7. A batch answered before the wake commits once.
-    doc = run.doc("projection")
-    before = p.binding(wire)["runs"]["settled"]
-    for _ in range(4):
-        p.aspc(kernel, "health")
-    p.aspc(kernel, "aspc.compileHarnessInvocation", {"compileRequest": {"identity": {"runtimeId": compiles[0] + "-b"}}})
-    wire.ok("ingest.wake", {V.G: doc["id"], "binding": p.BINDING})
-    p.settle(wire, "the batch is ingested", runs=before + 1)
-    revision = wire.ok(V.op("document.inspect"), {V.G: doc["id"]})["result"]["revision"]
-    check(revision == doc["revision"] + 1 and p.binding(wire)["runs"]["settled"] == before + 1,
-          "a drained batch of five requests commits exactly once", {"before": doc["revision"], "after": revision})
-
-    # 8. Bun goes away and comes back.
-    up = _aspd_rows(run, "aspd.upstream")[0]["payload"]
-    failed = _aspd_op(run, "aspc.resolveRuntimeDeclaration")["upstreamFailed"]
-    p.fake.stop()
-    try:
-        refused = p.aspc(kernel, "aspc.resolveRuntimeDeclaration")
-        check(refused.get("error", {}).get("data", {}).get("reason") == "upstream_unavailable",
-              "with Bun gone, a forwarded request is refused upstream_unavailable", refused)
-        wait_for(lambda: (lambda u: u["state"] == "unavailable" and u["failures"] == up["failures"] + 1)(
-            _aspd_rows(run, "aspd.upstream")[0]["payload"]), 10, "the upstream row turns unavailable",
-            lambda: _aspd_rows(run, "aspd.upstream"))
-        check(_aspd_op(run, "aspc.resolveRuntimeDeclaration")["upstreamFailed"] == failed + 1,
-              "the op counts the upstream failure", _aspd_op(run, "aspc.resolveRuntimeDeclaration"))
-        check(p.aspc(kernel, "health")["result"]["degraded"] == ["upstream_unavailable"],
-              "health names the unavailable upstream", None)
-    finally:
-        p.fake.start()
-    check(p.aspc(kernel, "aspc.resolveRuntimeDeclaration")["result"] == {"ok": True}, "Bun answers again", None)
-    wait_for(lambda: _aspd_rows(run, "aspd.upstream")[0]["payload"]["state"] == "healthy", 10,
-             "the upstream row turns healthy again", lambda: _aspd_rows(run, "aspd.upstream"))
-
-
-# --- driver ----------------------------------------------------------------------
-
-
 def break_proxy(listen, upstream, mode, write_op):
     """break_proxy.py --mode <mode> in front of `upstream`, serving on
     `listen`; None when it never prints its ready line."""
     proxy = subprocess.Popen(
         [sys.executable, os.path.join(REPO, "conformance", "break_proxy.py"), "--listen", listen,
-         "--upstream", upstream, "--mode", mode, "--write-op", write_op] + (["--protocol", "3"] if V.v3 else []),
+         "--upstream", upstream, "--mode", mode, "--write-op", write_op],
         stdout=subprocess.PIPE, text=True)
     if '"serving"' in (proxy.stdout.readline() or ""):
         return proxy
@@ -5884,190 +5057,6 @@ def break_proxy(listen, upstream, mode, write_op):
 
 
 def routing(run):
-    """Two owners, one socket; selection is the only address."""
-    if V.v3:
-        return _routing_v3(run)
-    binary = os.path.join(REPO, "target", "debug", "cardo-proof")
-    env = None
-    with tempfile.TemporaryDirectory(prefix="cr-route-", dir="/tmp") as work:
-        upstream = os.path.join(work, "host.sock")
-        host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed"], os.path.join(work, "host.log"), env)
-        try:
-            with run.front(upstream) as path:
-                with contextlib.ExitStack() as stack:
-                    def wire(owner=None):
-                        w = Wire(path)
-                        stack.callback(w.file.close)
-                        stack.callback(w.sock.close)
-                        if owner:
-                            w.ok("owner.select", {"name": owner})
-                        return w
-                    a, b = wire("a"), wire("b")
-                    # Grade the isolation claim before any unknown-name or
-                    # rebinding check: the swallow-select break dies here.
-                    before_a = a.ok("resync")["result"]
-                    before_b = b.ok("resync")["result"]
-                    check(before_a["host_incarnation"] != before_b["host_incarnation"],
-                          "routing isolation: selected owners have distinct incarnations", [before_a, before_b])
-                    inventory = wire().ok("owner.list")["result"]
-                    check(inventory == {"owners": [{"name": "a", "started": True},
-                                                   {"name": "b", "started": True}], "default": "a"},
-                          "owner.list reports inventory and default", inventory)
-                    check(wire().ok("resync")["result"]["host_incarnation"] == before_a["host_incarnation"],
-                          "unselected connections use default a")
-                    runs = []
-                    for name, w in [("a", a), ("b", b)]:
-                        docs = os.path.join(work, name)
-                        os.makedirs(docs)
-                        p = CardoProfile(docs)
-                        r = Run(w, p, docs, path)
-                        runs.append((r, p.open(w, "same-document")))
-                    ra, da = runs[0]
-                    rb, db = runs[1]
-                    for w, provider in [(a, "cardo"), (b, "nvext")]:
-                        rows = w.ok("registry.discover")["result"]["operations"]
-                        rows = [row for row in rows if row["name"] == V.op("document.inspect")]
-                        check(len(rows) == 1 and rows[0]["provider"] == provider,
-                              "routing inspect discovery: selected owner provider", rows)
-                    builtin = a.ok(V.op("document.inspect"), {V.G: "same-document"})["result"]
-                    check(all(key in builtin for key in (V.G, "session", "revision", "registry_generation", "nodes")),
-                          "routing inspect fallback: cardo shape", builtin)
-                    # The worker fixture returns an empty batch; use a separate
-                    # document so its receipt cannot move the isolation fence.
-                    rb.p.open(b, "inspect-probe")
-                    product = b.ok(V.op("document.inspect"), {V.G: "inspect-probe", "target": "current", "probe": {"dialect": [1, True]}})["result"]
-                    check(product == {"owner": "b", "arguments": {"probe": {"dialect": [1, True]}}},
-                          "routing owner inspect: declared shape and arguments", product)
-                    sa = Stream(path, {"kinds": ["receipt"]}, owner="a")
-                    sb = Stream(path, {"kinds": ["receipt"]}, owner="b")
-                    stack.callback(sa.close)
-                    stack.callback(sb.close)
-                    baseline_a = a.ok("resync")["result"]
-                    baseline_b = b.ok("resync")["result"]
-                    rb.commit(db, "only-b")
-                    seen = _receipts(sb, 1, "routing isolation: b subscriber sees b commit")
-                    time.sleep(0.2)
-                    check(not sa.of("receipt"), "routing isolation: a never receives b commit", sa.events)
-                    after_a, after_b = a.ok("resync")["result"], b.ok("resync")["result"]
-                    check(after_a["cursor"] == baseline_a["cursor"] and after_b["cursor"] > baseline_b["cursor"],
-                          "routing isolation: only b cursor advances", [baseline_a, baseline_b, after_a, after_b])
-                    check(seen[0]["cursor"] <= after_b["cursor"], "b event cursor belongs to b resync", seen)
-                    check("only-b" not in ra.state(da)[2] and "only-b" in {node["id"] for node in after_b[V.GS][db["id"]]["nodes"]},
-                          "routing isolation: identical document ids remain owner local")
-                    b.refused("owner.select", {"name": "missing"}, "owner_unknown", "unknown owner")
-                    check(b.ok("resync")["result"]["host_incarnation"] == before_b["host_incarnation"],
-                          "failed selection retains binding")
-                    b.ok("owner.select", {"name": "a"})
-                    check(b.ok("resync")["result"]["host_incarnation"] == before_a["host_incarnation"],
-                          "request connection rebinds")
-                    b.ok("owner.select", {"name": "b"})
-                    # No concurrent reader: inspect the old terminator, reply,
-                    # and new subscription in exact wire order.
-                    rebinding = Stream(path, {"kinds": ["receipt"]}, read=False, owner="a")
-                    stack.callback(rebinding.close)
-                    rw = rebinding.wire
-                    rw.sock.settimeout(5)
-                    rw.refused("owner.select", {"name": "missing"}, "owner_unknown", "failed subscribed selection")
-                    closed = rw.line(json.dumps({"id": "rebind", "op": "owner.select", "args": {"name": "b"}}))
-                    check(closed == {"event": {"kind": "closed"}}, "old stream closes before select reply", closed)
-                    reply = Wire.observe(json.loads(rw.file.readline()))
-                    check(reply == {"id": "rebind", "ok": True, "result": {"name": "b"}}, "rebind answers after closure", reply)
-                    rw.ok("events.subscribe", {"kinds": ["receipt"]})
-                    rb.commit(db, "after-rebind")
-                    event = Wire.observe(json.loads(rw.file.readline()))
-                    check(event.get("event", {}).get("detail", {}).get("revision_after") == db["revision"],
-                          "new subscription observes selected owner after rebind", event)
-
-                    # r2's four product claims. Host operations never select
-                    # an owner, even on the fixture with a default.
-                    host_wire = wire()
-                    host_result = host_wire.call("routed.inventory")
-                    catalog = host_wire.ok("registry.discover")["result"]
-                    check(host_result.get("ok") is True and any(
-                        op["name"] == "routed.inventory" and op["provider"] == "routed"
-                        for op in catalog["operations"]),
-                        "routing host operations: answer and discover before selection", [host_result, catalog])
-                    labelled = wire()
-                    labelled.ok("owner.select", {"name": "b", "client": "presence-r2"})
-                    attached = host_wire.ok("owner.list")["result"]["owners"]
-                    labelled.file.close()
-                    labelled.sock.close()
-                    deadline = time.time() + 3
-                    while True:
-                        released = host_wire.ok("owner.list")["result"]["owners"]
-                        if not any("presence-r2" in row.get("attached", []) for row in released) or time.time() >= deadline:
-                            break
-                        time.sleep(0.02)
-                    check(any(row["name"] == "b" and "presence-r2" in row.get("attached", []) for row in attached)
-                          and not any("presence-r2" in row.get("attached", []) for row in released),
-                          "routing selection metadata: label attached then released on disconnect", [attached, released])
-                    refused = host_wire.call("owner.select", {"name": "missing"})
-                    # owner_required is checked on the no-default fixture below.
-                    selection_details = refused.get("error", {}).get("details")
-                    retiring = Stream(path, {"kinds": ["receipt"]}, read=False, owner="b")
-                    stack.callback(retiring.close)
-                    retiring.wire.sock.settimeout(3)
-                    host_wire.ok("routed.retire", {"name": "b"})
-                    try:
-                        closed = Wire.observe(json.loads(retiring.wire.file.readline()))
-                    except (OSError, ValueError):
-                        closed = None
-                    retired = b.call("resync")
-                    other = a.call("resync")
-                    check(closed == {"event": {"kind": "closed"}} and
-                          retired.get("error", {}).get("code") == "owner_retired" and
-                          retired.get("error", {}).get("details") == {"name": "b"} and other.get("ok") is True,
-                          "routing owner retirement: closes subscription, refuses retired owner, preserves other owner",
-                          [closed, retired, other])
-                    host_wire.ok("routed.revive", {"name": "b"})
-                    names = [row["name"] for row in host_wire.ok("owner.list")["result"]["owners"]]
-                    check("b" in names, "routing owner reuse: replacement is listed", names)
-                    still_retired = b.call("resync")
-                    check(still_retired.get("error", {}).get("code") == "owner_retired",
-                          "routing owner reuse: old connection stays retired", still_retired)
-                    b.ok("owner.select", {"name": "b"})
-                    replacement = b.ok("resync")["result"]
-                    check(replacement["host_incarnation"] != before_b["host_incarnation"],
-                          "routing owner reuse: fresh owner incarnation", replacement)
-                    new_doc = rb.p.open(b, "replacement")
-                    response = rb.p.write(rb, new_doc, [rb.p.new_edit("new-owner")])
-                    check(response.get("ok") is True and
-                          response.get("receipt", {}).get("revision_after") == new_doc["revision"] + 1,
-                          "routing owner reuse: replacement commit carries its receipt", response)
-        finally:
-            host.stop()
-        host = run.p.serve_host([binary, "serve", "--socket", upstream, "--routed", "--no-default"], os.path.join(work, "host.log"))
-        try:
-            w = Wire(upstream)
-            try:
-                check(w.ok("owner.list")["result"]["default"] is None, "no-default inventory")
-                required = w.refused("resync", {}, "owner_required", "selection required")
-                check(selection_details == {"name": "missing", "fix": "owner.list"} and
-                      required.get("details") == {"owners": ["a", "b"], "fix": "owner.select"},
-                      "routing refusal details: selection and owner_required preserve router details", [selection_details, required])
-                w.ok("owner.select", {"name": "b"})
-                w.ok("resync")
-            finally:
-                w.file.close()
-                w.sock.close()
-            # A detach needs no owner (T-12145 gap 5): a control connection
-            # that never selected closes with `detached`, not owner_required,
-            # and the server ends the connection.
-            with run.front(upstream) as path:
-                control = Wire(path)
-                try:
-                    detached = control.call("session.shutdown", {})
-                    check(detached.get("ok") is True and detached.get("result") == {"detached": True},
-                          "routing detach: session.shutdown needs no owner", detached)
-                    check(control.file.readline() == "", "routing detach: the server closes the detached connection", None)
-                finally:
-                    control.file.close()
-                    control.sock.close()
-        finally:
-            host.stop()
-
-
-def _routing_v3(run):
     """wire v3: two owners, one socket; each request names its owner, and a
     subscribe's stream stays with the owner it named."""
     binary = os.path.join(REPO, "target", "debug", "cardo-proof")
@@ -6302,14 +5291,13 @@ def owners(run):
             host.stop()
 
 
-V2_CLASSES.append(routing)
+SOCKET_CLASSES.append(routing)
 RED_CLASSES.append("routing")
 RED_CLAIMS["routing"] = "routing owner retirement:"
 RED_LEGS["routing"] = [("routing", "routing owner retirement:"),
-                       ("owner_inspect", "routing owner inspect:"),
                        ("unowned_detach", "routing detach: session.shutdown needs no owner")]
 # Protocol 3 only: per-request owner addressing on the routed fixture.
-V2_CLASSES.append(owners)
+SOCKET_CLASSES.append(owners)
 RED_CLASSES.append("owners")
 RED_CLAIMS["owners"] = "each owner answers its own graph"
 
@@ -6416,12 +5404,8 @@ def _held_answers(run, plan, catalog, fixture, missing, reference, routed):
             plan.meta(row, operation=held_op, kind=kind)
         seen["held"] = sorted(expected)
     with plan.row("H1b", "the protocol's calls_outstanding declaration"):
-        if V.v3:
-            check(not any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
-                  "held discovery: protocol 3 has no calls_outstanding (no owner.select)", catalog["errors"])
-        else:
-            check(any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
-                  "held discovery: calls_outstanding is a base error", catalog["errors"])
+        check(not any(e["code"] == "calls_outstanding" for e in catalog["errors"]),
+              "held discovery: protocol 3 has no calls_outstanding (no owner.select)", catalog["errors"])
 
     with contextlib.ExitStack() as stack:
         def connection(path):
@@ -6535,20 +5519,19 @@ def _held_answers(run, plan, catalog, fixture, missing, reference, routed):
 
 def _routed_held(stack, connection, send, receive, path, hold):
     routed = connection(path)
-    if V.v3:
-        # 5 on protocol 3: a held call on one owner does not
-        # hold a request naming the other.
-        probe = Wire(path, owner="b")
-        stack.callback(probe.sock.close)
-        incarnation_b = probe.ok("resync")["result"]["host_incarnation"]
-        hold(routed, "owner")
-        send(routed, "s1", "resync", owner="b")
-        other = receive(routed)
-        check(other.get("id") == "s1" and other.get("ok") is True
-              and other["result"]["host_incarnation"] == incarnation_b,
-              "a request naming owner b answers behind owner a's held call", other)
-        check(receive(routed).get("id") == "h1", "owner a's held answer follows by id")
-        return
+    # 5 on protocol 3: a held call on one owner does not
+    # hold a request naming the other.
+    probe = Wire(path, owner="b")
+    stack.callback(probe.sock.close)
+    incarnation_b = probe.ok("resync")["result"]["host_incarnation"]
+    hold(routed, "owner")
+    send(routed, "s1", "resync", owner="b")
+    other = receive(routed)
+    check(other.get("id") == "s1" and other.get("ok") is True
+          and other["result"]["host_incarnation"] == incarnation_b,
+          "a request naming owner b answers behind owner a's held call", other)
+    check(receive(routed).get("id") == "h1", "owner a's held answer follows by id")
+    return
     routed.ok("owner.select", {"name": "a"})
     hold(routed, "select")
     send(routed, "s1", "owner.select", {"name": "b"})
@@ -6651,7 +5634,7 @@ def _held_cancellation(run, fixture, operations, connection, hold, receive, seen
                  _key_of(case, declared["field"], held.args), failure, stem, seen)
 
 
-V2_CLASSES.append(held_answers)
+SOCKET_CLASSES.append(held_answers)
 RED_CLASSES.append("held_answers")
 RED_BREAKS["held_answers"] = "held"
 RED_CLAIMS["held_answers"] = "the fast call answers before the held call"
@@ -6803,7 +5786,7 @@ def batch(run):
             p.idempotent_reload(wire)
 
 
-V2_CLASSES.append(batch)
+SOCKET_CLASSES.append(batch)
 RED_CLASSES.append("batch")
 RED_LEGS["batch"] = [("batch_partial", "no call of a refused batch lands"),
                      ("batch_blind", ("a later call sees what an earlier one left",
@@ -6820,8 +5803,6 @@ def prove_red(args, profile, workdir):
     selected = [name for name in classes if not args.only or name in args.only]
     if profile.name != "cardo":
         selected = [name for name in selected if name not in ("routing", "owners")]
-    if not V.v3:
-        selected = [name for name in selected if name not in ("owners", "batch")]
     wire = Wire(args.socket)
     try:
         if not graph_available(Run(wire, profile, workdir)):
@@ -6856,8 +5837,6 @@ def prove_red(args, profile, workdir):
         legs = RED_LEGS.get(name) or [(RED_BREAKS.get(name, name), RED_CLAIMS.get(name, ""))]
         if name == "batch" and readonly_batch:
             legs = [("batch_readonly", "an ingest-only batch refusal: details.violations")]
-        if V.v3:  # protocol 3 removed the owner-dialect inspect (wire v3)
-            legs = [leg for leg in legs if leg[0] != "owner_inspect"]
         proofs.extend((name, mode, claim, len(legs) > 1) for mode, claim in legs)
 
     def prove(slot, proof):
@@ -6939,14 +5918,13 @@ def slots(args, profile, workdir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", choices=["cardo", "cardo-ui", "arris", "foundry", "aspd", "praesidium"], required=True)
-    parser.add_argument("--fixture", help="foundry: the kernel's FOUNDRY_WRKP_FIXTURE file")
+    subject = parser.add_mutually_exclusive_group(required=True)
+    subject.add_argument("--target", choices=["cardo", "cardo-ui", "praesidium"])
+    subject.add_argument("--profile", help="Python file exporting Profile(workdir)")
     parser.add_argument("--socket", dest="sockets", action="append", default=[],
                         help="the host's socket (praesidium defaults to the installed local kernel); repeat it "
                              "to grade across several hosts of one build and flags, each socket in its own "
                              "directory: each host runs its share of the classes one at a time")
-    parser.add_argument("--aspd-release", help="aspd: the ASP release whose raspd the suite serves "
-                                               "(default: the system aspd namespace's selected release)")
     parser.add_argument("--workdir", required=True)
     parser.add_argument("--artifact-dir", default=os.path.join(REPO, "var", "ingest-e2e"),
                         help="where the ingest class writes its <timestamp>.json")
@@ -6954,41 +5932,33 @@ def main():
     parser.add_argument("--prove-red", action="store_true", help="run each RED_CLASSES class under its break; expect red")
     parser.add_argument("--log-dir", default=os.path.join(REPO, "var", "wire-red"),
                         help="with --prove-red: where <class>.red.log goes")
-    parser.add_argument("--protocol", type=int, choices=[2, 3], default=2,
-                        help="the wire protocol to grade (praesidium always detects it through discovery)")
+    parser.add_argument("--protocol", type=int, choices=[3], default=3,
+                        help="wire protocol (3)")
     args = parser.parse_args()
     args.socket = args.sockets[0] if args.sockets else None
     if len({os.path.dirname(os.path.realpath(path)) for path in args.sockets}) < len(args.sockets):
         parser.error("each --socket needs its own directory (the red leg's break proxies listen beside it)")
-    if args.protocol == 3 and args.target not in ("cardo", "cardo-ui", "praesidium"):
-        parser.error(f"--protocol 3 is supported by cardo, cardo-ui and praesidium; {args.target} speaks protocol 2")
     os.makedirs(args.workdir, exist_ok=True)
     workdir = os.path.realpath(args.workdir)
     if args.target == "praesidium":
         if args.prove_red:
             parser.error("the live read-only suite has no scratch mutation/break fixture")
         return praesidium_live.grade(args)
-    V.set(args.protocol)
-    if args.target == "foundry":
-        if not args.fixture:
-            parser.error("--target foundry needs --fixture (the kernel's FOUNDRY_WRKP_FIXTURE)")
-        profile = FoundryProfile(workdir, os.path.realpath(args.fixture))
-    elif args.target == "aspd":
-        release = args.aspd_release or AspdProfile.installed_release()
-        profile = AspdProfile(workdir, os.path.realpath(release) if release else None)
-        if not profile.host_binary or not os.path.exists(profile.host_binary):
-            print(f"SKIP  aspd: no raspd in the release {release}")
-            return 0
-        args.socket = profile.start()
-        args.sockets = [args.socket]
-        try:
-            return (prove_red if args.prove_red else grade)(args, profile, workdir)
-        finally:
-            profile.stop()
-    else:
-        profile = {"cardo": CardoProfile, "cardo-ui": UiProfile, "arris": ArrisProfile}[args.target](workdir)
     if not args.socket:
-        parser.error(f"--target {args.target} needs --socket")
+        parser.error("a served profile needs --socket")
+    if args.profile:
+        path = os.path.realpath(args.profile)
+        sys.path.insert(0, os.path.dirname(path))
+        spec = importlib.util.spec_from_file_location("cardo_product_profile", path)
+        if spec is None or spec.loader is None:
+            parser.error("--profile must name a Python module")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        profile = module.Profile(workdir)
+        args.target = profile.name
+    else:
+        profile = {"cardo": CardoProfile, "cardo-ui": UiProfile}[args.target](workdir)
     if args.prove_red:
         return prove_red(args, profile, workdir)
     return grade(args, profile, workdir)
@@ -7014,11 +5984,8 @@ def _not_applicable(args, name, profile, has_graph, writes, generic, attachable,
         return f"N/A   {args.target} {name}: the suite serves no ledger source for this target"
     if name == "routing" and profile.name != "cardo":
         return f"N/A   {args.target} {name}: no two-owner routing fixture"
-    if name == "batch" and not V.v3:
-        return f"N/A   {args.target} {name}: graph.batch is protocol 3's"
-    if name == "owners" and not (V.v3 and profile.name == "cardo"):
-        return f"N/A   {args.target} {name}: " + ("no two-owner routing fixture" if V.v3 else
-               "protocol 2 selects an owner per connection; per-request owners are protocol 3")
+    if name == "owners" and profile.name != "cardo":
+        return f"N/A   {args.target} {name}: no two-owner routing fixture"
     if name in RESTART_CLASSES and not profile.host_binary:
         return f"N/A   {args.target} {name}: the suite starts no host for this target"
     if profile.unavailable(name):
@@ -7044,10 +6011,9 @@ def grade(args, profile, workdir, report=None):
     report.host("graded", socket=args.socket, normal_release=True)
     Wire.observed_refusals.clear()
     Wire.refusal_examples.clear()
-    classes = CLASSES + (V2_CLASSES if profile.WIRE == 2 else [])
+    classes = CLASSES + (SOCKET_CLASSES if profile.WIRE == 2 else [])
     checks = [(f.__name__, f) for f in classes] + [(name, globals()[name]) for name in profile.EXTRA + profile.CELLS]
-    if V.v3:
-        checks.append(("refusal_shape", refusal_shape))
+    checks.append(("refusal_shape", refusal_shape))
     # Discovery grades last, including profile extras and cells.
     checks = [row for row in checks if row[0] != "discovery"] + [("discovery", discovery)]
     try:
@@ -7187,4 +6153,5 @@ def _grade(args, profile, workdir, report, explicit, checks):
 
 
 if __name__ == "__main__":
+    sys.modules["wire_suite"] = sys.modules[__name__]
     sys.exit(main())

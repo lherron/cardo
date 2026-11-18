@@ -28,7 +28,14 @@ impl Server {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let socket = dir.join("host.sock");
-        let mut args = vec!["serve", "--socket", socket.to_str().unwrap()];
+        let root = dir.join("root");
+        let mut args = vec![
+            "serve",
+            "--socket",
+            socket.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+        ];
         if routed {
             args.push("--routed");
         }
@@ -105,7 +112,14 @@ struct Conn(BufReader<UnixStream>);
 
 impl Conn {
     fn ask(&mut self, op: &str, args: Value) -> Value {
-        let line = json!({"id": op, "op": op, "args": args});
+        self.ask_owner(op, args, None)
+    }
+
+    fn ask_owner(&mut self, op: &str, args: Value, owner: Option<&str>) -> Value {
+        let mut line = json!({"id": op, "op": op, "args": args});
+        if let Some(owner) = owner {
+            line["owner"] = json!(owner);
+        }
         writeln!(self.0.get_mut(), "{line}").expect("write request");
         let mut answer = String::new();
         self.0.read_line(&mut answer).expect("read answer");
@@ -167,14 +181,14 @@ fn kinds(server: &Server, base: usize, graph: &str) {
         c.ok("events.subscribe", json!({}));
     });
     measure(server, base, "query.subscribe", |c| {
-        c.ok("query.subscribe", json!({"document_id": graph}));
+        c.ok("query.subscribe", json!({"graph": graph}));
     });
 }
 
 fn open_graph(server: &Server, graph: &str) {
     server.connect().ok(
-        "document.open",
-        json!({"document_id": graph, "durability": {"mode": "none"}, "rebuildable": true}),
+        "graph.open",
+        json!({"graph": graph, "durability": {"mode": "none"}, "rebuildable": true}),
     );
 }
 
@@ -192,32 +206,36 @@ fn routed_connection_costs_one_descriptor() {
     open_graph(&server, "fds");
     let base = baseline(&server);
     kinds(&server, base, "fds");
-    measure(&server, base, "owner.select", |c| {
-        c.ok("owner.select", json!({"name": "b"}));
-        c.ok("resync", json!({}));
-    });
-    // Subscribed, then rebound by a selection, then subscribed again.
-    measure(&server, base, "rebind", |c| {
-        c.ok("events.subscribe", json!({}));
-        let line = json!({"id": "select", "op": "owner.select", "args": {"name": "a"}});
-        writeln!(c.0.get_mut(), "{line}").expect("write select");
-        let mut closed = false;
-        for _ in 0..64 {
-            let mut next = String::new();
-            c.0.read_line(&mut next).expect("read rebind");
-            let next: Value = serde_json::from_str(&next).expect("rebind line");
-            if next["event"]["kind"] == "closed" {
-                closed = true;
-            } else if next["id"] == "select" {
-                assert!(closed, "rebind reply before closed: {next}");
-                assert_eq!(next["ok"], true, "{next}");
-                break;
-            }
+    measure(&server, base, "owner per request", |c| {
+        for owner in ["a", "b"] {
+            let answer = c.ask_owner("resync", json!({}), Some(owner));
+            assert_eq!(answer["ok"], true, "{answer}");
         }
-        c.ok("events.subscribe", json!({}));
     });
-    // A detach before any owner returns early from the connection; the
-    // client still holds its end, and the server must hold nothing.
+    // Retirement ends each subscription, leaving one reusable descriptor
+    // per connection until the clients close.
+    let mut retired = server.connect();
+    assert_eq!(
+        retired.ask_owner("events.subscribe", json!({}), Some("b"))["ok"],
+        true
+    );
+    server.connect().ok("routed.retire", json!({"name": "b"}));
+    loop {
+        let mut line = String::new();
+        assert_ne!(retired.0.read_line(&mut line).expect("read retirement"), 0);
+        let event: Value = serde_json::from_str(&line).expect("event");
+        if event["event"]["kind"] == "closed" {
+            break;
+        }
+    }
+    retired.ok("owner.list", json!({}));
+    drop(retired);
+    assert!(
+        server.settle(base) <= base,
+        "retirement leaves no descriptor behind"
+    );
+
+    // Detach returns early, freeing the server fd before the client closes.
     let held: Vec<Conn> = (0..N)
         .map(|_| {
             let mut conn = server.connect();

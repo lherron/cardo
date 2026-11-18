@@ -43,7 +43,7 @@ cargo run --locked -p cardo-proof -- serve --socket /tmp/proof.sock \
 
 ## Conformance
 
-The wire contract is `docs/cardo-wire-v1.md` plus `docs/cardo-wire-v2.md`. `conformance/wire_suite.py` (Python stdlib, black-box over a Unix socket) grades a host against it; `conformance/break_proxy.py` breaks one assertion class at a time to prove each can go red.
+The wire contract is [`docs/cardo-wire-v3.md`](docs/cardo-wire-v3.md). `conformance/wire_suite.py` (Python stdlib, black-box over a Unix socket) grades a host against it; `conformance/break_proxy.py` breaks one assertion class at a time to prove each can go red.
 
 ```sh
 just conformance        # cardo's gate

@@ -6,7 +6,7 @@ use cardo_core::schema::{ObjectSchema, Schema};
 use cardo_core::{Format, OperationDeclaration, OperationKind, ProviderDeclarations};
 use cardo_runtime::core_adapter::{CoreAdapter, OperationBinding, OperationResult};
 use cardo_runtime::service::*;
-use cardo_runtime::wire;
+use cardo_runtime::wire3 as wire;
 use crossbeam_channel::Sender;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -227,7 +227,7 @@ fn a_hooked_op_without_a_target_runs_at_current_and_nothing_else_changes() {
     let dir = std::env::temp_dir().join(format!("cardo-wire-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("socket dir");
     let socket = dir.join("s.sock");
-    let server = wire::bind(client, &socket)
+    let server = wire::bind(client, "demo", &socket)
         .expect("bind")
         .with_current(|op| (op == "demo.hooked").then(|| "one".to_string()));
     std::thread::spawn(move || server.run());
@@ -243,7 +243,7 @@ fn a_hooked_op_without_a_target_runs_at_current_and_nothing_else_changes() {
     assert_eq!(answer["error"]["code"], json!("fence_required"), "{answer}");
 
     // An unhooked op with no target keeps its refusal.
-    let answer = ask(&mut connection, "demo.plain", json!({"document_id": "one"}));
+    let answer = ask(&mut connection, "demo.plain", json!({"graph": "one"}));
     assert_eq!(answer["ok"], json!(false), "{answer}");
     assert_eq!(
         answer["error"]["code"],
@@ -260,7 +260,7 @@ fn a_stop_closes_the_socket_and_every_connection_and_run_returns() {
     let dir = std::env::temp_dir().join(format!("cardo-wire-stop-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("socket dir");
     let socket = dir.join("s.sock");
-    let server = wire::bind(client, &socket)
+    let server = wire::bind(client, "demo", &socket)
         .expect("bind")
         .with_current(|op| (op == "demo.hooked").then(|| "one".to_string()));
     let stop = server.stop_handle();
@@ -300,30 +300,11 @@ fn owner_panic_child() {
     };
     let (_owner, client) = host();
     let socket = std::path::Path::new(&dir).join("s.sock");
-    let protocol3 = std::env::var("CARDO_OWNER_PANIC_PROTOCOL").as_deref() == Ok("3");
-    let server = if protocol3 {
-        cardo_runtime::wire3::bind(client, "demo", &socket).expect("bind protocol 3")
-    } else {
-        wire::bind(client, &socket)
-            .expect("bind")
-            .with_current(|op| (op == "demo.panic").then(|| "one".to_string()))
-    };
+    let server = wire::bind(client, "demo", &socket).expect("bind protocol 3");
     std::thread::spawn(move || server.run());
     let mut connection = BufReader::new(UnixStream::connect(&socket).expect("connect"));
-    let args = if protocol3 {
-        writeln!(
-            connection.get_mut(),
-            "{}",
-            json!({"id":"read", "op":"graph.inspect", "args":{"graph":"one"}})
-        )
-        .unwrap();
-        let mut read = String::new();
-        connection.read_line(&mut read).unwrap();
-        let value: Value = serde_json::from_str(&read).unwrap();
-        json!({"target":{"fence":value["result"]["fence"]}})
-    } else {
-        json!({})
-    };
+    let value = ask(&mut connection, "graph.inspect", json!({"graph": "one"}));
+    let args = json!({"target":{"fence":value["result"]["fence"]}});
     writeln!(
         connection.get_mut(),
         "{}",
@@ -397,10 +378,12 @@ fn malformed_wire_input_never_panics() {
     let dir = std::env::temp_dir().join(format!("cardo-wire-fuzz-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("socket dir");
     let socket = dir.join("s.sock");
-    let server = wire::bind(client.clone(), &socket).expect("bind");
+    let server = wire::bind(client.clone(), "demo", &socket).expect("bind");
     std::thread::spawn(move || server.run());
 
-    let lines = fuzz_lines(&client);
+    let mut connection = BufReader::new(UnixStream::connect(&socket).expect("connect"));
+    let catalogue = ask(&mut connection, "registry.discover", json!({}));
+    let lines = fuzz_lines(&client, &catalogue["result"]);
     assert!(lines.len() > 2000, "{} lines", lines.len());
     for line in &lines {
         restore(&client);
@@ -479,12 +462,11 @@ impl Rng {
 /// covered: each op with each field replaced by each hostile value, broken
 /// envelopes and targets, and random byte mutations of well-formed lines.
 /// Lines that could name a filesystem path, and `demo.panic`, are left out.
-fn fuzz_lines(client: &KernelClient) -> Vec<Vec<u8>> {
+fn fuzz_lines(client: &KernelClient, discovery: &Value) -> Vec<Vec<u8>> {
     let snapshot = client.snapshot().expect("snapshot");
     let one = &snapshot.graphs["one"];
-    let fence = json!({"fence": {"kind": "whole_document", "document_id": "one",
+    let fence = json!({"fence": {"kind": "whole_graph", "graph": "one",
         "session": one.session_token, "revision": one.revision}});
-    let discovery = call(client, "registry.discover", json!({}));
     let operations = discovery["operations"].as_array().expect("operations");
     let deep = format!("{}{}", "[".repeat(5000), "]".repeat(5000));
     let long = format!("\"{}\"", "a".repeat(100_000));
@@ -516,34 +498,28 @@ fn fuzz_lines(client: &KernelClient) -> Vec<Vec<u8>> {
     .collect();
     let seeds: BTreeMap<&str, Value> = BTreeMap::from([
         ("ids.provision", json!({"count": 2, "target": fence})),
-        ("document.undo", json!({"target": fence})),
-        ("document.redo", json!({"target": fence})),
+        ("graph.undo", json!({"target": fence})),
+        ("graph.redo", json!({"target": fence})),
         ("demo.hooked", json!({"target": fence})),
         ("demo.plain", json!({"target": fence})),
         (
-            "document.query",
-            json!({"document_id": "one", "type": "x", "where": {"a": 1},
+            "graph.query",
+            json!({"graph": "one", "type": "x", "where": {"a": 1},
                    "fields": ["a.b"], "order": [{"field": "a", "dir": "desc"}], "limit": 5}),
         ),
-        ("query.subscribe", json!({"document_id": "one", "limit": 5})),
+        ("query.subscribe", json!({"graph": "one", "limit": 5})),
         (
             "events.subscribe",
-            json!({"documents": ["one"], "kinds": ["receipt"], "after": 0}),
+            json!({"graphs": ["one"], "kinds": ["receipt"], "after": 0}),
         ),
         (
             "ingest.attach",
-            json!({"document_id": "one", "binding": "b", "operation": "demo.feed",
+            json!({"graph": "one", "binding": "b", "operation": "demo.feed",
                    "config": {}, "interval_ms": 60000}),
         ),
-        (
-            "ingest.detach",
-            json!({"document_id": "one", "binding": "b"}),
-        ),
-        ("ingest.wake", json!({"document_id": "one", "binding": "b"})),
-        (
-            "ingest.status",
-            json!({"document_id": "one", "binding": "b"}),
-        ),
+        ("ingest.detach", json!({"graph": "one", "binding": "b"})),
+        ("ingest.wake", json!({"graph": "one", "binding": "b"})),
+        ("ingest.status", json!({"graph": "one", "binding": "b"})),
         ("registry.disable", json!({"provider": "nobody"})),
         (
             "node.set",
@@ -567,13 +543,13 @@ fn fuzz_lines(client: &KernelClient) -> Vec<Vec<u8>> {
     let mut wellformed = Vec::new();
     for entry in operations {
         let op = entry["name"].as_str().expect("op name");
-        if matches!(op, "document.save" | "demo.panic") {
+        if matches!(op, "graph.save" | "demo.panic") {
             continue;
         }
         let seed: BTreeMap<String, String> = seeds
             .get(op)
             .cloned()
-            .unwrap_or_else(|| json!({"document_id": "one"}))
+            .unwrap_or_else(|| json!({"graph": "one"}))
             .as_object()
             .expect("seed object")
             .iter()
@@ -647,27 +623,6 @@ fn fuzz_lines(client: &KernelClient) -> Vec<Vec<u8>> {
     lines
 }
 
-fn call(client: &KernelClient, operation: &str, arguments: Value) -> Value {
-    let reply = client
-        .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
-            provider_directory: None,
-            connection: None,
-            caller: None,
-            operation: operation.into(),
-            arguments,
-            persistence: None,
-            cause: None,
-        })))
-        .expect("admitted")
-        .reply
-        .recv()
-        .expect("reply");
-    match reply.outcome {
-        RequestOutcome::Command(CommandOutcome::Succeeded { value }) => value,
-        other => panic!("{operation}: {other:?}"),
-    }
-}
-
 /// A kernel socket is owner-only whatever the process umask (Foundry
 /// stage B, T-13727): no group or other bits.
 #[test]
@@ -677,7 +632,7 @@ fn a_kernel_socket_is_owner_only() {
     let dir = std::env::temp_dir().join(format!("cardo-mode-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("socket dir");
     let socket = dir.join("m.sock");
-    let _server = wire::bind(client, &socket).expect("bind");
+    let _server = wire::bind(client, "demo", &socket).expect("bind");
     let mode = std::fs::metadata(&socket)
         .expect("socket")
         .permissions()

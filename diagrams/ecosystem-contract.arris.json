@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "ecosystem-contract",
-  "revision": 13,
+  "revision": 14,
   "nodes": [
     {
       "id": "card.neutral",
@@ -37,7 +37,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "clients.group"
@@ -47,9 +47,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Clients of one socket",
+        "plane_index": 0,
         "order": 5,
-        "order_authored": true,
+        "display_name": "Clients",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -58,11 +59,10 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "name": "Clients of one socket",
+        "name": "Clients",
         "presentation": {
           "caption": "clients.caption",
           "group": "clients.group",
@@ -76,7 +76,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "clients.group"
@@ -86,16 +86,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "clients.shape"
-          }
-        ],
-        "display_name": "clients.caption",
+        "plane_index": 0,
         "order": 4,
-        "order_authored": true,
+        "display_name": "clients.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -104,13 +98,19 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "clients.shape",
+            "output_port": "caption"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -124,18 +124,18 @@
         "padding": 20.0,
         "runs": [
           {
-            "end": 21,
+            "start": 0,
+            "end": 7,
             "face": "cond.semibold",
             "fill": {
               "token": "lead"
             },
             "size": 11.0,
-            "start": 0,
             "tracking": 1.1
           }
         ],
         "size": 11.5,
-        "text": "CLIENTS OF ONE SOCKET",
+        "text": "CLIENTS",
         "tracking": 0.0,
         "vertical_align": "top"
       }
@@ -146,7 +146,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -156,9 +156,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Clients of one socket",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Clients"
       },
       "payload": {}
     },
@@ -168,7 +168,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "clients.group"
@@ -178,9 +178,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Clients of one socket",
+        "plane_index": 0,
         "order": -10,
-        "order_authored": true,
+        "display_name": "Clients",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -189,18 +190,17 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "ground"
+            "style": "ground",
+            "slot": "colour"
           },
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "ground"
+            "style": "ground",
+            "slot": "colour"
           }
         ]
       },
@@ -241,7 +241,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -251,9 +251,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Membership is graded: kernels pass the wire, hosts pass it with their UI document",
+        "plane_index": 0,
         "order": 0,
-        "order_authored": true,
+        "display_name": "Membership is graded: kernels pass the wire, hosts pass it with their UI document",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -262,27 +263,26 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
         "direction": "LR",
         "legend_labels": [
           {
-            "label": "host verb (no document)",
-            "role": "architecture.control_flow"
+            "role": "architecture.control_flow",
+            "label": "unfenced host operation"
           },
           {
-            "label": "binding / reference",
-            "role": "architecture.dependency"
+            "role": "architecture.dependency",
+            "label": "declared address field"
           },
           {
-            "label": "domain verb (fences on a kernel doc)",
-            "role": "architecture.flow"
+            "role": "architecture.flow",
+            "label": "domain operation"
           },
           {
-            "label": "view verb (fences on ui)",
-            "role": "architecture.result"
+            "role": "architecture.result",
+            "label": "UI graph operation"
           }
         ],
         "presentation": {
@@ -301,10 +301,10 @@
           "subtitle": "diagram.subtitle",
           "title": "diagram.title"
         },
-        "stamp": "R5.1 · 2026-11-15",
-        "subtitle": "cardo ecosystem contract v1 · r5.1 approved 2026-10-19, amended 2026-11-02 · wire v2 phases 1–3 built",
+        "stamp": "2026-11-18",
+        "subtitle": "Protocol 3 · per-request owners and unfenced host operations",
         "theme": "transit",
-        "title": "Membership is graded: kernels pass the wire, hosts pass it with their UI document"
+        "title": "Loggia routes operations to Cardo mounts"
       }
     },
     {
@@ -312,8 +312,8 @@
       "type": "arris.styled_text",
       "schema_version": 1,
       "provider": "arris.reference-core",
-      "created_revision": 9,
-      "updated_revision": 9,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -323,24 +323,24 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 107,
         "display_name": "diagram.legend.0",
-        "order": 91,
-        "order_authored": true,
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
-              1474.366,
-              43.59975
+              1570.3925,
+              43.2375
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -352,7 +352,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 11.5,
-        "text": "domain verb (fences on a kernel doc)",
+        "text": "domain operation",
         "tracking": 0.0
       }
     },
@@ -361,8 +361,8 @@
       "type": "arris.scenario.line_sample",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 9,
-      "updated_revision": 9,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -372,31 +372,31 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 106,
         "display_name": "diagram.legend.0.sample",
-        "order": 90,
-        "order_authored": true,
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
-              1440.366,
+              1536.3925,
               51.0
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "hue.cobalt.line"
+            "style": "hue.cobalt.line",
+            "slot": "colour"
           }
         ]
       },
       "payload": {
         "head": true,
         "length": 24.0,
-        "stroke": "#5C7BD9",
+        "stroke": "#5875CF",
         "width": 1.5
       }
     },
@@ -405,8 +405,8 @@
       "type": "arris.styled_text",
       "schema_version": 1,
       "provider": "arris.reference-core",
-      "created_revision": 9,
-      "updated_revision": 9,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -416,24 +416,24 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 109,
         "display_name": "diagram.legend.1",
-        "order": 93,
-        "order_authored": true,
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
-              1474.366,
-              65.59975
+              1570.3925,
+              65.1685
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -445,7 +445,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 11.5,
-        "text": "view verb (fences on ui)",
+        "text": "UI graph operation",
         "tracking": 0.0
       }
     },
@@ -454,8 +454,8 @@
       "type": "arris.scenario.line_sample",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 9,
-      "updated_revision": 9,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -465,31 +465,31 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 108,
         "display_name": "diagram.legend.1.sample",
-        "order": 92,
-        "order_authored": true,
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
-              1440.366,
+              1536.3925,
               73.0
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "hue.viridian.line"
+            "style": "hue.viridian.line",
+            "slot": "colour"
           }
         ]
       },
       "payload": {
         "head": true,
         "length": 24.0,
-        "stroke": "#2E9C84",
+        "stroke": "#288873",
         "width": 1.5
       }
     },
@@ -498,8 +498,8 @@
       "type": "arris.styled_text",
       "schema_version": 1,
       "provider": "arris.reference-core",
-      "created_revision": 9,
-      "updated_revision": 9,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -509,24 +509,24 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 111,
         "display_name": "diagram.legend.2",
-        "order": 95,
-        "order_authored": true,
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
-              1474.366,
-              87.59975
+              1570.3925,
+              87.2375
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -538,7 +538,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 11.5,
-        "text": "host verb (no document)",
+        "text": "unfenced host operation",
         "tracking": 0.0
       }
     },
@@ -547,8 +547,8 @@
       "type": "arris.scenario.line_sample",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 9,
-      "updated_revision": 9,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -558,24 +558,24 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 110,
         "display_name": "diagram.legend.2.sample",
-        "order": 94,
-        "order_authored": true,
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
-              1440.366,
+              1536.3925,
               95.0
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "hue.vermilion.line"
+            "style": "hue.vermilion.line",
+            "slot": "colour"
           }
         ]
       },
@@ -586,7 +586,7 @@
         ],
         "head": true,
         "length": 24.0,
-        "stroke": "#E0754C",
+        "stroke": "#BA613F",
         "width": 1.25
       }
     },
@@ -595,8 +595,8 @@
       "type": "arris.styled_text",
       "schema_version": 1,
       "provider": "arris.reference-core",
-      "created_revision": 9,
-      "updated_revision": 9,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -606,24 +606,24 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 113,
         "display_name": "diagram.legend.3",
-        "order": 97,
-        "order_authored": true,
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
-              1474.366,
-              109.1685
+              1570.3925,
+              109.8125
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -635,7 +635,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 11.5,
-        "text": "binding / reference",
+        "text": "declared address field",
         "tracking": 0.0
       }
     },
@@ -644,8 +644,8 @@
       "type": "arris.scenario.line_sample",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 9,
-      "updated_revision": 9,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -655,24 +655,24 @@
         }
       },
       "domain_attributes": {
+        "plane_index": 0,
+        "order": 112,
         "display_name": "diagram.legend.3.sample",
-        "order": 96,
-        "order_authored": true,
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
-              1440.366,
+              1536.3925,
               117.0
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "hue.graphite.line"
+            "style": "hue.graphite.line",
+            "slot": "colour"
           }
         ]
       },
@@ -683,7 +683,7 @@
         ],
         "head": false,
         "length": 24.0,
-        "stroke": "#7D8898",
+        "stroke": "#707A89",
         "width": 1.25
       }
     },
@@ -737,7 +737,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -747,24 +747,24 @@
         }
       },
       "domain_attributes": {
-        "display_name": "stamp",
+        "plane_index": 0,
         "order": 3,
-        "order_authored": true,
+        "display_name": "stamp",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
-              1704.3575,
+              1736.26,
               45.0625
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "silver"
+            "style": "silver",
+            "slot": "colour"
           }
         ]
       },
@@ -776,7 +776,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 9.5,
-        "text": "R5.1 · 2026-11-15",
+        "text": "2026-11-18",
         "tracking": 0.9
       }
     },
@@ -786,7 +786,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -796,9 +796,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "subtitle",
+        "plane_index": 0,
         "order": 2,
-        "order_authored": true,
+        "display_name": "subtitle",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -807,13 +808,12 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -825,7 +825,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 14.0,
-        "text": "cardo ecosystem contract v1 · r5.1 approved 2026-10-19, amended 2026-11-02 · wire v2 phases 1–3 built",
+        "text": "Protocol 3 · per-request owners and unfenced host operations",
         "tracking": 0.0
       }
     },
@@ -835,7 +835,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -845,9 +845,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "title",
+        "plane_index": 0,
         "order": 1,
-        "order_authored": true,
+        "display_name": "title",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -856,13 +857,12 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "graphite"
+            "style": "graphite",
+            "slot": "colour"
           }
         ]
       },
@@ -874,7 +874,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 28.0,
-        "text": "Membership is graded: kernels pass the wire, hosts pass it with their UI document",
+        "text": "Loggia routes operations to Cardo mounts",
         "tracking": -0.4
       }
     },
@@ -1328,7 +1328,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "hostverbs.group"
@@ -1338,9 +1338,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Host verbs",
+        "plane_index": 0,
         "order": 39,
-        "order_authored": true,
+        "display_name": "Loggia mount",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1349,17 +1350,16 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "plugins, logs, screenshots, eval",
+        "body": "Plugin reload, screenshots, eval",
         "bullets": [],
         "emphasis": false,
         "icon": "",
         "kicker": "CONTROL · HOST",
         "meta": "",
-        "name": "Host verbs",
+        "name": "Loggia mount",
         "presentation": {
           "caption": "hostverbs.caption",
           "group": "hostverbs.group",
@@ -1375,7 +1375,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "hostverbs.group"
@@ -1385,16 +1385,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "hostverbs.shape"
-          }
-        ],
-        "display_name": "hostverbs.caption",
+        "plane_index": 0,
         "order": 37,
-        "order_authored": true,
+        "display_name": "hostverbs.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1403,13 +1397,19 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "hostverbs.shape",
+            "output_port": "caption"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -1423,56 +1423,56 @@
         "padding": 8.0,
         "runs": [
           {
+            "start": 0,
             "end": 1,
             "face": "mono.regular",
+            "size": 10.0,
+            "tracking": 6.0,
             "fill": {
               "token": "hue.vermilion.ink"
-            },
-            "size": 10.0,
-            "start": 0,
-            "tracking": 6.0
+            }
           },
           {
+            "start": 1,
             "end": 15,
             "face": "cond.semibold",
+            "size": 9.5,
+            "tracking": 0.9,
             "fill": {
               "token": "hue.vermilion.ink"
-            },
-            "size": 9.5,
-            "start": 1,
-            "tracking": 0.9
+            }
           },
           {
-            "end": 16,
-            "start": 15
+            "start": 15,
+            "end": 16
           },
           {
-            "end": 26,
+            "start": 16,
+            "end": 28,
             "face": "sans.semibold",
             "fill": {
               "token": "graphite"
             },
             "size": 14.0,
-            "start": 16,
             "tracking": 0.0
           },
           {
-            "end": 27,
-            "start": 26
+            "start": 28,
+            "end": 29
           },
           {
-            "end": 59,
+            "start": 29,
+            "end": 61,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 27,
-            "tracking": 0.0
+            }
           }
         ],
         "size": 11.5,
-        "text": " CONTROL · HOST\nHost verbs\nplugins, logs, screenshots, eval",
+        "text": " CONTROL · HOST\nLoggia mount\nPlugin reload, screenshots, eval",
         "tracking": 0.0,
         "vertical_align": "center"
       }
@@ -1483,7 +1483,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "host.group"
@@ -1493,9 +1493,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Host verbs",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Loggia mount"
       },
       "payload": {}
     },
@@ -1504,8 +1504,8 @@
       "type": "arris.scenario.kicker_mark",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 1,
-      "updated_revision": 1,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "hostverbs.group"
@@ -1515,16 +1515,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "layout",
-            "output_port": "text_layout_v2",
-            "producer": "hostverbs.caption"
-          }
-        ],
+        "plane_index": 0,
+        "order": 117,
         "display_name": "hostverbs.mark",
-        "order": 38,
-        "order_authored": true,
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1533,19 +1527,25 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "layout",
+            "producer": "hostverbs.caption",
+            "output_port": "text_layout_v2"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "hue.vermilion.line"
+            "style": "hue.vermilion.line",
+            "slot": "colour"
           }
         ]
       },
       "payload": {
         "caption": "hostverbs.caption",
-        "fill": "#E0754C"
+        "fill": "#BA613F"
       }
     },
     {
@@ -1610,7 +1610,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "hostverbs.group"
@@ -1620,17 +1620,10 @@
         }
       },
       "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "Host verbs",
+        "plane_index": 0,
         "order": 36,
-        "order_authored": true,
+        "display_name": "Loggia mount",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -1639,18 +1632,25 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "paper"
+            "style": "paper",
+            "slot": "colour"
           },
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "hue.vermilion.line"
+            "style": "hue.vermilion.line",
+            "slot": "colour"
           }
         ]
       },
@@ -2138,7 +2138,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "kernel.group"
@@ -2148,9 +2148,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Any domain kernel",
+        "plane_index": 0,
         "order": 49,
-        "order_authored": true,
+        "display_name": "Application kernel",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2159,20 +2160,20 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
+        "body": "",
         "bullets": [
-          "discovery: types, hints, fences_on",
-          "query + subscribe with cursor",
-          "ring replay; generic node verbs"
+          "discovery, graph queries and diffs",
+          "per-request owner and graph",
+          "ring resume and ledger replay"
         ],
         "emphasis": true,
         "icon": "",
         "kicker": "DATASTORE · CARDO",
-        "meta": "cardo-proof · cardo-ui · foundry · arris · aspd · praesidium",
-        "name": "Any domain kernel",
+        "meta": "cardo-proof · Foundry · Arris · raspd · Praesidium",
+        "name": "Application kernel",
         "presentation": {
           "caption": "kernel.caption",
           "group": "kernel.group",
@@ -2188,7 +2189,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "kernel.group"
@@ -2198,16 +2199,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "kernel.shape"
-          }
-        ],
-        "display_name": "kernel.caption",
+        "plane_index": 0,
         "order": 47,
-        "order_authored": true,
+        "display_name": "kernel.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2216,13 +2211,19 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "kernel.shape",
+            "output_port": "caption"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -2236,158 +2237,158 @@
         "padding": 8.0,
         "runs": [
           {
+            "start": 0,
             "end": 1,
             "face": "mono.regular",
+            "size": 10.0,
+            "tracking": 6.0,
             "fill": {
               "token": "hue.graphite.ink"
-            },
-            "size": 10.0,
-            "start": 0,
-            "tracking": 6.0
+            }
           },
           {
+            "start": 1,
             "end": 18,
             "face": "cond.semibold",
+            "size": 9.5,
+            "tracking": 0.9,
             "fill": {
               "token": "hue.graphite.ink"
-            },
-            "size": 9.5,
-            "start": 1,
-            "tracking": 0.9
+            }
           },
           {
-            "end": 19,
-            "start": 18
+            "start": 18,
+            "end": 19
           },
           {
-            "end": 36,
+            "start": 19,
+            "end": 37,
             "face": "sans.semibold",
             "fill": {
               "token": "graphite"
             },
             "size": 14.0,
-            "start": 19,
             "tracking": 0.0
           },
           {
-            "end": 37,
-            "start": 36
-          },
-          {
-            "end": 38,
-            "face": "sans.regular",
-            "fill": {
-              "token": "lead"
-            },
-            "size": 11.5,
             "start": 37,
-            "tracking": 0.0
+            "end": 38
           },
           {
+            "start": 38,
             "end": 39,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 38,
-            "tracking": 3.286
+            }
           },
           {
-            "end": 73,
-            "face": "sans.regular",
-            "fill": {
-              "token": "lead"
-            },
-            "size": 11.5,
             "start": 39,
-            "tracking": 0.0
-          },
-          {
-            "end": 74,
-            "start": 73
-          },
-          {
-            "end": 75,
+            "end": 40,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 3.286,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 74,
-            "tracking": 0.0
+            }
           },
           {
+            "start": 40,
+            "end": 74,
+            "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
+            "fill": {
+              "token": "lead"
+            }
+          },
+          {
+            "start": 74,
+            "end": 75
+          },
+          {
+            "start": 75,
             "end": 76,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 75,
-            "tracking": 3.286
+            }
           },
           {
-            "end": 105,
-            "face": "sans.regular",
-            "fill": {
-              "token": "lead"
-            },
-            "size": 11.5,
             "start": 76,
-            "tracking": 0.0
+            "end": 77,
+            "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 3.286,
+            "fill": {
+              "token": "lead"
+            }
           },
           {
+            "start": 77,
+            "end": 104,
+            "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
+            "fill": {
+              "token": "lead"
+            }
+          },
+          {
+            "start": 104,
+            "end": 105
+          },
+          {
+            "start": 105,
             "end": 106,
-            "start": 105
+            "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
+            "fill": {
+              "token": "lead"
+            }
           },
           {
+            "start": 106,
             "end": 107,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 3.286,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 106,
-            "tracking": 0.0
+            }
           },
           {
-            "end": 108,
-            "face": "sans.regular",
-            "fill": {
-              "token": "lead"
-            },
-            "size": 11.5,
             "start": 107,
-            "tracking": 3.286
-          },
-          {
-            "end": 139,
+            "end": 136,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 108,
-            "tracking": 0.0
+            }
           },
           {
-            "end": 140,
-            "start": 139
+            "start": 136,
+            "end": 137
           },
           {
-            "end": 200,
+            "start": 137,
+            "end": 187,
             "face": "mono.regular",
+            "size": 10.0,
+            "tracking": 0.0,
             "fill": {
               "token": "silver"
-            },
-            "size": 10.0,
-            "start": 140,
-            "tracking": 0.0
+            }
           }
         ],
         "size": 11.5,
-        "text": " DATASTORE · CARDO\nAny domain kernel\n• discovery: types, hints, fences_on\n• query + subscribe with cursor\n• ring replay; generic node verbs\ncardo-proof · cardo-ui · foundry · arris · aspd · praesidium",
+        "text": " DATASTORE · CARDO\nApplication kernel\n• discovery, graph queries and diffs\n• per-request owner and graph\n• ring resume and ledger replay\ncardo-proof · Foundry · Arris · raspd · Praesidium",
         "tracking": 0.0,
         "vertical_align": "center"
       }
@@ -2398,7 +2399,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "graded.group"
@@ -2408,9 +2409,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Any domain kernel",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Application kernel"
       },
       "payload": {}
     },
@@ -2419,8 +2420,8 @@
       "type": "arris.scenario.kicker_mark",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 13,
-      "updated_revision": 13,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "kernel.group"
@@ -2430,16 +2431,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "layout",
-            "output_port": "text_layout_v2",
-            "producer": "kernel.caption"
-          }
-        ],
+        "plane_index": 0,
+        "order": 118,
         "display_name": "kernel.mark",
-        "order": 103,
-        "order_authored": true,
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2448,13 +2443,19 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "layout",
+            "producer": "kernel.caption",
+            "output_port": "text_layout_v2"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "hue.graphite.line"
+            "style": "hue.graphite.line",
+            "slot": "colour"
           }
         ]
       },
@@ -2525,7 +2526,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "kernel.group"
@@ -2535,17 +2536,10 @@
         }
       },
       "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "Any domain kernel",
+        "plane_index": 0,
         "order": 46,
-        "order_authored": true,
+        "display_name": "Application kernel",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2554,18 +2548,25 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "paper"
+            "style": "paper",
+            "slot": "colour"
           },
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "card.neutral"
+            "style": "card.neutral",
+            "slot": "colour"
           }
         ]
       },
@@ -2970,7 +2971,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "mounts.group"
@@ -2980,9 +2981,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Mount table",
+        "plane_index": 0,
         "order": 29,
-        "order_authored": true,
+        "display_name": "Mount table",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -2991,11 +2993,10 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "Name, socket, generation per mount; persisted as mount nodes in the ui document",
+        "body": "Name, socket and generation. Mounts persist in the UI graph.",
         "bullets": [],
         "emphasis": false,
         "icon": "",
@@ -3017,7 +3018,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "mounts.group"
@@ -3027,16 +3028,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "mounts.shape"
-          }
-        ],
-        "display_name": "mounts.caption",
+        "plane_index": 0,
         "order": 27,
-        "order_authored": true,
+        "display_name": "mounts.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -3045,13 +3040,19 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "mounts.shape",
+            "output_port": "caption"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -3065,56 +3066,56 @@
         "padding": 14.0,
         "runs": [
           {
+            "start": 0,
             "end": 1,
             "face": "mono.regular",
+            "size": 10.0,
+            "tracking": 6.0,
             "fill": {
               "token": "hue.graphite.ink"
-            },
-            "size": 10.0,
-            "start": 0,
-            "tracking": 6.0
+            }
           },
           {
+            "start": 1,
             "end": 17,
             "face": "cond.semibold",
+            "size": 9.5,
+            "tracking": 0.9,
             "fill": {
               "token": "hue.graphite.ink"
-            },
-            "size": 9.5,
-            "start": 1,
-            "tracking": 0.9
+            }
           },
           {
-            "end": 18,
-            "start": 17
+            "start": 17,
+            "end": 18
           },
           {
+            "start": 18,
             "end": 29,
             "face": "sans.semibold",
             "fill": {
               "token": "graphite"
             },
             "size": 14.0,
-            "start": 18,
             "tracking": 0.0
           },
           {
-            "end": 30,
-            "start": 29
+            "start": 29,
+            "end": 30
           },
           {
-            "end": 109,
+            "start": 30,
+            "end": 90,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 30,
-            "tracking": 0.0
+            }
           }
         ],
         "size": 11.5,
-        "text": " COMPONENT · HOST\nMount table\nName, socket, generation per mount; persisted as mount nodes in the ui document",
+        "text": " COMPONENT · HOST\nMount table\nName, socket and generation. Mounts persist in the UI graph.",
         "tracking": 0.0,
         "vertical_align": "center"
       }
@@ -3125,7 +3126,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "host.group"
@@ -3135,9 +3136,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Mount table",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Mount table"
       },
       "payload": {}
     },
@@ -3146,8 +3147,8 @@
       "type": "arris.scenario.kicker_mark",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 8,
-      "updated_revision": 8,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "mounts.group"
@@ -3157,16 +3158,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "layout",
-            "output_port": "text_layout_v2",
-            "producer": "mounts.caption"
-          }
-        ],
+        "plane_index": 0,
+        "order": 115,
         "display_name": "mounts.mark",
-        "order": 89,
-        "order_authored": true,
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -3175,19 +3170,25 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "layout",
+            "producer": "mounts.caption",
+            "output_port": "text_layout_v2"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "hue.graphite.line"
+            "style": "hue.graphite.line",
+            "slot": "colour"
           }
         ]
       },
       "payload": {
         "caption": "mounts.caption",
-        "fill": "#7D8898"
+        "fill": "#707A89"
       }
     },
     {
@@ -3252,7 +3253,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "mounts.group"
@@ -3262,17 +3263,10 @@
         }
       },
       "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "Mount table",
+        "plane_index": 0,
         "order": 26,
-        "order_authored": true,
+        "display_name": "Mount table",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -3281,18 +3275,25 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "paper"
+            "style": "paper",
+            "slot": "colour"
           },
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "card.neutral"
+            "style": "card.neutral",
+            "slot": "colour"
           }
         ]
       },
@@ -3312,7 +3313,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -3322,9 +3323,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "mounts__kernel",
+        "plane_index": 0,
         "order": 68,
-        "order_authored": true,
+        "display_name": "mounts__kernel",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -3333,12 +3335,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
         "from": "mounts",
-        "label": "wire v2",
+        "label": "protocol 3",
         "presentation": {
           "edge": "mounts__kernel.edge",
           "label": "label"
@@ -3352,7 +3353,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 7,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -3362,8 +3363,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "wire v2",
-        "edge_order": 67,
         "end": {
           "parameters": {
             "length": 8.4,
@@ -3372,46 +3371,14 @@
           "schema_version": 1,
           "type": "arris.filled"
         },
-        "labels": [
-          {
-            "clearance": 0.0,
-            "label_id": "label",
-            "parameters": {
-              "face": "sans.medium",
-              "fill": {
-                "token": "hue.cobalt.ink"
-              },
-              "height": 18.0,
-              "padding": 8.0,
-              "paint": true,
-              "radius": 9.0,
-              "size": 10.5,
-              "tag_fill": {
-                "token": "paper"
-              },
-              "tag_stroke": {
-                "token": "hue.cobalt.line"
-              },
-              "tag_stroke_width": 1.0,
-              "text": "wire v2"
-            },
-            "placement": {
-              "anchor": "center",
-              "distance": 239.57,
-              "kind": "route-distance",
-              "offset": [
-                0.0,
-                0.0
-              ],
-              "orientation": "route",
-              "rotation": 0.0
-            },
-            "schema_version": 1,
-            "type": "arris.tag"
-          }
-        ],
+        "display_name": "protocol 3",
         "order": 67,
-        "plane_index": 0,
+        "source": {
+          "ref": "mounts.shape"
+        },
+        "target": {
+          "ref": "kernel.shape"
+        },
         "route": {
           "corner_radius": 8.0,
           "obstacles": {
@@ -3446,9 +3413,46 @@
           },
           "width": 1.5
         },
-        "source": {
-          "ref": "mounts.shape"
-        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.cobalt.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.cobalt.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "protocol 3"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 239.57,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "plane_index": 0,
+        "edge_order": 67,
         "source_detail": {
           "attachment": {
             "approach": {
@@ -3461,9 +3465,6 @@
             "offset": 0.0,
             "side": "right"
           }
-        },
-        "target": {
-          "ref": "kernel.shape"
         },
         "target_detail": {
           "attachment": {
@@ -4096,7 +4097,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "plugin.group"
@@ -4106,9 +4107,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Plugin or agent",
+        "plane_index": 0,
         "order": 14,
-        "order_authored": true,
+        "display_name": "Plugin or agent",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -4117,11 +4119,10 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "Sends ops; never knows which process serves a document",
+        "body": "Reads discovery and addresses a mount",
         "bullets": [],
         "emphasis": false,
         "icon": "",
@@ -4143,7 +4144,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "plugin.group"
@@ -4153,16 +4154,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "plugin.shape"
-          }
-        ],
-        "display_name": "plugin.caption",
+        "plane_index": 0,
         "order": 12,
-        "order_authored": true,
+        "display_name": "plugin.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -4171,13 +4166,19 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "plugin.shape",
+            "output_port": "caption"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -4191,56 +4192,56 @@
         "padding": 14.0,
         "runs": [
           {
+            "start": 0,
             "end": 1,
             "face": "mono.regular",
+            "size": 10.0,
+            "tracking": 6.0,
             "fill": {
               "token": "hue.cobalt.ink"
-            },
-            "size": 10.0,
-            "start": 0,
-            "tracking": 6.0
+            }
           },
           {
+            "start": 1,
             "end": 13,
             "face": "cond.semibold",
+            "size": 9.5,
+            "tracking": 0.9,
             "fill": {
               "token": "hue.cobalt.ink"
-            },
-            "size": 9.5,
-            "start": 1,
-            "tracking": 0.9
+            }
           },
           {
-            "end": 14,
-            "start": 13
+            "start": 13,
+            "end": 14
           },
           {
+            "start": 14,
             "end": 29,
             "face": "sans.semibold",
             "fill": {
               "token": "graphite"
             },
             "size": 14.0,
-            "start": 14,
             "tracking": 0.0
           },
           {
-            "end": 30,
-            "start": 29
+            "start": 29,
+            "end": 30
           },
           {
-            "end": 84,
+            "start": 30,
+            "end": 67,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 30,
-            "tracking": 0.0
+            }
           }
         ],
         "size": 11.5,
-        "text": " CLIENT · SDK\nPlugin or agent\nSends ops; never knows which process serves a document",
+        "text": " CLIENT · SDK\nPlugin or agent\nReads discovery and addresses a mount",
         "tracking": 0.0,
         "vertical_align": "center"
       }
@@ -4251,7 +4252,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "clients.group"
@@ -4261,9 +4262,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Plugin or agent",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Plugin or agent"
       },
       "payload": {}
     },
@@ -4272,8 +4273,8 @@
       "type": "arris.scenario.kicker_mark",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 1,
-      "updated_revision": 1,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "plugin.group"
@@ -4283,16 +4284,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "layout",
-            "output_port": "text_layout_v2",
-            "producer": "plugin.caption"
-          }
-        ],
+        "plane_index": 0,
+        "order": 116,
         "display_name": "plugin.mark",
-        "order": 13,
-        "order_authored": true,
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -4301,19 +4296,25 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "layout",
+            "producer": "plugin.caption",
+            "output_port": "text_layout_v2"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "hue.cobalt.line"
+            "style": "hue.cobalt.line",
+            "slot": "colour"
           }
         ]
       },
       "payload": {
         "caption": "plugin.caption",
-        "fill": "#5C7BD9"
+        "fill": "#5875CF"
       }
     },
     {
@@ -4378,7 +4379,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 1,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "plugin.group"
@@ -4388,17 +4389,10 @@
         }
       },
       "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "Plugin or agent",
+        "plane_index": 0,
         "order": 11,
-        "order_authored": true,
+        "display_name": "Plugin or agent",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -4407,18 +4401,25 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "paper"
+            "style": "paper",
+            "slot": "colour"
           },
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "hue.cobalt.line"
+            "style": "hue.cobalt.line",
+            "slot": "colour"
           }
         ]
       },
@@ -5690,7 +5691,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "socket.group"
@@ -5700,9 +5701,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Control socket",
+        "plane_index": 0,
         "order": 24,
-        "order_authored": true,
+        "display_name": "Mount router",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -5711,17 +5713,16 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
-        "body": "Routes by address <mount>:<document_id>; the fence is the kernel's check",
+        "body": "Routes mount, owner and graph. The kernel checks the fence.",
         "bullets": [],
         "emphasis": false,
         "icon": "",
         "kicker": "COMPONENT · HOST",
-        "meta": "fences_on · effect from discovery",
-        "name": "Control socket",
+        "meta": "fences_on and effect from discovery",
+        "name": "Mount router",
         "presentation": {
           "caption": "socket.caption",
           "group": "socket.group",
@@ -5737,7 +5738,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "socket.group"
@@ -5747,16 +5748,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "socket.shape"
-          }
-        ],
-        "display_name": "socket.caption",
+        "plane_index": 0,
         "order": 22,
-        "order_authored": true,
+        "display_name": "socket.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -5765,13 +5760,19 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "socket.shape",
+            "output_port": "caption"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -5785,70 +5786,70 @@
         "padding": 14.0,
         "runs": [
           {
+            "start": 0,
             "end": 1,
             "face": "mono.regular",
+            "size": 10.0,
+            "tracking": 6.0,
             "fill": {
               "token": "hue.graphite.ink"
-            },
-            "size": 10.0,
-            "start": 0,
-            "tracking": 6.0
+            }
           },
           {
+            "start": 1,
             "end": 17,
             "face": "cond.semibold",
+            "size": 9.5,
+            "tracking": 0.9,
             "fill": {
               "token": "hue.graphite.ink"
-            },
-            "size": 9.5,
-            "start": 1,
-            "tracking": 0.9
+            }
           },
           {
-            "end": 18,
-            "start": 17
+            "start": 17,
+            "end": 18
           },
           {
-            "end": 32,
+            "start": 18,
+            "end": 30,
             "face": "sans.semibold",
             "fill": {
               "token": "graphite"
             },
             "size": 14.0,
-            "start": 18,
             "tracking": 0.0
           },
           {
-            "end": 33,
-            "start": 32
+            "start": 30,
+            "end": 31
           },
           {
-            "end": 105,
+            "start": 31,
+            "end": 90,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 33,
-            "tracking": 0.0
+            }
           },
           {
-            "end": 106,
-            "start": 105
+            "start": 90,
+            "end": 91
           },
           {
-            "end": 139,
+            "start": 91,
+            "end": 126,
             "face": "mono.regular",
+            "size": 10.0,
+            "tracking": 0.0,
             "fill": {
               "token": "silver"
-            },
-            "size": 10.0,
-            "start": 106,
-            "tracking": 0.0
+            }
           }
         ],
         "size": 11.5,
-        "text": " COMPONENT · HOST\nControl socket\nRoutes by address <mount>:<document_id>; the fence is the kernel's check\nfences_on · effect from discovery",
+        "text": " COMPONENT · HOST\nMount router\nRoutes mount, owner and graph. The kernel checks the fence.\nfences_on and effect from discovery",
         "tracking": 0.0,
         "vertical_align": "center"
       }
@@ -5859,7 +5860,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "host.group"
@@ -5869,9 +5870,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "Control socket",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "Mount router"
       },
       "payload": {}
     },
@@ -5880,8 +5881,8 @@
       "type": "arris.scenario.kicker_mark",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 8,
-      "updated_revision": 8,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "socket.group"
@@ -5891,16 +5892,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "layout",
-            "output_port": "text_layout_v2",
-            "producer": "socket.caption"
-          }
-        ],
+        "plane_index": 0,
+        "order": 114,
         "display_name": "socket.mark",
-        "order": 88,
-        "order_authored": true,
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -5909,19 +5904,25 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "layout",
+            "producer": "socket.caption",
+            "output_port": "text_layout_v2"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "hue.graphite.line"
+            "style": "hue.graphite.line",
+            "slot": "colour"
           }
         ]
       },
       "payload": {
         "caption": "socket.caption",
-        "fill": "#7D8898"
+        "fill": "#707A89"
       }
     },
     {
@@ -5986,7 +5987,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "socket.group"
@@ -5996,17 +5997,10 @@
         }
       },
       "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "Control socket",
+        "plane_index": 0,
         "order": 21,
-        "order_authored": true,
+        "display_name": "Mount router",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -6015,18 +6009,25 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "paper"
+            "style": "paper",
+            "slot": "colour"
           },
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "card.neutral"
+            "style": "card.neutral",
+            "slot": "colour"
           }
         ]
       },
@@ -6046,7 +6047,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -6056,9 +6057,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "socket__mounts",
+        "plane_index": 0,
         "order": 66,
-        "order_authored": true,
+        "display_name": "socket__mounts",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -6067,12 +6069,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
         "from": "socket",
-        "label": "<mount>:<id>",
+        "label": "mount + owner",
         "presentation": {
           "edge": "socket__mounts.edge",
           "label": "label"
@@ -6086,7 +6087,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -6096,8 +6097,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "<mount>:<id>",
-        "edge_order": 65,
         "end": {
           "parameters": {
             "length": 8.4,
@@ -6106,46 +6105,14 @@
           "schema_version": 1,
           "type": "arris.filled"
         },
-        "labels": [
-          {
-            "clearance": 0.0,
-            "label_id": "label",
-            "parameters": {
-              "face": "sans.medium",
-              "fill": {
-                "token": "hue.cobalt.ink"
-              },
-              "height": 18.0,
-              "padding": 8.0,
-              "paint": true,
-              "radius": 9.0,
-              "size": 10.5,
-              "tag_fill": {
-                "token": "paper"
-              },
-              "tag_stroke": {
-                "token": "hue.cobalt.line"
-              },
-              "tag_stroke_width": 1.0,
-              "text": "<mount>:<id>"
-            },
-            "placement": {
-              "anchor": "center",
-              "distance": 70.27,
-              "kind": "route-distance",
-              "offset": [
-                0.0,
-                0.0
-              ],
-              "orientation": "route",
-              "rotation": 0.0
-            },
-            "schema_version": 1,
-            "type": "arris.tag"
-          }
-        ],
+        "display_name": "mount + owner",
         "order": 65,
-        "plane_index": 0,
+        "source": {
+          "ref": "socket.shape"
+        },
+        "target": {
+          "ref": "mounts.shape"
+        },
         "route": {
           "corner_radius": 8.0,
           "obstacles": {
@@ -6180,9 +6147,46 @@
           },
           "width": 1.5
         },
-        "source": {
-          "ref": "socket.shape"
-        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.cobalt.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.cobalt.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "mount + owner"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 70.27,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "plane_index": 0,
+        "edge_order": 65,
         "source_detail": {
           "attachment": {
             "approach": {
@@ -6195,9 +6199,6 @@
             "offset": 0.0,
             "side": "right"
           }
-        },
-        "target": {
-          "ref": "mounts.shape"
         },
         "target_detail": {
           "attachment": {
@@ -6221,7 +6222,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -6231,9 +6232,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "socket__uikernel",
+        "plane_index": 0,
         "order": 64,
-        "order_authored": true,
+        "display_name": "socket__uikernel",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -6242,12 +6244,11 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
         "from": "socket",
-        "label": "ui:<id>",
+        "label": "cardo-ui:ui",
         "presentation": {
           "edge": "socket__uikernel.edge",
           "label": "label"
@@ -6261,7 +6262,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 8,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": null
@@ -6271,8 +6272,6 @@
         }
       },
       "domain_attributes": {
-        "display_name": "ui:<id>",
-        "edge_order": 63,
         "end": {
           "parameters": {
             "length": 8.4,
@@ -6281,46 +6280,14 @@
           "schema_version": 1,
           "type": "arris.filled"
         },
-        "labels": [
-          {
-            "clearance": 0.0,
-            "label_id": "label",
-            "parameters": {
-              "face": "sans.medium",
-              "fill": {
-                "token": "hue.viridian.ink"
-              },
-              "height": 18.0,
-              "padding": 8.0,
-              "paint": true,
-              "radius": 9.0,
-              "size": 10.5,
-              "tag_fill": {
-                "token": "paper"
-              },
-              "tag_stroke": {
-                "token": "hue.viridian.line"
-              },
-              "tag_stroke_width": 1.0,
-              "text": "ui:<id>"
-            },
-            "placement": {
-              "anchor": "center",
-              "distance": 942.92,
-              "kind": "route-distance",
-              "offset": [
-                0.0,
-                0.0
-              ],
-              "orientation": "route",
-              "rotation": 0.0
-            },
-            "schema_version": 1,
-            "type": "arris.tag"
-          }
-        ],
+        "display_name": "cardo-ui:ui",
         "order": 63,
-        "plane_index": 0,
+        "source": {
+          "ref": "socket.shape"
+        },
+        "target": {
+          "ref": "uikernel.shape"
+        },
         "route": {
           "corner_radius": 8.0,
           "obstacles": {
@@ -6348,9 +6315,46 @@
           },
           "width": 1.5
         },
-        "source": {
-          "ref": "socket.shape"
-        },
+        "labels": [
+          {
+            "clearance": 0.0,
+            "label_id": "label",
+            "parameters": {
+              "face": "sans.medium",
+              "fill": {
+                "token": "hue.viridian.ink"
+              },
+              "height": 18.0,
+              "padding": 8.0,
+              "paint": true,
+              "radius": 9.0,
+              "size": 10.5,
+              "tag_fill": {
+                "token": "paper"
+              },
+              "tag_stroke": {
+                "token": "hue.viridian.line"
+              },
+              "tag_stroke_width": 1.0,
+              "text": "cardo-ui:ui"
+            },
+            "placement": {
+              "anchor": "center",
+              "distance": 942.92,
+              "kind": "route-distance",
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "orientation": "route",
+              "rotation": 0.0
+            },
+            "schema_version": 1,
+            "type": "arris.tag"
+          }
+        ],
+        "plane_index": 0,
+        "edge_order": 63,
         "source_detail": {
           "attachment": {
             "approach": {
@@ -6363,9 +6367,6 @@
             "offset": 0.0,
             "side": "top"
           }
-        },
-        "target": {
-          "ref": "uikernel.shape"
         },
         "target_detail": {
           "attachment": {
@@ -6746,7 +6747,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "uikernel.group"
@@ -6756,9 +6757,10 @@
         }
       },
       "domain_attributes": {
-        "display_name": "UI document kernel",
+        "plane_index": 0,
         "order": 44,
-        "order_authored": true,
+        "display_name": "UI graph kernel",
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -6767,21 +6769,20 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0"
+        "order_authored": true
       },
       "payload": {
         "body": "",
         "bullets": [
           "ui: window, workspace, slot, tab",
           "container, leaf, mount",
-          "leaf refs {document_id, id}"
+          "persisted tree and mount entries"
         ],
         "emphasis": true,
         "icon": "",
         "kicker": "DATASTORE · CARDO",
         "meta": "ui domain crate · started or found",
-        "name": "UI document kernel",
+        "name": "UI graph kernel",
         "presentation": {
           "caption": "uikernel.caption",
           "group": "uikernel.group",
@@ -6797,7 +6798,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "uikernel.group"
@@ -6807,16 +6808,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "caption_region",
-            "output_port": "caption",
-            "producer": "uikernel.shape"
-          }
-        ],
-        "display_name": "uikernel.caption",
+        "plane_index": 0,
         "order": 42,
-        "order_authored": true,
+        "display_name": "uikernel.caption",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -6825,13 +6820,19 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "caption_region",
+            "producer": "uikernel.shape",
+            "output_port": "caption"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "lead"
+            "style": "lead",
+            "slot": "colour"
           }
         ]
       },
@@ -6845,158 +6846,158 @@
         "padding": 8.0,
         "runs": [
           {
+            "start": 0,
             "end": 1,
             "face": "mono.regular",
+            "size": 10.0,
+            "tracking": 6.0,
             "fill": {
               "token": "hue.graphite.ink"
-            },
-            "size": 10.0,
-            "start": 0,
-            "tracking": 6.0
+            }
           },
           {
+            "start": 1,
             "end": 18,
             "face": "cond.semibold",
+            "size": 9.5,
+            "tracking": 0.9,
             "fill": {
               "token": "hue.graphite.ink"
-            },
-            "size": 9.5,
-            "start": 1,
-            "tracking": 0.9
+            }
           },
           {
-            "end": 19,
-            "start": 18
+            "start": 18,
+            "end": 19
           },
           {
-            "end": 37,
+            "start": 19,
+            "end": 34,
             "face": "sans.semibold",
             "fill": {
               "token": "graphite"
             },
             "size": 14.0,
-            "start": 19,
             "tracking": 0.0
           },
           {
-            "end": 38,
-            "start": 37
+            "start": 34,
+            "end": 35
           },
           {
-            "end": 39,
+            "start": 35,
+            "end": 36,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 38,
-            "tracking": 0.0
+            }
           },
           {
-            "end": 40,
+            "start": 36,
+            "end": 37,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 3.286,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 39,
-            "tracking": 3.286
+            }
           },
           {
+            "start": 37,
+            "end": 69,
+            "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
+            "fill": {
+              "token": "lead"
+            }
+          },
+          {
+            "start": 69,
+            "end": 70
+          },
+          {
+            "start": 70,
+            "end": 71,
+            "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
+            "fill": {
+              "token": "lead"
+            }
+          },
+          {
+            "start": 71,
             "end": 72,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 3.286,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 40,
-            "tracking": 0.0
+            }
           },
           {
-            "end": 73,
-            "start": 72
-          },
-          {
-            "end": 74,
+            "start": 72,
+            "end": 94,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 73,
-            "tracking": 0.0
+            }
           },
           {
-            "end": 75,
+            "start": 94,
+            "end": 95
+          },
+          {
+            "start": 95,
+            "end": 96,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 74,
-            "tracking": 3.286
+            }
           },
           {
+            "start": 96,
             "end": 97,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 3.286,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 75,
-            "tracking": 0.0
+            }
           },
           {
-            "end": 98,
-            "start": 97
-          },
-          {
-            "end": 99,
+            "start": 97,
+            "end": 129,
             "face": "sans.regular",
+            "size": 11.5,
+            "tracking": 0.0,
             "fill": {
               "token": "lead"
-            },
-            "size": 11.5,
-            "start": 98,
-            "tracking": 0.0
+            }
           },
           {
-            "end": 100,
-            "face": "sans.regular",
-            "fill": {
-              "token": "lead"
-            },
-            "size": 11.5,
-            "start": 99,
-            "tracking": 3.286
+            "start": 129,
+            "end": 130
           },
           {
-            "end": 127,
-            "face": "sans.regular",
-            "fill": {
-              "token": "lead"
-            },
-            "size": 11.5,
-            "start": 100,
-            "tracking": 0.0
-          },
-          {
-            "end": 128,
-            "start": 127
-          },
-          {
-            "end": 162,
+            "start": 130,
+            "end": 164,
             "face": "mono.regular",
+            "size": 10.0,
+            "tracking": 0.0,
             "fill": {
               "token": "silver"
-            },
-            "size": 10.0,
-            "start": 128,
-            "tracking": 0.0
+            }
           }
         ],
         "size": 11.5,
-        "text": " DATASTORE · CARDO\nUI document kernel\n• ui: window, workspace, slot, tab\n• container, leaf, mount\n• leaf refs {document_id, id}\nui domain crate · started or found",
+        "text": " DATASTORE · CARDO\nUI graph kernel\n• ui: window, workspace, slot, tab\n• container, leaf, mount\n• persisted tree and mount entries\nui domain crate · started or found",
         "tracking": 0.0,
         "vertical_align": "center"
       }
@@ -7007,7 +7008,7 @@
       "schema_version": 1,
       "provider": "arris",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "graded.group"
@@ -7017,9 +7018,9 @@
         }
       },
       "domain_attributes": {
-        "display_name": "UI document kernel",
+        "plane_index": 0,
         "order": 0,
-        "plane_index": 0
+        "display_name": "UI graph kernel"
       },
       "payload": {}
     },
@@ -7028,8 +7029,8 @@
       "type": "arris.scenario.kicker_mark",
       "schema_version": 1,
       "provider": "arris.scenario",
-      "created_revision": 13,
-      "updated_revision": 13,
+      "created_revision": 14,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "uikernel.group"
@@ -7039,16 +7040,10 @@
         }
       },
       "domain_attributes": {
-        "bindings": [
-          {
-            "input": "layout",
-            "output_port": "text_layout_v2",
-            "producer": "uikernel.caption"
-          }
-        ],
+        "plane_index": 0,
+        "order": 119,
         "display_name": "uikernel.mark",
-        "order": 105,
-        "order_authored": true,
+        "provider_version": "0.1.0",
         "placement": {
           "transform": {
             "translate": [
@@ -7057,13 +7052,19 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.1.0",
+        "order_authored": true,
+        "bindings": [
+          {
+            "input": "layout",
+            "producer": "uikernel.caption",
+            "output_port": "text_layout_v2"
+          }
+        ],
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "hue.graphite.line"
+            "style": "hue.graphite.line",
+            "slot": "colour"
           }
         ]
       },
@@ -7134,7 +7135,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 13,
+      "updated_revision": 14,
       "hierarchies": {
         "group": {
           "parent": "uikernel.group"
@@ -7144,17 +7145,10 @@
         }
       },
       "domain_attributes": {
-        "attachments": {
-          "geometry": {
-            "parameters": {},
-            "schema_version": 1,
-            "type": "arris.attachment.box"
-          },
-          "ports": []
-        },
-        "display_name": "UI document kernel",
+        "plane_index": 0,
         "order": 41,
-        "order_authored": true,
+        "display_name": "UI graph kernel",
+        "provider_version": "0.6.0",
         "placement": {
           "transform": {
             "translate": [
@@ -7163,18 +7157,25 @@
             ]
           }
         },
-        "plane_index": 0,
-        "provider_version": "0.6.0",
+        "order_authored": true,
+        "attachments": {
+          "geometry": {
+            "parameters": {},
+            "schema_version": 1,
+            "type": "arris.attachment.box"
+          },
+          "ports": []
+        },
         "style_bindings": [
           {
             "property": "fill",
-            "slot": "colour",
-            "style": "paper"
+            "style": "paper",
+            "slot": "colour"
           },
           {
             "property": "stroke",
-            "slot": "colour",
-            "style": "card.neutral"
+            "style": "card.neutral",
+            "slot": "colour"
           }
         ]
       },

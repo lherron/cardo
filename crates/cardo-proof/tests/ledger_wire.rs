@@ -7,7 +7,7 @@ use cardo_core::graph::{CoreEdit, CoreRules};
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::ledger::LedgerSources;
 use cardo_runtime::service::*;
-use cardo_runtime::wire;
+use cardo_runtime::wire3 as wire;
 use cardo_store::ledger::{Ledger, LedgerHub};
 use cardo_store::{Mode, schema};
 use crossbeam_channel::Sender;
@@ -117,7 +117,7 @@ fn serve() -> Served {
         },
     );
     let socket = dir.join("h.sock");
-    let server = wire::bind(owner.client(ClientRole::External), &socket)
+    let server = wire::bind(owner.client(ClientRole::External), "test", &socket)
         .unwrap()
         .with_ledger_sources(sources);
     std::thread::spawn(move || server.run());

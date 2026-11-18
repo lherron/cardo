@@ -102,8 +102,6 @@ Modes (the class each one breaks):
   (undescribed, example, narrow and card_budget break discovery_suite.py's
   classes, wire v3 §4.1 to §4.3.)
 
---protocol 3 speaks cardo-wire-v3.md's names (graph.* for document.*, graph
-for document_id); every mode breaks the same class there.
 """
 
 import argparse
@@ -113,14 +111,6 @@ import socket
 import threading
 
 STALE = {"stale_revision", "stale_session", "revision_conflict", "session_mismatch"}
-# The graded protocol's names, set from --protocol in main.
-NAMES = {"save": "document.save", "open": "document.open", "inspect": "document.inspect", "graph": "document_id"}
-
-
-def protocol(number):
-    if number == 3:
-        NAMES.update(save="graph.save", open="graph.open", inspect="graph.inspect", graph="graph")
-
 
 def ownerless(line):
     """--mode owners: a request line without its top-level owner."""
@@ -170,10 +160,7 @@ def broken(mode, write_op, upstream, text):
             response["id"] = "0"
         return response
     op, args = request.get("op"), request.get("args") or {}
-    if mode == "owner_inspect" and op == NAMES["inspect"]:
-        return {"id": request.get("id"), "ok": True, "result": {
-            "document_id": args.get("document_id"), "session": "wire",
-            "revision": 0, "registry_generation": 1, "nodes": []}}
+
     if mode == "routing" and op == "routed.retire":
         return {"id": request.get("id"), "ok": True, "result": {"retired": args.get("name")}}
     if mode == "unowned_detach" and op == "session.shutdown":
@@ -188,7 +175,7 @@ def broken(mode, write_op, upstream, text):
     if mode == "no_resync" and op == "ingest.attach" and isinstance(args, dict) and "resync_every_ms" in args:
         del args["resync_every_ms"]
         text = json.dumps(dict(request, args=args))
-    if mode == "drop_cursor_write" and op == NAMES["open"] and isinstance(args.get("source"), str):
+    if mode == "drop_cursor_write" and op == "graph.open" and isinstance(args.get("source"), str):
         drop_cursors(args["source"])
     if mode == "batch_blind" and op == "graph.batch" and isinstance(args.get("calls"), list):
         text = json.dumps(dict(request, args=dict(args, calls=args["calls"][::-1])))
@@ -196,7 +183,7 @@ def broken(mode, write_op, upstream, text):
         text = json.dumps(dict(request, args={}))
     if mode == "ingest" and op == "ingest.wake":
         return {"id": request.get("id"), "ok": True,
-                "result": {NAMES["graph"]: args.get(NAMES["graph"]), "binding": args.get("binding"),
+                "result": {"graph": args.get("graph"), "binding": args.get("binding"),
                            "state": "running"}}
     response = json.loads(upstream.send(text))
     ok, result, error = response.get("ok"), response.get("result"), response.get("error") or {}
@@ -236,7 +223,7 @@ def broken(mode, write_op, upstream, text):
         index = ((error.get("details") or {}).get("call") or {}).get("index")
         if isinstance(index, int) and index > 0:
             upstream.send(json.dumps(dict(request, args=dict(args, calls=args["calls"][:index]))))
-    elif mode == "persistence" and ok and op == NAMES["save"]:
+    elif mode == "persistence" and ok and op == "graph.save":
         path = (result or {}).get("path") or args.get("path")
         with open(path) as handle:
             saved = json.load(handle)
@@ -300,7 +287,7 @@ def broken(mode, write_op, upstream, text):
             error["details"]["reason"] = "internal"
         if op == "document.load" and ok:
             result.pop("surfaces", None)
-        if op == NAMES["save"] and ok and isinstance(result, dict) and "revision" in result:
+        if op == "graph.save" and ok and isinstance(result, dict) and "revision" in result:
             with open(result["path"]) as handle:
                 saved = json.load(handle)
             saved["revision"] += 1
@@ -475,7 +462,7 @@ def serve_client(client, args):
         if args.mode == "owners":
             line = ownerless(line)
         if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions", "cause",
-                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
+                          "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing", "unowned_detach",
                           "owners")
                 and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
@@ -495,14 +482,13 @@ def main():
         "held", "envelope", "discovery", "discovery_errors", "fence", "revision", "atomicity", "persistence", "generation", "cells",
         "ingest", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
         "idempotency", "subscriptions", "drop_cursor_write", "cause", "no_resync", "skip_sweep",
-        "snapshot_pages", "more_means_caught_up", "no_span", "routing", "owner_inspect", "unowned_detach",
+        "snapshot_pages", "more_means_caught_up", "no_span", "routing", "unowned_detach",
         "owners", "undescribed", "example", "narrow", "card_budget", "derived_eager", "derived_session",
         "derived_reload", "hot_replace", "embed_status", "batch_partial", "batch_blind", "batch_readonly",
         "migration_generation", "migration_partial", "migration_history"])
     parser.add_argument("--write-op", required=True)
-    parser.add_argument("--protocol", type=int, choices=[2, 3], default=2)
+    parser.add_argument("--protocol", type=int, choices=[3], default=3)
     args = parser.parse_args()
-    protocol(args.protocol)
     if os.path.exists(args.listen):
         os.unlink(args.listen)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

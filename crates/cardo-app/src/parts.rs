@@ -237,7 +237,8 @@ pub(crate) fn send_directory(
 /// `query.subscribe`, `session.shutdown`) is refused with its in-process
 /// route as the fix.
 pub fn send(client: &KernelClient, operation: &str, arguments: Value) -> Result<Value, Failed> {
-    if let Some(mut reply) = cardo_runtime::wire::in_process_built_in(client, operation, &arguments)
+    if let Some(mut reply) =
+        cardo_runtime::wire3::in_process_built_in(client, operation, &arguments)
     {
         if reply["ok"] == true {
             return Ok(reply["result"].take());

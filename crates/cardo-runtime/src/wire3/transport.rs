@@ -1,28 +1,6 @@
-//! The cardo wire server (`docs/cardo-wire-v1.md`) as a library.
-//!
-//! A host composes its own runtime owner, then hands an owner client to
-//! [`bind`] and calls [`WireServer::run`]. The server speaks JSON Lines on a
-//! Unix socket: `{"id","op","args"}` in, `{"id","ok":true,"result"[,"receipt"]}`
-//! or `{"id","ok":false,"error":{"code","message","details"}}` out. Unknown
-//! request fields, fences and subscribe filters are refused.
-//!
-//! A write presents `args.target = {"fence": {"kind": "whole_document",
-//! "document_id", "session", "revision"}}` or a `node_scoped` fence with
-//! `reads` in place of the revision, which becomes a guarded command.
-//! `"current"` is in-process only and is refused on the wire. A command that
-//! committed also carries its receipt in its correlated owner reply: the
-//! runtime publishes a command's changes before its settled event and reply.
-//! `document.inspect` and `resync` read the adapter's generic readback.
-//! `perf.snapshot` answers the process's meter ([`crate::perf`], wire v2
-//! §14), and every request is an `op.<operation>` span on it.
-//!
-//! `document.query` and `query.subscribe` (`docs/cardo-wire-v2.md` §2) are
-//! served here from an owner snapshot, not as registry operations: rows are
-//! the readback's nodes filtered by [`crate::query`]. A query subscription
-//! diffs its row set on every receipt for its graph and resets on open
-//! and close.
+//! Socket, dispatch and subscription plumbing for the protocol 3 server.
 
-use crate::ledger::{self, LedgerSources};
+use crate::ledger::LedgerSources;
 use crate::perf;
 use crate::query::{self, Filter};
 use crate::service::*;
@@ -34,7 +12,7 @@ use std::net::Shutdown;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -42,9 +20,7 @@ use std::time::Duration;
 /// the socket file.
 pub struct WireServer {
     client: Option<KernelClient>,
-    routed: Option<Arc<Routes>>,
-    /// Set when this socket speaks protocol 3 (`crate::wire3`).
-    v3: Option<Arc<crate::wire3::Owners>>,
+    owners: Arc<crate::wire3::Owners>,
     listener: UnixListener,
     socket: PathBuf,
     current: Option<Current>,
@@ -73,7 +49,7 @@ impl ConnectionId {
 /// A router refusal, including host-supplied recovery details.
 pub type Refusal = DispatchFailure;
 
-/// Product-owned inventory and lazy owner selection (wire v2 §15).
+/// Product-owned inventory and lazy owner resolution.
 /// Names must keep referring to the same retained owner while served.
 pub trait OwnerRouter: Send + Sync {
     /// Protocol 3 admission. The result replaces the envelope's caller.
@@ -119,7 +95,7 @@ pub trait OwnerRouter: Send + Sync {
     ) -> Result<KernelClient, Refusal>;
     /// Releases any attachment. May be called repeatedly, including before selection.
     fn release(&self, _conn: ConnectionId) {}
-    /// Owner used before explicit selection, unless it has retired.
+    /// Owner used when the request names none, unless it has retired.
     fn default(&self) -> Option<String>;
     /// Provider identity used for host operations in discovery.
     fn provider_name(&self) -> &str {
@@ -143,10 +119,6 @@ pub trait OwnerRouter: Send + Sync {
     /// connection; protocol 3 only. A host operation whose effect must
     /// follow its answer (`kernel.stop`, `cardo-app`) acts here.
     fn host_answered(&self, _conn: ConnectionId, _name: &str) {}
-    /// Recovery details for `owner_required`, or `{}` when absent.
-    fn selection_required(&self) -> Option<Value> {
-        None
-    }
     /// Host metadata describing graphs on the protocol 3 card.
     fn graph_metadata(&self, _owner: &str) -> Value {
         serde_json::json!({})
@@ -162,8 +134,7 @@ pub trait OwnerRouter: Send + Sync {
     fn current(&self, _name: &str) -> Option<Current> {
         None
     }
-    /// Protocol 3 route with the request's optional graph. Protocol 2 keeps
-    /// its operation-only opening above.
+    /// Route with the request's optional graph.
     fn current_graph(&self, name: &str) -> Option<crate::wire3::Current> {
         self.current(name)
             .map(|map| Arc::new(move |op: &str, _: Option<&str>| map(op)) as crate::wire3::Current)
@@ -181,63 +152,16 @@ pub(crate) struct Endpoint {
     pub(crate) ledger: LedgerSources,
 }
 
-#[derive(Default)]
-struct Selection {
-    name: Option<String>,
-    retired: Option<String>,
-}
-
-pub(crate) struct Routes {
-    router: Box<dyn OwnerRouter>,
-    operations: Vec<OperationDeclaration>,
-    retired: Mutex<BTreeSet<String>>,
-    connections: Mutex<BTreeMap<ConnectionId, Selection>>,
-    next: AtomicU64,
-}
-
-/// Host-only control of routed owners. Retirement never affects other owners.
+/// Host-only control of routed owners. Retirement ends streams bound to
+/// that owner. Requests naming it refuse until the router lists it again.
 #[derive(Clone)]
 pub struct RoutedHandle {
-    routes: Handle,
-}
-
-#[derive(Clone)]
-enum Handle {
-    V2(Arc<Routes>),
-    V3(Arc<crate::wire3::Owners>),
+    owners: Arc<crate::wire3::Owners>,
 }
 
 impl RoutedHandle {
-    /// Removes an owner, clears its selections and ends their subscriptions.
-    /// A retirement racing an in-flight select is explicitly unsupported.
-    /// On protocol 3 it ends the subscriptions bound to that owner, and a
-    /// request naming it refuses `owner_unknown` until the router lists it
-    /// again.
     pub fn retire(&self, name: &str) {
-        let routes = match &self.routes {
-            Handle::V2(routes) => routes,
-            Handle::V3(owners) => return owners.retire(name),
-        };
-        lock(&routes.retired).insert(name.into());
-        let mut connections = lock(&routes.connections);
-        for (conn, selection) in connections.iter_mut() {
-            if selection.name.as_deref() == Some(name) {
-                selection.name = None;
-                selection.retired = Some(name.into());
-                routes.router.release(*conn);
-            }
-        }
-    }
-}
-
-struct Attachment<'a> {
-    routes: &'a Routes,
-    conn: ConnectionId,
-}
-impl Drop for Attachment<'_> {
-    fn drop(&mut self) {
-        lock(&self.routes.connections).remove(&self.conn);
-        self.routes.router.release(self.conn);
+        self.owners.retire(name);
     }
 }
 
@@ -251,250 +175,6 @@ pub(crate) fn refusal(code: &str, message: &str, details: Value) -> Refusal {
 
 pub(crate) fn refused(id: Value, failure: Refusal) -> Value {
     json!({"id": id, "ok": false, "error": failure})
-}
-
-impl Routes {
-    // Re-listing a retired name announces a new owner. Per-connection
-    // retirement belongs to the old selection and survives this refresh.
-    fn inventory(&self) -> Vec<OwnerInfo> {
-        let owners = self.router.list();
-        lock(&self.retired).retain(|name| !owners.iter().any(|owner| &owner.name == name));
-        owners
-    }
-
-    fn default(&self) -> Option<String> {
-        self.inventory();
-        self.router
-            .default()
-            .filter(|name| !lock(&self.retired).contains(name))
-    }
-
-    fn retired(&self, conn: ConnectionId) -> Option<String> {
-        lock(&self.connections)
-            .get(&conn)
-            .and_then(|s| s.retired.clone())
-    }
-
-    fn select(
-        &self,
-        name: &str,
-        client: Option<&str>,
-        conn: ConnectionId,
-    ) -> Result<Endpoint, Refusal> {
-        self.inventory();
-        if lock(&self.retired).contains(name) {
-            return Err(refusal(
-                "owner_retired",
-                "owner retired",
-                json!({"name": name}),
-            ));
-        }
-        self.router.release(conn);
-        let selected = (|| {
-            let client = self.router.select(name, client, conn)?;
-            let endpoint = Endpoint {
-                client,
-                current: self.router.current(name),
-                ledger: self.router.ledger_sources(name),
-            };
-            self.catalog(Some(&endpoint))?;
-            Ok(endpoint)
-        })();
-        match selected {
-            Ok(endpoint) => {
-                lock(&self.connections).insert(
-                    conn,
-                    Selection {
-                        name: Some(name.into()),
-                        retired: None,
-                    },
-                );
-                Ok(endpoint)
-            }
-            Err(failure) => {
-                self.router.release(conn);
-                Err(failure)
-            }
-        }
-    }
-
-    fn catalog(&self, endpoint: Option<&Endpoint>) -> Result<Value, Refusal> {
-        let mut catalog = if let Some(endpoint) = endpoint {
-            let (reply, _) = dispatch(
-                &endpoint.client,
-                None,
-                Value::Null,
-                "registry.discover",
-                json!({}),
-                None,
-                true,
-            );
-            if reply["ok"] != true {
-                return Err(
-                    serde_json::from_value(reply["error"].clone()).unwrap_or_else(|_| {
-                        refusal("owner_unavailable", "discovery unavailable", json!({}))
-                    }),
-                );
-            }
-            reply["result"].clone()
-        } else {
-            crate::core_adapter::discovery::project(
-                &cardo_core::RegistrySnapshot::default(),
-                crate::core_adapter::discovery::RingBound {
-                    events: DEFAULT_RING_EVENTS,
-                    bytes: DEFAULT_RING_BYTES,
-                },
-            )
-        };
-        let operations = catalog["operations"]
-            .as_array_mut()
-            .expect("discovery operations");
-        for declaration in &self.operations {
-            if operations.iter().any(|op| op["name"] == declaration.name) {
-                return Err(refusal(
-                    "duplicate_operation",
-                    &declaration.name,
-                    json!({"name": declaration.name}),
-                ));
-            }
-            operations.push(crate::core_adapter::discovery::operation(
-                self.router.provider_name(),
-                declaration,
-            ));
-        }
-        operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        if !self.operations.is_empty() {
-            catalog["providers"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"name": self.router.provider_name(), "version": "1"}));
-        }
-        catalog["providers"]
-            .as_array_mut()
-            .unwrap()
-            .sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        Ok(catalog)
-    }
-
-    fn request(
-        &self,
-        line: &str,
-        conn: ConnectionId,
-        endpoint: Option<&Endpoint>,
-    ) -> Option<(Value, Option<Endpoint>)> {
-        let request: Value = serde_json::from_str(line).ok()?;
-        let op = request.get("op")?.as_str()?;
-        let host = self.operations.iter().any(|d| d.name == op);
-        if !host && !matches!(op, "owner.list" | "owner.select" | "registry.discover") {
-            return None;
-        }
-        let (id, _, args, _) = match parse_request(line) {
-            Ok(request) => request,
-            Err(reply) => return Some((reply, None)),
-        };
-        let fail = |code, message| Some((error(id.clone(), code, message), None));
-        let Some(object) = args.as_object() else {
-            return fail("invalid_argument", "args must be an object");
-        };
-        if object.contains_key("target") {
-            return fail("invalid_argument", "router operations take no fence");
-        }
-        if host {
-            let result = self
-                .catalog(endpoint)
-                .and_then(|_| self.router.host_op(conn, op, &args));
-            return Some((
-                match result {
-                    Ok(value) => json!({"id": id, "ok": true, "result": value}),
-                    Err(failure) => refused(id, failure),
-                },
-                None,
-            ));
-        }
-        if op == "registry.discover" {
-            if !object.is_empty() {
-                return fail("invalid_argument", "discovery takes no arguments or fence");
-            }
-            return Some((
-                match self.catalog(endpoint) {
-                    Ok(value) => json!({"id": id, "ok": true, "result": value}),
-                    Err(failure) => refused(id, failure),
-                },
-                None,
-            ));
-        }
-        if op == "owner.list" {
-            if !object.is_empty() {
-                return fail("invalid_argument", "owner.list takes no arguments");
-            }
-            let owners = self.inventory();
-            let retired = lock(&self.retired);
-            let default = self.router.default().filter(|name| !retired.contains(name));
-            return Some((
-                json!({"id": id, "ok": true, "result": {"owners": owners, "default": default}}),
-                None,
-            ));
-        }
-        let Some(name) = args.get("name").and_then(Value::as_str) else {
-            return fail("invalid_argument", "name is required");
-        };
-        if object
-            .keys()
-            .any(|key| !matches!(key.as_str(), "name" | "client"))
-        {
-            return fail("invalid_argument", "expected owner.select {name, client?}");
-        }
-        let label = match object.get("client") {
-            Some(Value::String(label)) if label.chars().count() <= 32 => Some(label.as_str()),
-            None => None,
-            _ => {
-                return fail(
-                    "invalid_input",
-                    "client must be text of at most 32 characters",
-                );
-            }
-        };
-        Some(match self.select(name, label, conn) {
-            Ok(endpoint) => (
-                json!({"id": id, "ok": true, "result": {"name": name}}),
-                Some(endpoint),
-            ),
-            Err(failure) => (refused(id, failure), None),
-        })
-    }
-}
-
-/// Binds one socket to independent owners. Built-in/host duplicates fail
-/// before the socket is replaced; lazy owner collisions fail on selection.
-pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Result<WireServer> {
-    let operations = router.host_operations();
-    let mut names: BTreeSet<_> = crate::core_adapter::discovery::built_in_names()
-        .into_iter()
-        .collect();
-    names.extend(["owner.list", "owner.select"].map(str::to_owned));
-    for op in &operations {
-        if op.holds {
-            return Err(io::Error::other(format!("holds_host: {}", op.name)));
-        }
-        if !names.insert(op.name.clone()) {
-            return Err(io::Error::other(format!(
-                "duplicate_operation: {}",
-                op.name
-            )));
-        }
-    }
-    socket_server(
-        None,
-        None,
-        Some(Arc::new(Routes {
-            router: Box::new(router),
-            operations,
-            retired: Mutex::new(BTreeSet::new()),
-            connections: Mutex::new(BTreeMap::new()),
-            next: AtomicU64::new(1),
-        })),
-        socket,
-    )
 }
 
 /// Ends a [`WireServer::run`] from another thread. Cloneable; stopping twice
@@ -525,17 +205,9 @@ impl WireStop {
 /// The product's map from an op to the graph it runs on at `"current"`.
 pub type Current = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// Replaces a stale socket at `socket` and binds it. `client` is an
-/// already-composed owner client; the caller keeps its `RuntimeOwner`
-/// alive for as long as it serves.
-pub fn bind(client: KernelClient, socket: &Path) -> io::Result<WireServer> {
-    socket_server(Some(client), None, None, socket)
-}
-
 pub(crate) fn socket_server(
     client: Option<KernelClient>,
-    v3: Option<Arc<crate::wire3::Owners>>,
-    routed: Option<Arc<Routes>>,
+    owners: Arc<crate::wire3::Owners>,
     socket: &Path,
 ) -> io::Result<WireServer> {
     if socket.exists() {
@@ -550,8 +222,7 @@ pub(crate) fn socket_server(
     }
     Ok(WireServer {
         client,
-        routed,
-        v3,
+        owners,
         listener,
         socket: socket.to_path_buf(),
         current: None,
@@ -566,13 +237,8 @@ pub(crate) fn socket_server(
 impl WireServer {
     /// Host-only owner retirement control, available on routed servers.
     pub fn routed_handle(&self) -> Option<RoutedHandle> {
-        if let Some(owners) = self.v3.as_ref().filter(|owners| owners.routed()) {
-            return Some(RoutedHandle {
-                routes: Handle::V3(owners.clone()),
-            });
-        }
-        self.routed.as_ref().map(|routes| RoutedHandle {
-            routes: Handle::V2(routes.clone()),
+        self.owners.routed().then(|| RoutedHandle {
+            owners: self.owners.clone(),
         })
     }
 
@@ -598,7 +264,7 @@ impl WireServer {
 
     /// Sets a single-owner [`bind`] server's ledger sources. Routed servers
     /// use [`OwnerRouter::ledger_sources`] instead.
-    /// Serves `sources` on `events.subscribe {source}` (wire v2 §3.7). Hand
+    /// Serves `sources` on `events.subscribe {source}` (wire v3 §11). Hand
     /// the same value to the adapter so discovery declares them.
     pub fn with_ledger_sources(mut self, sources: LedgerSources) -> Self {
         self.ledger = sources;
@@ -643,8 +309,7 @@ impl WireServer {
                 current: self.current.clone(),
                 ledger: self.ledger.clone(),
             });
-            let routed = self.routed.clone();
-            let v3 = self.v3.clone();
+            let owners = self.owners.clone();
             threads.retain(|thread| !thread.is_finished());
             let socket = Socket::new(stream);
             lock(&open).insert(accepted, socket.clone());
@@ -656,10 +321,7 @@ impl WireServer {
                 .name("cardo-wire-connection".into())
                 .spawn(move || {
                     let _ended = ended;
-                    match v3 {
-                        Some(owners) => crate::wire3::connection(socket, endpoint, &owners),
-                        None => connection(socket, endpoint, routed.as_deref()),
-                    }
+                    crate::wire3::connection(socket, endpoint, &owners);
                 })
                 .expect("spawn a wire connection thread");
             threads.push(thread);
@@ -745,7 +407,6 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// One per-connection completer owns the pending reply channels. Its stop
 /// message drops every waiter and cancels through the command's original owner.
 pub(crate) struct HeldCall {
-    pub read_fence: bool,
     pub(crate) id: Value,
     pub(crate) client: KernelClient,
     pub(crate) command_id: CommandId,
@@ -804,7 +465,7 @@ impl HeldCalls {
                         let _ = done.try_send(());
                         continue;
                     }
-                    let answer = command_answer(call.id, reply, call.read_fence);
+                    let answer = command_answer(call.id, reply);
                     if answer.is_null() {
                         count.fetch_sub(1, Ordering::AcqRel);
                         let _ = done.try_send(());
@@ -879,304 +540,7 @@ impl Drop for HeldCalls {
     }
 }
 
-fn connection(stream: Socket, mut endpoint: Option<Endpoint>, routed: Option<&Routes>) {
-    let attachment = routed.map(|routes| {
-        let conn = ConnectionId(routes.next.fetch_add(1, Ordering::Relaxed));
-        lock(&routes.connections).insert(conn, Selection::default());
-        Attachment { routes, conn }
-    });
-    let context = attachment.as_ref().map(|a| (a.routes, a.conn));
-    let mut reader = BufReader::new(stream.clone());
-    let writer = Arc::new(Mutex::new(stream));
-    let held = HeldCalls::new(writer.clone());
-    let mut first = true;
-    loop {
-        held.capacity();
-        let Some(line) = read_line(&mut reader) else {
-            break;
-        };
-        let started = perf::Timer::start();
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let mut request_log = RequestLog::new(&String::from_utf8_lossy(&line));
-        let Ok(line) = String::from_utf8(line) else {
-            first = false;
-            let answer = error(Value::Null, "malformed_request", "the line is not UTF-8");
-            request_log.reply(&answer);
-            if write_line(&mut lock(&writer), &answer).is_err() {
-                break;
-            }
-            continue;
-        };
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some((routes, conn)) = context {
-            let retired = routes.retired(conn);
-            if retired.is_some() {
-                endpoint = None;
-                first = true;
-            }
-            // With a default, discovery retains the ordinary owner's catalog.
-            let discover = serde_json::from_str::<Value>(&line)
-                .ok()
-                .is_some_and(|v| v["op"] == "registry.discover");
-            if discover
-                && endpoint.is_none()
-                && retired.is_none()
-                && let Some(name) = routes.default()
-            {
-                match routes.select(&name, None, conn) {
-                    Ok(selected) => endpoint = Some(selected),
-                    Err(failure) => {
-                        let id = serde_json::from_str::<Value>(&line)
-                            .ok()
-                            .map(|v| v["id"].clone())
-                            .unwrap_or(Value::Null);
-                        let reply = refused(id, failure);
-                        request_log.reply(&reply);
-                        if write_line(&mut lock(&writer), &reply).is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                }
-            }
-            // A detach names only this connection, so it needs no owner: a
-            // control connection that only ever used host ops closes with
-            // `detached`, never `owner_required`, and never selects a default.
-            if endpoint.is_none()
-                && let Ok((id, op, _, _)) = parse_request(&line)
-                && op == "session.shutdown"
-            {
-                let reply = json!({"id": id, "ok": true, "result": {"detached": true}});
-                request_log.reply(&reply);
-                let _ = write_line(&mut lock(&writer), &reply);
-                return;
-            }
-            let outstanding = held.len();
-            if let Ok((id, op, _, _)) = parse_request(&line)
-                && op == "owner.select"
-                && outstanding > 0
-            {
-                let reply = refused(
-                    id,
-                    refusal(
-                        "calls_outstanding",
-                        "calls are outstanding",
-                        json!({"outstanding": outstanding}),
-                    ),
-                );
-                request_log.reply(&reply);
-                let sent = write_line(&mut lock(&writer), &reply);
-                op_span(Some(&op), started);
-                if sent.is_err() {
-                    return;
-                }
-                continue;
-            }
-            if let Some((reply, selected)) = routes.request(&line, conn, endpoint.as_ref()) {
-                if let Some(selected) = selected {
-                    endpoint = Some(selected);
-                    first = true;
-                }
-                if discover && endpoint.is_some() {
-                    first = false;
-                }
-                request_log.reply(&reply);
-                let sent = write_line(&mut lock(&writer), &reply);
-                let op = serde_json::from_str::<Value>(&line).ok();
-                op_span(op.as_ref().and_then(|value| value["op"].as_str()), started);
-                if sent.is_err() {
-                    return;
-                }
-                continue;
-            }
-            if endpoint.is_none() {
-                // Parse before owner admission, preserving malformed envelopes.
-                let selected = if retired.is_none() {
-                    routes
-                        .default()
-                        .map(|name| routes.select(&name, None, conn))
-                } else {
-                    None
-                };
-                match selected {
-                    Some(Ok(selected)) => endpoint = Some(selected),
-                    other => {
-                        let reply = match parse_request(&line) {
-                            Err(reply) => reply,
-                            Ok((id, _, _, _)) => match (retired, other) {
-                                (Some(name), _) => refused(
-                                    id,
-                                    refusal(
-                                        "owner_retired",
-                                        "owner retired",
-                                        json!({"name": name}),
-                                    ),
-                                ),
-                                (_, Some(Err(failure))) => refused(id, failure),
-                                _ => refused(
-                                    id,
-                                    refusal(
-                                        "owner_required",
-                                        "select an owner first",
-                                        routes
-                                            .router
-                                            .selection_required()
-                                            .unwrap_or_else(|| json!({})),
-                                    ),
-                                ),
-                            },
-                        };
-                        request_log.reply(&reply);
-                        if write_line(&mut lock(&writer), &reply).is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                }
-            }
-        }
-        let Some(selected) = endpoint.as_ref() else {
-            return;
-        };
-        let (client, current, ledger) = (
-            &selected.client,
-            selected.current.as_deref(),
-            &selected.ledger,
-        );
-        let subscribe = subscribe_op(&line);
-        // A ledger source streams from its ledger, not the ring (§3.7).
-        if first && subscribe == Some("events.subscribe") && ledger::named(&line).is_some() {
-            match ledger::admit(ledger, &line, client.host_incarnation()) {
-                Ok((reply, admitted)) => {
-                    request_log.reply(&reply);
-                    let sent = write_line(&mut lock(&writer), &reply);
-                    op_span(subscribe, started);
-                    if sent.is_ok() {
-                        request_log.open(&reply);
-                        let rebound = ledger::stream_until(
-                            &mut reader,
-                            lock(&writer).clone(),
-                            admitted,
-                            |reader, writer| subscribed_requests(reader, writer, context),
-                        );
-                        if let Some((selected, reply)) = rebound {
-                            endpoint = selected;
-                            first = true;
-                            if finish_rebind(&mut lock(&writer), &reply).is_err() {
-                                return;
-                            }
-                            continue;
-                        }
-                    }
-                    return;
-                }
-                Err(answer) => {
-                    request_log.reply(&answer);
-                    let sent = write_line(&mut lock(&writer), &answer);
-                    op_span(subscribe, started);
-                    if sent.is_err() {
-                        return;
-                    }
-                    first = reusable(&answer);
-                    continue;
-                }
-            }
-        }
-        if first && subscribe.is_some() {
-            let accepted = if subscribe == Some("query.subscribe") {
-                query_subscribe_request(client, &line)
-            } else {
-                subscribe_request(client, &line)
-            };
-            match accepted {
-                Ok((reply, subscription, render, replay)) => {
-                    // Replayed lines go out before any live event: the
-                    // subscription was taken with the ring read.
-                    request_log.reply(&reply);
-                    let mut sent = write_line(&mut lock(&writer), &reply);
-                    for line in &replay {
-                        sent = sent.and_then(|()| write_ring_line(&mut lock(&writer), &line.line));
-                    }
-                    op_span(subscribe, started);
-                    if sent.is_ok() {
-                        request_log.open(&reply);
-                    }
-                    let subscription_writer = lock(&writer).clone();
-                    if sent.is_ok()
-                        && let Some((selected, reply)) = subscribed(
-                            &mut reader,
-                            subscription_writer,
-                            subscription,
-                            render,
-                            |reader, writer| subscribed_requests(reader, writer, context),
-                        )
-                    {
-                        endpoint = selected;
-                        first = true;
-                        if finish_rebind(&mut lock(&writer), &reply).is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                    return;
-                }
-                Err(answer) => {
-                    request_log.reply(&answer);
-                    let sent = write_line(&mut lock(&writer), &answer);
-                    op_span(subscribe, started);
-                    if sent.is_err() {
-                        return;
-                    }
-                    first = reusable(&answer);
-                    continue;
-                }
-            }
-        }
-        first = false;
-        let mut pending = None;
-        let (answer, detach, operation) = answer(client, current, &line, &mut pending);
-        if let Some((id, submitted)) = pending {
-            held.submit(HeldCall {
-                read_fence: false,
-                id,
-                client: client.clone(),
-                command_id: submitted.command_id,
-                reply: submitted.reply.into_receiver(),
-                request_log,
-                started: std::time::Instant::now() - started.elapsed().wall,
-                operation: operation.unwrap_or_default(),
-                finish: Box::new(|answer| answer),
-            });
-            continue;
-        }
-        if answer.is_null() {
-            break;
-        }
-        if detach {
-            held.stop();
-        }
-        request_log.reply(&answer);
-        let sent = write_line(&mut lock(&writer), &answer);
-        op_span(operation.as_deref(), started);
-        if sent.is_err() || detach {
-            break;
-        }
-    }
-}
-
-/// One `op.<operation>` span, from the parsed request to its written reply
-/// line; a request that names no op has none.
-pub(crate) fn op_span(operation: Option<&str>, started: perf::Timer) {
-    if let Some(operation) = operation {
-        perf::record_measurement(&format!("op.{operation}"), started.elapsed());
-    }
-}
-
-/// An off-ring `after` (wire v2 §3.2), or a ledger source that is unknown or
+/// An off-ring `after` (wire v3 §11), or a ledger source that is unknown or
 /// can't answer (§3.7), leaves the connection unsubscribed and free to
 /// subscribe again.
 pub(crate) fn reusable(answer: &Value) -> bool {
@@ -1238,54 +602,6 @@ pub(crate) fn write_line(writer: &mut Socket, value: &Value) -> std::io::Result<
 
 /// Ring replay retains its encoded bytes unless private schema evidence
 /// needs the same legacy rendering as a live refusal.
-fn write_ring_line(writer: &mut Socket, line: &str) -> std::io::Result<()> {
-    if line.contains(crate::core_adapter::OUTPUT_VIOLATIONS)
-        && let Ok(value) = serde_json::from_str::<Value>(line)
-    {
-        return write_line(writer, &value);
-    }
-    writer.write_all(format!("{line}\n").as_bytes())
-}
-
-/// Serve a wire-v2 subscription on an already bound product connection.
-/// Refusals leave the connection available to its caller; success consumes it.
-pub fn serve_subscription(
-    client: &KernelClient,
-    line: &str,
-    reader: &mut BufReader<UnixStream>,
-    writer: UnixStream,
-) -> Result<(), Value> {
-    let mut request_log = RequestLog::new(line);
-    let mut writer = Socket::new(writer);
-    let accepted = if subscribe_op(line) == Some("query.subscribe") {
-        query_subscribe_request(client, line)
-    } else {
-        subscribe_request(client, line)
-    };
-    let (answer, subscription, render, replay) =
-        accepted.inspect_err(|answer| request_log.reply(answer))?;
-    request_log.reply(&answer);
-    let mut sent = write_line(&mut writer, &answer);
-    for line in replay {
-        sent = sent.and_then(|()| write_ring_line(&mut writer, &line.line));
-    }
-    if sent.is_ok() {
-        request_log.open(&answer);
-        subscribed(reader, writer, subscription, render, |reader, writer| {
-            subscribed_requests(reader, writer, None)
-        });
-    }
-    Ok(())
-}
-
-/// The subscribe op a line names, if any.
-fn subscribe_op(line: &str) -> Option<&'static str> {
-    let value = serde_json::from_str::<Value>(line).ok()?;
-    ["events.subscribe", "query.subscribe"]
-        .into_iter()
-        .find(|op| value.get("op").is_some_and(|named| named == op))
-}
-
 /// Maps one change on a subscribed connection to the lines it emits.
 pub(crate) type Render = Box<dyn FnMut(&ServiceChange) -> Vec<Value> + Send>;
 
@@ -1652,24 +968,6 @@ pub(crate) fn subscribed<R: Read + AsRawFd, T>(
     rebound
 }
 
-fn finish_rebind(writer: &mut Socket, reply: &Value) -> io::Result<()> {
-    write_line(writer, &json!({"event": {"kind": "closed"}}))?;
-    if !reply.is_null() {
-        write_line(writer, reply)?;
-    }
-    Ok(())
-}
-
-// Read partial requests without preventing host retirement. Unlike a timed
-// read_until, this retains every byte while waiting for the next socket wake.
-fn routed_line(
-    reader: &mut BufReader<impl Read + AsRawFd>,
-    routes: &Routes,
-    conn: ConnectionId,
-) -> Result<Option<Vec<u8>>, ()> {
-    polled_line(reader, &|| routes.retired(conn).is_some())
-}
-
 /// The next line, polled so that `ended` can end the wait: `Err` once it
 /// holds, `Ok(None)` at EOF or on a failed read.
 pub(crate) fn polled_line(
@@ -1717,139 +1015,10 @@ pub(crate) fn polled_line(
     }
 }
 
-fn subscribed_requests(
-    reader: &mut BufReader<impl Read + AsRawFd>,
-    writer: &Mutex<Socket>,
-    routed: Option<(&Routes, ConnectionId)>,
-) -> Option<(Option<Endpoint>, Value)> {
-    loop {
-        let line = if let Some((routes, conn)) = routed {
-            match routed_line(reader, routes, conn) {
-                Err(()) => return Some((None, Value::Null)),
-                Ok(Some(line)) => line,
-                Ok(None) => break,
-            }
-        } else {
-            let Some(line) = read_line(reader) else {
-                break;
-            };
-            line
-        };
-        let line = String::from_utf8_lossy(&line);
-        if line.trim().is_empty() {
-            continue;
-        }
-        let mut request_log = RequestLog::new(&line);
-        if let Some((routes, conn)) = routed
-            && serde_json::from_str::<Value>(&line)
-                .ok()
-                .is_some_and(|v| matches!(v["op"].as_str(), Some("owner.select" | "owner.list")))
-            && let Some((reply, selected)) = routes.request(&line, conn, None)
-        {
-            request_log.reply(&reply);
-            if let Some(selected) = selected {
-                return Some((Some(selected), reply));
-            }
-            if write_line(&mut lock(writer), &reply).is_err() {
-                break;
-            }
-            continue;
-        }
-        let id = serde_json::from_str::<Value>(&line)
-            .ok()
-            .and_then(|value| value.get("id").cloned())
-            .unwrap_or(Value::Null);
-        let mut socket = lock(writer);
-        let reply = error(id, "connection_subscribed", "connection is subscribed");
-        request_log.reply(&reply);
-        if write_line(&mut socket, &reply).is_err() {
-            break;
-        }
-    }
-    None
-}
-
 pub(crate) fn error(id: Value, code: &str, message: &str) -> Value {
     json!({"id": id, "ok": false, "error": {"code": code, "message": message, "details": {}}})
 }
 
-/// A request line's reply, whether it detaches the connection, and the op
-/// it named.
-fn answer(
-    client: &KernelClient,
-    current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
-    line: &str,
-    pending: &mut Option<(Value, SubmissionReceipt)>,
-) -> (Value, bool, Option<String>) {
-    let (id, operation, arguments, cause) = match parse_request(line) {
-        Ok(request) => request,
-        Err(reply) => return (reply, false, None),
-    };
-    // Queued batches are protocol 3's (design `cardo-lattice-v1.md` §5.7).
-    if operation == crate::core_adapter::batch::OPERATION {
-        let reply = error(
-            id,
-            "unknown_declaration",
-            "protocol 2 has no batch operation",
-        );
-        return (reply, false, Some(operation));
-    }
-    let (line, detach) = dispatch_inner(
-        client,
-        current,
-        id,
-        &operation,
-        arguments,
-        cause,
-        None,
-        Some(pending),
-        true,
-    );
-    (line, detach, Some(operation.to_owned()))
-}
-
-type ParsedRequest = (Value, String, Value, Option<Value>);
-
-fn parse_request(line: &str) -> Result<ParsedRequest, Value> {
-    let request: Map<String, Value> = match serde_json::from_str(line) {
-        Ok(Value::Object(request)) => request,
-        _ => {
-            return Err(error(Value::Null, "malformed_request", "not a JSON object"));
-        }
-    };
-    let id = request.get("id").cloned().unwrap_or(Value::Null);
-    if let Some(key) = request.keys().find(|key| {
-        !matches!(
-            key.as_str(),
-            "id" | "op" | "args" | "cause" | "client" | "caller"
-        )
-    }) {
-        let message = format!(
-            "unknown request field {key:?}; a request has id, op, args, cause, client and caller"
-        );
-        return Err(error(id, "malformed_request", &message));
-    }
-    // The product's reason, carried on the receipt (wire v2 §12).
-    let cause = match request.get("cause") {
-        None => None,
-        Some(cause @ Value::Object(_)) => Some(cause.clone()),
-        Some(_) => {
-            return Err(error(
-                id,
-                "malformed_request",
-                "a request's cause is a JSON object",
-            ));
-        }
-    };
-    let Some(operation) = request.get("op").and_then(Value::as_str) else {
-        return Err(error(id, "malformed_request", "the request names no op"));
-    };
-    let arguments = request.get("args").cloned().unwrap_or_else(|| json!({}));
-    Ok((id, operation.to_owned(), arguments, cause))
-}
-
-/// Answers one well-formed request: a pre-dispatch verb here, anything else
-/// as a kernel command.
 pub(crate) fn dispatch(
     client: &KernelClient,
     current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
@@ -1857,49 +1026,11 @@ pub(crate) fn dispatch(
     operation: &str,
     arguments: Value,
     cause: Option<Value>,
-    dialect: bool,
-) -> (Value, bool) {
-    dispatch_inner(
-        client, current, id, operation, arguments, cause, None, None, dialect,
-    )
-}
-
-/// `dialect`: protocol 2's owner `document.inspect` exception (wire v2 §1)
-/// applies. Protocol 3 removed it.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn dispatch_inner(
-    client: &KernelClient,
-    current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
-    id: Value,
-    operation: &str,
-    arguments: Value,
-    cause: Option<Value>,
-    caller: Option<Value>,
-    pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
-    dialect: bool,
-) -> (Value, bool) {
-    dispatch_admitted(
-        client, current, id, operation, arguments, cause, caller, pending, dialect, None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn dispatch_admitted(
-    client: &KernelClient,
-    current: Option<&(dyn Fn(&str) -> Option<String> + Send + Sync)>,
-    id: Value,
-    operation: &str,
-    arguments: Value,
-    cause: Option<Value>,
-    caller: Option<Value>,
-    pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
-    dialect: bool,
-    admission: Option<&dyn Fn(&str) -> Result<(), Refusal>>,
-) -> (Value, bool) {
+) -> Value {
     dispatch_connected(
-        client, current, id, operation, arguments, cause, caller, pending, dialect, admission,
-        None, None, false,
+        client, current, id, operation, arguments, cause, None, None, None, None, None, false,
     )
+    .0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1912,25 +1043,11 @@ pub(crate) fn dispatch_connected(
     cause: Option<Value>,
     caller: Option<Value>,
     pending: Option<&mut Option<(Value, SubmissionReceipt)>>,
-    dialect: bool,
     admission: Option<&dyn Fn(&str) -> Result<(), Refusal>>,
     mut connection: Option<crate::service::ConnectionContext>,
     envelope_target: Option<&Value>,
     target_input: bool,
 ) -> (Value, bool) {
-    // Only document.inspect may use an owner's declared dialect. Read the
-    // owner's discovery each time so provider enable/reload/disable applies.
-    let owner_inspect = if dialect && operation == "document.inspect" {
-        match owner_declares_inspect(client) {
-            Ok(declared) => declared,
-            Err(mut failure) => {
-                failure["id"] = id;
-                return (failure, false);
-            }
-        }
-    } else {
-        false
-    };
     match operation {
         "events.subscribe" | "query.subscribe" => {
             return (
@@ -1949,14 +1066,12 @@ pub(crate) fn dispatch_connected(
                 true,
             );
         }
-        "document.inspect" if !owner_inspect => return (inspect(client, id, &arguments), false),
+        "document.inspect" => return (inspect(client, id, &arguments), false),
         "document.query" => return (graph_query(client, id, &arguments), false),
         "perf.snapshot" => return (perf_snapshot(id, &arguments), false),
         _ => {}
     }
-    let fence = match if owner_inspect {
-        Ok(None)
-    } else if target_input {
+    let fence = match if target_input {
         let mut envelope = json!({});
         if let Some(target) = envelope_target {
             envelope["target"] = target.clone();
@@ -1968,13 +1083,7 @@ pub(crate) fn dispatch_connected(
         Ok(fence) => fence,
         Err((code, message)) => return (error(id, code, &message), false),
     };
-    // Protocol 2 retains its fenced-save refusal. Native and protocol 3
-    // share the owner's observed-state admission (wire v3 §8.2).
-    if dialect && operation == "document.save" && fence.is_some() {
-        return (error(id, "invalid_target", "save is not guarded"), false);
-    }
-    if !owner_inspect
-        && fence.is_none()
+    if fence.is_none()
         && let Some(graph_id) = current.and_then(|current| current(operation))
         && let Some(map) = arguments.as_object_mut()
     {
@@ -2022,14 +1131,13 @@ pub(crate) fn dispatch_connected(
         *pending = Some((id, submitted));
         return (Value::Null, false);
     }
-    (command_answer(id, submitted.reply.recv(), !dialect), false)
+    (command_answer(id, submitted.reply.recv()), false)
 }
 
 /// Both completion paths preserve exactly the same correlated envelope.
 fn command_answer(
     id: Value,
     reply: Result<CorrelatedReply, crossbeam_channel::RecvError>,
-    read_fence: bool,
 ) -> Value {
     // A closed reply channel is the owner's death/stop, not an outcome.
     // Null is dispatch's internal no-answer marker; connection drivers close
@@ -2038,11 +1146,7 @@ fn command_answer(
     let (outcome, receipt) = (reply.outcome, reply.receipt);
     match outcome {
         RequestOutcome::Command(CommandOutcome::Read { value, fence }) => {
-            let mut line = json!({"id": id, "ok": true, "result": value});
-            if read_fence {
-                line["fence"] = json!(fence);
-            }
-            line
+            json!({"id": id, "ok": true, "result": value, "fence": fence})
         }
         RequestOutcome::Command(CommandOutcome::Succeeded { value }) => {
             let mut line = json!({"id": id, "ok": true, "result": value});
@@ -2156,19 +1260,16 @@ fn resync_inner(client: &KernelClient, id: Value, arguments: &Value, jobs: bool)
     }
 }
 
-/// The process's profile (wire v2 §14): unfenced, needing no graph.
-/// Whether a product provider declares its own `document.inspect` (an
-/// owner dialect), read from the owner's discovery each time so provider
-/// enable, reload and disable apply. `Err` is the discovery refusal.
+/// In-process dispatch gives precedence to the owner's declaration. Read
+/// it each time so provider enable, reload and disable apply.
 fn owner_declares_inspect(client: &KernelClient) -> Result<bool, Value> {
-    let (catalog, _) = dispatch(
+    let catalog = dispatch(
         client,
         None,
         Value::Null,
         "registry.discover",
         json!({}),
         None,
-        true,
     );
     if catalog["ok"] != true {
         return Err(catalog);

@@ -5,7 +5,7 @@ use cardo_execution::{
 };
 use cardo_runtime::{
     service::KernelClient,
-    wire::{self, OwnerRouter},
+    wire3::{self as wire, OwnerRouter},
 };
 use serde_json::{Value, json};
 use std::{
@@ -157,14 +157,7 @@ pub fn serve(socket: &Path, args: &[String], ledger: Option<&Path>) {
         last: json!({"state":"starting", "reason":null}),
     }));
     let sources = ledger.map(crate::ledger::sources).unwrap_or_default();
-    let (owner, client) = crate::start_runtime_with(
-        None,
-        false,
-        sources.clone(),
-        None,
-        None,
-        cardo_runtime::clock::system(),
-    );
+    let (owner, client) = crate::start_runtime_with_graphs(None, false, sources.clone(), None);
     let server = wire::bind_routed(
         Router {
             client,
