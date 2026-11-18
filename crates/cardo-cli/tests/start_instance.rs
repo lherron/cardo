@@ -112,3 +112,17 @@ fn a_flag_first_never_names_an_instance() {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+#[test]
+fn a_failed_start_captures_raw_output_outside_the_json_log_name() {
+    // The child's stdout and stderr are not JSON lines; logging L2 exempts
+    // a `.raw.` file, and the refusal reads back from that same path.
+    let root = root("raw");
+    let (code, out, err) = cardo(&root, &["probe", "start", "board.arris"]);
+    assert_eq!(code, 1, "{out} {err}");
+    let dir = root.join("logs/probe");
+    assert!(dir.join("board.start.raw.log").exists(), "{out} {err}");
+    assert!(!dir.join("board.start.log").exists(), "{out} {err}");
+    assert!(out.to_string().contains("board.start.raw.log"), "{out}");
+    let _ = std::fs::remove_dir_all(&root);
+}

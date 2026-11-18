@@ -123,7 +123,9 @@ pub fn restart(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail
         stop_kernel(root, addr, deadline)?;
     }
     let cwd = start["cwd"].as_str().map(PathBuf::from);
-    let start_log = log_path(root, &entry).with_extension("start.log");
+    // The child's own stdout and stderr, not JSON lines: logging L2 exempts a
+    // `.raw.` file in the app's log directory.
+    let start_log = log_path(root, &entry).with_extension("start.raw.log");
     launch(
         root,
         addr,

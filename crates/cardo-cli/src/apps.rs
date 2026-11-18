@@ -152,10 +152,10 @@ pub fn start(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> 
         cardo_app::Args::parse(&["--instance".into(), instance.clone()]).map_err(Fail::Usage)?;
         argv.extend(["--instance".into(), instance]);
     }
-    let log = root
-        .join("logs")
-        .join(addr.app())
-        .join(format!("{}.start.log", addr.instance().unwrap_or("kernel")));
+    let log = root.join("logs").join(addr.app()).join(format!(
+        "{}.start.raw.log",
+        addr.instance().unwrap_or("kernel")
+    ));
     let previous = registry::read(root, &addr.mount)
         .map_or(Value::Null, |e| json!({"started_at": e.raw["started_at"]}));
     life::launch(
