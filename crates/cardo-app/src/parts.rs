@@ -229,7 +229,30 @@ pub(crate) fn send_directory(
 /// Sends one unguarded command and blocks on its reply. `Ok` carries the
 /// value of a successful write or read; anything else is a [`Failed`]
 /// holding what came back.
+///
+/// It dispatches every name `KernelClient::inspect_discovery` lists,
+/// including the built-ins a connection's wire answers itself
+/// (`document.inspect`, `document.query`, `resync`, `perf.snapshot`), through
+/// the same code the socket uses. A connection request (`events.subscribe`,
+/// `query.subscribe`, `session.shutdown`) is refused with its in-process
+/// route as the fix.
 pub fn send(client: &KernelClient, operation: &str, arguments: Value) -> Result<Value, Failed> {
+    if let Some(mut reply) = cardo_runtime::wire::in_process_built_in(client, operation, &arguments)
+    {
+        if reply["ok"] == true {
+            return Ok(reply["result"].take());
+        }
+        let error = &mut reply["error"];
+        return Err(Failed::Outcome(RequestOutcome::Command(
+            CommandOutcome::Refused {
+                failure: DispatchFailure {
+                    code: error["code"].as_str().unwrap_or("invalid_argument").into(),
+                    message: error["message"].as_str().unwrap_or_default().into(),
+                    details: error["details"].take(),
+                },
+            },
+        )));
+    }
     send_with_directory(client, operation, arguments, None)
 }
 

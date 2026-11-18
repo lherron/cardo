@@ -66,6 +66,49 @@ fn a_provider_graph_read_answers_its_value() {
         json!({"document_id":"g","target":"current"}),
     );
     assert_eq!(answer.ok(), Some(json!({"answer": 42})));
+    // Every name the in-process catalogue lists dispatches through send,
+    // including the built-ins the wire answers itself.
+    let listed = owner
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .client(ClientRole::External)
+        .inspect_discovery()
+        .unwrap()
+        .unwrap();
+    let names: Vec<&str> = listed["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|op| op["name"].as_str())
+        .collect();
+    assert!(names.contains(&"document.inspect") && names.contains(&"document.query"));
+    let inspected =
+        send(&client, "document.inspect", json!({"document_id":"g"})).expect("inspect answers");
+    assert_eq!(inspected["document_id"], "g");
+    assert!(inspected["session"].is_string() && inspected["nodes"].is_array());
+    let queried =
+        send(&client, "document.query", json!({"document_id":"g"})).expect("query answers");
+    assert!(queried["rows"].is_array(), "{queried}");
+    let resynced = send(&client, "resync", json!({})).expect("resync answers");
+    assert_eq!(resynced["documents"]["g"]["document_id"], "g", "{resynced}");
+    // A connection request is refused with the in-process route as its fix.
+    match send(&client, "events.subscribe", json!({})) {
+        Err(cardo_app::parts::Failed::Outcome(RequestOutcome::Command(
+            CommandOutcome::Refused { failure },
+        ))) => {
+            assert_eq!(failure.code, "invalid_argument");
+            assert!(
+                failure.details["fix"]
+                    .as_str()
+                    .is_some_and(|fix| fix.contains("subscribe")),
+                "{:?}",
+                failure.details
+            );
+        }
+        other => panic!("events.subscribe: {other:?}"),
+    }
     owner.lock().unwrap().take();
     running.stop();
 }

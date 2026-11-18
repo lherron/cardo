@@ -1915,30 +1915,13 @@ pub(crate) fn dispatch_connected(
     // Only document.inspect may use an owner's declared dialect. Read the
     // owner's discovery each time so provider enable/reload/disable applies.
     let owner_inspect = if dialect && operation == "document.inspect" {
-        let (catalog, _) = dispatch(
-            client,
-            None,
-            Value::Null,
-            "registry.discover",
-            json!({}),
-            None,
-            true,
-        );
-        if catalog["ok"] != true {
-            let mut failure = catalog;
-            failure["id"] = id;
-            return (failure, false);
+        match owner_declares_inspect(client) {
+            Ok(declared) => declared,
+            Err(mut failure) => {
+                failure["id"] = id;
+                return (failure, false);
+            }
         }
-        catalog["result"]["operations"]
-            .as_array()
-            .is_some_and(|rows| {
-                rows.iter().any(|row| {
-                    row["name"] == "document.inspect"
-                        && row["provider"]
-                            .as_str()
-                            .is_some_and(|provider| provider != "cardo")
-                })
-            })
     } else {
         false
     };
@@ -2168,6 +2151,63 @@ fn resync_inner(client: &KernelClient, id: Value, arguments: &Value, jobs: bool)
 }
 
 /// The process's profile (wire v2 §14): unfenced, needing no graph.
+/// Whether a product provider declares its own `document.inspect` (an
+/// owner dialect), read from the owner's discovery each time so provider
+/// enable, reload and disable apply. `Err` is the discovery refusal.
+fn owner_declares_inspect(client: &KernelClient) -> Result<bool, Value> {
+    let (catalog, _) = dispatch(
+        client,
+        None,
+        Value::Null,
+        "registry.discover",
+        json!({}),
+        None,
+        true,
+    );
+    if catalog["ok"] != true {
+        return Err(catalog);
+    }
+    Ok(catalog["result"]["operations"]
+        .as_array()
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row["name"] == "document.inspect"
+                    && row["provider"]
+                        .as_str()
+                        .is_some_and(|provider| provider != "cardo")
+            })
+        }))
+}
+
+/// The built-ins a connection's wire answers itself rather than the owner
+/// (see `dispatch_connected`), for an in-process caller dispatching the same
+/// catalogue `KernelClient::inspect_discovery` lists. Answers the wire reply
+/// line (`{ok, result}` or `{ok: false, error}`), or `None` when the owner
+/// answers `operation` itself. Connection requests refuse with the
+/// in-process route as their fix.
+pub fn in_process_built_in(
+    client: &KernelClient,
+    operation: &str,
+    arguments: &Value,
+) -> Option<Value> {
+    let id = Value::Null;
+    match operation {
+        "document.inspect" => match owner_declares_inspect(client) {
+            Ok(true) => None,
+            Ok(false) => Some(inspect(client, id, arguments)),
+            Err(failure) => Some(failure),
+        },
+        "document.query" => Some(graph_query(client, id, arguments)),
+        "resync" => Some(resync(client, id, arguments)),
+        "perf.snapshot" => Some(perf_snapshot(id, arguments)),
+        "events.subscribe" | "query.subscribe" | "session.shutdown" => Some(json!({
+            "id": id, "ok": false, "error": {"code": "invalid_argument",
+            "message": format!("{operation} is a connection request, not a call"),
+            "details": {"fix": "in process, use KernelClient::subscribe for events and query subscriptions; there is no connection to shut down"}}})),
+        _ => None,
+    }
+}
+
 fn perf_snapshot(id: Value, arguments: &Value) -> Value {
     if arguments.as_object().is_none_or(|args| !args.is_empty()) {
         return error(id, "invalid_argument", "perf.snapshot takes no arguments");
