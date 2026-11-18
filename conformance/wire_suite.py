@@ -6955,20 +6955,20 @@ def main():
     parser.add_argument("--log-dir", default=os.path.join(REPO, "var", "wire-red"),
                         help="with --prove-red: where <class>.red.log goes")
     parser.add_argument("--protocol", type=int, choices=[2, 3], default=2,
-                        help="the wire protocol to grade (3: docs/cardo-wire-v3.md; cardo and cardo-ui only)")
+                        help="the wire protocol to grade (praesidium always detects it through discovery)")
     args = parser.parse_args()
     args.socket = args.sockets[0] if args.sockets else None
     if len({os.path.dirname(os.path.realpath(path)) for path in args.sockets}) < len(args.sockets):
         parser.error("each --socket needs its own directory (the red leg's break proxies listen beside it)")
-    if args.protocol == 3 and args.target not in ("cardo", "cardo-ui"):
-        parser.error(f"--protocol 3 grades cardo's reference hosts only; {args.target} speaks protocol 2")
-    V.set(args.protocol)
+    if args.protocol == 3 and args.target not in ("cardo", "cardo-ui", "praesidium"):
+        parser.error(f"--protocol 3 is supported by cardo, cardo-ui and praesidium; {args.target} speaks protocol 2")
     os.makedirs(args.workdir, exist_ok=True)
     workdir = os.path.realpath(args.workdir)
     if args.target == "praesidium":
         if args.prove_red:
             parser.error("the live read-only suite has no scratch mutation/break fixture")
         return praesidium_live.grade(args)
+    V.set(args.protocol)
     if args.target == "foundry":
         if not args.fixture:
             parser.error("--target foundry needs --fixture (the kernel's FOUNDRY_WRKP_FIXTURE)")

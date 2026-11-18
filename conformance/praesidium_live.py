@@ -21,6 +21,7 @@ fixtures; observing settled live status does not replace those transitions.
 
 import json
 import os
+import re
 import socket
 import time
 
@@ -36,6 +37,27 @@ DOCUMENT = "praesidium"
 class Wire(harness.Wire):
     attribution = identify("cardo-wire-suite", "cardo-wire-suite")
 
+    def fenced(self, op, args, fence, *, v3):
+        target = {"fence": fence}
+        if not v3:
+            return self.call(op, dict(args, target=target))
+        self.next_id += 1
+        request_id = f"r-{self.next_id}"
+        response = self.line(json.dumps({"id": request_id, "op": op, "args": args, "target": target}))
+        check(response.get("id") == request_id, f"{op}: the response echoes the request id", response)
+        return response
+
+
+def refusal_error(code, message, *, fix=None, path="", **details):
+    if fix is not None:
+        details["violations"] = [{"path": path, "rule": code, "message": message, "fix": fix}]
+    return {"code": code, "message": message, "details": details}
+
+
+def check_v3_refusal(response, expected, claim):
+    check(set(response) == {"id", "ok", "error", "generation"} and response["ok"] is False
+          and type(response["generation"]) is int and response["error"] == expected, claim, response)
+
 
 def grade(args):
     """Use only reads and an intentionally malformed, fenced refusal probe.
@@ -46,6 +68,7 @@ def grade(args):
     """
     path = args.socket or LIVE
     evidence = {"socket": path, "document": DOCUMENT, "checks": {}}
+    discovered = None
 
     def call(op, values=None):
         w = Wire(path)
@@ -56,35 +79,56 @@ def grade(args):
             w.sock.close()
 
     def query(typ, **extra):
-        return call("document.query", dict(document_id=DOCUMENT, type=typ, **extra))
+        return call(query_op, dict(address, type=typ, **extra))
 
     def fence(value):
         f = value["fence"]
-        check(f["document_id"] == DOCUMENT and isinstance(f["session"], str)
+        check(f[address_key] == DOCUMENT and isinstance(f["session"], str)
               and isinstance(f["revision"], int), "query carries its read fence", f)
+        if v3:
+            check(set(f) == {"kind", "graph", "session", "revision"} and f["kind"] == "whole_graph",
+                  "the protocol 3 read fence has the whole-graph shape", f)
         check(isinstance(value["cursor"], int), "query carries its stream cursor", value["cursor"])
         return f
 
     def discovery():
-        d = call("registry.discover")
-        types = {t["name"] for t in d["node_types"]}
+        types = {t["name"] for t in discovered["node_types"]}
         check({"seat", "runtime", "generation"} <= types, "HRC observation types are discovered", sorted(types))
-        ops = {o["name"] for o in d["operations"]}
-        check({"document.query", "query.subscribe", "ingest.status"} <= ops,
+        ops = {o["name"] for o in discovered["operations"]}
+        check({query_op, "query.subscribe", "ingest.status"} <= ops,
               "projection read operations are discovered", sorted(ops))
-        return {"types": sorted(types), "wire": d["wire"]}
+        result = {"types": sorted(types), "wire": wire}
+        if v3:
+            result["protocol"] = discovered["protocol"]
+        return result
 
     def ingest_only():
         w = Wire(path)
         try:
             for _ in range(10):
                 f = fence(query("seat", limit=1))
-                r = w.call("node.set", {"target": {"fence": dict(kind="whole_document", **f)},
-                                        "conformance_refusal_probe": True})
+                target_fence = f if v3 else dict(kind="whole_document", **f)
+                r = w.fenced("node.set", {"conformance_refusal_probe": True}, target_fence, v3=v3)
                 if r.get("error", {}).get("code") == "stale_revision":
+                    if v3:
+                        message = r["error"]["message"]
+                        current = re.fullmatch(
+                            rf'Graph "{DOCUMENT}": the fence names revision {f["revision"]}; '
+                            r'the graph is at (\d+)\.', message)
+                        check(current and int(current[1]) != f["revision"],
+                              "a stale refusal identifies the presented and current revisions", r)
+                        expected = refusal_error(
+                            "stale_revision", message, path="target.fence.revision",
+                            fix=f"present revision {current[1]} from a fresh read of the graph")
+                        check_v3_refusal(r, expected, "a stale write fence refuses without a receipt")
                     continue
-                check(r.get("ok") is False and r["error"]["code"] == "projection_read_only",
-                      "ingest-only projection refuses a non-ingest write", r)
+                claim = "ingest-only projection refuses a non-ingest write"
+                if v3:
+                    check_v3_refusal(r, refusal_error(
+                        "projection_read_only", f"{DOCUMENT} is ingest_only: only its ingest bindings write it",
+                        fix="send source changes through the graph's declared ingest binding"), claim)
+                else:
+                    check(r.get("ok") is False and r["error"]["code"] == "projection_read_only", claim, r)
                 return r
             raise Red("refusal probe could not obtain a current fence in ten attempts")
         finally:
@@ -95,7 +139,7 @@ def grade(args):
         deadline = time.monotonic() + 30
         samples = []
         while True:
-            status = call("ingest.status", {"document_id": DOCUMENT})
+            status = call("ingest.status", address)
             local = [b for b in status["bindings"] if b["binding"] == "hrc@max3"]
             check(len(local) == 1, "max3 HRC binding exists", [b["binding"] for b in status["bindings"]])
             b = local[0]
@@ -136,7 +180,7 @@ def grade(args):
         return out
 
     def subscribe():
-        values = dict(document_id=DOCUMENT, type="seat", where={"node": "max3"},
+        values = dict(address, type="seat", where={"node": "max3"},
                       fields=["scopeRef", "node", "summaryStatus"])
         w = Wire(path)
         try:
@@ -147,7 +191,7 @@ def grade(args):
                   "subscription snapshot obeys the filter")
             # Compare only snapshots at the same fence; concurrent ingestion
             # legitimately moves the document between the two reads.
-            page = call("document.query", dict(values, limit=5000))
+            page = call(query_op, dict(values, limit=5000))
             compared = page["fence"] == f
             if compared:
                 check(page["rows"] == snap["rows"], "subscription snapshot equals query at the same fence")
@@ -162,6 +206,8 @@ def grade(args):
                   and "cause" in diff and diff.get("fence", {}).get("session") == f["session"]
                   and diff["fence"]["revision"] > f["revision"],
                   "natural ingest diff carries a later cursor, receipt, cause and fence", diff)
+            if v3:
+                fence(diff)
             check(diff.get("upsert") or diff.get("remove"), "natural diff changes the filtered rows", diff)
             check(all(r["type"] == "seat" and r["payload"]["node"] == "max3"
                       for r in diff.get("upsert", [])), "diff upserts obey the filter", diff)
@@ -175,7 +221,7 @@ def grade(args):
         # G1 release: Rector EN-41941, installed kernel 94e7d6f.
         # No generation-fence comparison exists in HRC or the kernel.
         # These are descriptor reads only: never execute the returned argv.
-        declaration = next(t for t in call("registry.discover")["node_types"] if t["name"] == "seat")
+        declaration = next(t for t in discovered["node_types"] if t["name"] == "seat")
         fields = ["hostSessionId", "generation", "runtimeId"]
         check(declaration.get("attachable") == {"transport": "tmux-attach", "fence": fields},
               "seat declares the three HRC fence fields", declaration.get("attachable"))
@@ -185,12 +231,25 @@ def grade(args):
         for row in candidates:
             w = Wire(path)
             try:
-                values = {"document_id": DOCUMENT, "id": row["id"]}
+                values = dict(address, id=row["id"])
                 first = w.call("resource.attach", values)
                 if first.get("ok") is not True:
                     attempts.append({"id": row["id"], "error": first.get("error")})
                     check(first.get("error", {}).get("code") == "resource_unavailable",
                           "a retained ended local seat is unavailable", first)
+                    if v3:
+                        error = first["error"]
+                        reason = error["details"]["reason"]
+                        check(reason in ("ended", "no_tty", "hrc_unavailable"),
+                              "the local resource refusal identifies an availability reason", first)
+                        details = {"reason": reason}
+                        if reason == "hrc_unavailable":
+                            details["retryable"] = True
+                        expected = refusal_error(
+                            "resource_unavailable", error["message"],
+                            fix="read the resource's current availability and restore its attachment prerequisites",
+                            **details)
+                        check_v3_refusal(first, expected, "an unavailable local seat carries the protocol 3 refusal shape")
                     continue
                 modes = {}
                 for mode in ("read-only", "normal", "take-control"):
@@ -212,23 +271,30 @@ def grade(args):
                           and ("--read-only" in argv) == (mode == "read-only"),
                           "argv preserves the socket and requested read-only mode", argv)
                     modes[mode] = answer
-                # Exact HRC error shapes were verified by G1's installed
-                # parity run (T-12357 installed-attach.json); HRC's retired
-                # document is deliberately not a dependency of this suite.
-                refusals = []
-                for extra, expected in [
-                    ({"target": {"fence": {"kind": "node_scoped", "document_id": DOCUMENT,
-                       "session": "old-session", "reads": [{"kind": "node", "id": row["id"], "revision": 0}]}}},
-                     {"code": "invalid_target", "details": {}, "message": "resource.attach takes no fence"}),
-                    ({"fence": dict(modes["read-only"]["descriptor"]["bindingFence"],
-                                    generation=row["payload"]["generation"] - 1)},
-                     {"code": "invalid_input", "details": {},
-                      "message": "unknown field `fence`, expected `id` or `mode`"}),
-                ]:
-                    refused = w.call("resource.attach", dict(values, **extra))
-                    check(refused.get("ok") is False and refused.get("error") == expected,
-                          "supplied fence refuses with the existing HRC-identical shape", refused)
-                    refusals.append(refused)
+                node_fence = dict(address, kind="node_scoped", session="old-session",
+                                  reads=[{"kind": "node", "id": row["id"], "revision": 0}])
+                binding_fence = dict(modes["read-only"]["descriptor"]["bindingFence"],
+                                     generation=row["payload"]["generation"] - 1)
+                refusals = [
+                    w.fenced("resource.attach", values, node_fence, v3=v3),
+                    w.call("resource.attach", dict(values, fence=binding_fence)),
+                ]
+                # Protocol 2 shapes were verified by the G1 installed parity
+                # run (T-12357). Protocol 3 adds a violation with a fix.
+                expected = [
+                    refusal_error("invalid_target", "resource.attach takes no fence",
+                                  fix="use the operation's declared fence mode and the fence returned by "
+                                      "a read of its graph" if v3 else None),
+                    refusal_error("invalid_input", "unknown field `fence`, expected `id` or `mode`",
+                                  fix="send arguments matching the operation's input schema in "
+                                      "registry.discover" if v3 else None),
+                ]
+                for refused, error in zip(refusals, expected):
+                    claim = "supplied fence refuses with the expected wire shape"
+                    if v3:
+                        check_v3_refusal(refused, error, claim)
+                    else:
+                        check(refused.get("ok") is False and refused.get("error") == error, claim, refused)
                 return {"id": row["id"], "scope": row["payload"]["scopeRef"],
                         "declaration": declaration["attachable"], "modes": modes, "refusals": refusals,
                         "unavailable_candidates": attempts,
@@ -251,6 +317,16 @@ def grade(args):
                 continue
             ran += 1
             try:
+                if discovered is None:
+                    catalog = call("registry.discover")
+                    protocol = catalog.get("protocol")
+                    wire = catalog.get("wire") if protocol is None else protocol.get("major")
+                    check(wire in (2, 3), "discovery reports a supported wire protocol", protocol or wire)
+                    v3 = wire == 3
+                    address_key = "graph" if v3 else "document_id"
+                    address = {address_key: DOCUMENT}
+                    query_op = "graph.query" if v3 else "document.query"
+                    discovered = catalog
                 evidence["checks"][name] = {"ok": True, "result": fn()}
                 print(f"GREEN praesidium {name}", flush=True)
             except (Red, OSError, KeyError, ValueError) as exc:
