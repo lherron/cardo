@@ -81,6 +81,41 @@ fn check_instance(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The instance name a path's file stem gives (`instance_from:
+/// first_arg_stem`, docs/cardo-cli.md): lowercase ASCII, each run of
+/// characters outside `[a-z0-9-_.]` one `-`, leading characters that are
+/// not a letter or digit dropped and trailing `-` trimmed, so
+/// `My Board.arris` is `my-board`. A product launcher that derives its own
+/// mount calls this so it names the instance `cardo <app> start` would. A
+/// stem that leaves nothing refuses with the `--instance` remedy.
+pub fn instance_from_path(path: &Path) -> Result<String, String> {
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .unwrap_or_default();
+    let mut name = String::with_capacity(stem.len());
+    let mut replaced = false;
+    for c in stem.chars().map(|c| c.to_ascii_lowercase()) {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c) {
+            name.push(c);
+            replaced = false;
+        } else if !replaced {
+            name.push('-');
+            replaced = true;
+        }
+    }
+    let name = name
+        .trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
+        .trim_end_matches('-');
+    if name.is_empty() {
+        return Err(format!(
+            "{:?} gives no instance name: its file stem has no letter or digit; pass --instance NAME",
+            path.display().to_string()
+        ));
+    }
+    Ok(name.to_owned())
+}
+
 /// Every path an instance uses, from one root (design §9.1). An app names
 /// no path of its own for these.
 #[derive(Clone, Debug)]

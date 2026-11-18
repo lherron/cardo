@@ -106,13 +106,13 @@ pub fn start(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> 
         (Some(i), _) => Some(i),
         (None, None) => None,
         (None, Some("first_arg_stem")) => Some(
-            Path::new(words.first().ok_or_else(|| {
-                Fail::Usage("this app needs a path argument to name its instance".into())
-            })?)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| Fail::Usage("the first argument has no filename stem".into()))?
-            .to_owned(),
+            cardo_app::args::instance_from_path(Path::new(words.first().ok_or_else(|| {
+                Fail::Usage(
+                    "this app needs a path argument to name its instance; or pass --instance NAME"
+                        .into(),
+                )
+            })?))
+            .map_err(Fail::Usage)?,
         ),
         (_, Some(other)) => {
             return Err(Fail::Usage(format!(
@@ -126,7 +126,11 @@ pub fn start(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> 
             "already_running",
             "mount",
             &format!("{} is already live at pid {}", addr.mount, entry.pid),
-            "use the live mount or stop it before starting again",
+            &format!(
+                "use the live mount, stop it, or start another instance with --instance <name> \
+                 (cardo {}:<name> start …)",
+                addr.app()
+            ),
         ));
     }
     argv.extend(words.iter().cloned());
