@@ -29,7 +29,7 @@ cardo runs no agent. These crates govern the *effects* of agent tool calls.
 ## 3. The effect wire
 
 ### 3.1 Transport
-- **Socket.** A Unix socket carrying JSON Lines. The envelope, its request fields and its malformed-request handling are those of `cardo-wire-v1.md` §1.
+- **Socket.** A Unix socket carrying JSON Lines. The envelope, its request fields and its malformed-request handling are those of `cardo-wire-v1.md` §1 (retired with protocol 2; kept at the `protocol-2` tag).
 - **Separate from the cardo wire socket**, because `cardo-agent` must not depend on `cardo-runtime`. The server is `cardo_agent::wire::bind(client, delegated, socket)` → `AgentWireServer::run()`.
   - `client` is the `HostClient` from `start_host_service`. It runs route-host actions on the worker pool.
   - `delegated` is the `DelegatedExecutionHost` from `HostExecutor::configured_mcp_host` on the same workspace, so both routes share one journal, one set of fences and one event sequence.

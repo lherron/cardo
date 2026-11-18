@@ -17,7 +17,7 @@ cardo is the lattice Praesidium programs grow on (`decisions.md`, first entry). 
 - adoption gates and a performance budget plan
 
 Specified elsewhere:
-- the wire contract and its conformance suite (`cardo-wire-v1.md`, `cardo-wire-v2.md`)
+- the wire contract and its conformance suite (`cardo-wire-v1.md` (retired with protocol 2; kept at the `protocol-2` tag), `cardo-wire-v2.md` (retired with protocol 2; kept at the `protocol-2` tag))
 - ingest (`cardo-ingest-v1.md`), durable subscriptions (`cardo-subscriptions-v1.md`) and projections (`cardo-projections-v1.md`)
 - the agent effect layer (`cardo-agent-v1.md`)
 - how each product adopts cardo, which is that product's own work
