@@ -1368,3 +1368,58 @@ fn test_worker(dir: &Path) -> WorkerConfiguration {
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cardo-execution/python");
     Pin::from_parts("python3", package).worker("cardo_test_worker", &[dir.to_path_buf()])
 }
+
+/// A graph whose save path is spelled through a symlinked root, under a
+/// directory its open creates, saves to its own backing without refusing
+/// its own lock (wire v3 §8.1.2: one normalized identity, no self-conflict).
+#[test]
+fn explicit_save_under_aliased_root_saves_to_own_backing() {
+    let real = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("cardo-alias-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&real).unwrap();
+    let alias = real.with_extension("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let path = alias.join("owners/a/world.doms.json");
+    let adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
+        |_| Ok(Vec::<CoreEdit>::new()),
+        Duration::from_secs(2),
+    )
+    .with_format(Format::new("alias", 1));
+    let owner = RuntimeOwner::start(
+        adapter,
+        Arc::new(NoWork),
+        Box::new(Lifecycle),
+        RuntimeConfig {
+            command_capacity: 8,
+            subscription_capacity: 8,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
+            terminal_tombstone_capacity: NonZeroUsize::new(8).unwrap(),
+            control_poll_millis: 1,
+            ring_events: DEFAULT_RING_EVENTS,
+            ring_bytes: DEFAULT_RING_BYTES,
+        },
+    );
+    let client = owner.client(ClientRole::Tui);
+    value(call(
+        &client,
+        "document.open",
+        json!({"document_id":"world",
+        "durability":{"mode":"explicit_save", "path":path}}),
+    ));
+    value(call(
+        &client,
+        "document.save",
+        json!({"document_id":"world"}),
+    ));
+    assert!(real.join("owners/a/world.doms.json").is_file());
+    value(call(
+        &client,
+        "document.save",
+        json!({"document_id":"world", "path":path}),
+    ));
+    let _ = std::fs::remove_file(&alias);
+    let _ = std::fs::remove_dir_all(&real);
+}
