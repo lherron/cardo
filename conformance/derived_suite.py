@@ -144,7 +144,9 @@ def run(binary, only, broken=False):
     check(new!=old and wait(new)['state']=='succeeded','reload: a job at the new generation succeeds',status(new))
    if only in (None,'load'):
     # A directory loaded while the app serves reaches the derived worker as
-    # one loaded at start does, and leaves it on unload (lattice §9 table).
+    # one loaded at start does, and leaves it on unload (lattice §9.5):
+    # first before any job, so the worker's first start must see it, then
+    # again with the worker running, so its reload must.
     extension=root+'/loadedext'
     os.makedirs(extension,exist_ok=True)
     with open(extension+'/app.json','w') as f: f.write('{"name": "loadedext"}')
@@ -152,13 +154,15 @@ def run(binary, only, broken=False):
      commit(delay_ms=0); job=start()['job_id']; done=wait(job)
      check(done['state']=='succeeded','load: job succeeded',done)
      r=result(job); assert r.get('ok'), r; return r['result']['result']['directories']
-    before=directories()
     w.ok('kernel.load',{'path':extension})
-    loaded=directories()
-    check('loadedext' not in before and 'loadedext' in loaded,'load: a directory loaded at run time reaches the derived worker',{'before':before,'loaded':loaded})
+    cold=directories()
+    check('loadedext' in cold,'load: a directory loaded at run time reaches the derived worker',{'cold':cold})
     w.ok('kernel.unload',{'name':'loadedext'})
     unloaded=directories()
     check('loadedext' not in unloaded,'load: an unloaded directory leaves the derived worker',{'unloaded':unloaded})
+    w.ok('kernel.load',{'path':extension})
+    warm=directories()
+    check('loadedext' in warm,'load: a directory loaded at run time reaches the derived worker',{'warm':warm})
    w.ok('kernel.stop');p.wait(timeout=15)
   finally:
    if proxy is not None: proxy.terminate();proxy.wait(timeout=10)

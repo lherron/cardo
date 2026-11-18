@@ -219,7 +219,7 @@ where
             ));
         }
         self.service
-            .ensure(&self.directories, self.start.clone())
+            .ensure(&self.directories_of(registry), self.start.clone())
             .map_err(execution_failure)?;
         let receipt = self
             .service
@@ -250,6 +250,28 @@ where
     fn changes(&mut self) -> Vec<AdapterChange> {
         self.record();
         std::mem::take(&mut self.pending)
+    }
+}
+
+impl<R: Rules, D: ExecutionDomain, F> Derived<R, D, F> {
+    /// The worker's directories at `registry`'s generation: the App's start
+    /// directories plus every directory provider, so a directory loaded at
+    /// run time is evaluable as one loaded at start, whether the worker is
+    /// already running or starts on its first job, and an unloaded one
+    /// leaves it (lattice §9.5).
+    fn directories_of(&self, registry: &RegistryView) -> Vec<std::path::PathBuf> {
+        let canonical = |path: &std::path::Path| path.canonicalize().unwrap_or(path.into());
+        let mut directories = self.directories.clone();
+        let mut known: Vec<_> = directories.iter().map(|d| canonical(d)).collect();
+        for provider in registry.providers().keys() {
+            if let Some(dir) = registry.provider_directory(provider)
+                && !known.contains(&canonical(dir))
+            {
+                known.push(canonical(dir));
+                directories.push(dir.to_path_buf());
+            }
+        }
+        directories
     }
 }
 
@@ -284,21 +306,7 @@ where
             }
         });
         if reason == "registry_changed" {
-            // A directory loaded or unloaded at run time changes the registry
-            // without changing the App's start directories; its generation
-            // names every directory provider (lattice §9 table, Directories).
-            let mut directories = self.directories.clone();
-            let canonical = |path: &std::path::Path| path.canonicalize().unwrap_or(path.into());
-            let mut known: Vec<_> = directories.iter().map(|d| canonical(d)).collect();
-            for provider in registry.providers().keys() {
-                if let Some(dir) = registry.provider_directory(provider)
-                    && !known.contains(&canonical(dir))
-                {
-                    known.push(canonical(dir));
-                    directories.push(dir.to_path_buf());
-                }
-            }
-            self.service.reload(&directories);
+            self.service.reload(&self.directories_of(registry));
         }
         let scheduled = if schedule {
             graph.and_then(|graph| {
