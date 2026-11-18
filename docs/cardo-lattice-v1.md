@@ -1288,7 +1288,7 @@ Recorded 2026-11-15 by mable. Protocol 3.0 freezes at the tag `protocol-3.0` (§
 | 2. Changing a type | PASS | T-13559 |
 | 3. Code mode | PASS | T-13547 |
 | 4. Joining | PASS | T-13560 |
-| 5. Arris through cardo | not run: it runs after Arris's conversion, which is under way in eight stages (Arris T-13587) | — |
+| 5. Arris through cardo | passed 2026-11-18, 16/16, run by mable@cardo on the installed Arris (99c8930d, protocol 3 only) at cardo a17f60f (lattice-v1.1): create, three edits, undo, save and deliver through `cardo arris:g5 …` alone, then a board with frames and no default, an edit to each frame by `@a` and `@b` in its own invocation, and an ownerless command refused `owner_required` with every owner in the fix | `/Users/lherron/praesidium/var/wrkq-artifacts/T-13544/gate5/gate5.sh`, `gate5.result.txt` |
 | 6. A fresh agent | PASS on its second run, after the first run's findings were fixed (T-13602); falsification red on the reading criterion | T-13601, T-13603, T-13604 |
 
 Converted at the tag, by each product seat's own report: jobhunt, signal-pipeline, seraxis (serve and Unity plugin), raspd on three nodes, HRC on three nodes. Not converted: Arris, Foundry, the praesidium kernel (which moves at this tag). Protocol 2 is still served and is retired by T-13544 when they are across.
