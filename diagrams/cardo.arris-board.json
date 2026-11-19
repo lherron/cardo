@@ -12,21 +12,6 @@
       "title": "cardo-components"
     },
     {
-      "id": "cardo-core-fence",
-      "src": "cardo-core-fence.arris.json",
-      "title": "cardo-core-fence"
-    },
-    {
-      "id": "cardo-agent",
-      "src": "cardo-agent.arris.json",
-      "title": "cardo-agent"
-    },
-    {
-      "id": "cardo-agent-recovery",
-      "src": "cardo-agent-recovery.arris.json",
-      "title": "cardo-agent-recovery"
-    },
-    {
       "id": "ecosystem-contract",
       "src": "ecosystem-contract.arris.json",
       "title": "ecosystem-contract"
