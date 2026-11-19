@@ -3,7 +3,7 @@
   "format": "arris",
   "format_version": 1,
   "document_id": "cardo-arris-extend",
-  "revision": 21,
+  "revision": 22,
   "nodes": [
     {
       "id": "app",
@@ -2025,7 +2025,7 @@
       "schema_version": 1,
       "provider": "arris.architecture",
       "created_revision": 1,
-      "updated_revision": 21,
+      "updated_revision": 22,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2083,7 +2083,7 @@
           "title": "diagram.title"
         },
         "stamp": "2026-11-18",
-        "subtitle": "Arris on lattice v1 · protocol 3 application · paired with the historical embed diagram",
+        "subtitle": "Arris on lattice v1 · protocol 3 application",
         "theme": "transit",
         "title": "An operator reaches Arris through Cardo"
       }
@@ -2518,7 +2518,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 21,
+      "updated_revision": 22,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2567,7 +2567,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 21,
+      "updated_revision": 22,
       "hierarchies": {
         "group": {
           "parent": null
@@ -2606,7 +2606,7 @@
         "max_height": 0.0,
         "max_width": 0.0,
         "size": 14.0,
-        "text": "Arris on lattice v1 · protocol 3 application · paired with the historical embed diagram",
+        "text": "Arris on lattice v1 · protocol 3 application",
         "tracking": 0.0
       }
     },
@@ -2616,7 +2616,7 @@
       "schema_version": 1,
       "provider": "arris.reference-core",
       "created_revision": 1,
-      "updated_revision": 21,
+      "updated_revision": 22,
       "hierarchies": {
         "group": {
           "parent": null

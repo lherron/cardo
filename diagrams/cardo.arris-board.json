@@ -12,14 +12,14 @@
       "title": "cardo-components"
     },
     {
+      "id": "cardo-core-fence",
+      "src": "cardo-core-fence.arris.json",
+      "title": "cardo-core-fence"
+    },
+    {
       "id": "ecosystem-contract",
       "src": "ecosystem-contract.arris.json",
       "title": "ecosystem-contract"
-    },
-    {
-      "id": "cardo-operator-arris",
-      "src": "cardo-operator-arris.arris.json",
-      "title": "cardo-operator-arris"
     },
     {
       "id": "cardo-arris-extend",
