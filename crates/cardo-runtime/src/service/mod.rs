@@ -259,7 +259,7 @@ impl KernelClient {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
             .try_send(OwnerMessage::Subscribe { response })
-            .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?;
+            .map_err(queue_refusal)?;
         let parts = received
             .recv()
             .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))??;
@@ -288,7 +288,7 @@ impl KernelClient {
                 graphs,
                 response,
             })
-            .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?;
+            .map_err(queue_refusal)?;
         Ok(
             match received
                 .recv()
@@ -2069,6 +2069,16 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     fn next_seq(&mut self) -> ServiceSeq {
         self.seq = self.seq.saturating_add(1);
         self.seq
+    }
+}
+/// A full input queue is back-pressure, as it is for `request`; only a
+/// disconnected queue means the owner stopped.
+fn queue_refusal<T>(error: TrySendError<T>) -> AdmissionRefusal {
+    match error {
+        TrySendError::Full(_) => {
+            refusal("command_capacity", "runtime owner admission queue is full")
+        }
+        TrySendError::Disconnected(_) => refusal("owner_unavailable", "runtime owner stopped"),
     }
 }
 fn refusal(code: &str, message: &str) -> AdmissionRefusal {

@@ -2589,3 +2589,103 @@ fn registry_inspection_default_bypasses_admission_without_advancing_cursor() {
         "owner_unavailable"
     );
 }
+
+/// Holds the owner inside one dispatch until the test opens the gate, so
+/// the owner's input queue can be filled deterministically.
+struct GatedAdapter {
+    entered: Sender<()>,
+    gate: Receiver<()>,
+}
+impl DispatchAdapter for GatedAdapter {
+    fn apply_shutdown_policy(
+        &mut self,
+        id: CommandId,
+        policy: ShutdownPolicy,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        Adapter::default().apply_shutdown_policy(id, policy)
+    }
+    fn dispatch(
+        &mut self,
+        id: CommandId,
+        command: KernelCommand,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        let _ = self.entered.send(());
+        let _ = self.gate.recv();
+        Adapter::default().dispatch(id, command)
+    }
+    fn dispatch_guarded(
+        &mut self,
+        id: CommandId,
+        _: TargetFence,
+        command: KernelCommand,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        self.dispatch(id, command)
+    }
+    fn complete_work(
+        &mut self,
+        completion: WorkCompletion,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        Adapter::default().complete_work(completion)
+    }
+    fn cancel_work(&mut self, work: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+        Adapter::default().cancel_work(work)
+    }
+    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+        Ok(AdapterPollReport { changes: vec![] })
+    }
+    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+        Adapter::default().snapshot()
+    }
+    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        Ok(vec![])
+    }
+}
+#[test]
+fn a_full_owner_queue_refuses_subscribe_and_resume_as_capacity_not_stopped() {
+    let (entered_tx, entered) = crossbeam_channel::bounded(1);
+    let (open, gate) = crossbeam_channel::bounded(0);
+    let owner = RuntimeOwner::start(
+        GatedAdapter {
+            entered: entered_tx,
+            gate,
+        },
+        Arc::new(Executor),
+        Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+        RuntimeConfig {
+            command_capacity: 1,
+            subscription_capacity: 8,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
+            terminal_tombstone_capacity: NonZeroUsize::new(2).unwrap(),
+            control_poll_millis: 1,
+            ring_events: DEFAULT_RING_EVENTS,
+            ring_bytes: DEFAULT_RING_BYTES,
+        },
+    );
+    let client = owner.client(ClientRole::External);
+    // The owner takes one command and is held inside its dispatch.
+    let held = client.request(command()).unwrap();
+    entered.recv().unwrap();
+    // A waiting subscribe fills the one-slot input queue.
+    let waiting = {
+        let client = client.clone();
+        std::thread::spawn(move || client.subscribe().map(|_| ()))
+    };
+    while client.sender.is_empty() {
+        std::thread::yield_now();
+    }
+    let full = client
+        .subscribe()
+        .err()
+        .expect("subscribe on a full queue refuses");
+    assert_eq!(full.code, "command_capacity", "{full:?}");
+    let full = client
+        .resume(0, None)
+        .err()
+        .expect("resume on a full queue refuses");
+    assert_eq!(full.code, "command_capacity", "{full:?}");
+    // The owner was never stopped: once released, it serves both.
+    open.send(()).unwrap();
+    held.reply.recv().unwrap();
+    waiting.join().unwrap().unwrap();
+    assert!(client.subscribe().is_ok());
+}
