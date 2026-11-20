@@ -77,6 +77,45 @@ amendments:
       Event values and wait over watches and follows. Extends acceptance
       with G7. The wire and C3 contracts remain unchanged.
 
+  - id: A5
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-20
+    task: T-14134
+    task_slug: module-host-as-a-part
+    submission: EN-59246
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-14134/spec.md
+    draft: r4
+    normative_sections: "§2 stop order, §4, §5 program contributions, §6 and §11"
+    scope: >-
+      Applies the module host and per-start credential contract in
+      cardo.lattice-v1/module-host-r4 to module program launches and calls.
+    boundaries:
+      - >-
+        A program serves the operations it contributes. When an interface
+        file defines an operation, the contribution must match that definition
+        on each start. A second program contributing the same operation is
+        refused. The manifest's program settings name the operation and set
+        its deadline. The contribution determines which program serves it.
+      - >-
+        A module-host call's deadline includes the wait from admission.
+        Before any program contributes a configured operation, calls refuse
+        program_unavailable with effect none. A call refused before send has
+        effect none. If it may have reached a program that timed out or ended
+        before reply, the refusal has effect unknown. The existing whole-program
+        restart rule still applies to timeouts.
+      - >-
+        The host revokes a program's credential when it stops. The host joins
+        program supervisors before stopping the owner they call for registry
+        contribution.
+    verification:
+      method: Submitted revisions and source inspection.
+      gates_run: []
+      evidence:
+        - "crates/cardo-app/src/dir/programs.rs:14–48"
+        - "crates/cardo-core/src/registry.rs:1481–1496,1537–1555"
+        - "docs/cardo-programs-v1.md:28–42,63–75"
+
 scope: >-
   Approves the submitted Python program hosting design, not its
   implementation. Freezes the program, supervisor, interpreter installation

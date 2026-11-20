@@ -31,8 +31,9 @@ scope: >-
   and routed owner composition approvals, write-failure effects and neutral
   current-selector, configured-default discovery, preflight validation and
   protocol 3.3 inline native initialization, protocol 3.4 nullable map values,
-  protocol 3.5 explicit-save lifecycle, protocol 3.6 whole-graph fenced save
-  and protocol 3.7 owner history readback amendments below. Section 38 and
+  protocol 3.5 explicit-save lifecycle, protocol 3.6 whole-graph fenced save,
+  protocol 3.7 owner history readback, and protocol 3.9 module host
+  amendments below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -50,6 +51,70 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: module-host-r4
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-20
+    task: T-14134
+    task_slug: module-host-as-a-part
+    submission: EN-59246
+    authority: EN-59225 for the wire credential
+    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-14134/spec.md
+    task_specification_etag: 12
+    draft: r4
+    repository_revision_reviewed: 46bd340a76d5faa8cbd243717395d13144b1159f
+    normative_sections: "2–8 and 11"
+    scope: >-
+      One module host serves App and kernels that compose their own adapter.
+      Wire 3.9 admits a per-start module credential on the issuing kernel's
+      local socket. The host adopts module.json with the submitted app.json
+      compatibility, directory lifecycle, and status behavior.
+    boundaries:
+      - >-
+        Registry activation enrolls the serving owner and publishes its
+        declaration and endpoint bundle through the existing phases, including
+        through a wrapping adapter. The host stops admitting program starts
+        and joins its supervisors while the owner can still serve their
+        outstanding contribution requests.
+      - >-
+        A modules directory is opt-in. The host observes a quiet tree before
+        applying a change. A program is stopped before its replacement starts.
+        Static refusals wait for a tree change and runtime exits retry with
+        backoff, as specified in r4.
+      - >-
+        The optional credential comes from launch configuration, is presented
+        on each request to the issuing socket, and expires when that process
+        stops. Both single-owner and routed wire paths resolve it before
+        branching, including discovery and subscription admission. A presented
+        credential without a running match refuses credential_unknown, including
+        on a kernel with no module host. A request without it follows ordinary
+        caller admission.
+      - >-
+        The wire carries only the resolved manifest identity into caller
+        admission. Caller labels do not select identities. Credentials stay
+        out of forwarded requests, discovery, status, receipts, logs, and call
+        records. The supported boundary and exclusions are those in r4 §11.
+      - >-
+        Amendment A5 to cardo.programs-v1 governs per-program contributions and
+        the module host's deadline and effect classification.
+    acceptance: >-
+      Existing check and conformance plus the installed smokes in r4 §10.
+      The Praesidium Kernel migration is a separate product acceptance.
+    law_disposition: >-
+      Amends cardo.lattice-v1 with the shared module host and wire 3.9
+      request contract. Preserves atomic declaration and endpoint publication.
+    verification:
+      method: Submitted revisions, contracts, source, existing fixtures and logs.
+      gates_run: []
+      evidence:
+        - EN-59225
+        - EN-59243
+        - EN-59245
+        - "crates/cardo-app/src/kernel/composition.rs:630–634,803–870"
+        - "crates/cardo-runtime/src/service/mod.rs:981–1002,1724–1728"
+        - "crates/cardo-runtime/src/wire3/mod.rs:527–565,621–650,1233–1255 at 46bd340"
+        - "crates/cardo-app/src/dir/programs.rs:14–48"
+        - "conformance/caller_context.py:34–41,80–99"
   - id: owner-history-readback-r1
     decision: APPROVE
     decided_by: daedalus
