@@ -52,27 +52,7 @@ impl Destination {
 /// directory may not exist when it opens and exist by its first save; both
 /// must name one identity (`/tmp` and `/private/tmp` on macOS).
 pub(super) fn normalize(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|dir| dir.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    let mut missing = Vec::new();
-    let mut existing = absolute.as_path();
-    loop {
-        if let Ok(resolved) = existing.canonicalize() {
-            return missing.iter().rev().fold(resolved, |p, name| p.join(name));
-        }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name);
-                existing = parent;
-            }
-            _ => return absolute,
-        }
-    }
+    persist::normalize_path(path)
 }
 
 /// Takes `identity`'s lock, or reuses the handle `held` already owns.

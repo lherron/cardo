@@ -347,3 +347,30 @@ fn per_commit_writes_before_the_swap_and_refuses_on_failure() {
         json!(1)
     );
 }
+
+/// A graph's lock lives in cardo's per-user lock directory, keyed by the
+/// normalized path, so opening a graph leaves nothing beside it, and two
+/// spellings of one file (here through a symlinked directory) share it.
+#[test]
+fn a_graph_lock_leaves_nothing_beside_the_graph_and_excludes_every_spelling() {
+    let dir = dir();
+    let real = dir.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let alias = dir.join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let graph = real.join("drawing.arris.json");
+    fs::write(&graph, "{}").unwrap();
+
+    let held = persist::lock_graph_file(&graph).unwrap();
+    let beside: Vec<_> = fs::read_dir(&real)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(beside, vec![std::ffi::OsString::from("drawing.arris.json")]);
+    assert!(persist::lock_graph_file(&graph).is_err());
+    assert!(persist::lock_destination(&alias.join("drawing.arris.json")).is_err());
+    drop(held);
+    assert!(persist::lock_destination(&alias.join("drawing.arris.json")).is_ok());
+    // A destination whose directory is missing still refuses, as the write would.
+    assert!(persist::lock_destination(&dir.join("missing/x.json")).is_err());
+}

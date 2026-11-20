@@ -382,24 +382,96 @@ pub fn lock_graph_file(path: &Path) -> io::Result<File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    lock_sidecar(path)
+    lock_path(path)
 }
 
 /// `lock_graph_file` for a save destination: its directory must exist,
 /// as the write would need it to, and is never created.
 pub fn lock_destination(path: &Path) -> io::Result<File> {
-    lock_sidecar(path)
+    let parent = normalize_path(path)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    if !parent.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{}: no such directory", parent.display()),
+        ));
+    }
+    lock_path(path)
 }
 
-fn lock_sidecar(path: &Path) -> io::Result<File> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".lock");
+/// The lock for a graph file is `<lock dir>/<fnv-1a 64 of its normalized
+/// path>.lock`, so every process of the user (any kernel, any root, the
+/// CLI) finds the same lock for the same file and nothing is left beside
+/// it. The lock file outlives the lock on purpose: unlinking it on release
+/// would let a waiter lock an orphaned inode while a newcomer locks a new
+/// one. Without HOME the lock falls back to `<path>.lock`; a process with
+/// HOME and one without do not exclude each other (unsupported).
+fn lock_path(path: &Path) -> io::Result<File> {
+    let identity = normalize_path(path);
+    let lock = match lock_dir() {
+        Some(dir) => {
+            fs::create_dir_all(&dir)?;
+            dir.join(format!(
+                "{:016x}.lock",
+                fnv1a64(identity.as_os_str().as_encoded_bytes())
+            ))
+        }
+        None => {
+            let mut name = identity.into_os_string();
+            name.push(".lock");
+            PathBuf::from(name)
+        }
+    };
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(PathBuf::from(name))?;
+        .open(lock)?;
     file.try_lock().map_err(io::Error::other)?;
     Ok(file)
+}
+
+/// `~/.cache/cardo/locks`: per user and independent of any app root. Not
+/// macOS's `~/Library/Caches`, which the system may purge while a lock is held.
+fn lock_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join(".cache/cardo/locks"))
+}
+
+/// A defined hash, so builds on any Rust version name the same lock.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// An absolute path with symlinks resolved through its deepest existing
+/// ancestor, so a graph has one identity however it is spelled (a /tmp
+/// alias, a symlinked folder) even before its file exists.
+pub fn normalize_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|dir| dir.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut missing = Vec::new();
+    let mut existing = absolute.as_path();
+    loop {
+        if let Ok(resolved) = existing.canonicalize() {
+            return missing.iter().rev().fold(resolved, |p, name| p.join(name));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                existing = parent;
+            }
+            _ => return absolute,
+        }
+    }
 }
