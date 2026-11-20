@@ -94,6 +94,7 @@ pub const RESERVED_NAMES: &[&str] = &[
     "query",
     "get",
     "op",
+    "request",
     "batch",
     "set",
     "patch",

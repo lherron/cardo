@@ -348,6 +348,39 @@ pub fn save_file(schema: &Value, result: &mut Value, output: &str) -> Result<(),
 mod tests {
     use super::*;
 
+    /// A verb the CLI dispatches itself must be reserved, or an operation
+    /// whose command words equal it is shadowed: `cardo read-aloud request`
+    /// ran the CLI's `request` verb instead of `read-aloud.request`.
+    #[test]
+    fn every_dispatched_verb_is_reserved() {
+        let source = include_str!("main.rs");
+        let dispatched: Vec<&str> = source
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix('"'))
+            .filter_map(|rest| rest.split_once("\" =>").map(|(word, _)| word))
+            .filter(|word| {
+                word.starts_with(|c: char| c.is_ascii_lowercase())
+                    && word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+            })
+            .collect();
+        assert!(
+            dispatched.contains(&"request") && dispatched.contains(&"watch"),
+            "{dispatched:?}"
+        );
+        let unreserved: Vec<_> = dispatched
+            .iter()
+            .filter(|w| !cardo_app::RESERVED_NAMES.contains(w))
+            .collect();
+        assert!(
+            unreserved.is_empty(),
+            "dispatched but not in cardo_app::RESERVED_NAMES: {unreserved:?}"
+        );
+        assert_eq!(
+            command("read-aloud", "read-aloud.request"),
+            ["read-aloud", "request"]
+        );
+    }
+
     #[test]
     fn command_names_do_not_depend_on_other_declarations() {
         let names = ["notes.archive", "notes.status", "scenario.add_node"];
