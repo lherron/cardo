@@ -6,7 +6,7 @@ It builds on `cardo-core-semantics-v1.md`, which is the authority on meaning: fe
 
 **The grader** is `conformance/wire_suite.py --protocol 3`. It uses only the Python standard library and talks to a kernel over a Unix socket, never through an in-process API. Each section below is one conformance class, a function of the same name in the suite. A break mode is a `conformance/break_proxy.py --mode` value.
 
-The current minor is **3.8**. Additive members by minor (unknown optional response members are ignored; an older kernel may refuse a new request/declaration member):
+The current minor is **3.9**. Additive members by minor (unknown optional response members are ignored; an older kernel may refuse a new request/declaration member):
 
 | Minor | Members and behavior | Contract |
 |---|---|---|
@@ -18,6 +18,7 @@ The current minor is **3.8**. Additive members by minor (unknown optional respon
 | 3.6 | Optional existing whole-graph outer fence for save, save-as and copy; unfenced behavior unchanged. | §8.2 |
 | 3.7 | Optional same-state `history: {undo_depth, redo_depth}` on graph readbacks and directory graph snapshots; no request member changes. | §6.1 |
 | 3.8 | Optional operation `errors: [{code, description}]` in discovery and in a provider's operation declarations; refusal codes `operation_unimplemented`, `command_template_invalid`, `command_var_unknown`, `command_executable_relative`, `command_graph_operation`, `definition_mismatch`, `command_output_invalid` and `command_failed`. | §4; lattice §3.5.1 |
+| 3.9 | Optional request `credential` and refusal `credential_unknown`. | §1.2 |
 
 Own-directory identity, shipped requirements, immutable Rust directory origins, maintained derivation and owner construction are loader/Rust openings, not additional wire members. See lattice §3.7.1, §3.13, §3.14 and §9.
 
@@ -93,6 +94,16 @@ Runtime requests emit `rpc.request` JSON lines through the host's configured run
 Hosts declare their own caller before starting workers with `cardo_runtime::declare_component("component-name")`. Cardo's worker and source commands then replace an inherited `PRAESIDIUM_CALLER` with that name. Other host child launches use `cardo_runtime::component_command(program)`. Client caller resolution follows component, `PRAESIDIUM_CALLER`, `ASP_HANDLE`, then `tty`/`unknown`.
 
 **Class assertions.** A success echoes the caller's `id` verbatim and is `{id, ok, result, generation[, receipt]}` for a resolved owner. Owner-bound refusals also carry `generation`; ownerless replies omit it. An unparseable line answers `malformed_request` with `id: null` and an error of exactly `{code, message, details}`, and the session continues; an unknown request field and a missing `op` answer `malformed_request`; an unknown operation answers `unknown_operation` with a message. `owner.list` answers `{owners: [{name, …}], default}`; a request naming a listed owner is served, and one naming no listed owner refuses `owner_unknown` with `details.owners` equal to the live names. Break: `--mode envelope` answers an unparseable line with id `"0"` instead of `null`.
+
+### 1.2 Module credentials
+
+A kernel hosting modules may issue an opaque string `credential` to each handler worker, long-call process and program. The launch configuration carries the credential and the public manifest identity `{module, metadata}`. The environment carries neither credential nor a forwarding instruction.
+
+A client opened from that configuration sends the credential on every request to the socket in the same configuration. Ordinary clients omit it and continue through ordinary caller admission. A pre-3.9 kernel refuses the new field as `malformed_request`.
+
+Before dispatch, the wire resolves a presented credential on every path, including discovery, owner inventory, graph watches and ledger follows. A kernel with no matching running process refuses `credential_unknown`. A kernel with no module host refuses all presented credentials. An identity derives from the issuing host's manifest and is available to caller admission. `caller` remains an attribution label. It cannot select a module identity, and the request log uses the resolved module name when available.
+
+Credentials expire when their process stops. A restart gets a fresh credential, valid only on the issuing kernel's local socket. Forwarded requests, logs, discovery, status, refusals, receipts and call records omit it. A provider receives the caller admitted by the kernel. See [lattice §9.6](cardo-lattice-v1.md#96-the-module-host).
 
 ## 2. Owners are named on every request (class `owners`)
 

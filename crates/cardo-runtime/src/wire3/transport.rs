@@ -54,7 +54,10 @@ pub type Refusal = DispatchFailure;
 pub trait OwnerRouter: Send + Sync {
     /// Protocol 3 admission. The result replaces the envelope's caller.
     fn caller(&self, request: &crate::wire3::CallerRequest<'_>) -> Option<Value> {
-        request.envelope.get("caller").cloned()
+        request
+            .module
+            .map(|module| json!(module))
+            .or_else(|| request.envelope.get("caller").cloned())
     }
     /// Protocol 3 host dispatch with the admitted caller kept outside args.
     fn host_op_with_caller(
@@ -1447,6 +1450,10 @@ impl RequestLog {
             stream: false,
         }
     }
+    pub(crate) fn module(&mut self, name: &str) {
+        self.caller = name.into();
+    }
+
     pub(crate) fn reply(&mut self, reply: &Value) {
         self.outcome = if reply["ok"] == true {
             "ok"

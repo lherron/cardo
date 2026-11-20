@@ -39,7 +39,7 @@ pub(crate) fn take_vars(
     Ok((rest, vars))
 }
 
-/// `cardo serve DIR [--var NAME=VALUE]... [--root R] [--instance I]
+/// `cardo serve DIR [--modules-dir PATH] [--var NAME=VALUE]... [--root R] [--instance I]
 /// [--socket S]`: the generic kernel, `App::new(name).dir(DIR).run()` and
 /// nothing else, in the foreground. `name` is the directory's `app.json`
 /// name, and its `limits` are the app's (design §9.2): `batch_seconds`
@@ -48,7 +48,7 @@ pub fn serve(argv: &[String]) -> u8 {
     let usage = |problem: &str| -> u8 {
         eprintln!("cardo serve: {problem}");
         eprintln!(
-            "usage: cardo serve DIR [--var NAME=VALUE]... {}",
+            "usage: cardo serve DIR [--modules-dir PATH] [--var NAME=VALUE]... {}",
             cardo_app::args::STANDARD_USAGE
         );
         out::EXIT_USAGE
@@ -57,7 +57,22 @@ pub fn serve(argv: &[String]) -> u8 {
         Ok(taken) => taken,
         Err(problem) => return usage(&problem),
     };
-    let (args, rest) = match cardo_app::Args::parse(&argv) {
+    let mut options = Vec::new();
+    let mut modules_dir = None;
+    let mut words = argv.into_iter();
+    while let Some(word) = words.next() {
+        if word == "--modules-dir" {
+            let Some(path) = words.next() else {
+                return usage("--modules-dir takes a path");
+            };
+            if modules_dir.replace(absolute(&path)).is_some() {
+                return usage("give --modules-dir once");
+            }
+        } else {
+            options.push(word);
+        }
+    }
+    let (args, rest) = match cardo_app::Args::parse(&options) {
         Ok(parsed) => parsed,
         Err(problem) => return usage(&problem),
     };
@@ -77,6 +92,9 @@ pub fn serve(argv: &[String]) -> u8 {
     for (name, value) in vars {
         app = app.command_var(name, value);
     }
+    if let Some(path) = modules_dir {
+        app = app.modules_dir(path);
+    }
     app.dir(dir).run().0.clamp(0, 255) as u8
 }
 
@@ -84,7 +102,7 @@ pub fn serve(argv: &[String]) -> u8 {
 /// app; the kernel checks the directory in full when it loads it, and a
 /// `limits` it refuses refuses the start there.
 fn app_name(dir: &Path) -> Result<(String, cardo_app::Limits), Value> {
-    let file = dir.join("app.json");
+    let file = cardo_app::manifest_path(dir);
     let app: Value = std::fs::read(&file)
         .map_err(|e| e.to_string())
         .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))

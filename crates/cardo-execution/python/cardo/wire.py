@@ -272,6 +272,16 @@ def _base_table():
     return operations
 
 
+_launch_credential = None
+
+
+def _configure_launch(config):
+    """Keep a child's credential in process, scoped to its launch socket."""
+    global _launch_credential
+    socket, credential = config.get("socket"), config.get("credential")
+    _launch_credential = (os.path.abspath(socket), credential) if socket and credential else None
+
+
 def _labels(client, caller):
     """The attribution fields a request carries. The kernel logs a caller it
     cannot accept as `invalid`, so a bad one is refused here instead."""
@@ -302,6 +312,11 @@ class Client:
         if table is not None:
             _check_table(table)
         self._labels = _labels(client, caller)
+        self._credential = None
+        if _launch_credential and isinstance(opener, _Opener):
+            socket, credential = _launch_credential
+            if os.path.abspath(opener.path) == socket:
+                self._credential = credential
         self._opener = opener
         self._waits = _Waits(program)
         self.timeout = timeout
@@ -356,6 +371,8 @@ class Client:
     def _send(self, transport, request, deadline):
         line = json.dumps(request, separators=(",", ":")).encode()
         self._log("requests.ndjson", line)
+        if self._credential is not None:
+            line = json.dumps({**request, "credential": self._credential}, separators=(",", ":")).encode()
         transport.write_line(line + b"\n", deadline)
 
     def _receive(self, transport, deadline):

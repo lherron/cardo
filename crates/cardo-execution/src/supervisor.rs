@@ -5,12 +5,14 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub(crate) type ConfigFactory = Arc<dyn Fn(u64) -> Result<Value, String> + Send + Sync>;
+pub(crate) type SpawnScope = Box<dyn Fn(&mut Value) -> Box<dyn Send> + Send + Sync>;
+
 #[derive(Clone, Debug)]
 pub struct Event {
     pub state: &'static str,
@@ -19,11 +21,14 @@ pub struct Event {
     pub backoff_ms: u64,
     pub error: Option<String>,
     pub reason: Option<&'static str>,
+    pub started_at: Option<std::time::SystemTime>,
 }
 pub(crate) struct Spec {
     pub worker: WorkerConfiguration,
     pub entry: String,
     pub config: ConfigFactory,
+    pub scope: Option<SpawnScope>,
+    pub cwd: Option<std::path::PathBuf>,
     pub initial_restarts: u64,
     pub program: bool,
     pub contributions: Option<Contributions>,
@@ -55,6 +60,17 @@ struct Call {
     until: Instant,
     done: Done,
 }
+// The writer marks a call before attempting its first write. The
+// supervisor can cancel a queued write without racing that attempt.
+const UNSENT: u8 = 0;
+const SENDING: u8 = 1;
+const EXPIRED: u8 = 2;
+struct SendCall {
+    line: String,
+    until: Instant,
+    state: Arc<AtomicU8>,
+}
+
 #[derive(Default)]
 struct Calls {
     generation: Option<u64>,
@@ -74,7 +90,7 @@ pub(crate) struct Control {
     finished: AtomicBool,
     shutdown: AtomicBool,
     calls: Mutex<Calls>,
-    writer: Mutex<Option<mpsc::Sender<String>>>,
+    writer: Mutex<Option<mpsc::Sender<SendCall>>>,
     stdin: Mutex<Option<ChildStdin>>,
     /// The current child's message queue, so a stop wakes the blocked thread.
     wake: Mutex<Option<mpsc::SyncSender<Message>>>,
@@ -217,6 +233,9 @@ fn spawn(spec: &Spec, config: &Value) -> Result<Child, String> {
     } else {
         &spec.entry
     });
+    if let Some(cwd) = &spec.cwd {
+        command.current_dir(cwd);
+    }
     if spec.program {
         command
             .arg(&spec.entry)
@@ -246,17 +265,18 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
     while !control.stopped.load(Ordering::SeqCst) {
         reject_calls(&control);
         // No previous child exists here: all paths below reap before returning.
-        let result = (spec.config)(attempts).and_then(|config| {
+        let result = (spec.config)(attempts).and_then(|mut config| {
             if spec.program && !config.is_object() {
                 return Err("program config must be an object".into());
             }
             if control.stopped.load(Ordering::SeqCst) {
                 return Err("stopped".into());
             }
-            spawn(&spec, &config)
+            let scope = spec.scope.as_ref().map(|scope| scope(&mut config));
+            spawn(&spec, &config).map(|child| (child, scope))
         });
-        let mut child = match result {
-            Ok(child) => child,
+        let (mut child, scope) = match result {
+            Ok(started) => started,
             Err(error) => {
                 if control.stopped.load(Ordering::SeqCst) {
                     break;
@@ -268,6 +288,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                     backoff_ms: delay.as_millis() as u64,
                     error: Some(error),
                     reason: Some("start_failed"),
+                    started_at: None,
                 });
                 attempts += 1;
                 control.restarts.store(attempts, Ordering::SeqCst);
@@ -283,7 +304,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
             let stdin = child.stdin.take();
             if !control.stopped.load(Ordering::SeqCst) {
                 if spec.program {
-                    let (tx, rx) = mpsc::channel::<String>();
+                    let (tx, rx) = mpsc::channel::<SendCall>();
                     *control.writer.lock().unwrap() = Some(tx);
                     control.calls.lock().unwrap().generation =
                         spec.contributions.is_none().then_some(attempts);
@@ -293,9 +314,21 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                     let live = control.clone();
                     writer = Some(thread::spawn(move || {
                         let mut stdin = stdin.expect("piped stdin");
-                        while let Ok(line) = rx.recv() {
-                            if live.stopped.load(Ordering::SeqCst)
-                                || stdin.write_all(line.as_bytes()).is_err()
+                        while let Ok(call) = rx.recv() {
+                            if live.stopped.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if Instant::now() < call.until
+                                && call
+                                    .state
+                                    .compare_exchange(
+                                        UNSENT,
+                                        SENDING,
+                                        Ordering::SeqCst,
+                                        Ordering::SeqCst,
+                                    )
+                                    .is_ok()
+                                && stdin.write_all(call.line.as_bytes()).is_err()
                             {
                                 break;
                             }
@@ -308,6 +341,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
             }
         }
         let started = Instant::now();
+        let started_at = std::time::SystemTime::now();
         let mut last_alive = started;
         let stdout = child.stdout.take().expect("piped stdout");
         let reader = thread::spawn(move || {
@@ -335,6 +369,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 backoff_ms: 0,
                 error: None,
                 reason: None,
+                started_at: Some(started_at),
             });
             (spec.wake)();
         }
@@ -344,7 +379,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
             Err(e) => Some(e.to_string()),
             Ok(None) => None,
         };
-        let mut pending: BTreeMap<u64, Call> = BTreeMap::new();
+        let mut pending: BTreeMap<u64, (Call, Arc<AtomicU8>)> = BTreeMap::new();
         let mut next_id = 0u64;
         let mut declared = false;
         let (reason, error) = loop {
@@ -356,14 +391,23 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 }
                 next_id += 1;
                 let line = format!("{}\n", json!({"id":next_id,"op":call.op,"args":call.args}));
+                let state = Arc::new(AtomicU8::new(UNSENT));
                 let sent = control
                     .writer
                     .lock()
                     .unwrap()
                     .as_ref()
-                    .is_some_and(|writer| writer.send(line).is_ok());
+                    .is_some_and(|writer| {
+                        writer
+                            .send(SendCall {
+                                line,
+                                until: call.until,
+                                state: state.clone(),
+                            })
+                            .is_ok()
+                    });
                 if sent {
-                    pending.insert(next_id, call);
+                    pending.insert(next_id, (call, state));
                 } else {
                     unavailable(call);
                 }
@@ -371,15 +415,23 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
             let now = Instant::now();
             let expired: Vec<_> = pending
                 .iter()
-                .filter(|(_, call)| now >= call.until)
+                .filter(|(_, (call, _))| now >= call.until)
                 .map(|(id, _)| *id)
                 .collect();
             if !expired.is_empty() && !control.stopped.load(Ordering::SeqCst) {
+                let mut timed_out = false;
                 for id in expired {
-                    let call = pending.remove(&id).unwrap();
-                    (call.done)(Err(CallError::Timeout));
+                    let (call, state) = pending.remove(&id).unwrap();
+                    if state.swap(EXPIRED, Ordering::SeqCst) == SENDING {
+                        (call.done)(Err(CallError::Timeout));
+                        timed_out = true;
+                    } else {
+                        unavailable(call);
+                    }
                 }
-                break ("call_timeout", Some("child call deadline elapsed".into()));
+                if timed_out {
+                    break ("call_timeout", Some("child call deadline elapsed".into()));
+                }
             }
             if control.stopped.load(Ordering::SeqCst) {
                 let requested = control.requested.lock().unwrap().expect("stop instant");
@@ -406,7 +458,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                         .saturating_sub(last_alive.elapsed())
                         .min(PROGRAM_TICK)
                 });
-                if let Some(until) = pending.values().map(|call| call.until).min() {
+                if let Some(until) = pending.values().map(|(call, _)| call.until).min() {
                     wait = wait.min(until.saturating_duration_since(Instant::now()));
                 }
                 match lines.recv_timeout(wait) {
@@ -425,6 +477,27 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                         json!({"wake":{}})
                     };
                     let value = serde_json::from_str::<Value>(&line).ok();
+                    if spec.scope.is_some()
+                        && !declared
+                        && let Some(violations) =
+                            value.as_ref().and_then(|v| v["violations"].as_array())
+                        && let Some(first) = violations.iter().find(|v| {
+                            matches!(
+                                v["rule"].as_str(),
+                                Some("definition_mismatch" | "name_reserved")
+                            )
+                        })
+                    {
+                        let reason = if first["rule"] == "name_reserved" {
+                            "name_reserved"
+                        } else {
+                            "definition_mismatch"
+                        };
+                        break (
+                            reason,
+                            Some(first["message"].as_str().unwrap_or(reason).into()),
+                        );
+                    }
                     if spec.program
                         && !declared
                         && let Some(operations) = value.as_ref().and_then(|v| v.get("operations"))
@@ -453,6 +526,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                                 backoff_ms: 0,
                                 error: None,
                                 reason: None,
+                                started_at: Some(started_at),
                             });
                         }
                         (spec.wake)();
@@ -463,7 +537,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                         && pending.contains_key(&id)
                         && let Some(outcome) = reply_outcome(reply)
                     {
-                        let call = pending.remove(&id).unwrap();
+                        let (call, _) = pending.remove(&id).unwrap();
                         // A line dequeued after its deadline is still late.
                         if Instant::now() >= call.until {
                             (call.done)(Err(CallError::Timeout));
@@ -475,7 +549,11 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                             "violation",
                             Some(format!(
                                 "{label} protocol violation: {}",
-                                line.trim().chars().take(200).collect::<String>()
+                                if spec.scope.is_some() {
+                                    "unexpected child message".into()
+                                } else {
+                                    line.trim().chars().take(200).collect::<String>()
+                                }
                             )),
                         );
                     } else {
@@ -523,14 +601,19 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         };
         control.calls.lock().unwrap().generation = None;
         control.writer.lock().unwrap().take();
-        for (_, call) in pending {
-            unavailable(call);
+        for (_, (call, state)) in pending {
+            if state.swap(EXPIRED, Ordering::SeqCst) == SENDING {
+                (call.done)(Err(CallError::Interrupted));
+            } else {
+                unavailable(call);
+            }
         }
         reject_calls(&control);
         control.wake.lock().unwrap().take();
         control.stdin.lock().unwrap().take();
         kill(child.id());
         let exit = child.wait();
+        drop(scope);
         if let Some(writer) = writer {
             let _ = writer.join();
         }
@@ -548,14 +631,19 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         if started.elapsed() >= Duration::from_secs(60) {
             delay = Duration::from_secs(1);
         }
+        let refused = matches!(reason, "definition_mismatch" | "name_reserved");
         emit(Event {
-            state: "restarting",
+            state: if refused { "refused" } else { "restarting" },
             pid: None,
             restarts: attempts,
-            backoff_ms: delay.as_millis() as u64,
+            backoff_ms: if refused { 0 } else { delay.as_millis() as u64 },
             error,
             reason: Some(reason),
+            started_at: Some(started_at),
         });
+        if refused {
+            break;
+        }
         attempts += 1;
         control.restarts.store(attempts, Ordering::SeqCst);
         wait_backoff(delay, &control);

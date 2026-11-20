@@ -19,7 +19,7 @@ fn io(error: impl ToString) -> Value {
 
 /// The directory name is validated before it is used as a state path.
 pub fn name(dir: &Path) -> Result<String, Value> {
-    let app: Value = fs::read(dir.join("app.json"))
+    let app: Value = fs::read(crate::dir::manifest_path(dir))
         .map_err(io)
         .and_then(|b| serde_json::from_slice(&b).map_err(io))?;
     let name = app["name"].as_str().unwrap_or("");

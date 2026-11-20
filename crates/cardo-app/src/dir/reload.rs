@@ -48,7 +48,7 @@ pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 /// compared at each reload by the environment check (§3.7).
 pub(crate) fn hot_files(dir: &Path) -> Files {
     let mut files = Files::new();
-    for name in ["app.json", "rules.py"] {
+    for name in ["module.json", "app.json", "manifest.json", "rules.py"] {
         if let Ok(bytes) = std::fs::read(dir.join(name)) {
             files.insert(name.into(), bytes);
         }
@@ -114,23 +114,46 @@ pub(crate) fn program_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// Whether a change at `relative` (a path under the directory) can touch
-/// the hot or the warm level. The comparison of bytes decides; this only
-/// spares the watcher reading the directory for a file it never loads.
-pub(crate) fn watched(relative: &Path) -> bool {
-    let mut parts = relative
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy());
-    match parts.next().as_deref() {
-        None => true,
-        Some("app.json" | "rules.py") => true,
-        Some(
-            "types" | "operations" | "checks" | "migrations" | "guides" | "programs" | "ledgers"
-            | "interfaces",
-        ) => !parts.any(|part| part == "__pycache__"),
-        Some("data") => parts.all(|part| data_name(&part)),
-        _ => false,
+/// The entry imports from the root. Its source changes with any Python
+/// file in that tree or with launch metadata and declarations.
+pub(super) fn program_sources(dir: &Path, checked: &super::Checked) -> Vec<(String, Vec<u8>)> {
+    fn python_tree(root: &Path, relative: &Path, files: &mut Files) {
+        let Ok(entries) = std::fs::read_dir(root.join(relative)) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if !data_name(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            let path = relative.join(entry.file_name());
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                python_tree(root, &path, files);
+            } else if path.extension().is_some_and(|ext| ext == "py")
+                && let Ok(bytes) = std::fs::read(entry.path())
+            {
+                files.insert(path.to_string_lossy().into_owned(), bytes);
+            }
+        }
     }
+    let mut files = program_files(dir);
+    if let Some(entry) = &checked.entry {
+        let mut tree = Files::new();
+        python_tree(dir, Path::new(""), &mut tree);
+        files.push((
+            format!("entry:{entry}"),
+            serde_json::to_vec(&tree).expect("Python source tree"),
+        ));
+    }
+    let config = serde_json::to_vec(&json!({
+        "identity": checked.module_identity(),
+        "definitions": checked.definitions(),
+        "implements": checked.manifest["implements"],
+    }))
+    .expect("launch configuration");
+    for (_, source) in &mut files {
+        source.extend_from_slice(&config);
+    }
+    files
 }
 
 /// What reloading needs once the kernel serves: the owner's event stream,
@@ -139,7 +162,7 @@ pub(crate) type Announce = Arc<dyn Fn(Announcement, Value) + Send + Sync>;
 pub(crate) struct Live {
     pub(crate) announcer: Option<Announce>,
     pub(crate) log: Option<Logger>,
-    pub(crate) watcher: Option<super::watch::Watcher>,
+    pub(crate) _watcher: Option<super::watch::Watcher>,
 }
 
 /// The last change at the hot and at the warm level.
@@ -204,12 +227,8 @@ impl Dirs {
         *lock(&self.live) = Some(Live {
             announcer,
             log: None,
-            watcher,
+            _watcher: watcher,
         });
-        let names: Vec<String> = lock(&self.loaded).keys().cloned().collect();
-        for name in names {
-            self.watch_path(&name);
-        }
     }
 
     /// Kernel log lines for reloads go to `log` from now on.
@@ -217,39 +236,6 @@ impl Dirs {
         if let Some(live) = &mut *lock(&self.live) {
             live.log = Some(log);
         }
-    }
-
-    pub(super) fn watch_path(&self, name: &str) {
-        let Some(path) = lock(&self.loaded).get(name).map(|l| l.path.clone()) else {
-            return;
-        };
-        if let Some(watcher) = lock(&self.live).as_mut().and_then(|l| l.watcher.as_mut())
-            && let Err(error) = watcher.add(&path)
-        {
-            eprintln!("{}: watch {}: {error}", self.mount, path.display());
-        }
-    }
-
-    pub(super) fn unwatch_path(&self, path: &Path) {
-        if let Some(watcher) = lock(&self.live).as_mut().and_then(|l| l.watcher.as_mut()) {
-            watcher.remove(path);
-        }
-    }
-
-    /// The loaded directories a changed path belongs to, when the path can
-    /// touch what they load.
-    pub(super) fn touched(&self, paths: &[std::path::PathBuf]) -> Vec<String> {
-        let loaded = lock(&self.loaded);
-        let mut names = Vec::new();
-        for (name, dir) in loaded.iter() {
-            let hit = paths
-                .iter()
-                .any(|path| path.strip_prefix(&dir.path).is_ok_and(watched));
-            if hit {
-                names.push(name.clone());
-            }
-        }
-        names
     }
 
     /// `kernel.reload {name?}`: compares every loaded directory (or the one
@@ -277,7 +263,15 @@ impl Dirs {
         };
         let directories: Vec<Value> = names
             .iter()
-            .map(|name| self.refresh(client, name, Cause::Command))
+            .map(|name| {
+                let path = lock(&self.loaded)
+                    .get(name)
+                    .map(|loaded| loaded.path.clone());
+                if let Some(path) = path {
+                    super::watch::wait_quiet(&path);
+                }
+                self.refresh(client, name, Cause::Command)
+            })
             .collect();
         let changed = directories.iter().any(|d| {
             d["hot"]["outcome"] != "unchanged"
@@ -295,34 +289,68 @@ impl Dirs {
         cause: Cause,
     ) -> Value {
         let _changing = lock(&self.changing);
-        let Some((dir, attempted)) = lock(&self.loaded)
-            .get(name)
-            .map(|l| (l.path.clone(), l.hot.clone()))
-        else {
+        let Some((dir, origin, attempted, previous)) = lock(&self.loaded).get(name).map(|l| {
+            (
+                l.path.clone(),
+                l.origin,
+                l.hot.clone(),
+                l.fingerprint.clone(),
+            )
+        }) else {
             return json!({"directory": name, "unloaded": true});
         };
+        let fingerprint = super::watch::fingerprint(&dir);
+        if fingerprint == previous {
+            return json!({"directory": name, "hot": {"outcome":"unchanged"}, "warm":[]});
+        }
         let files = hot_files(&dir);
-        let hot = if files == attempted {
+        let checked: Result<_, Refused> = (|| {
+            if origin == super::Origin::ModulesDir {
+                super::watch::refuse_symlinks(&dir)?;
+            }
+            let checked = self.check(&dir)?;
+            self.check_gate(&dir, &checked)?;
+            Ok(checked)
+        })();
+        let hot = if files == attempted && checked.is_ok() {
             json!({"outcome": "unchanged"})
         } else {
-            if let Some(loaded) = lock(&self.loaded).get_mut(name) {
+            let declarations = match &checked {
+                Ok(checked) => self.reload_declarations(client, name, &dir, checked.clone()),
+                Err(refused) => Err(refused.clone()),
+            };
+            let outcome = self.report_hot(client, name, cause, declarations);
+            if outcome["violations"][0]["rule"] != "waiting"
+                && let Some(loaded) = lock(&self.loaded).get_mut(name)
+            {
                 loaded.hot = files;
             }
-            self.reload_hot(client, name, &dir, cause)
+            outcome
         };
-        let warm = self.restart_programs(client, name, &dir, cause);
+        let warm = if hot["outcome"] == "refused" {
+            Vec::new()
+        } else if let Ok(checked) = checked {
+            self.restart_programs(client, &dir, &checked, cause)
+        } else {
+            Vec::new()
+        };
+        if hot["violations"][0]["rule"] != "waiting"
+            && let Some(loaded) = lock(&self.loaded).get_mut(name)
+        {
+            loaded.fingerprint = fingerprint;
+        }
         json!({"directory": name, "hot": hot, "warm": warm})
     }
 
-    fn reload_hot(
+    fn report_hot(
         &self,
         client: &dyn crate::parts::DirectoryCommands,
         name: &str,
-        dir: &Path,
         cause: Cause,
+        outcome: Result<Reloaded, Refused>,
     ) -> Value {
         let at = crate::log::now();
-        match self.reload_declarations(client, name, dir) {
+        match outcome {
             Ok(done) => {
                 let record = json!({"at": at, "directory": name, "cause": cause.name(),
                     "outcome": "reloaded", "generation": done.generation,
@@ -367,9 +395,12 @@ impl Dirs {
         client: &dyn crate::parts::DirectoryCommands,
         name: &str,
         dir: &Path,
+        mut checked: super::Checked,
     ) -> Result<Reloaded, Refused> {
         // 1. The directory is checked as a load checks it.
-        let mut checked = self.check(dir)?;
+        if checked.has_programs || process::has_python(dir) {
+            self.check_interpreter(dir, &checked)?;
+        }
         self.check_routed(client, dir, &checked)?;
         let identity = checked.identity.clone();
         if checked.name != name {
@@ -399,8 +430,7 @@ impl Dirs {
         let mut violations = taken.declarations(&checked);
         let mut process = None;
         if process::has_python(dir) {
-            let (started, loaded) =
-                self.start_process(name, dir, &checked.graphs, &checked.definitions())?;
+            let (started, loaded) = self.start_process(name, dir, &checked.graphs, &checked)?;
             violations.extend(loaded.violations);
             violations.extend(taken.operations(&loaded.operations));
             checked.checks = loaded.checks;
@@ -547,17 +577,30 @@ impl Dirs {
     fn restart_programs(
         &self,
         client: &dyn crate::parts::DirectoryCommands,
-        name: &str,
         dir: &Path,
+        checked: &super::Checked,
         cause: Cause,
     ) -> Vec<Value> {
-        let files: BTreeMap<String, Vec<u8>> = program_files(dir).into_iter().collect();
+        let name = &checked.name;
+        let files: BTreeMap<_, _> = program_sources(dir, checked).into_iter().collect();
         let mut programs = {
             let mut loaded = lock(&self.loaded);
             let Some(loaded) = loaded.get_mut(name) else {
                 return Vec::new();
             };
-            let unchanged = |p: &Program| files.get(&p.name) == Some(&p.source);
+            loaded.program_operations = checked
+                .interfaces
+                .program_deadlines
+                .keys()
+                .cloned()
+                .collect();
+            for program in &mut loaded.programs {
+                for event in program.process.updates() {
+                    program.last = super::event_row(&event);
+                }
+            }
+            let unchanged =
+                |p: &Program| files.get(&p.name) == Some(&p.source) && p.last["state"] != "refused";
             if loaded.programs.iter().all(unchanged) && files.len() == loaded.programs.len() {
                 return Vec::new();
             }
@@ -572,7 +615,9 @@ impl Dirs {
         };
         for mut program in programs.drain(..) {
             match files.get(&program.name) {
-                Some(source) if *source == program.source => kept.push(program),
+                Some(source) if *source == program.source && program.last["state"] != "refused" => {
+                    kept.push(program)
+                }
                 source => {
                     // Its operations answer program_unavailable from here
                     // until the new process runs (programs v1 §2).
@@ -584,8 +629,12 @@ impl Dirs {
                     program.process.stop();
                     let outcome = match source {
                         Some(source) => {
-                            match self.restart_one(client, name, dir, &program.name, source.clone())
-                            {
+                            match self.restart_one(
+                                client,
+                                dir,
+                                (&program.name, source.clone()),
+                                checked,
+                            ) {
                                 Some(started) => {
                                     let row = (started.last.clone(), "restarted");
                                     kept.push(started);
@@ -604,7 +653,7 @@ impl Dirs {
             if kept.iter().any(|p| &p.name == stem) || records.iter().any(|r| &r.0 == stem) {
                 continue;
             }
-            match self.restart_one(client, name, dir, stem, source.clone()) {
+            match self.restart_one(client, dir, (stem, source.clone()), checked) {
                 Some(started) => {
                     records.push((stem.clone(), Value::Null, (started.last.clone(), "started")));
                     kept.push(started);
@@ -648,16 +697,15 @@ impl Dirs {
     fn restart_one(
         &self,
         client: &dyn crate::parts::DirectoryCommands,
-        name: &str,
         dir: &Path,
-        stem: &str,
-        source: Vec<u8>,
+        source: (&str, Vec<u8>),
+        checked: &super::Checked,
     ) -> Option<Program> {
         let (said, first) = crossbeam_channel::bounded::<()>(1);
-        let mut program = self.start_program(client, name, dir, stem, source, move || {
+        let mut program = self.start_program(client, dir, source, checked, move || {
             let _ = said.try_send(());
         })?;
-        let _ = first.recv();
+        let _ = first.recv_timeout(self.options.worker_call);
         for event in program.process.updates() {
             program.last = super::event_row(&event);
         }

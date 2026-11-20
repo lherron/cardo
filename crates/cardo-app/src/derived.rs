@@ -474,3 +474,8 @@ pub fn declarations() -> Value {
         {"code": "domain_panicked", "description": "The domain panicked; this job alone failed."}
     ]})
 }
+
+// Derived backends discover the explicit package manifest in each directory.
+pub(crate) fn directory_contributes(dir: &std::path::Path) -> bool {
+    dir.join("manifest.json").is_file()
+}

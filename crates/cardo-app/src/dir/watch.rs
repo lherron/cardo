@@ -1,61 +1,294 @@
-//! The watcher of loaded directories (design `cardo-lattice-v1.md` §3.5):
-//! one `notify` watcher per kernel, one recursive watch per loaded
-//! directory, and one thread that turns file events into [`Dirs::refresh`].
-//!
-//! Events are taken in batches: the thread waits for one, takes every one
-//! already queued with it, and refreshes each directory they touch once.
-//! A refresh compares bytes with what the directory last loaded, so an
-//! event that changed nothing (an editor's temporary file, a second event
-//! for one save) changes nothing. Events that arrive while a refresh runs
-//! are the next batch, so a write that lands mid-reload is loaded after it.
+//! Reconcile module trees after two matching observations a second apart.
+use super::{Dirs, Origin, Refused, lock};
+use crate::parts::DirectoryCommands;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime};
 
-use super::Dirs;
-use super::reload::Cause;
-use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
-use std::path::Path;
-use std::sync::Weak;
-use std::sync::mpsc;
+const INTERVAL: Duration = Duration::from_secs(1);
+pub(super) type Fingerprint = Option<Vec<(PathBuf, u64, Option<SystemTime>)>>;
+
+pub(super) fn fingerprint(root: &Path) -> Fingerprint {
+    fn visit(root: &Path, path: &Path, files: &mut Vec<(PathBuf, u64, Option<SystemTime>)>) {
+        let Ok(entries) = std::fs::read_dir(root.join(path)) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') || name == "__pycache__" {
+                continue;
+            }
+            let relative = path.join(name);
+            let Ok(info) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if info.is_dir() {
+                visit(root, &relative, files);
+            } else {
+                files.push((relative, info.len(), info.modified().ok()));
+            }
+        }
+    }
+    if !root.is_dir() {
+        return None;
+    }
+    let mut files = Vec::new();
+    visit(root, Path::new(""), &mut files);
+    files.sort_unstable();
+    Some(files)
+}
+
+pub(super) fn refuse_symlinks(root: &Path) -> Result<(), Refused> {
+    fn find(path: &Path) -> Option<PathBuf> {
+        let info = std::fs::symlink_metadata(path).ok()?;
+        if info.is_symlink() {
+            return Some(path.to_owned());
+        }
+        if info.is_dir() {
+            let mut entries: Vec<_> = std::fs::read_dir(path)
+                .ok()?
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            entries.sort_unstable();
+            return entries.iter().find_map(|entry| find(entry));
+        }
+        None
+    }
+    if let Some(path) = find(root) {
+        return Err(Refused::one(
+            root,
+            &path.display().to_string(),
+            "symlink_refused",
+            "the modules directory cannot load a module containing a symlink".into(),
+            "copy the file or directory into the module".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// A synchronous explicit load observes the same quiet-tree rule.
+pub(super) fn wait_quiet(path: &Path) {
+    let mut previous = fingerprint(path);
+    while previous.is_some() {
+        std::thread::sleep(INTERVAL);
+        let current = fingerprint(path);
+        if current == previous {
+            break;
+        }
+        previous = current;
+    }
+}
 
 pub(crate) struct Watcher {
-    inner: RecommendedWatcher,
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Watcher {
-    /// Starts the watcher and its thread. The thread ends when the watcher
-    /// is dropped or the directories are.
     pub(crate) fn start(
         dirs: Weak<Dirs>,
-        client: std::sync::Arc<dyn crate::parts::DirectoryCommands>,
-    ) -> Result<Watcher, String> {
-        let (events, received) = mpsc::channel::<notify::Result<notify::Event>>();
-        let inner = notify::recommended_watcher(events).map_err(|e| e.to_string())?;
-        std::thread::Builder::new()
+        client: Arc<dyn DirectoryCommands>,
+    ) -> Result<Self, String> {
+        let (stop, stopped) = mpsc::channel();
+        let thread = std::thread::Builder::new()
             .name("cardo-dir-watch".into())
             .spawn(move || {
-                while let Ok(first) = received.recv() {
-                    let mut paths = Vec::new();
-                    for event in std::iter::once(first).chain(received.try_iter()).flatten() {
-                        paths.extend(event.paths);
-                    }
-                    let Some(dirs) = dirs.upgrade() else {
+                let mut observed = BTreeMap::<PathBuf, (Fingerprint, bool)>::new();
+                loop {
+                    let Some(dirs) = dirs.upgrade() else { break };
+                    dirs.scan(client.as_ref(), &mut observed);
+                    drop(dirs);
+                    if !matches!(
+                        stopped.recv_timeout(INTERVAL),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
                         break;
-                    };
-                    for name in dirs.touched(&paths) {
-                        dirs.refresh(client.as_ref(), &name, Cause::Watch);
                     }
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Watcher { inner })
+        Ok(Self {
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take()
+            && thread.thread().id() != std::thread::current().id()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Dirs {
+    fn scan(
+        &self,
+        client: &dyn DirectoryCommands,
+        observed: &mut BTreeMap<PathBuf, (Fingerprint, bool)>,
+    ) {
+        let mut paths = BTreeMap::new();
+        for loaded in lock(&self.loaded).values() {
+            paths.insert(
+                loaded.path.clone(),
+                (loaded.name.clone(), loaded.origin, true),
+            );
+        }
+        for (path, row) in lock(&self.module_rows).iter() {
+            let origin = match row["origin"].as_str() {
+                Some("build") => Origin::Build,
+                Some("load") => Origin::Load,
+                _ => Origin::ModulesDir,
+            };
+            paths.entry(path.clone()).or_insert_with(|| {
+                (
+                    row["name"].as_str().unwrap_or_default().to_owned(),
+                    origin,
+                    false,
+                )
+            });
+        }
+        if let Some(root) = &self.options.modules_dir
+            && let Ok(entries) = std::fs::read_dir(root)
+        {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let path = entry.path();
+                if super::manifest_path(&path).exists() {
+                    paths
+                        .entry(path)
+                        .or_insert((name, Origin::ModulesDir, false));
+                }
+            }
+        }
+        observed.retain(|path, _| paths.contains_key(path));
+        for (path, (name, origin, loaded)) in paths {
+            let current = if !super::manifest_path(&path).exists() {
+                None
+            } else {
+                fingerprint(&path)
+            };
+            use std::collections::btree_map::Entry;
+            let observation = match observed.entry(path.clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert((current, false));
+                    continue;
+                }
+                Entry::Occupied(entry) => entry.into_mut(),
+            };
+            if observation.0 != current {
+                *observation = (current, false);
+                continue;
+            }
+            if observation.1 {
+                continue;
+            }
+            observation.1 = self.reconcile(client, &path, &name, origin, loaded, current.is_some());
+        }
     }
 
-    pub(crate) fn add(&mut self, dir: &Path) -> Result<(), String> {
-        self.inner
-            .watch(dir, RecursiveMode::Recursive)
-            .map_err(|e| e.to_string())
+    fn reconcile(
+        &self,
+        client: &dyn DirectoryCommands,
+        path: &Path,
+        name: &str,
+        origin: Origin,
+        loaded: bool,
+        present: bool,
+    ) -> bool {
+        if !present {
+            if loaded {
+                if origin == Origin::Load {
+                    lock(&self.failed).push(json!({"name":name, "path":path}));
+                }
+                if let Err(error) = self.unload(client, name) {
+                    self.record_module_failure(path, name, origin, &error);
+                    return true;
+                }
+            }
+            let mut rows = lock(&self.module_rows);
+            if origin == Origin::ModulesDir {
+                rows.remove(path);
+            } else if loaded {
+                rows.insert(
+                    path.to_owned(),
+                    json!({
+                        "name":name, "path":path, "origin":origin.name(), "state":"stopped",
+                    }),
+                );
+            }
+            return true;
+        }
+        if loaded {
+            if origin == Origin::ModulesDir
+                && let Err(error) = refuse_symlinks(path)
+            {
+                self.record_module_failure(path, name, origin, &error);
+                return true;
+            }
+            let row = self.refresh(client, name, super::reload::Cause::Watch);
+            if row["hot"]["outcome"] == "refused" {
+                let refusal = Refused::new(
+                    path,
+                    row["hot"]["violations"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+                self.record_module_failure(path, name, origin, &refusal);
+                return refusal.code != "waiting";
+            }
+            lock(&self.module_rows).remove(path);
+            return true;
+        }
+        lock(&self.module_rows).insert(
+            path.to_owned(),
+            json!({
+                "name": name, "path": path, "origin": origin.name(), "state": "loading",
+            }),
+        );
+        match self.load(client, path, origin) {
+            Ok(_) => {
+                lock(&self.module_rows).remove(path);
+                true
+            }
+            Err(error) => {
+                self.record_module_failure(path, name, origin, &error);
+                error.code != "waiting"
+            }
+        }
     }
 
-    pub(crate) fn remove(&mut self, dir: &Path) {
-        let _ = self.inner.unwatch(dir);
+    pub(super) fn record_module_failure(
+        &self,
+        path: &Path,
+        name: &str,
+        origin: Origin,
+        error: &Refused,
+    ) {
+        let state = if error.code == "waiting" {
+            "waiting"
+        } else {
+            "refused"
+        };
+        lock(&self.module_rows).insert(
+            path.to_owned(),
+            json!({
+                "name": name, "path": path, "origin": origin.name(), "state": state,
+                "code": error.code, "message": error.message, "violations": error.violations,
+                "last_error": error.message,
+            }),
+        );
     }
 }

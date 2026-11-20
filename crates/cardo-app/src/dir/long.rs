@@ -76,14 +76,11 @@ impl WorkerCall for Process {
             self.ticket.bind(runtime.abort_handle());
             let ticket = self.ticket.clone();
             runtime.progress(move |value| ticket.progress(value));
-            let loaded = runtime
-                .call(
-                    "handlers.load",
-                    json!({"dir": self.launch.dir, "name":self.launch.name,"app":self.launch.app,
+            let mut arguments = json!({"dir": self.launch.dir, "name":self.launch.name,"app":self.launch.app,
                 "socket":self.launch.socket,"independent":true,"sources":self.sources,"ledgers":self.launch.ledgers,
-                "definitions":self.launch.definitions,"reserved":self.launch.reserved}),
-                )
-                .map_err(failed)?;
+                "definitions":self.launch.definitions,"reserved":self.launch.reserved});
+            let _credential = self.launch.credentials.issue(&mut arguments, &self.launch.identity, Some(runtime.abort_handle().pid));
+            let loaded = runtime.call("handlers.load", arguments).map_err(failed)?;
             if loaded["violations"]
                 .as_array()
                 .is_some_and(|v| !v.is_empty())

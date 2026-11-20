@@ -998,6 +998,18 @@ Snapshot preparation captures observation changes **before** reading resume curs
 
 The current selector supports neutral App/Derived provider bindings only (empty provider identity, epoch zero). Any otherwise eligible non-neutral binding in the requested fence/generation scope refuses `invalid_target` with reason `non_neutral_provider_scope`, rather than silently choosing another candidate. Manual parts bindings retain existing by-ID status/result/currentness APIs; no live-epoch callback is added.
 
+### 9.6 The module host
+
+`App` and kernels with their own adapters compose the same loader. For an owned adapter, construct `parts::Modules` from `ModulesConfig`, attach it to the core adapter before starting the owner, and then call `start(owner_client)`. A wrapping adapter forwards registry phases to its inner adapter using `Modules::forward_phase`. This keeps declarations and endpoints together through registry publication. Pass the part's resolver when binding the wire. Stop the host from the kernel's main thread before stopping the owner, so a program joining at shutdown can finish its registry contribution.
+
+Opt in with `ModulesConfig::modules_dir(path)` or `cardo serve DIR --modules-dir PATH`. Immediate subdirectories containing a manifest load as own modules in name order, with provider names `<kernel>.<module>`. The host waits for two matching tree fingerprints at least one second apart before applying a change. Fingerprints cover relative paths, sizes and modification times and skip dotfiles and `__pycache__`. Modules in this directory cannot contain symlinks. A kernel can supply extra reserved interfaces and a pre-start policy. A policy can start, refuse or wait. Waiting candidates are reconsidered each second.
+
+`module.json` is a closed manifest. The legacy `app.json` is read when no `module.json` exists. Use one manifest per module, and when it is in a modules directory, match its name to the directory. The optional dotted Python `entry` runs from the module root alongside any `programs/*.py` contributions. Changing any Python source in the tree restarts the entry. The host stops a program before starting its replacement.
+
+Program contributions decide which program serves each operation. A declaration from an interface file governs that operation on every contribution. In `implements`, a program operation can set `{"program":{"deadline_ms":5000}}`, up to 30000 ms. The deadline covers time in the queue as well as the call. Refusals before send report `effect: none`. Timeouts and interruption after a call may have reached the child report `effect: unknown`. A static refusal waits for a tree change. A program that crashes keeps retrying with backoff. `Modules::status()` reports module and process state without credentials.
+
+The host supplies each process a credential for its start and the manifest identity. For transport, expiration and caller admission, see [wire v3 §1.2](cardo-wire-v3.md#12-module-credentials).
+
 ## 10. Protocol version
 
 **Amended (Lance agreed 2026-11-15):** the one-collective-rev ruling (`docs/decisions.md` §5.4) is replaced. Kernels are separate processes, so the wire is the contract between them, and library revs float.

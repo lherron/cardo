@@ -25,6 +25,7 @@
 //! restarts alone.
 
 mod commands;
+mod credentials;
 mod feeds;
 pub(crate) mod interfaces;
 pub(crate) mod ledger;
@@ -43,6 +44,7 @@ use crate::service::Failure;
 use cardo_execution::interpreter::{self, Pin};
 use cardo_execution::program::{ProgramProcess, ProgramSpec};
 use cardo_runtime::service::DispatchFailure;
+use cardo_runtime::wire3::ModuleIdentity;
 use process::{HandlerProcess, Launch};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,6 +142,9 @@ impl Refused {
 /// A program's state as `kernel.health` lists it.
 fn event_row(event: &cardo_execution::program::ProgramEvent) -> Value {
     json!({"state": event.state, "pid": event.pid, "restarts": event.restarts,
+        "generation": event.restarts + 1, "started_at": event.started_at.map(|at| {
+            cardo_runtime::clock::format_rfc3339(cardo_runtime::clock::millis(at))
+        }),
         "backoff_ms": event.backoff_ms, "error": event.error, "reason": event.reason})
 }
 
@@ -154,6 +159,17 @@ enum Origin {
     Build,
     /// `load` at run time: remembered in the instance's state.
     Load,
+    ModulesDir,
+}
+
+impl Origin {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Load => "load",
+            Self::ModulesDir => "modules_dir",
+        }
+    }
 }
 
 struct Program {
@@ -177,10 +193,12 @@ struct Loaded {
     /// Its command bindings, when it has any.
     commands: Option<Arc<commands::Commands>>,
     programs: Vec<Program>,
+    program_operations: BTreeSet<String>,
     feeds: Vec<Program>,
     loaded_at: String,
-    /// The hot set's files as last loaded or tried (`reload.rs`).
+    /// The hot set as last loaded or tried (`reload.rs`).
     hot: reload::Files,
+    fingerprint: watch::Fingerprint,
 }
 
 /// The interpreter directories start from, resolved at the first load.
@@ -195,6 +213,10 @@ pub enum Python {
 /// Everything a kernel knows about its directories.
 pub(crate) struct Dirs {
     mount: String,
+    pub(crate) options: ModuleOptions,
+    pub(crate) credentials: credentials::Credentials,
+    module_rows: Mutex<BTreeMap<PathBuf, Value>>,
+    stopped: std::sync::atomic::AtomicBool,
     own_dirs: Vec<PathBuf>,
     pub(crate) own_requirements: Option<PathBuf>,
     ledgers: ledger::Ledgers,
@@ -230,6 +252,31 @@ pub(crate) struct Dirs {
     changes: Mutex<reload::Changes>,
 }
 
+pub(crate) type LoadGate =
+    Arc<dyn Fn(&crate::parts::Candidate) -> crate::parts::Gate + Send + Sync>;
+
+pub(crate) struct ModuleOptions {
+    pub modules_dir: Option<PathBuf>,
+    pub reserved: BTreeSet<String>,
+    pub gate: Option<LoadGate>,
+    pub alive_within: Option<Duration>,
+    pub stop_grace: Duration,
+    pub worker_call: Duration,
+}
+
+impl Default for ModuleOptions {
+    fn default() -> Self {
+        Self {
+            modules_dir: None,
+            reserved: interfaces::reserved(),
+            gate: None,
+            alive_within: None,
+            stop_grace: PROGRAM_GRACE,
+            worker_call: crate::parts::Limits::default().worker_call,
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
@@ -247,6 +294,10 @@ impl Dirs {
         let state = graphs_dir.parent().unwrap_or(graphs_dir);
         Dirs {
             mount: mount.into(),
+            options: ModuleOptions::default(),
+            credentials: Default::default(),
+            module_rows: Mutex::default(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
             own_dirs: own_dirs.to_vec(),
             own_requirements: None,
             ledgers,
@@ -276,10 +327,16 @@ impl Dirs {
     }
 
     fn own_app(&self, dir: &Path) -> Option<&str> {
-        self.own_dirs
-            .iter()
-            .any(|p| std::fs::canonicalize(p).is_ok_and(|p| p == dir))
-            .then(|| self.mount.split(':').next().unwrap_or(&self.mount))
+        (self
+            .options
+            .modules_dir
+            .as_ref()
+            .is_some_and(|root| dir.parent() == Some(root))
+            || self
+                .own_dirs
+                .iter()
+                .any(|p| std::fs::canonicalize(p).is_ok_and(|p| p == dir)))
+        .then(|| self.mount.split(':').next().unwrap_or(&self.mount))
     }
 
     fn check(&self, dir: &Path) -> Result<Checked, Refused> {
@@ -287,7 +344,7 @@ impl Dirs {
             values: self.vars.clone(),
             offline: false,
         };
-        check_for(dir, self.own_app(dir), &vars)
+        check_for(dir, self.own_app(dir), &vars, &self.options.reserved)
     }
 
     /// The bindings a load or reload stages for `registry.enable`.
@@ -344,17 +401,14 @@ impl Dirs {
             }));
         }
         if let Some(caller) = lock(&self.staged_feeds).get(provider).cloned() {
-            return Some(Arc::new(move || {
-                Box::new(feeds::Call(programs::Call(caller.clone())))
-            }));
+            return Some(Arc::new(move || Box::new(feeds::Call(caller.clone()))));
         }
         lock(&self.staged_programs)
             .get(provider)
             .cloned()
             .map(|caller| {
                 Arc::new(move || {
-                    Box::new(programs::Call(caller.clone()))
-                        as Box<dyn cardo_runtime::core_adapter::WorkerCall>
+                    Box::new(caller.clone()) as Box<dyn cardo_runtime::core_adapter::WorkerCall>
                 }) as cardo_runtime::core_adapter::WorkerFactory
             })
     }
@@ -454,20 +508,68 @@ impl Dirs {
             .collect()
     }
 
-    /// The directories for `kernel.status`.
-    pub(crate) fn status(&self) -> Value {
-        let loaded: Vec<Value> = lock(&self.loaded)
+    pub(crate) fn pending_programs(&self) -> BTreeSet<String> {
+        lock(&self.loaded)
             .values()
-            .map(|l| {
-                json!({"name": l.name, "path": l.path, "origin": match l.origin { Origin::Build => "build", Origin::Load => "load" },
-                       "graphs": l.graphs, "operations": l.operations, "types": l.types,
-                       "handler_pid": l.process.as_ref().and_then(|p| p.pid()),
-                       "programs": l.programs.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
-                       "loaded_at": l.loaded_at})
-            })
-            .collect();
-        json!({"loaded": loaded, "failed": *lock(&self.failed),
-               "changes": lock(&self.changes).to_json()})
+            .flat_map(|module| module.program_operations.iter().cloned())
+            .collect()
+    }
+
+    pub(crate) fn module_status(&self) -> Vec<Value> {
+        let programs = self.programs();
+        let failures = lock(&self.module_rows);
+        let loaded = lock(&self.loaded);
+        let mut rows: BTreeMap<&str, Value> = loaded.values().map(|module| {
+            let mut processes: Vec<Value> = programs.iter().filter(|p| p["dir"] == module.name)
+                .cloned().collect();
+            let state = if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                "stopped"
+            } else if processes.iter().any(|p| p["state"] == "refused") {
+                "refused"
+            } else if processes.iter().any(|p| p["state"] == "restarting") {
+                "backoff"
+            } else if processes.iter().any(|p| p["state"] == "starting") {
+                "loading"
+            } else {
+                "running"
+            };
+            let last_error = processes.iter().rev().find_map(|p| p["error"].as_str()).map(str::to_owned);
+            let handler_pid = module.process.as_ref().and_then(|p| p.pid());
+            if let Some(process) = &module.process {
+                processes.push(process.status());
+            }
+            let mut row = json!({
+                "name": module.name, "path": module.path, "origin": module.origin.name(),
+                "state": state, "last_error": last_error, "processes": processes,
+                "graphs": module.graphs, "operations": module.operations, "types": module.types,
+                "handler_pid": handler_pid, "programs": module.programs.iter().map(|p| &p.name).collect::<Vec<_>>(),
+                "loaded_at": module.loaded_at,
+            });
+            if let Some(refused) = failures.get(&module.path) {
+                for key in ["state", "code", "message", "violations", "last_error"] {
+                    row[key] = refused[key].clone();
+                }
+            }
+            (module.name.as_str(), row)
+        }).collect();
+        for row in failures.values() {
+            if let Some(name) = row["name"].as_str() {
+                rows.entry(name).or_insert_with(|| row.clone());
+            }
+        }
+        rows.into_values().collect()
+    }
+
+    /// Preserve the existing directory lists and add process state.
+    pub(crate) fn status(&self) -> Value {
+        let rows = self.module_status();
+        let loaded: BTreeSet<String> = lock(&self.loaded).keys().cloned().collect();
+        let (loaded, failed): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+            row["name"]
+                .as_str()
+                .is_some_and(|name| loaded.contains(name))
+        });
+        json!({"loaded": loaded, "failed": failed, "changes": lock(&self.changes).to_json()})
     }
 
     /// Every directory program's last state, for `kernel.health`.
@@ -500,11 +602,16 @@ impl Dirs {
         if published {
             lock(&self.pending_installs).clear();
         }
-        let remembered: Vec<Value> = lock(&self.loaded)
+        let mut remembered: Vec<Value> = lock(&self.loaded)
             .values()
             .filter(|l| l.origin == Origin::Load)
             .map(|l| json!({"name": l.name, "path": l.path}))
             .collect();
+        remembered.extend(
+            lock(&self.failed)
+                .iter()
+                .map(|row| json!({"name":row["name"], "path":row["path"]})),
+        );
         let write = || -> std::io::Result<()> {
             if let Some(parent) = self.remembered.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -558,6 +665,75 @@ impl Dirs {
             .map_err(|v| Refused::new(dir, vec![v]))
     }
 
+    fn check_interpreter(&self, dir: &Path, checked: &Checked) -> Result<(), Refused> {
+        let invalid = |message: String| {
+            Refused::one(
+                dir,
+                "python",
+                "interpreter_unavailable",
+                message,
+                "install the configured CPython at the required version".into(),
+            )
+        };
+        let version = |value: &str| {
+            let mut parts = value.split('.');
+            Some((
+                parts.next()?.parse::<u32>().ok()?,
+                parts.next()?.parse::<u32>().ok()?,
+            ))
+        };
+        let minimum = checked.manifest["python"]["minimum"]
+            .as_str()
+            .and_then(version)
+            .unwrap_or((3, 11))
+            .max((3, 11));
+        let live = self
+            .interpreter(dir)?
+            .probe()
+            .map_err(|e| invalid(e.to_string()))?;
+        if live["implementation"] != "CPython"
+            || live["live_version"]
+                .as_str()
+                .and_then(version)
+                .is_none_or(|v| v < minimum)
+        {
+            return Err(invalid(format!(
+                "requires CPython {}.{} or newer",
+                minimum.0, minimum.1
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_gate(&self, dir: &Path, checked: &Checked) -> Result<(), Refused> {
+        let Some(gate) = &self.options.gate else {
+            return Ok(());
+        };
+        let candidate = crate::parts::Candidate {
+            name: checked.name.clone(),
+            path: dir.to_owned(),
+            manifest: checked.manifest.clone(),
+            derived: super::derived::directory_contributes(dir),
+        };
+        match gate(&candidate) {
+            crate::parts::Gate::Start => Ok(()),
+            crate::parts::Gate::Wait => Err(Refused::one(
+                dir,
+                "",
+                "waiting",
+                "held by the module gate".into(),
+                "".into(),
+            )),
+            crate::parts::Gate::Refuse(message) => Err(Refused::one(
+                dir,
+                "",
+                "invalid_input",
+                message,
+                "check the kernel's module policy".into(),
+            )),
+        }
+    }
+
     fn base_interpreter(&self) -> Result<Pin, String> {
         let mut pin = lock(&self.pin);
         if let Some(pin) = &*pin {
@@ -584,16 +760,18 @@ impl Dirs {
     /// Starts a handler process for `dir` and loads its handlers into it,
     /// without enabling anything: the load below enables what it declares,
     /// and a reload (T-13566) can enable a fresh one beside the old.
-    pub(crate) fn start_process(
+    fn start_process(
         &self,
         name: &str,
         dir: &Path,
         graphs: &[Value],
-        definitions: &Value,
+        checked: &Checked,
     ) -> Result<(Arc<HandlerProcess>, process::Loaded), Refused> {
         let pin = self.interpreter(dir)?;
         HandlerProcess::start(Launch {
             worker: pin.worker("cardo.handlers", &[]),
+            credentials: self.credentials.clone(),
+            identity: checked.module_identity(),
             name: name.into(),
             app: self.own_app(dir).map(str::to_owned),
             graphs: graphs
@@ -606,8 +784,8 @@ impl Dirs {
             ledgers: self.ledgers.config(name),
             calls: self.calls.clone(),
             limit: long_calls(dir),
-            definitions: definitions.clone(),
-            reserved: json!(interfaces::reserved()),
+            definitions: checked.definitions(),
+            reserved: json!(self.options.reserved),
             sources: process::sources(dir).map_err(|failure| {
                 Refused::from_failure(
                     dir,
@@ -634,8 +812,15 @@ impl Dirs {
         dirs: &[PathBuf],
     ) -> Result<(), Failure> {
         for dir in dirs {
-            self.load(client, dir, Origin::Build)
-                .map_err(Refused::into_failure)?;
+            watch::wait_quiet(dir);
+            if let Err(refused) = self.load(client, dir, Origin::Build) {
+                if refused.code != "waiting" {
+                    return Err(refused.into_failure());
+                }
+                let dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+                let name = crate::environment::name(&dir).unwrap_or_default();
+                self.record_module_failure(&dir, &name, Origin::Build, &refused);
+            }
         }
         Ok(())
     }
@@ -654,7 +839,14 @@ impl Dirs {
             if lock(&self.loaded).contains_key(entry["name"].as_str().unwrap_or("")) {
                 continue;
             }
+            watch::wait_quiet(&path);
             if let Err(refused) = self.load(client, &path, Origin::Load) {
+                self.record_module_failure(
+                    &path,
+                    entry["name"].as_str().unwrap_or_default(),
+                    Origin::Load,
+                    &refused,
+                );
                 eprintln!(
                     "{}: remembered directory {} did not load: {}",
                     self.mount,
@@ -692,8 +884,10 @@ impl Dirs {
         client: &dyn crate::parts::DirectoryCommands,
         path: &Path,
     ) -> Result<Value, Refused> {
+        watch::wait_quiet(path);
         let name = self.load(client, path, Origin::Load)?;
         lock(&self.failed).retain(|f| f["name"] != name.as_str());
+        lock(&self.module_rows).retain(|_, row| row["name"] != name);
         self.changed();
         let loaded = lock(&self.loaded);
         let dir = &loaded[&name];
@@ -710,9 +904,7 @@ impl Dirs {
         checked: &Checked,
     ) -> Result<(), Refused> {
         if client.routed()
-            && (!checked.graphs.is_empty()
-                || !checked.feeds.is_empty()
-                || !reload::program_files(dir).is_empty())
+            && (!checked.graphs.is_empty() || !checked.feeds.is_empty() || checked.has_programs)
         {
             return Err(Refused::one(dir, "app.json", "invalid_input", "routed App directories cannot declare graphs, programs or feeds".into(), "serve this directory alone with cardo serve DIR, or load it into an app that has one owner".into()));
         }
@@ -726,6 +918,9 @@ impl Dirs {
         origin: Origin,
     ) -> Result<String, Refused> {
         let _changing = lock(&self.changing);
+        if origin == Origin::ModulesDir {
+            watch::refuse_symlinks(path)?;
+        }
         let dir = std::fs::canonicalize(path).map_err(|error| {
             Refused::one(
                 path,
@@ -735,16 +930,33 @@ impl Dirs {
                 "name a directory that exists, with an app.json".into(),
             )
         })?;
+        let fingerprint = watch::fingerprint(&dir);
         let hot = reload::hot_files(&dir);
         let mut checked = self.check(&dir)?;
         self.check_routed(client, &dir, &checked)?;
+        if origin == Origin::ModulesDir
+            && dir.file_name().and_then(|name| name.to_str()) != Some(&checked.name)
+        {
+            return Err(Refused::one(
+                &dir,
+                "module.json.name",
+                "name_invalid",
+                "the module name must match its directory name".into(),
+                "rename the module or its directory".into(),
+            ));
+        }
+        self.check_gate(&dir, &checked)?;
         let identity = checked.identity.clone();
         let name = checked.name.clone();
         self.ledgers.check(&dir, &checked.ledgers)?;
         let held = crate::environment::lock(&self.root, &name, false)
             .map_err(|v| Refused::new(&dir, vec![v]))?;
-        if dir.join("requirements.txt").exists() {
-            self.interpreter(&dir)?;
+        if dir.join("requirements.txt").exists()
+            || checked.has_programs
+            || !checked.feeds.is_empty()
+            || process::has_python(&dir)
+        {
+            self.check_interpreter(&dir, &checked)?;
         }
         if lock(&self.loaded).contains_key(&name) {
             return Err(Refused::one(
@@ -760,8 +972,7 @@ impl Dirs {
         // The handler process, when the directory has Python.
         let mut process = None;
         if process::has_python(&dir) {
-            let (started, loaded) =
-                self.start_process(&name, &dir, &checked.graphs, &checked.definitions())?;
+            let (started, loaded) = self.start_process(&name, &dir, &checked.graphs, &checked)?;
             let mut violations = loaded.violations;
             violations.extend(taken.operations(&loaded.operations));
             violations.append(&mut collisions);
@@ -852,7 +1063,7 @@ impl Dirs {
                     "check the managed store and retry the load".into(),
                 )
             })?;
-        let programs = self.start_programs(client, &name, &dir);
+        let programs = self.start_programs(client, &dir, &checked);
         let feeds = self.start_feeds(client, &dir, &checked);
         let operations = checked
             .operations
@@ -877,16 +1088,27 @@ impl Dirs {
                 process,
                 commands,
                 programs,
+                program_operations: checked
+                    .interfaces
+                    .program_deadlines
+                    .keys()
+                    .cloned()
+                    .collect(),
                 feeds,
                 loaded_at: crate::log::now(),
                 hot,
+                fingerprint,
             },
         );
-        self.watch_path(&name);
+        if origin == Origin::Load {
+            lock(&self.failed).retain(|f| f["name"] != name.as_str());
+        }
         if !self.changed() {
             // Cold start: App publishes the record when it attaches its
             // listener. Keep the locks until that first publication.
-            lock(&self.pending_installs).push(held);
+            if origin != Origin::ModulesDir {
+                lock(&self.pending_installs).push(held);
+            }
         }
         self.calls.open(&name);
         Ok(name)
@@ -1001,13 +1223,13 @@ impl Dirs {
     fn start_programs(
         &self,
         client: &dyn crate::parts::DirectoryCommands,
-        name: &str,
         dir: &Path,
+        checked: &Checked,
     ) -> Vec<Program> {
-        reload::program_files(dir)
+        reload::program_sources(dir, checked)
             .into_iter()
             .filter_map(|(stem, source)| {
-                self.start_program(client, name, dir, &stem, source, || {})
+                self.start_program(client, dir, (&stem, source), checked, || {})
             })
             .collect()
     }
@@ -1017,31 +1239,67 @@ impl Dirs {
     fn start_program(
         &self,
         client: &dyn crate::parts::DirectoryCommands,
-        name: &str,
         dir: &Path,
-        stem: &str,
-        source: Vec<u8>,
+        (stem, source): (&str, Vec<u8>),
+        checked: &Checked,
         updated: impl Fn() + Send + Sync + 'static,
     ) -> Option<Program> {
         let client = client.owner_client()?;
         let pin = self.interpreter(dir).ok()?;
-        let programs = dir.join("programs");
+        let name = &checked.name;
+        let identity_provider = if self
+            .options
+            .modules_dir
+            .as_ref()
+            .is_some_and(|root| dir.parent() == Some(root))
+        {
+            self.provider_name(name, dir)
+        } else {
+            name.clone()
+        };
+        let (entry, python_path, provider) = match stem.strip_prefix("entry:") {
+            Some(entry) => (
+                entry,
+                dir.to_owned(),
+                format!("{identity_provider}.entry.{entry}"),
+            ),
+            None => (
+                stem,
+                dir.join("programs"),
+                format!("{identity_provider}.{stem}"),
+            ),
+        };
         let config = json!({"socket": self.socket, "mount": self.mount, "dir": dir,
-                            "directory": name, "program": stem, "ledgers":self.ledgers.config(name)});
-        let process = ProgramProcess::start(ProgramSpec {
-            contributions: Some(programs::contribute(
-                client.clone(),
-                self.staged_programs.clone(),
-                format!("{name}.{stem}"),
-            )),
-            worker: pin.worker("cardo.program", std::slice::from_ref(&programs)),
-            entry: stem.into(),
-            config: Arc::new(move |_| Ok(config.clone())),
-            initial_restarts: 0,
-            alive_within: None,
-            stop_grace: PROGRAM_GRACE,
-            updated: Arc::new(updated),
-        });
+                            "directory": name, "program": stem, "ledgers": self.ledgers.config(name),
+                            "app": self.own_app(dir), "definitions": checked.definitions(),
+                            "reserved": self.options.reserved});
+        let deadlines = checked
+            .interfaces
+            .program_deadlines
+            .iter()
+            .map(|(name, deadline)| (name.clone(), deadline.unwrap_or(self.options.worker_call)))
+            .collect();
+        let credentials = self.credentials.clone();
+        let identity = checked.module_identity();
+        let process = ProgramProcess::start_scoped(
+            ProgramSpec {
+                contributions: Some(programs::contribute(
+                    client,
+                    self.staged_programs.clone(),
+                    provider,
+                    deadlines,
+                )),
+                worker: pin.worker("cardo.program", &[python_path]),
+                entry: entry.into(),
+                config: Arc::new(move |_| Ok(config.clone())),
+                initial_restarts: 0,
+                alive_within: self.options.alive_within,
+                stop_grace: self.options.stop_grace,
+                updated: Arc::new(updated),
+            },
+            stem.starts_with("entry:").then(|| dir.to_owned()),
+            move |config| Box::new(credentials.issue(config, &identity, None)),
+        );
         Some(Program {
             name: stem.into(),
             process,
@@ -1101,12 +1359,23 @@ impl Dirs {
         for program in &mut programs {
             program.process.stop();
         }
+        let identity = self.provider_name(name, &loaded_from);
+        let program_prefix = if self
+            .options
+            .modules_dir
+            .as_ref()
+            .is_some_and(|root| loaded_from.parent() == Some(root))
+        {
+            &identity
+        } else {
+            name
+        };
         // Includes declarations of a program whose source was removed at
         // the warm level: it stayed declared while down, until unload.
         if let Ok(discovery) = send(client, "registry.discover", json!({"protocol": 3})) {
             for provider in discovery["providers"].as_array().into_iter().flatten() {
                 if let Some(provider) = provider["name"].as_str()
-                    && provider.starts_with(&format!("{name}."))
+                    && provider.starts_with(&format!("{program_prefix}."))
                 {
                     let _ = send(client, "registry.disable", json!({"provider": provider}));
                 }
@@ -1114,7 +1383,6 @@ impl Dirs {
         }
         // An own directory's provider is `<app>.<name>` (§36.1), decided by
         // the path it was loaded from, not by the name unload is given.
-        let identity = self.provider_name(name, &loaded_from);
         // 3. The provider is disabled: its operations leave discovery.
         if let Err(failed) = send(client, "registry.disable", json!({"provider": identity})) {
             let failure = failed.into_failure("registry.disable", "");
@@ -1139,9 +1407,7 @@ impl Dirs {
         }
         self.ledgers.remove(name);
         // 5. It is forgotten.
-        if let Some(loaded) = lock(&self.loaded).remove(name) {
-            self.unwatch_path(&loaded.path);
-        }
+        lock(&self.loaded).remove(name);
         drop(_changing);
         self.changed();
         Ok(json!({"unloaded": name, "closed": closed}))
@@ -1149,19 +1415,31 @@ impl Dirs {
 
     /// Stops every directory's programs and handler process, at shutdown.
     pub(crate) fn stop_all(&self) {
-        self.calls.close(None);
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         // The watcher first, so no reload starts while the kernel stops.
-        drop(lock(&self.live).take());
-        let mut loaded = lock(&self.loaded);
-        for dir in loaded.values() {
-            for program in dir.programs.iter().chain(&dir.feeds) {
-                program.process.request_stop();
+        let live = lock(&self.live).take();
+        drop(live);
+        self.calls.close(None);
+        let (mut programs, handlers): (Vec<_>, Vec<_>) = {
+            let mut loaded = lock(&self.loaded);
+            let mut programs = Vec::new();
+            let mut handlers = Vec::new();
+            for dir in loaded.values_mut() {
+                programs.append(&mut dir.programs);
+                programs.append(&mut dir.feeds);
+                handlers.extend(dir.process.take());
             }
+            (programs, handlers)
+        };
+        for program in &programs {
+            program.process.request_stop();
         }
-        for dir in loaded.values_mut() {
-            for program in dir.programs.iter_mut().chain(&mut dir.feeds) {
-                program.process.stop();
-            }
+        for program in &mut programs {
+            program.process.stop();
+        }
+        for handler in handlers {
+            handler.stop();
         }
     }
 }
@@ -1221,10 +1499,14 @@ impl Taken {
 }
 
 /// A directory, read and checked.
+#[derive(Clone)]
 struct Checked {
     name: String,
     identity: String,
     metadata: Option<Map<String, Value>>,
+    manifest: Value,
+    entry: Option<String>,
+    has_programs: bool,
     checks: Vec<Value>,
     version: String,
     types: Vec<Value>,
@@ -1239,6 +1521,13 @@ struct Checked {
 }
 
 impl Checked {
+    fn module_identity(&self) -> ModuleIdentity {
+        ModuleIdentity {
+            name: self.name.clone(),
+            metadata: self.metadata.clone().unwrap_or_default(),
+        }
+    }
+
     /// Every interface definition, by name, for the handler process: an
     /// `@operation` of a defined name takes its declaration from here.
     fn definitions(&self) -> Value {
@@ -1249,7 +1538,9 @@ impl Checked {
     /// returns a violation for each definition nothing implements and each
     /// bound operation the app already serves.
     fn bind_operations(&mut self, taken: &Taken) -> Vec<Value> {
-        let mut violations = self.interfaces.unimplemented(&self.operations);
+        let mut violations = self
+            .interfaces
+            .unimplemented(&self.operations, self.has_programs);
         let bound = self.interfaces.bound_operations();
         violations.extend(taken.operations(&bound));
         self.operations.extend(bound);
@@ -1323,12 +1614,23 @@ const APP_FIELDS: &[&str] = &[
     "limits",
     "metadata",
     "implements",
+    "entry",
 ];
+
+/// Selects the preferred manifest. The loader checks for conflicting files.
+pub fn manifest_path(dir: &Path) -> PathBuf {
+    let preferred = dir.join("module.json");
+    if preferred.exists() {
+        preferred
+    } else {
+        dir.join("app.json")
+    }
+}
 
 /// `app.json`'s `limits.long_calls`: the tracked calls a module may run at
 /// once.
 fn long_calls(dir: &Path) -> usize {
-    std::fs::read(dir.join("app.json"))
+    std::fs::read(manifest_path(dir))
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|app| app["limits"]["long_calls"].as_u64())
@@ -1342,43 +1644,64 @@ fn check_for(
     dir: &Path,
     own_app: Option<&str>,
     vars: &interfaces::Vars,
+    reserved: &BTreeSet<String>,
 ) -> Result<Checked, Refused> {
     let mut bad = Vec::new();
     let mut push = |path: &str, rule: &str, message: String, fix: &str| {
         bad.push(violation(path, rule, &message, fix))
     };
-    let app: Map<String, Value> = match std::fs::read(dir.join("app.json")) {
-        Err(error) => {
-            return Err(Refused::one(
-                dir,
-                "app.json",
-                "app_json_missing",
-                format!("app.json: {error}"),
-                "add app.json with at least {\"name\": \"<directory name>\"}".into(),
-            ));
-        }
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(Value::Object(app)) => app,
-            Ok(_) => {
-                return Err(Refused::one(
-                    dir,
-                    "app.json",
-                    "app_json_invalid",
-                    "app.json is not an object".into(),
-                    "make app.json one JSON object".into(),
-                ));
-            }
-            Err(error) => {
-                return Err(Refused::one(
-                    dir,
-                    "app.json",
-                    "app_json_invalid",
-                    format!("app.json is not JSON: {error}"),
-                    "fix the JSON syntax at the line the message names".into(),
-                ));
-            }
-        },
-    };
+    let manifest_file = manifest_path(dir);
+    let manifest_name = manifest_file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("app.json");
+    if dir.join("module.json").exists() && dir.join("app.json").exists() {
+        return Err(Refused::one(
+            dir,
+            "module.json",
+            "app_json_invalid",
+            "both module.json and app.json are present".into(),
+            "keep one module manifest".into(),
+        ));
+    }
+    let app = std::fs::read(&manifest_file).map_err(|error| {
+        Refused::one(
+            dir,
+            manifest_name,
+            "app_json_missing",
+            format!("{manifest_name}: {error}"),
+            "add a manifest with at least {\"name\": \"<directory name>\"}".into(),
+        )
+    })?;
+    let app: Map<String, Value> = serde_json::from_slice(&app).map_err(|error| {
+        Refused::one(
+            dir,
+            manifest_name,
+            "app_json_invalid",
+            format!("{manifest_name}: {error}"),
+            "write one JSON object with the module's manifest".into(),
+        )
+    })?;
+    let entry = app
+        .get("entry")
+        .and_then(Value::as_str)
+        .filter(|entry| {
+            entry.split('.').all(|part| {
+                part.as_bytes()
+                    .first()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+                    && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            })
+        })
+        .map(str::to_owned);
+    if app.contains_key("entry") && entry.is_none() {
+        push(
+            "module.json.entry",
+            "invalid_field",
+            "entry must be a dotted Python module path".into(),
+            "name an importable module, for example package.main",
+        );
+    }
     for key in app.keys() {
         if !APP_FIELDS.contains(&key.as_str()) {
             push(
@@ -1447,7 +1770,6 @@ fn check_for(
     };
     // An own module may name its declarations under any interface that is
     // not reserved (§3.5.1); any other module only under its own name.
-    let reserved = interfaces::reserved();
     let allowed = |n: &str| {
         n.starts_with(&format!("{name}."))
             || own_app.is_some_and(|_| {
@@ -1720,12 +2042,25 @@ fn check_for(
             interfaces::implements(&app),
             vars,
             &mut push,
+            reserved,
         )
     };
     if !bad.is_empty() {
+        if manifest_name == "module.json" {
+            for violation in &mut bad {
+                for key in ["path", "message", "fix"] {
+                    if let Some(text) = violation[key].as_str() {
+                        violation[key] = json!(text.replace("app.json", manifest_name));
+                    }
+                }
+            }
+        }
         return Err(Refused::new(dir, bad));
     }
     Ok(Checked {
+        has_programs: entry.is_some() || !reload::program_files(dir).is_empty(),
+        entry,
+        manifest: Value::Object(app),
         interfaces,
         identity: own_app.map_or_else(|| name.clone(), |app| format!("{app}.{name}")),
         metadata,

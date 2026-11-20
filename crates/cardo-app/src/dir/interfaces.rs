@@ -26,10 +26,11 @@ pub(crate) struct Vars {
 }
 
 /// A module's definitions and bindings, read and checked.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Interfaces {
     /// Each definition as the owner's operation declaration, by name.
     pub(crate) definitions: BTreeMap<String, Value>,
+    pub(crate) program_deadlines: BTreeMap<String, Option<Duration>>,
     pub(crate) bindings: BTreeMap<String, Arc<Binding>>,
     /// Variables an offline check found and could not resolve.
     pub(crate) unresolved: BTreeSet<String>,
@@ -54,22 +55,23 @@ impl Interfaces {
     /// One `operation_unimplemented` per definition that neither a binding
     /// nor a handler (`handled`) implements, and one `duplicate_operation`
     /// per operation both implement.
-    pub(crate) fn unimplemented(&self, handled: &[Value]) -> Vec<Value> {
+    pub(crate) fn unimplemented(&self, handled: &[Value], has_programs: bool) -> Vec<Value> {
         let handled: BTreeSet<&str> = handled.iter().filter_map(|o| o["name"].as_str()).collect();
         let mut bad = Vec::new();
         for name in self.definitions.keys() {
-            let bound = self.bindings.contains_key(name);
+            let bound =
+                self.bindings.contains_key(name) || self.program_deadlines.contains_key(name);
             let by_handler = handled.contains(name.as_str());
             if bound && by_handler {
                 bad.push(violation(
                     &format!("app.json.implements.{name}"),
                     "duplicate_operation",
                     &format!(
-                        "{name} is implemented twice: by a command binding and by a Python handler"
+                        "{name} is implemented twice: by a manifest binding and by a Python handler"
                     ),
                     "keep one: remove the binding from implements, or the @operation handler",
                 ));
-            } else if !bound && !by_handler {
+            } else if !bound && !by_handler && !has_programs {
                 bad.push(violation(
                     &format!("interfaces/{}", interface_file(name)),
                     "operation_unimplemented",
@@ -176,9 +178,9 @@ pub(crate) fn read(
     implements: Option<&Value>,
     vars: &Vars,
     push: &mut Push<'_>,
+    reserved: &BTreeSet<String>,
 ) -> Interfaces {
     let mut out = Interfaces::default();
-    let reserved = reserved();
     for file in super::sorted_files(&dir.join("interfaces"), "json") {
         let stem = file
             .file_stem()
@@ -290,6 +292,31 @@ pub(crate) fn read(
         Some(Value::Object(implements)) => {
             for (operation, entry) in implements {
                 let at = format!("app.json.implements.{operation}");
+                if let Some(settings) = entry.get("program") {
+                    let deadline = settings.get("deadline_ms").and_then(Value::as_u64);
+                    let valid = entry.as_object().is_some_and(|fields| fields.len() == 1)
+                        && settings.as_object().is_some_and(|fields| {
+                            fields.is_empty()
+                                || fields.len() == 1
+                                    && deadline.is_some_and(|ms| (1..=30_000).contains(&ms))
+                        })
+                        && out
+                            .definitions
+                            .get(operation)
+                            .is_none_or(|op| op["long"] != true);
+                    if valid && operation.split_once('.').is_some() {
+                        out.program_deadlines
+                            .insert(operation.clone(), deadline.map(Duration::from_millis));
+                    } else {
+                        push(
+                            &at,
+                            "invalid_field",
+                            "invalid program settings".into(),
+                            "use a short operation and program: {deadline_ms: 1..30000}",
+                        );
+                    }
+                    continue;
+                }
                 let Some(definition) = out.definitions.get(operation) else {
                     push(
                         &at,

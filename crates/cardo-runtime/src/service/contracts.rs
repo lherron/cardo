@@ -108,6 +108,8 @@ pub enum PersistenceIntent {
 pub struct ConnectionContext {
     /// Which wire owns this process-only connection (legacy calls default false).
     pub(crate) protocol3: bool,
+    /// Module identity resolved by the serving wire for this request.
+    pub module: Option<crate::wire3::ModuleIdentity>,
     /// Trusted current routing when args.target belongs to the operation.
     pub(crate) input_target_current: bool,
     pub(crate) state: Arc<std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>>,

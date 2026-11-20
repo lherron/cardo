@@ -27,7 +27,7 @@ fn fake_kernel(name: &str) -> (PathBuf, File, mpsc::Receiver<Value>) {
     std::fs::write(
         &record,
         json!({"name": "probe", "socket": socket, "pid": std::process::id(),
-               "protocol": {"major": 3, "minor": 8}, "state": "serving"})
+               "protocol": {"major": 3, "minor": 9}, "state": "serving"})
         .to_string(),
     )
     .unwrap();

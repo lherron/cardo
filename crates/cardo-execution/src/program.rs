@@ -30,9 +30,10 @@ pub struct ProgramSpec {
 /// Why a call did not return a result.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CallError {
-    /// No running child when the call was made, or the child ended before
-    /// it replied.
+    /// The call was refused before the child could receive it.
     Unavailable,
+    /// The child may have received the call before it ended.
+    Interrupted,
     /// The call passed its deadline; the program is being restarted.
     Timeout,
     /// The handler answered an error: its error object, unchanged. Its
@@ -44,7 +45,9 @@ impl CallError {
     /// `Unavailable` and `Timeout`, the handler's object for `Handler`.
     pub fn into_object(self) -> Value {
         match self {
-            Self::Unavailable => serde_json::json!({"code": codes::PROGRAM_UNAVAILABLE}),
+            Self::Unavailable | Self::Interrupted => {
+                serde_json::json!({"code": codes::PROGRAM_UNAVAILABLE})
+            }
             Self::Timeout => serde_json::json!({"code": codes::CALL_TIMEOUT}),
             Self::Handler(error) => error,
         }
@@ -54,10 +57,27 @@ pub type CallOutcome = Result<Value, CallError>;
 pub struct ProgramProcess(Supervisor);
 impl ProgramProcess {
     pub fn start(spec: ProgramSpec) -> Self {
+        Self::start_inner(spec, None, None)
+    }
+    /// Hold a process-scoped resource through one spawn and its reap.
+    pub fn start_scoped(
+        spec: ProgramSpec,
+        cwd: Option<std::path::PathBuf>,
+        scope: impl Fn(&mut Value) -> Box<dyn Send> + Send + Sync + 'static,
+    ) -> Self {
+        Self::start_inner(spec, cwd, Some(Box::new(scope)))
+    }
+    fn start_inner(
+        spec: ProgramSpec,
+        cwd: Option<std::path::PathBuf>,
+        scope: Option<crate::supervisor::SpawnScope>,
+    ) -> Self {
         Self(Supervisor::start(Spec {
             worker: spec.worker,
             entry: spec.entry,
             config: spec.config,
+            scope,
+            cwd,
             initial_restarts: spec.initial_restarts,
             program: true,
             contributions: spec.contributions,

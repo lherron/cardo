@@ -103,21 +103,31 @@ def _contribute(program, module):
         # directory handlers. Their provider has a stable directory.program
         # identity, while operation names retain the directory prefix.
         prefix = directory or entry['name'].split('.')[0]
-        declaration, bad = _declare(entry, prefix, base)
+        declaration, bad = _declare(
+            entry, prefix, base, program.config.get('app'),
+            program.config.get('definitions'), program.config.get('reserved', ()))
+        if declaration.get('long'):
+            bad.append({'rule': 'definition_mismatch', 'message': 'program operations must be short'})
         violations.extend(bad)
         if declaration['name'] in process.handlers:
             raise ValueError('duplicate program operation ' + declaration['name'])
         process.handlers[declaration['name']] = (entry, declaration)
         declarations.append(declaration)
     if violations:
-        raise ValueError(json.dumps({'violations': violations}))
+        program._write(worker._strict({'violations': violations}))
+        program._stop.wait()
+        raise Stopped()
     # Host calls already carry the sourced envelope {arguments, snapshot?}.
     # A manually composed legacy host sends just the arguments; adapt at this
     # shell boundary, never by keeping a second table of operation names.
     def handler(name):
         def call(args):
             sourced = 'arguments' in args or 'snapshot' in args
-            context = Context(program.config['socket'], None, program.config.get('ledgers'))
+            context = Context(None, None, program.config.get('ledgers'),
+                              args.get('caller'), module=program.config.get('identity'))
+            if program.config.get('socket'):
+                from cardo import mount
+                context.app = mount(socket=program.config['socket'])
             result = process.call(name, args if sourced else {'arguments': args}, context)
             return result if sourced else result['value']
         return call
@@ -148,6 +158,8 @@ def main():
         config = json.loads(sys.stdin.buffer.readline())
         if not isinstance(config, dict):
             raise ValueError('config must be an object')
+        from cardo.wire import _configure_launch
+        _configure_launch(config)
         program = Program(config, channel)
         program.alive()
         threading.Thread(target=_stdin, args=(program, grace), daemon=True).start()

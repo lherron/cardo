@@ -110,6 +110,18 @@ pub(crate) const ERRORS: &[(&str, &str)] = &[
         "lag",
         "the subscriber fell behind; resume from its last cursor",
     ),
+    (
+        "credential_unknown",
+        "the credential matches no running module process at this kernel",
+    ),
+    (
+        "symlink_refused",
+        "a modules-directory module contains a symlink",
+    ),
+    (
+        "program_unavailable",
+        "the module program is unavailable; inspect details.effect",
+    ),
     ("cancelled", "the command was cancelled before it ran"),
     (
         "call_cancelled",

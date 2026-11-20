@@ -15,20 +15,28 @@
 //! running) refuses `registry_generation_moved`, so its caller calls again
 //! and reaches the new generation's process.
 
+use super::credentials::{Credential, Credentials};
 use cardo_execution::codes;
 use cardo_execution::worker::{WorkerConfiguration, WorkerRuntime};
 use cardo_runtime::core_adapter::{ContextualCallFactory, WorkerCall};
 use cardo_runtime::service::DispatchFailure;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// What the process is started with and loads.
+struct Running {
+    runtime: WorkerRuntime,
+    _credential: Credential,
+}
+
 #[derive(Clone)]
 pub(crate) struct Launch {
     pub(crate) worker: WorkerConfiguration,
+    pub(crate) credentials: Credentials,
+    pub(crate) identity: cardo_runtime::wire3::ModuleIdentity,
     pub(crate) name: String,
     pub(crate) app: Option<String>,
     pub(crate) graphs: Vec<String>,
@@ -52,9 +60,11 @@ pub(crate) struct HandlerProcess {
     fork: ContextualCallFactory,
     migrations: Vec<Value>,
     operations: Vec<Value>,
-    runtime: Mutex<Option<WorkerRuntime>>,
+    runtime: Mutex<Option<Running>>,
     registry: Mutex<Option<Arc<cardo_core::RegistrySnapshot>>>,
     pid: AtomicU32,
+    restarts: AtomicU64,
+    started_at: Mutex<String>,
     busy: Mutex<bool>,
     available: Condvar,
     /// Calls admitted whose completion has not yet reached the owner.
@@ -91,14 +101,16 @@ impl HandlerProcess {
             launch.calls.clone(),
             launch.sources.clone(),
             launch.limit,
-            runtime.abort_handle(),
+            runtime.runtime.abort_handle(),
         );
         let process = HandlerProcess {
             launch,
             fork,
             migrations: loaded.migrations.clone(),
             operations: loaded.operations.clone(),
-            pid: AtomicU32::new(runtime.abort_handle().pid),
+            pid: AtomicU32::new(runtime.runtime.abort_handle().pid),
+            restarts: AtomicU64::new(0),
+            started_at: Mutex::new(crate::log::now()),
             runtime: Mutex::new(Some(runtime)),
             registry: Mutex::new(None),
             busy: Mutex::new(false),
@@ -195,27 +207,25 @@ impl HandlerProcess {
         if pid == 0 || self.retired.load(Ordering::SeqCst) {
             return None;
         }
-        // Observe exit without taking the runtime lock or consuming Child's
-        // wait status. Busy live processes keep their PID; zombies do not.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let result = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
-        if (result == 0 && info.si_signo != 0)
-            || (result < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
-        {
+        if process_alive(pid) {
+            Some(pid)
+        } else {
             let _ = self
                 .pid
                 .compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
             None
-        } else {
-            Some(pid)
         }
+    }
+
+    pub(crate) fn status(&self) -> Value {
+        let restarts = self.restarts.load(Ordering::SeqCst);
+        let started_at = self
+            .started_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        json!({"name": "handlers", "pid": self.pid(), "restarts": restarts,
+            "generation": restarts + 1, "started_at": started_at})
     }
 
     pub(crate) fn stop(&self) {
@@ -226,7 +236,7 @@ impl HandlerProcess {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
         {
-            runtime.worker_shutdown();
+            runtime.runtime.worker_shutdown();
         }
     }
 
@@ -304,17 +314,20 @@ impl HandlerProcess {
                     .as_ref()
             {
                 cardo_execution::worker::WorkerBackend::call_bounded(
-                    &mut runtime,
+                    &mut runtime.runtime,
                     "registry.snapshot",
                     snapshot.to_json(),
                     deadline.saturating_duration_since(Instant::now()),
                 )
                 .map_err(|e| refusal("program_unavailable", &e.to_string(), "retry the call"))?;
             }
-            self.pid.store(runtime.abort_handle().pid, Ordering::SeqCst);
+            self.restarts.fetch_add(1, Ordering::SeqCst);
+            *self.started_at.lock().unwrap_or_else(|p| p.into_inner()) = crate::log::now();
+            self.pid
+                .store(runtime.runtime.abort_handle().pid, Ordering::SeqCst);
             *slot = Some(runtime);
         }
-        let runtime = slot.as_mut().expect("started above");
+        let runtime = &mut slot.as_mut().expect("started above").runtime;
         if let Some(snapshot) = snapshot {
             let changed = self
                 .registry
@@ -400,14 +413,29 @@ impl HandlerProcess {
     }
 }
 
-fn spawn(launch: &Launch) -> Result<(WorkerRuntime, Loaded), DispatchFailure> {
+pub(super) fn process_alive(pid: u32) -> bool {
+    // Observe exit without consuming Child's wait status.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    !((result == 0 && info.si_signo != 0)
+        || (result < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)))
+}
+
+fn spawn(launch: &Launch) -> Result<(Running, Loaded), DispatchFailure> {
     spawn_before(launch, None)
 }
 
 fn spawn_before(
     launch: &Launch,
     deadline: Option<Instant>,
-) -> Result<(WorkerRuntime, Loaded), DispatchFailure> {
+) -> Result<(Running, Loaded), DispatchFailure> {
     let unavailable = |message: String| {
         refusal(
             "handler_process_failed",
@@ -425,8 +453,13 @@ fn spawn_before(
             launch.name
         ))
     })?;
-    let arguments = json!({"dir": launch.dir, "name": launch.name, "app":launch.app, "socket": launch.socket, "sources":launch.sources,"ledgers":launch.ledgers,
+    let mut arguments = json!({"dir": launch.dir, "name": launch.name, "app":launch.app, "socket": launch.socket, "sources":launch.sources,"ledgers":launch.ledgers,
         "definitions": launch.definitions, "reserved": launch.reserved});
+    let credential = launch.credentials.issue(
+        &mut arguments,
+        &launch.identity,
+        Some(runtime.abort_handle().pid),
+    );
     let answer = match deadline {
         Some(deadline) => cardo_execution::worker::WorkerBackend::call_bounded(
             &mut runtime,
@@ -444,7 +477,10 @@ fn spawn_before(
     })?;
     let list = |key: &str| answer[key].as_array().cloned().unwrap_or_default();
     Ok((
-        runtime,
+        Running {
+            runtime,
+            _credential: credential,
+        },
         Loaded {
             operations: list("operations"),
             checks: list("checks"),

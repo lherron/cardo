@@ -54,6 +54,12 @@ pub trait WorkerCall: Send {
         input: Value,
         timeout: Duration,
     ) -> Result<Value, DispatchFailure>;
+    /// A serial process with its own queue can receive calls at owner
+    /// admission, before any thread scheduling or lock wait.
+    fn queued_calls(&self) -> Option<QueuedCalls> {
+        None
+    }
+
     /// Captured without taking the serial worker lock at dispatch time.
     fn fork_factory(&self) -> Option<CallFactory> {
         None
@@ -184,6 +190,7 @@ where
     >,
     registry: Registry,
     owner_name: Option<String>,
+    pending_programs: Option<Arc<dyn Fn() -> BTreeSet<String> + Send + Sync>>,
     registry_coordinator:
         Option<Arc<dyn Fn(KernelCommand) -> Result<Value, DispatchFailure> + Send + Sync>>,
     registry_prepared: Option<(
@@ -281,10 +288,14 @@ pub type ContextualCallFactory = Arc<
         + Sync,
 >;
 
+pub type QueuedCalls = Arc<dyn Fn(String, Value, Duration, CallCompletion) + Send + Sync>;
+pub type CallCompletion = Box<dyn FnOnce(Result<Value, DispatchFailure>) + Send>;
+
 pub type CallCancel = Arc<dyn Fn() -> DispatchFailure + Send + Sync>;
 
 struct WorkerInstance {
     fork: Option<ContextualCallFactory>,
+    queue: Option<QueuedCalls>,
     call: Arc<Mutex<Box<dyn WorkerCall>>>,
     /// `None` for an in-process worker, which no one can kill.
     abort: Option<WorkerAbort>,
@@ -428,6 +439,7 @@ where
             migrations: BTreeMap::new(),
             owner_name: None,
             registry_coordinator: None,
+            pending_programs: None,
             registry_prepared: None,
             registry: Registry::with_base(vec![discovery::base_declarations(
                 ingest::cursor_declarations(),
@@ -544,6 +556,7 @@ where
             operation,
             WorkerInstance {
                 fork: call.contextual_fork_factory(),
+                queue: call.queued_calls(),
                 abort: call.abort_handle(),
                 call: Arc::new(Mutex::new(call)),
             },
@@ -582,6 +595,7 @@ where
         if let Some(factory) = self.in_process.get(provider) {
             return Ok(Some(WorkerInstance {
                 fork: None,
+                queue: None,
                 call: Arc::new(Mutex::new(factory())),
                 abort: None,
             }));
@@ -597,6 +611,7 @@ where
             self.sourced.insert(provider.into());
             return Ok(Some(WorkerInstance {
                 fork: call.contextual_fork_factory(),
+                queue: call.queued_calls(),
                 abort: call.abort_handle(),
                 call: Arc::new(Mutex::new(call)),
             }));
@@ -608,6 +623,7 @@ where
         })?;
         Ok(Some(WorkerInstance {
             fork: None,
+            queue: None,
             abort: Some(worker.abort_handle()),
             call: Arc::new(Mutex::new(Box::new(worker))),
         }))
@@ -640,6 +656,12 @@ where
         self.registry = registry;
         self.registry_coordinator = Some(coordinator);
     }
+    /// Process-only admission state for configured operations whose
+    /// programs have yet to publish their declarations.
+    pub fn pending_programs(&mut self, pending: Arc<dyn Fn() -> BTreeSet<String> + Send + Sync>) {
+        self.pending_programs = Some(pending);
+    }
+
     pub fn app_endpoints(
         &mut self,
         endpoints: &BTreeMap<String, WorkerFactory>,
@@ -655,6 +677,7 @@ where
                 provider.clone(),
                 WorkerInstance {
                     fork: call.contextual_fork_factory(),
+                    queue: call.queued_calls(),
                     abort: call.abort_handle(),
                     call: Arc::new(Mutex::new(call)),
                 },
@@ -797,6 +820,9 @@ where
             );
             discovery["graphs"] = json!(self.graphs.keys().collect::<Vec<_>>());
             discovery["feeds"] = self.app_feed_declarations();
+            if let Some(pending) = &self.pending_programs {
+                discovery["__pending_programs"] = json!(pending());
+            }
         }
         discovery
     }
@@ -1610,6 +1636,16 @@ where
                 changes: Vec::new(),
                 shutdown_persistence: None,
             });
+        }
+        if let Some(pending) = &self.pending_programs
+            && !self
+                .registry
+                .snapshot()
+                .operations()
+                .contains_key(&command.operation)
+            && pending().contains(&command.operation)
+        {
+            return Err(crate::wire3::program_unavailable());
         }
         let KernelCommand {
             provider_directory,
@@ -2476,6 +2512,7 @@ where
                         call.registry(update.registry.snapshot(), self.timeout)?;
                         Ok(WorkerInstance {
                             fork: call.contextual_fork_factory(),
+                            queue: call.queued_calls(),
                             abort: call.abort_handle(),
                             call: Arc::new(Mutex::new(call)),
                         })
@@ -2671,6 +2708,25 @@ where
             .get(&operation)
             .or_else(|| self.workers.get(provider))
             .expect("checked worker");
+        // A batch's call is bounded by what is left of its deadline too.
+        let timeout = work.input["timeout_ms"]
+            .as_u64()
+            .map_or(self.timeout, Duration::from_millis);
+        if let Some(queue) = &instance.queue {
+            queue(
+                operation,
+                input,
+                timeout,
+                Box::new(move |result| {
+                    let _ = completion.send(WorkCompletion {
+                        work_id: work.work_id,
+                        command_id: work.command_id,
+                        result,
+                    });
+                }),
+            );
+            return Ok(());
+        }
         let worker = instance.call.clone();
         let independent = instance
             .fork
@@ -2700,10 +2756,6 @@ where
         });
         let registry = self.registry.snapshot();
         let active = self.active_call.clone();
-        // A batch's call is bounded by what is left of its deadline too.
-        let timeout = work.input["timeout_ms"]
-            .as_u64()
-            .map_or(self.timeout, Duration::from_millis);
         // Its command waits on this thread's completion, so a panic here
         // ends the process rather than leave the command pending forever.
         let call = thread::Builder::new().name("cardo-worker-call".into());

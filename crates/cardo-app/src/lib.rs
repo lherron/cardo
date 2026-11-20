@@ -31,6 +31,7 @@ pub mod graph_layout;
 mod kernel;
 pub mod log;
 pub mod parts;
+pub use dir::manifest_path;
 pub mod process;
 pub mod record;
 mod service;
@@ -285,6 +286,12 @@ where
     /// <mount> load DIR`), and those are loaded again at the next start.
     pub fn dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.openings.dir(path.into());
+        self
+    }
+
+    /// Watches an explicit directory of own modules.
+    pub fn modules_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.openings.modules_dir(path);
         self
     }
 

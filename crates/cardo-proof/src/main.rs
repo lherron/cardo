@@ -33,6 +33,7 @@ mod feed_fixture;
 mod fixture;
 mod ledger;
 mod long_fixture;
+mod modules_fixture;
 mod openings_fixture;
 mod programs;
 mod seats;
@@ -98,6 +99,15 @@ fn main() {
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
         ["serve", ..] => std::process::exit(app::serve().0),
         ["long-fixture", ..] => long_fixture::run(),
+        [
+            "modules-fixture",
+            "--root",
+            root,
+            "--socket",
+            socket,
+            "--modules-dir",
+            directory,
+        ] => modules_fixture::run(Path::new(root), Path::new(socket), Path::new(directory)),
         ["caller-fixture", ..] => std::process::exit(caller_fixture::run().0),
         ["store-fixture", ..] => std::process::exit(store_fixture::run().0),
         ["boundaries-fixture", ..] => std::process::exit(boundaries_fixture::run().0),

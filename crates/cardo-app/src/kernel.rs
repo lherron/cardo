@@ -240,6 +240,7 @@ where
     pub(crate) long: Vec<crate::Long>,
     pub(crate) graphs: Vec<GraphSpec>,
     pub(crate) dirs: Vec<PathBuf>,
+    pub(crate) modules_dir: Option<PathBuf>,
     pub(crate) own_dirs: Vec<PathBuf>,
     pub(crate) own_requirements: Option<PathBuf>,
     /// Kernel variables a module's command bindings may name (§3.5.1).
@@ -319,6 +320,7 @@ where
             long: Vec::new(),
             graphs: Vec::new(),
             dirs: Vec::new(),
+            modules_dir: None,
             own_dirs: Vec::new(),
             own_requirements: None,
             command_vars: Default::default(),
@@ -371,6 +373,7 @@ where
             long: self.long,
             graphs: self.graphs,
             dirs: self.dirs,
+            modules_dir: self.modules_dir,
             own_dirs: self.own_dirs,
             own_requirements: self.own_requirements,
             command_vars: self.command_vars,
@@ -413,6 +416,11 @@ where
 
     pub fn graph(&mut self, spec: GraphSpec) {
         self.graphs.push(spec);
+    }
+
+    /// Watches an explicit directory of own modules.
+    pub fn modules_dir(&mut self, path: impl Into<PathBuf>) {
+        self.modules_dir = Some(path.into());
     }
 
     /// A directory loaded at every start (design §3.8). A directory that
@@ -660,9 +668,11 @@ impl OwnerControl {
 
 /// The owner side of a running kernel. Bind its wire with [`Kernel::bind`];
 /// stop the wire before [`Kernel::shutdown`].
-mod composition;
+pub(crate) mod composition;
+mod modules;
 pub use composition::OwnerInstance;
 use composition::{AppShared, normalize_long};
+pub use modules::{Candidate, Gate, Modules, ModulesConfig};
 
 pub struct Kernel {
     router: Arc<AppRouter>,
@@ -673,6 +683,7 @@ pub struct Kernel {
     stop_requests: Receiver<String>,
     graphs: Vec<String>,
     dirs: Option<Arc<Dirs>>,
+    modules: Modules,
 }
 
 impl Kernel {
@@ -756,6 +767,8 @@ impl Kernel {
         );
         dirs.own_requirements = openings.own_requirements.take();
         dirs.vars = std::mem::take(&mut openings.command_vars);
+        dirs.options.modules_dir = openings.modules_dir.take().map(modules::directory_path);
+        dirs.options.worker_call = openings.limits.worker_call;
         let dirs = Arc::new(dirs);
         let routed = openings.owners.is_some();
         let shared = AppShared::new(
@@ -767,6 +780,7 @@ impl Kernel {
             open.clone(),
             stop_tx.clone(),
         );
+        let modules = Modules::from_shared(shared.clone());
         let mut control = control;
         control.shared = Some(shared.clone());
         for declarations in &openings.providers {
@@ -790,7 +804,7 @@ impl Kernel {
         if !routed
             && openings.graphs.is_empty()
             && openings.format.is_none()
-            && !openings.dirs.is_empty()
+            && (!openings.dirs.is_empty() || dirs.options.modules_dir.is_some())
         {
             openings.format = Some(Format::new(DIR_FORMAT, 1));
         }
@@ -812,8 +826,7 @@ impl Kernel {
                     "put graph, format, rules, feeds and derived work in each named owner's fresh Openings",
                 ));
             }
-            dirs.load_build(shared.as_ref(), &build_dirs)?;
-            dirs.load_remembered(shared.as_ref());
+            modules.load_start(shared.as_ref(), &build_dirs)?;
             (Owners::Routed(make(control.clone())), None)
         } else {
             let name = openings
@@ -824,8 +837,7 @@ impl Kernel {
             let current = openings.current.clone();
             let instance = shared.start_owner(&name, openings)?;
             let client = instance.client(ClientRole::Tui);
-            dirs.load_build(&client, &build_dirs)?;
-            dirs.load_remembered(&client);
+            modules.load_start(&client, &build_dirs)?;
             (
                 Owners::One {
                     name,
@@ -837,7 +849,7 @@ impl Kernel {
             )
         };
         let event_shared = Arc::downgrade(&shared);
-        dirs.watch(
+        modules.watch(
             shared.commands(instance.as_ref()),
             Some(Arc::new(move |kind, detail| {
                 if let Some(shared) = event_shared.upgrade() {
@@ -878,6 +890,7 @@ impl Kernel {
             stop_requests,
             graphs,
             dirs: Some(dirs),
+            modules,
         })
     }
 
@@ -961,7 +974,12 @@ impl Kernel {
     /// Binds the protocol 3 wire on `socket` and serves it on a thread of
     /// its own. Replaces a stale socket file; take the lock first.
     pub fn bind(&self, socket: &Path) -> Result<Wire, Failure> {
-        let server = wire3::bind_routed(Shared(self.router.clone()), socket).map_err(|error| {
+        let server = wire3::bind_routed_with_credentials(
+            Shared(self.router.clone()),
+            socket,
+            Some(self.modules.resolver()),
+        )
+        .map_err(|error| {
             Failure::new(
                 "bind_failed",
                 format!("bind {}: {error}", socket.display()),
@@ -1000,17 +1018,12 @@ impl Kernel {
             feed_wakes,
             owner,
             router,
-            dirs,
+            modules,
             ..
         } = self;
         drop(feed_wakes);
-        router.calls.close(None);
+        modules.stop();
         router.shared.shutdown_owners()?;
-        // Directory programs stop before the owner (§9.1); handler
-        // processes are the owner's workers and stop with it.
-        if let Some(dirs) = &dirs {
-            dirs.stop_all();
-        }
         let owned = match owner {
             Some(owner) => owner.shutdown().map(drop).map_err(|failure| {
                 Failure::new(
@@ -1611,7 +1624,12 @@ impl OwnerRouter for AppRouter {
 
     fn caller(&self, request: &wire3::CallerRequest<'_>) -> Option<Value> {
         self.caller.as_ref().map_or_else(
-            || request.envelope.get("caller").cloned(),
+            || {
+                request
+                    .module
+                    .map(|module| json!(module))
+                    .or_else(|| request.envelope.get("caller").cloned())
+            },
             |admit| admit(request),
         )
     }

@@ -100,19 +100,7 @@ where
     }
     adapter.owner_name(name);
     adapter.graphs_directory(setup.graphs.clone());
-    let read_shared = shared.clone();
-    adapter.provider_reads(Arc::new(move |snapshot| {
-        read_shared.provider_reads(snapshot)
-    }));
-    let coordinator = shared.clone();
-    adapter.app_registry(
-        bundle.registry.clone(),
-        Arc::new(move |command| coordinator.activate(command)),
-    );
-    adapter
-        .app_endpoints(&bundle.endpoints())
-        .map_err(dispatch_failure)?;
-    adapter.graph_validator(shared.rules(openings.limits.worker_call));
+    shared.attach_registry(&mut adapter, &bundle, openings.limits.worker_call)?;
     for (type_name, from_version, migrate) in openings.migrations {
         adapter.migration_step(
             &type_name,
@@ -182,16 +170,7 @@ where
             adapter.in_process_worker(provider, move || factory());
         }
     }
-    adapter
-        .ready_app_workers(shared.routed)
-        .map_err(dispatch_failure)?;
-    let directories: BTreeSet<_> = shared
-        .build_directories
-        .iter()
-        .cloned()
-        .chain(shared.dirs.records().iter().map(|dir| dir.path.clone()))
-        .collect();
-    adapter.derived_directories(&directories.into_iter().collect::<Vec<_>>());
+    shared.attach_workers(&mut adapter)?;
     let announcer = adapter.announcer();
     let ingest_diagnostics = adapter.ingest_diagnostics();
     let feed_waker = adapter.ingest_waker();
@@ -448,7 +427,8 @@ pub(super) struct AppShared {
     candidate: Mutex<Option<Arc<Bundle>>>,
     owners: Mutex<BTreeMap<String, Weak<OwnerState>>>,
     pub(super) setup: Setup,
-    dirs: Arc<Dirs>,
+    pub(super) dirs: Arc<Dirs>,
+    external: Mutex<Option<KernelClient>>,
     calls: crate::calls::Calls,
     store: Option<cardo_store::Store>,
     keys: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync>,
@@ -495,6 +475,7 @@ impl AppShared {
             owners: Mutex::new(BTreeMap::new()),
             setup,
             dirs,
+            external: Mutex::default(),
             calls,
             store,
             keys,
@@ -507,6 +488,74 @@ impl AppShared {
             stopped: std::sync::atomic::AtomicBool::new(false),
         })
     }
+    pub(super) fn attach_external<R: Rules + Send + 'static>(
+        self: &Arc<Self>,
+        adapter: &mut CoreAdapter<R>,
+    ) -> Result<(), Failure>
+    where
+        R::Edit: Send,
+    {
+        let mut bundle = self.bundle.lock().unwrap_or_else(|p| p.into_inner());
+        *bundle = Arc::new(Bundle {
+            registry: adapter.registry_catalog(),
+            declarations: BTreeMap::new(),
+            processes: BTreeMap::new(),
+            endpoints: BTreeMap::new(),
+        });
+        let bundle = bundle.clone();
+        self.attach_registry(adapter, &bundle, self.limits.worker_call)?;
+        self.attach_workers(adapter)
+    }
+
+    pub(super) fn enroll_external(&self, client: KernelClient) {
+        *self.external.lock().unwrap_or_else(|p| p.into_inner()) = Some(client);
+    }
+
+    fn attach_registry<R: Rules + Send + 'static>(
+        self: &Arc<Self>,
+        adapter: &mut CoreAdapter<R>,
+        bundle: &Bundle,
+        worker_call: Duration,
+    ) -> Result<(), Failure>
+    where
+        R::Edit: Send,
+    {
+        let shared = self.clone();
+        adapter.provider_reads(Arc::new(move |snapshot| shared.provider_reads(snapshot)));
+        let coordinator = self.clone();
+        adapter.app_registry(
+            bundle.registry.clone(),
+            Arc::new(move |command| coordinator.activate(command)),
+        );
+        adapter
+            .app_endpoints(&bundle.endpoints())
+            .map_err(dispatch_failure)?;
+        adapter.graph_validator(self.rules(worker_call));
+        let dirs = self.dirs.clone();
+        adapter.pending_programs(Arc::new(move || dirs.pending_programs()));
+        Ok(())
+    }
+
+    fn attach_workers<R: Rules + Send + 'static>(
+        &self,
+        adapter: &mut CoreAdapter<R>,
+    ) -> Result<(), Failure>
+    where
+        R::Edit: Send,
+    {
+        adapter
+            .ready_app_workers(self.routed)
+            .map_err(dispatch_failure)?;
+        let directories: BTreeSet<_> = self
+            .build_directories
+            .iter()
+            .cloned()
+            .chain(self.dirs.records().into_iter().map(|dir| dir.path))
+            .collect();
+        adapter.derived_directories(&directories.into_iter().collect::<Vec<_>>());
+        Ok(())
+    }
+
     fn current(&self) -> Arc<Bundle> {
         self.bundle
             .lock()
@@ -801,7 +850,7 @@ impl AppShared {
             abandoned: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
         *self.candidate.lock().unwrap_or_else(|p| p.into_inner()) = Some(candidate.clone());
-        let owners: Vec<_> = self
+        let mut owners: Vec<_> = self
             .owners
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -810,37 +859,43 @@ impl AppShared {
                 owner
                     .upgrade()
                     .filter(|owner| owner.active())
-                    .map(|owner| (name.clone(), owner))
+                    .map(|owner| (name.clone(), owner.client.clone()))
             })
             .collect();
+        if let Some(client) = self
+            .external
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            owners.push((self.setup.owner.clone(), client));
+        }
         for (name, owner) in &owners {
             if let Err(mut failure) =
-                owner
-                    .client
-                    .registry_phase(RegistryPhase::Prepare(Arc::new(RegistryUpdate {
-                        deadline: Instant::now() + self.limits.worker_call,
-                        ..(*update).clone()
-                    })))
+                owner.registry_phase(RegistryPhase::Prepare(Arc::new(RegistryUpdate {
+                    deadline: Instant::now() + self.limits.worker_call,
+                    ..(*update).clone()
+                })))
             {
                 failure.details["owner"] = json!(name);
                 update
                     .abandoned
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 for (_, owner) in &owners {
-                    owner.client.abort_registry();
+                    owner.abort_registry();
                 }
                 *self.candidate.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 return Err(failure);
             }
         }
         for (name, owner) in &owners {
-            if let Err(mut failure) = owner.client.registry_phase(RegistryPhase::Check) {
+            if let Err(mut failure) = owner.registry_phase(RegistryPhase::Check) {
                 failure.details["owner"] = json!(name);
                 update
                     .abandoned
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 for (_, owner) in &owners {
-                    owner.client.abort_registry();
+                    owner.abort_registry();
                 }
                 *self.candidate.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 return Err(failure);
@@ -848,7 +903,7 @@ impl AppShared {
         }
         // The existing sequential persistence semantics are fatal after commit starts.
         for (_, owner) in &owners {
-            if let Err(failure) = owner.client.registry_phase(RegistryPhase::Commit) {
+            if let Err(failure) = owner.registry_phase(RegistryPhase::Commit) {
                 let _ = self.stop.send(format!(
                     "fatal registry migration persistence: {}",
                     failure.message
@@ -858,7 +913,7 @@ impl AppShared {
         }
         *self.bundle.lock().unwrap_or_else(|p| p.into_inner()) = candidate.clone();
         for (_, owner) in &owners {
-            if let Err(failure) = owner.client.registry_phase(RegistryPhase::Publish) {
+            if let Err(failure) = owner.registry_phase(RegistryPhase::Publish) {
                 let _ = self
                     .stop
                     .send(format!("fatal registry publication: {}", failure.message));
@@ -867,7 +922,7 @@ impl AppShared {
         }
         *self.candidate.lock().unwrap_or_else(|p| p.into_inner()) = None;
         for (_, owner) in &owners {
-            owner.client.registry_phase(RegistryPhase::Release)?;
+            owner.registry_phase(RegistryPhase::Release)?;
         }
         Ok(json!({"generation":candidate.registry.generation()}))
     }

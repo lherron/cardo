@@ -154,6 +154,12 @@ pub(super) fn admit_operation(name: &str, catalog: &Value) -> Result<(), Refusal
     {
         return Ok(());
     }
+    if catalog["__pending_programs"]
+        .as_array()
+        .is_some_and(|pending| pending.iter().any(|op| op == name))
+    {
+        return Err(super::program_unavailable());
+    }
     let successor = operations.iter().find(|op| {
         op["replaces"]
             .as_array()
@@ -796,6 +802,7 @@ pub(super) fn discovery_out(mut catalog: Value) -> Value {
         return catalog;
     };
     map.remove("wire");
+    map.remove("__pending_programs");
     map.remove("guides");
     map.remove("graphs");
     map.remove("unavailable");

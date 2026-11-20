@@ -467,6 +467,9 @@ def _declare(entry, directory, base, app=None, definitions=None, reserved=()):
     """One operation's declaration, or its violations."""
     name, function = entry["name"], entry["function"]
     where = f"{os.path.relpath(entry['file'], base) if entry['file'] else 'operations'}:{function.__name__}"
+    if isinstance(name, str) and name.split(".")[0] in reserved:
+        return {"name": name}, [_violation(where, "name_reserved",
+            f"interface {name.split('.')[0]!r} is reserved", "choose an unreserved interface")]
     if definitions and isinstance(name, str) and name in definitions:
         return _defined(entry, definitions[name], where)
     bad = []
@@ -639,6 +642,9 @@ class _Process:
     def load(self, args):
         directory, base = args["name"], args["dir"]
         self.socket = args.get("socket")
+        from cardo.wire import _configure_launch
+        _configure_launch(args)
+        self.module = args.get("identity")
         self.ledgers = args.get("ledgers")
         if not args.get("independent"):
             _guard(self.socket)
@@ -791,8 +797,9 @@ class Context:
     shared with graph.registry: {generation, providers: {identity: {identity,
     version, metadata, types: {name: declaration}}}}. Absent metadata is {}.
     Unfenced, graph and long handlers all receive it without a kernel call."""
-    def __init__(self, socket, progress, ledgers=None, caller=None, owner=None):
+    def __init__(self, socket, progress, ledgers=None, caller=None, owner=None, module=None):
         self.caller = caller
+        self.module = module
         if socket:
             from cardo import mount
             self.app = mount(socket=socket, owner=owner)
@@ -855,7 +862,7 @@ def main(independent=False):
                     context = Context(process.socket if entry["long"] else None,
                         lambda value: worker._write(channel, {"id": request_id, "progress": value}),
                         process.ledgers if entry["graph"] is None or entry["long"] else None,
-                        args.get("caller"), args.get("owner"))
+                        args.get("caller"), args.get("owner"), process.module)
                 result = process.call(op, args, context)
             else:
                 worker._write(channel, {"id": request_id, "ok": False, "error": {

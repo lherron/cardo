@@ -249,6 +249,7 @@ impl Dirs {
                     client.owner_client().expect("single-owner feeds"),
                     self.staged_feeds.clone(),
                     provider,
+                    Default::default(),
                 );
                 let own = client.owner_client().expect("single-owner feeds");
                 let process = ProgramProcess::start(ProgramSpec {
@@ -283,17 +284,17 @@ impl Dirs {
         for mut feed in feeds {
             // Detach before disabling the provider, keeping its committed cursor.
             feed.process.stop();
-            let loaded = lock(&self.loaded);
-            if let Some(dir) = loaded.get(name) {
-                for graph in &dir.graphs {
-                    let _ = send(
-                        client,
-                        "ingest.detach",
-                        json!({"document_id":graph,"binding":feed.name}),
-                    );
-                }
+            let graphs = lock(&self.loaded)
+                .get(name)
+                .map(|dir| dir.graphs.clone())
+                .unwrap_or_default();
+            for graph in graphs {
+                let _ = send(
+                    client,
+                    "ingest.detach",
+                    json!({"document_id":graph,"binding":feed.name}),
+                );
             }
-            drop(loaded);
             let suffix = feed
                 .name
                 .strip_prefix(&format!("{name}."))

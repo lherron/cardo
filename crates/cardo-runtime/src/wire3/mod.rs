@@ -29,12 +29,23 @@ use transport::{
 };
 
 /// The protocol this module speaks, as discovery reports it.
-pub const PROTOCOL: (u64, u64) = (3, 8);
+pub const PROTOCOL: (u64, u64) = (3, 9);
 
-/// The original protocol 3 envelope and its connection, before admission.
+/// Identity assigned by the host that started a module process.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ModuleIdentity {
+    #[serde(rename = "module")]
+    pub name: String,
+    pub metadata: Map<String, Value>,
+}
+
+pub type CredentialResolver = Arc<dyn Fn(&str) -> Option<ModuleIdentity> + Send + Sync>;
+
+/// The protocol 3 envelope without its credential, before admission.
 pub struct CallerRequest<'a> {
     pub envelope: &'a Value,
     pub connection: ConnectionId,
+    pub module: Option<&'a ModuleIdentity>,
 }
 
 /// Host-owned admission, with no interpretation of the returned JSON.
@@ -43,6 +54,7 @@ pub type Caller = Arc<dyn Fn(&CallerRequest<'_>) -> Option<Value> + Send + Sync>
 /// The owners one protocol 3 socket serves.
 pub struct Owners {
     kind: Kind,
+    credentials: Option<CredentialResolver>,
     /// Names retired by the host and not yet listed again.
     retired: Mutex<BTreeSet<String>>,
     /// Retirements per name: a stream bound to an owner ends when its count moves.
@@ -67,12 +79,22 @@ enum Kind {
 /// Serves one owner, addressed as `owner`, on protocol 3. A request with no
 /// `owner` reaches it.
 pub fn bind(client: KernelClient, owner: &str, socket: &Path) -> io::Result<WireServer> {
+    bind_with_credentials(client, owner, socket, None)
+}
+
+/// Binds a single owner with a resolver for credentials it issues locally.
+pub fn bind_with_credentials(
+    client: KernelClient,
+    owner: &str,
+    socket: &Path,
+    credentials: Option<CredentialResolver>,
+) -> io::Result<WireServer> {
     if owner.is_empty() {
         return Err(io::Error::other("an owner name is non-empty"));
     }
     transport::socket_server(
         Some(client),
-        Arc::new(Owners::new(Kind::One(owner.into()))),
+        Arc::new(Owners::new(Kind::One(owner.into()), credentials)),
         socket,
     )
 }
@@ -94,6 +116,15 @@ pub fn built_in_interfaces() -> BTreeSet<String> {
 /// Serves a router's owners on protocol 3. Host operations that collide
 /// with a built-in or with each other, or that hold, refuse at bind.
 pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Result<WireServer> {
+    bind_routed_with_credentials(router, socket, None)
+}
+
+/// Binds routed owners with a resolver for credentials issued by the host.
+pub fn bind_routed_with_credentials(
+    router: impl OwnerRouter + 'static,
+    socket: &Path,
+    credentials: Option<CredentialResolver>,
+) -> io::Result<WireServer> {
     let operations = router.host_operations();
     let mut names: BTreeSet<String> = crate::core_adapter::discovery::built_in_names()
         .iter()
@@ -113,10 +144,13 @@ pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Res
     }
     transport::socket_server(
         None,
-        Arc::new(Owners::new(Kind::Routed {
-            router: Box::new(router),
-            operations,
-        })),
+        Arc::new(Owners::new(
+            Kind::Routed {
+                router: Box::new(router),
+                operations,
+            },
+            credentials,
+        )),
         socket,
     )
 }
@@ -125,9 +159,10 @@ pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Res
 pub type Current = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
 
 impl Owners {
-    fn new(kind: Kind) -> Self {
+    fn new(kind: Kind, credentials: Option<CredentialResolver>) -> Self {
         Self {
             kind,
+            credentials,
             retired: Mutex::default(),
             retirements: Mutex::default(),
             seen: Mutex::default(),
@@ -353,6 +388,14 @@ impl Owners {
 
 /// `owner_required` or `owner_unknown`, naming the live owners and how to
 /// address one.
+pub(crate) fn program_unavailable() -> Refusal {
+    refusal(
+        "program_unavailable",
+        "the program has not contributed this operation",
+        json!({"effect":"none"}),
+    )
+}
+
 fn owner_refusal(code: &str, live: &[String]) -> Refusal {
     let (message, fix) = match (code, live.first()) {
         (_, None) => (
@@ -392,11 +435,13 @@ struct Request {
     owner: Option<String>,
     client: Option<Value>,
     caller: Option<Value>,
+    envelope: Value,
+    module: Option<ModuleIdentity>,
 }
 
 impl Request {
-    fn parse(line: &str) -> Result<Request, Value> {
-        let request: Map<String, Value> = match serde_json::from_str(line) {
+    fn parse(line: &str, owners: &Owners, log: &mut RequestLog) -> Result<Request, Value> {
+        let mut request: Map<String, Value> = match serde_json::from_str(line) {
             Ok(Value::Object(request)) => request,
             _ => {
                 return Err(transport::error(
@@ -411,12 +456,19 @@ impl Request {
         if let Some(key) = request.keys().find(|key| {
             !matches!(
                 key.as_str(),
-                "id" | "op" | "args" | "cause" | "client" | "caller" | "owner" | "target"
+                "id" | "op"
+                    | "args"
+                    | "cause"
+                    | "client"
+                    | "caller"
+                    | "owner"
+                    | "target"
+                    | "credential"
             )
         }) {
             return Err(malformed(&format!(
                 "unknown request field {key:?}; a request has id, op, args, cause, client, \
-                 caller, owner and target"
+                 caller, owner, target and credential"
             )));
         }
         let cause = match request.get("cause") {
@@ -428,6 +480,25 @@ impl Request {
             None => None,
             Some(Value::String(owner)) if !owner.is_empty() => Some(owner.clone()),
             Some(_) => return Err(malformed("a request's owner is a non-empty string")),
+        };
+        let module = match request.remove("credential") {
+            None => None,
+            Some(Value::String(credential)) => {
+                let Some(module) = owners
+                    .credentials
+                    .as_ref()
+                    .and_then(|resolve| resolve(&credential))
+                else {
+                    return Err(transport::error(
+                        id,
+                        "credential_unknown",
+                        "no running module matches the credential",
+                    ));
+                };
+                log.module(&module.name);
+                Some(module)
+            }
+            Some(_) => return Err(malformed("a request's credential is a string")),
         };
         let Some(op) = request.get("op").and_then(Value::as_str) else {
             return Err(malformed("the request names no op"));
@@ -441,6 +512,8 @@ impl Request {
             owner,
             client: request.get("client").cloned(),
             caller: request.get("caller").cloned(),
+            envelope: Value::Object(request),
+            module,
         })
     }
 
@@ -528,7 +601,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             }
             continue;
         };
-        let mut request = match Request::parse(&line) {
+        let mut request = match Request::parse(&line, owners, &mut log) {
             Ok(request) => request,
             Err(answer) => {
                 first = false;
@@ -541,12 +614,18 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         if !crate::redproof::broken("caller_admission")
             && let Kind::Routed { router, .. } = &owners.kind
         {
-            let envelope = serde_json::from_str(&line).expect("parsed request");
             request.caller = router.caller(&CallerRequest {
-                envelope: &envelope,
+                envelope: &request.envelope,
                 connection: conn,
+                module: request.module.as_ref(),
             });
+        } else if let Some(module) = &request.module {
+            request.caller = Some(json!(module));
         }
+        let context = crate::service::ConnectionContext {
+            module: request.module.clone(),
+            ..connection.clone()
+        };
         let op = request.op.clone();
         // These base routes run before catalog admission. Apply the same
         // placement rule before their existing argument checks.
@@ -847,7 +926,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             request.caller,
             Some(&mut pending),
             Some(&admit),
-            Some(connection.clone()),
+            Some(context),
             envelope_target.as_ref().filter(|_| target_input),
             target_input,
         );
@@ -1324,13 +1403,14 @@ fn subscribed_requests(
             continue;
         }
         let mut log = RequestLog::new(&line);
-        let reply = match Request::parse(&line) {
+        let reply = match Request::parse(&line, owners, &mut log) {
             Ok(request) if request.op == "owner.list" => owner_list(owners, &request),
             Ok(request) => transport::error(
                 request.id,
                 "connection_subscribed",
                 "connection is subscribed",
             ),
+            Err(answer) if answer["error"]["code"] == "credential_unknown" => answer,
             Err(_) => {
                 let id = serde_json::from_str::<Value>(&line)
                     .ok()

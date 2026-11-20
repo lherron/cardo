@@ -14,8 +14,6 @@ cardo-core = { path = "../cardo-core" }
 cardo-runtime = { path = "../cardo-runtime" }
 crossbeam-channel.workspace = true
 libc = "0.2"
-# The directory watcher (design §3.5): FSEvents on macOS, inotify on Linux.
-notify = "8.2"
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

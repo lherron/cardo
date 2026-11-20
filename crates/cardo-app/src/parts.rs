@@ -22,9 +22,10 @@
 //! an `App` would have given it.
 
 pub use crate::args::{Args, Paths, default_root, mount};
+pub use crate::dir::Python;
 pub use crate::kernel::{
-    Call, Durability, GraphSpec, Handler, Kernel, Migration, Openings, OwnerControl, OwnerInstance,
-    Setup, Unfenced, Wire, decode_core_edits,
+    Call, Candidate, Durability, Gate, GraphSpec, Handler, Kernel, Migration, Modules,
+    ModulesConfig, Openings, OwnerControl, OwnerInstance, Setup, Unfenced, Wire, decode_core_edits,
 };
 pub use crate::log::Logger;
 use crate::process::program;
@@ -35,7 +36,7 @@ pub use crate::record::{
 pub use crate::service::{Failure, Health, ServiceHealth, ServiceState};
 pub use crate::{Cancel, Feed, Long, LongCall, REVISION};
 use cardo_runtime::service::*;
-pub use cardo_runtime::wire3::{Caller, CallerRequest};
+pub use cardo_runtime::wire3::{Caller, CallerRequest, CredentialResolver, ModuleIdentity};
 use crossbeam_channel::Sender;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions, TryLockError};
@@ -194,7 +195,9 @@ impl DirectoryCommands for KernelClient {
             .recv()
             .map_err(|_| Failed::NoReply)?;
         match reply.outcome {
-            RequestOutcome::Command(CommandOutcome::Succeeded { value }) => Ok(value),
+            RequestOutcome::Command(
+                CommandOutcome::Succeeded { value } | CommandOutcome::Read { value, .. },
+            ) => Ok(value),
             other => Err(Failed::Outcome(other)),
         }
     }

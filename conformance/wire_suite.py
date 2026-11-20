@@ -43,7 +43,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 ATTRIBUTION = identify("cardo-wire-suite", "cardo-wire-suite")
 
 
-PROTOCOL_MINOR = 8
+PROTOCOL_MINOR = 9
 
 class Vocab:
     """Protocol 3 spellings used by the suite and its product profiles."""

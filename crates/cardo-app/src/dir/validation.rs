@@ -16,7 +16,7 @@ pub(crate) fn validate(
         values: values.clone(),
         offline: true,
     };
-    let mut checked = match check_for(dir, app, &vars) {
+    let mut checked = match check_for(dir, app, &vars, &super::interfaces::reserved()) {
         Ok(checked) => Some(checked),
         Err(refused) => {
             bad.extend(refused.violations);

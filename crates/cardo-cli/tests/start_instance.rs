@@ -37,7 +37,7 @@ fn live(root: &Path, mount: &str) -> File {
     std::fs::write(
         &record,
         json!({"name": mount, "socket": socket, "pid": std::process::id(),
-               "protocol": {"major": 3, "minor": 8}, "state": "serving"})
+               "protocol": {"major": 3, "minor": 9}, "state": "serving"})
         .to_string(),
     )
     .unwrap();
