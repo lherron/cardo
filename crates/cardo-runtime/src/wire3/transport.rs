@@ -1429,6 +1429,8 @@ pub(crate) struct RequestLog {
     op: String,
     client: String,
     caller: String,
+    /// Set only by credential resolution, never from a label.
+    module: Option<String>,
     outcome: String,
     stream: bool,
 }
@@ -1446,12 +1448,16 @@ impl RequestLog {
             op: value["op"].as_str().unwrap_or("unknown").into(),
             client: value["client"].as_str().unwrap_or("unknown").into(),
             caller: caller.into(),
+            module: None,
             outcome: "internal_error".into(),
             stream: false,
         }
     }
+    /// A resolved credential: the line names the module, as `module:<name>`
+    /// in `caller` and in a `module` field no client label can set.
     pub(crate) fn module(&mut self, name: &str) {
-        self.caller = name.into();
+        self.caller = format!("module:{name}");
+        self.module = Some(name.into());
     }
 
     pub(crate) fn reply(&mut self, reply: &Value) {
@@ -1479,6 +1485,9 @@ impl RequestLog {
             "client": self.client, "caller": self.caller});
         if let Some(count) = suppressed {
             data["suppressed"] = json!(count);
+        }
+        if let Some(module) = &self.module {
+            data["module"] = json!(module);
         }
         perf::emit_log(json!({
             "ts": crate::clock::format_rfc3339(crate::clock::millis(std::time::SystemTime::now())),
