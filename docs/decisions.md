@@ -2,14 +2,24 @@
 
 Rulings that the code cannot express. Each entry says who ruled and when.
 
-**Cardo is a kernel and kernel modules.** Ruled by Lance, 2026-11-20. A product builds a kernel on cardo (the arris kernel, the signal kernel, the praesidium kernel), and kernel modules load into a kernel to give it types, operations, handlers, checks, rules, guides and programs. A directory is an implementation detail: it is where a module's files live, never a term of the taxonomy. "Directory as the unit of growth" (lattice r9, 2026-11-15) diverged from the original design and is withdrawn. The module is the unit of growth. The words follow:
+**Cardo is a kernel and kernel modules.** Ruled by Lance, 2026-11-20. A product builds a kernel on cardo (the arris kernel, the signal kernel, the praesidium kernel), and kernel modules load into a kernel to give it types, operations, handlers, checks, rules, guides and programs. A directory is an implementation detail: it is where a module's files live, never a term of the taxonomy. "Directory as the unit of growth" (lattice r9, 2026-11-15) diverged from the original design and is withdrawn. The module is the unit of growth.
 
-- **kernel module** (**module**) replaces "directory". A module may be loaded into a running kernel or served alone as a kernel of its own name.
-- **own module** replaces "own directory": a module that a product's kernel ships with (`.own_dir`).
-- **kernel** replaces "app" as the thing a product builds and an operator mounts. A running copy is an **instance**.
-- The lattice picture below is retired as the description of cardo. Its three goals still stand, read with these words: an agent operates any kernel from its own discovery; standing up a kernel needs no Rust crate; a second mount adds only that kernel's own types and operations.
+The words, as approved with proposal r3 on 2026-11-20 (`~/praesidium/var/wrkq-artifacts/T-14130/proposal.md` §2, chosen with a blind test of three fresh seats):
 
-Identifiers keep their names: `app.json`, `.dir`, `.own_dir`, `kernel.status.dirs` and `dirs_failed`, `cardo serve DIR`, `cardo check DIR`, the `cardo-app` crate, `cardo_app::App`, refusal codes, and the `lattice-v1.*` tags and spec file names. Renaming any of them is a wire or API change.
+- **kernel**: what a product builds on cardo and an operator addresses (the arris kernel, the signal kernel, the praesidium kernel). It replaces "app". A running copy is an **instance**.
+- **module**: the unit that loads, reloads and unloads live, defined by its lifecycle and not by a role. It replaces "directory". Its manifest is `module.json`. An **own module** ships with one product's kernel (`.own_dir`). A module may also be served alone as a kernel of its own name.
+- **interface**: a file of operation definitions in a module (names, schemas, descriptions, examples, errors), data with no code. The first part of an operation's name (`sp` in `sp.queue_episode`) is its interface.
+- **provider**: a named implementer of operations. A module carries at most one, named after the module. One operation may have several providers.
+- **built-in**: a provider compiled into the kernel binary: cardo's base operations, the lifecycle operations, a product's Rust. Changing its code needs a restart.
+- **operation**: one callable thing an interface defines. It is the only word for it.
+- **handler**: the function behind one operation in a provider.
+- **stdio protocol**: the JSON-lines exchange between a kernel and a provider's process.
+
+Rules for the words: "protocol" means the wire protocol (3.x) or the stdio protocol and nothing else. "Verb" names only a position in a command line, never a second word for operation. A `.py` file is a file, never a module. Retired: "directory" and "app" as terms, "extension", and the lattice picture as the description of cardo. Program, graph, node, type, fence, receipt, revision, generation, feed, ledger, mount, owner, card and guide keep their meanings. A program is a module's long-running process; a program that implements operations is that module's provider, running as a process.
+
+The lattice picture's three goals still stand, read with these words: an agent operates any kernel from its own discovery; standing up a kernel needs no Rust crate; a second mount adds only that kernel's own types and operations.
+
+Identifiers keep their names: `app.json`, `.dir`, `.own_dir`, `kernel.status.dirs` and `dirs_failed`, `cardo serve DIR`, `cardo check DIR`, the `cardo-app` crate, `cardo_app::App`, refusal codes, and the `lattice-v1.*` tags and spec file names. Renaming any of them is a wire or API change: the manifest name is settled with the module host, and the others are added beside the old names, which stay until protocol 4.
 
 **Superseded in its wording by the entry above (2026-11-20).** **What cardo is for: the lattice every Praesidium project is built on.** Ruled by Lance, 2026-11-15. cardo is the scaffold for every other Praesidium project, and Praesidium is the latticework those projects form on it. The picture is a bone scaffold: a porous structure with openings that living tissue grows into until the two are one load-bearing thing. cardo is the structure, and programs are what grows. A program is not installed onto cardo as a finished product; it starts small in an opening the lattice already has (a type, an operation, a handler file, a feed) and grows from there, and the lattice stays in place and carries it. So cardo's job is to offer the right openings and hold their shape, not to be an application. Three goals follow, and a change to cardo is judged against them:
 

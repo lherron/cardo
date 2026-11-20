@@ -48,22 +48,26 @@ Each is a gate in §12. Nothing else in this spec is gated. They are in the orde
 
 **RULED (2026-11-15):** "document" is renamed **graph**. The name cardo stays.
 
-**RULED (Lance, 2026-11-20):** cardo is a kernel and kernel modules. "Directory" was never meant to be a term: it is where a module's files live. Terms below follow that ruling (`docs/decisions.md`); prose elsewhere in this spec is being brought in line, and until it is, read "directory" as module and "app" as kernel. Identifiers (`app.json`, `.dir`, `.own_dir`, `kernel.status.dirs`, `cardo serve DIR`, refusal codes) keep their names.
+**RULED (Lance, 2026-11-20):** cardo is a kernel and kernel modules. "Directory" was never meant to be a term: it is where a module's files live. Terms below follow that ruling and the vocabulary approved with it (`docs/decisions.md`). Prose elsewhere in this spec is being brought in line; until it is, read "directory" as module, "app" as kernel, and "verb" as operation. Identifiers (`app.json`, `.dir`, `.own_dir`, `kernel.status.dirs`, `cardo serve DIR`, refusal codes) keep their names.
 
 | Term | Meaning | Replaces |
 |---|---|---|
 | **extend** | What a product's kernel does to cardo: cardo runs the lifecycle and the kernel fills openings. | "embed" |
 | **cardo** | A kernel and kernel modules (RULED 2026-11-20). "Lattice" survives only as this spec's name and its tags. | "lattice" as a description of cardo |
 | **kernel** | What a product builds on cardo and an operator mounts: one named composition of declarations and handlers from modules, Rust or both (the arris kernel, the signal kernel). It runs as one or more instances. The Rust type is still `cardo_app::App` and the manifest still `app.json`. | "app", "product", "domain" as a noun for the whole |
-| **kernel module** (**module**) | The unit of growth: types, operations, handlers, checks, rules, guides and programs under one name of their own (§3.1, §3.8). A module is loaded into a kernel that already runs, or served alone as a kernel of the same name. Its operations and types keep their names either way. Its files live in a directory, which is an implementation detail and not a term of this vocabulary (RULED 2026-11-20). | "directory" |
+| **module** | The unit that loads, reloads and unloads live, defined by its lifecycle and not by a role: types, interfaces, handlers, checks, rules, guides and programs under one name of its own (§3.1, §3.8). A module is loaded into a kernel that already runs, or served alone as a kernel of the same name. Its operations and types keep their names either way. Its files live in a directory, which is an implementation detail and not a term of this vocabulary (RULED 2026-11-20). Manifest: `module.json` (today `app.json`). | "directory" |
 | **own module** | A module a product's kernel ships with, listed by its Rust `App` with `.own_dir(path)`. It may use the kernel's namespace and persists provider identity `<kernel>.<module>`. It is not portable; claim 2 does not apply. Check its declarations offline with `cardo check DIR --app NAME` (§3.13). | "own directory" |
 | **instance** | One running copy of a kernel: one process, with its own socket, lock and saved state. A kernel that runs once has one unnamed instance; one that runs several names each (`arris:roadmap`, `foundry:cardo`). | "kernel" for the process |
 | **graph** | A set of typed nodes joined by declared references, under one fence. | "document", `doms` |
-| **node**, **type**, **hierarchy**, **fence**, **receipt**, **revision**, **generation**, **operation** | Unchanged. | — |
-| **provider** | Anyone who contributes declarations to the registry: the base provider `cardo`, a kernel's own Rust, a module, a program. | "domain" (as contributor), "extension" |
+| **node**, **type**, **hierarchy**, **fence**, **receipt**, **revision**, **generation** | Unchanged. | — |
+| **interface** | A file of operation definitions in a module: names, schemas, descriptions, examples, errors. Data, no code. The first part of an operation's name (`sp` in `sp.queue_episode`) is its interface. | — |
+| **operation** | One callable thing an interface defines. The only word for it. "Verb" names only a position in a command line. | "verb" |
+| **provider** | A named implementer of operations. A module carries at most one, named after the module (`<kernel>.<module>` for an own module). One operation may have several providers. | "domain" (as contributor), "extension" |
+| **built-in** | A provider compiled into the kernel binary: cardo's base operations, the lifecycle operations, a product's Rust. Changing its code needs a restart. | "a kernel's own Rust" as a provider |
+| **stdio protocol** | The JSON-lines exchange between a kernel and a provider's process. "Protocol" means this or the wire protocol (3.x), nothing else. | "line protocol" |
 | **rules** | A kernel's whole-graph validation, in Rust (`Rules`) or a module's Python (§3.4). | `Domain` |
-| **handler** | The code behind one operation. | "operation binding" |
-| **program** | A module's Python child that its kernel supervises. It may serve handlers, validate, ingest, or run its own loop. | "worker", "extension", "source" as separate ideas |
+| **handler** | The function behind one operation in a provider. | "operation binding" |
+| **program** | A module's long-running process that its kernel supervises. It may serve handlers, validate, ingest, or run its own loop. A program that implements operations is that module's provider, running as a process. | "worker", "extension", "source" as separate ideas |
 | **feed** | A declared link from a source to a graph through an ingest operation. The source may be another kernel (§7.1). | "ingest binding" |
 | **address** | `{mount, owner?, graph, id}` held in a field another graph declares with the `address` schema kind (§7.1). | "binding" in the ecosystem contract |
 | **owner** | One thread inside a kernel that owns a set of graphs. A kernel has one or several (wire v2 §15). Graph names are unique within an owner, not within a kernel. | unchanged |
