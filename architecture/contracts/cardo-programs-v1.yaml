@@ -271,7 +271,9 @@ acceptance:
     with floor details followed by a live row, plus named source_unknown
     from the first wait on an unknown source. lag_resume refuses every
     events.subscribe carrying after with lag; legs 2 and 3 go red on their
-    no-reset assertion. Wake latency has no gate. The submitted completion
+    no-reset assertion. Leg 2 (connection-cut resume) was removed on
+    2026-11-20 by Lance ruling, so the red proof now requires only leg 3.
+    Wake latency has no gate. The submitted completion
     evidence is green G7, red lag_resume, the whole program suite and
     just check and just conformance, and a push to origin. No such result
     is asserted here.

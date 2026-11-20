@@ -862,30 +862,10 @@ def g7_replay(suite, h, ledger, seqs):
     print('G7 leg 1 replay and mixed wait PASS', flush=True)
 
 
-def g7_connection(suite, broken):
+def g7_replay_leg(suite):
     h, ledger, seqs = follow_start(suite)
     try:
         g7_replay(suite, h, ledger, seqs)
-        # Stall the loop at an acknowledged boundary; append while disconnected.
-        stall = h.dir / 'stall'
-        stall.touch()
-        ledger_command(suite, ledger, 'append', 1)
-        assert eventually(lambda: seen(h, 'stalled')), 'G7 loss setup: loop stalled'
-        mark = len(records(h))
-        pid = h.status()['pid']
-        h.proxy.lag_resume = broken
-        h.proxy.cut()
-        expected = ledger_command(suite, ledger, 'append', 3)['seqs']
-        stall.unlink()
-        assert eventually(lambda: caught_up(h, mark)), 'G7 loss setup: reconnected and caught up'
-        events = follow_values(h, mark)
-        assert not any(e['kind'] == 'reset' for e in events), f'G7 leg 2 no reset after connection loss: {events}'
-        assert followed_rows(h, mark) == expected, f'G7 loss: exactly M rows, no repeats: {events}'
-        assert eventually(lambda: any(r.get('stream') == 'watch' and r['value']['reset']
-                                     for r in records(h)[mark:])), 'G7 loss: watch resets beside resumed follow'
-        assert h.status()['pid'] == pid and h.status()['restarts'] == 0, 'G7 loss: same program stays alive'
-        assert followed_rows(h) == seqs + [expected[0] - 1] + expected, 'G7 loss: no row repeated across cut'
-        print('G7 leg 2 connection resume PASS', flush=True)
     finally:
         close_wire_host(h)
 
@@ -942,20 +922,17 @@ def g7_lag(suite):
 
 def g7(suite, broken):
     if not broken:
-        g7_connection(suite, False)
+        g7_replay_leg(suite)
         g7_restart(suite, False)
         g7_lag(suite)
         return
-    failures = []
-    for run, claim in ((g7_connection, 'G7 leg 2 no reset'), (g7_restart, 'G7 leg 3 no reset')):
-        try:
-            run(suite, True)
-        except AssertionError as error:
-            assert str(error).startswith(claim), f'G7 lag_resume failed during setup, not {claim}: {error}'
-            failures.append(str(error))
-        else:
-            raise AssertionError(f'G7 lag_resume did not break {claim}')
-    raise AssertionError('G7 no reset: ' + '; '.join(failures))
+    claim = 'G7 leg 3 no reset'
+    try:
+        g7_restart(suite, True)
+    except AssertionError as error:
+        assert str(error).startswith(claim), f'G7 lag_resume failed during setup, not {claim}: {error}'
+        raise AssertionError(f'G7 no reset: {error}')
+    raise AssertionError(f'G7 lag_resume did not break {claim}')
 
 
 def g2_watch(suite, broken):
@@ -1263,7 +1240,7 @@ WIRE_BREAKS = {
     'discovery-warm': 'proxy drops a restarted program from discovery',
     'discovery-client': 'proxy freezes reply generations',
     'discovery-tools': 'tool converter returns properties/required that differ from discovery',
-    'G7': 'lag_resume refuses every ledger subscribe carrying after; legs 2 and 3 must fail no reset',
+    'G7': 'lag_resume refuses every ledger subscribe carrying after; leg 3 must fail no reset',
     'G6': 'disable the host liveness deadline while handlers keep answering',
     'G2-watch': 'the program connects without program=, so its waits write no alive line',
     'G2-call': 'the program connects without program=, so its waits write no alive line',

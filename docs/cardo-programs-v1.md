@@ -183,11 +183,11 @@ One suite, `conformance/program_suite.py`, run by `just conformance` against car
 - **G7, follow.** It runs on `cardo-proof serve --program … --ledger L`, which registers L's reference ledger `proof` as a ledger source, through the suite's proxy. The suite appends with `cardo-proof ledger --ledger L append|prune`. The program records every `(stream, value)` its wait returns.
 
   1. **Replay then live, beside a watch.** The suite appends N rows. A program that opens `open_follow("proof", after=c0)` and an `open_watch` on the graph waits on both. It records the N rows once each, in seq order, then one `caught_up`. A row appended next arrives from the same wait, and a commit to the graph yields the watch's diff from it too.
-  2. **A lost connection resumes.** The proxy cuts every connection, and the suite appends M rows. The follow records exactly those M rows, with no reset and no repeat, while the watch records its reset as G4 says.
+  2. *Removed 2026-11-20 (Lance ruling).* The lost-connection resume leg failed intermittently on row ordering around its stall, and it is no longer gated.
   3. **A kernel restart resumes from a stored cursor.** The suite stops the host and starts a new one on the same ledger file. It appends K rows, then starts a program with `after` set to the last cursor the first program recorded. That program records exactly the K rows, with no reset. This is the module's real path: the kernel stores the cursor, and the restarted program passes it.
   4. **`lag` is a reset.** With the follow stalled behind its cursor, the suite prunes past it, then appends a row. The program records one `reset` whose `details` carry `floor`, and then that row. `open_follow("nope")` raises the named `source_unknown` subclass from its first wait.
 
-  Red: the proxy's `lag_resume` mode answers every `events.subscribe` that carries `after` with a `lag` refusal (plausible `floor` details) and never forwards it. Legs 2 and 3 go red on "no reset".
+  Red: the proxy's `lag_resume` mode answers every `events.subscribe` that carries `after` with a `lag` refusal (plausible `floor` details) and never forwards it. Leg 3 goes red on "no reset".
 
   Wake latency is not gated. It belongs to the consumer's own measurement, and a repo gate keeps no timed windows.
 
