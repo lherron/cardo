@@ -63,6 +63,7 @@ reads (each prints a fence token):
   check-addresses [TYPE]             count destinations and report broken addresses
 writes (take --fence TOKEN from a read; print the fence after the commit):
   op NAME [ARGS-JSON | -] [--fence T]
+  request JSON|- [--timeout S]       one wire request as given; the reply line as sent
   batch FILE|- --fence T [--dry-run]  one commit from a file of {op, args} lines
   set ID TYPE PAYLOAD-JSON [--domain JSON] [--links JSON] --fence T
   patch ID [--set path=value]… [--unset path]… --fence T
@@ -72,7 +73,7 @@ writes (take --fence TOKEN from a read; print the fence after the commit):
   undo --fence T | redo --fence T
 streams:
   watch TYPE [--where …] [--fields …] --for SECONDS
-  watch --args JSON|- --for SECONDS
+  watch --args JSON|- [--raw] --for SECONDS
   wait TYPE [--where …] --until field=value[,value]|gone|any --timeout SECONDS
   follow SOURCE [--filter JSON] [--after CURSOR|start] --for SECONDS
   diff --since RECEIPT|REVISION
@@ -258,6 +259,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "check-addresses" => joints::check,
         "perf" => read::perf,
         "op" => write::op,
+        "request" => write::request,
         "batch" => batch::run,
         "set" => write::set,
         "patch" => write::patch,

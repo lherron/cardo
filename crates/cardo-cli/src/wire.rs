@@ -14,6 +14,28 @@ pub struct Conn {
     reader: BufReader<UnixStream>,
     pending: Vec<u8>,
     next_id: u64,
+    wait: Duration,
+}
+
+/// How long a request waits for its reply unless its operation declares a
+/// hold: a kernel that keeps the socket open and never answers ends the
+/// call here, never stalls it.
+pub const DEFAULT_WAIT: Duration = Duration::from_secs(60);
+
+/// Added to a held operation's declared `timeout`, so the kernel's own
+/// `call_timeout` answer arrives before the CLI gives up.
+pub const HOLD_GRACE: Duration = Duration::from_secs(10);
+
+/// The wait a declaration asks for: its `timeout` plus the grace when it
+/// declares `holds: true`, else `None` (the default applies).
+pub fn hold_wait(declaration: &Value) -> Option<Duration> {
+    if declaration["holds"] != json!(true) {
+        return None;
+    }
+    let seconds = declaration["timeout"]
+        .as_f64()
+        .filter(|s| s.is_finite() && *s > 0.0)?;
+    Some(Duration::from_secs_f64(seconds) + HOLD_GRACE)
 }
 
 /// A request that did not come back.
@@ -40,6 +62,7 @@ impl Conn {
             reader,
             pending: Vec::new(),
             next_id: 1,
+            wait: DEFAULT_WAIT,
         })
     }
 
@@ -122,7 +145,17 @@ impl Conn {
         }
     }
 
-    /// One request and its reply line, whole.
+    /// How long the next requests wait for their replies.
+    pub fn set_wait(&mut self, wait: Duration) {
+        self.wait = wait;
+    }
+
+    pub fn wait(&self) -> Duration {
+        self.wait
+    }
+
+    /// One request and its reply line, whole. No reply within the
+    /// connection's wait is `Lost::Unanswered` of kind `TimedOut`.
     pub fn call(&mut self, op: &str, args: Value, owner: Option<&str>) -> Result<Value, Lost> {
         self.call_target(op, args, owner, None)
     }
@@ -137,10 +170,17 @@ impl Conn {
         let id = self
             .send_target(op, args, owner, target)
             .map_err(Lost::NotSent)?;
+        let deadline = Instant::now() + self.wait;
         loop {
-            match self.line(None) {
+            match self.line(Some(deadline)) {
                 Ok(Some(reply)) if reply["id"] == json!(id) => return Ok(reply),
-                Ok(_) => continue,
+                Ok(Some(_)) => continue,
+                Ok(None) => {
+                    return Err(Lost::Unanswered(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("no reply within {} s", self.wait.as_secs_f64()),
+                    )));
+                }
                 Err(error) => return Err(Lost::Unanswered(error)),
             }
         }

@@ -20,6 +20,7 @@ Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `re
 - One JSON object on stdout. `--text` prints the same object as `key: value` lines and its first array of objects as a table, a row's `payload` spread into columns. Streams (`watch`, `follow`, `log`) print one JSON line per event, and end with an `end` line.
 - A refusal prints `{"ok": false, "error": {code, message, details}}` on stdout, in the one refusal shape (design §6.2), and one line per violation on stderr: `code: path: message -- fix: …`.
 - Exit codes (`crates/cardo-cli/src/out.rs`): 0 ok; 1 refused; 2 usage; 3 a `wait`, `watch`, `follow`, `log --for`, `stop` or `restart` ended on its time bound; 7 a write was sent and its reply was lost (read back before repeating); 75 no such live mount.
+- Every request waits for its reply against a deadline (`crates/cardo-cli/src/wire.rs`): 60 s, or for an operation discovery declares `holds: true` its `timeout` plus 10 s, a batch its `batch_seconds_max` plus 10 s, `request --timeout` when given. A write past it exits 7, a read 3; a kernel that keeps the socket open and never answers never stalls the CLI.
 
 ## 3. Fences
 
@@ -43,7 +44,8 @@ Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `re
 | `link ID HIERARCHY PARENT [--order O] --fence T`, `unlink ID HIERARCHY --fence T`, `remove ID --fence T` | `node.link`, `node.unlink`, `node.remove` | 〃 |
 | `undo --fence T`, `redo --fence T` | `graph.undo`, `graph.redo` | 〃 |
 | `watch TYPE [--where …] [--fields …] --for SECONDS` | `query.subscribe` | a `snapshot` line, a `diff` line per change, and `end` with the last cursor and fence; exit 3. A lagged stream subscribes again and prints a new snapshot marked `resubscribed`. |
-| `watch --args JSON\|- --for SECONDS` | `query.subscribe` | as `watch TYPE`, with the request's own arguments sent as given (a client relaying another's subscription, T-14122); `graph` comes from the address only when the arguments name none. Not combined with TYPE, `--where` or `--fields`. |
+| `watch --args JSON\|- [--raw] --for SECONDS` | `query.subscribe` | as `watch TYPE`, with the request's own arguments sent as given (a client relaying another's subscription, T-14122); `graph` comes from the address only when the arguments name none. Not combined with TYPE, `--where` or `--fields`. `--raw` prints the subscribe reply and every stream line as the kernel sent them (fence objects, refusals), resubscribing on lag or close and printing that reply too; the bound still ends with `end`. |
+| `request JSON\|- [--timeout S]` | any | one whole wire request `{op, args?, target?, owner?}` sent as given (the CLI adds only `id`, `client`, `caller`); the reply line printed as sent, `ok: false` included. Exit 0 when a reply arrived, 7 a write's reply lost, 3 a read past its wait, 75 no live mount. For a relay that passes wire shapes through (T-14122). |
 | `wait TYPE [--where …] --until EXPR --timeout SECONDS` | `query.subscribe` | `{matched: true, row, fence}` exit 0, or `{matched: false, …}` exit 3 |
 | `follow SOURCE [--filter JSON] [--after CURSOR \| start] --for SECONDS` | `events.subscribe {source, after, incarnation}` | each row as a line, then `end` with the cursor; exit 3 |
 | `diff --since RECEIPT \| REVISION` | `graph.query`, then a ring replay of receipts | the receipts after that point in this session and the ids they changed |

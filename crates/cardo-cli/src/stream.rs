@@ -42,6 +42,23 @@ fn subscribe(
     args: &Value,
     owner: Option<&str>,
 ) -> Result<Result<(Conn, Value), String>, Fail> {
+    Ok(match subscribe_raw(s, op, args, owner)? {
+        Ok((conn, reply)) => match wire::split(reply) {
+            Ok(reply) => Ok((conn, reply.result)),
+            Err(error) => return Err(Fail::Refused(error)),
+        },
+        Err(why) => Err(why),
+    })
+}
+
+/// `subscribe`, answering the subscribe reply line whole, as the kernel
+/// sent it, refusal included.
+fn subscribe_raw(
+    s: &Session,
+    op: &str,
+    args: &Value,
+    owner: Option<&str>,
+) -> Result<Result<(Conn, Value), String>, Fail> {
     let Some(entry) = registry::read(&s.root, &s.addr.mount).filter(|e| e.live) else {
         return Ok(Err(format!("{} is not live", s.addr.mount)));
     };
@@ -50,13 +67,9 @@ fn subscribe(
         Ok(conn) => conn,
         Err(error) => return Ok(Err(error.to_string())),
     };
-    let reply = match conn.call(op, args.clone(), owner) {
-        Ok(reply) => reply,
-        Err(wire::Lost::NotSent(e) | wire::Lost::Unanswered(e)) => return Ok(Err(e.to_string())),
-    };
-    match wire::split(reply) {
-        Ok(reply) => Ok(Ok((conn, reply.result))),
-        Err(error) => Err(Fail::Refused(error)),
+    match conn.call(op, args.clone(), owner) {
+        Ok(reply) => Ok(Ok((conn, reply))),
+        Err(wire::Lost::NotSent(e) | wire::Lost::Unanswered(e)) => Ok(Err(e.to_string())),
     }
 }
 
@@ -80,8 +93,12 @@ pub fn watch(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         "watch",
         words,
         &["--where", "--fields", "--for", "--args"],
-        &[],
+        &["--raw"],
     )?;
+    let raw = words.has("--raw");
+    if raw && words.one("--args")?.is_none() {
+        return Err(Fail::Usage("watch --raw goes with --args".into()));
+    }
     let end = deadline(words.seconds("watch", "--for")?);
     let args = match words.one("--args")? {
         Some(text) => {
@@ -104,6 +121,9 @@ pub fn watch(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         }
     };
     let owner = s.owner()?;
+    if raw {
+        return watch_raw(s, &args, owner.as_deref(), end);
+    }
     let mut cursor = Value::Null;
     let mut fence = Value::Null;
     let finish = |reason: &str, cursor: &Value, fence: &Value| json!({"end": {"reason": reason, "cursor": cursor, "fence": fence}});
@@ -149,6 +169,61 @@ pub fn watch(s: &mut Session, words: &[String]) -> Result<(), Fail> {
                 }
                 Ok(Some(message)) => {
                     out::line(&message);
+                    if matches!(message["event"]["kind"].as_str(), Some("lag" | "closed")) {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+/// `watch --args … --raw`: the subscribe reply and every stream line as
+/// the kernel sent them, refusals included, for a relay that maps wire
+/// shapes itself. A lag or close subscribes again with the same arguments
+/// and prints that reply too, so the reader resets on it. The bound ends
+/// with watch's own `end` line, exit 3.
+fn watch_raw(s: &Session, args: &Value, owner: Option<&str>, end: Instant) -> Result<(), Fail> {
+    let finish =
+        |cursor: &Value| Fail::Timeout(json!({"end": {"reason": "time", "cursor": cursor}}));
+    let mut cursor = Value::Null;
+    let mut subscribed = false;
+    loop {
+        let mut conn = match subscribe_raw(s, "query.subscribe", args, owner)? {
+            Ok((conn, reply)) => {
+                out::line(&reply);
+                if reply["ok"] != json!(true) {
+                    return Ok(());
+                }
+                cursor = reply["result"]["cursor"].clone();
+                conn
+            }
+            Err(why) => {
+                if Instant::now() >= end {
+                    return Err(finish(&cursor));
+                }
+                if !subscribed {
+                    return Err(Fail::Refused(refusal(
+                        "stream_closed",
+                        "",
+                        &format!("could not subscribe to {}: {why}", s.addr.mount),
+                        "check `cardo <mount> status`, then watch again",
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+        };
+        subscribed = true;
+        loop {
+            match conn.line(Some(end)) {
+                Ok(None) => return Err(finish(&cursor)),
+                Ok(Some(message)) => {
+                    out::line(&message);
+                    if !message["diff"]["cursor"].is_null() {
+                        cursor = message["diff"]["cursor"].clone();
+                    }
                     if matches!(message["event"]["kind"].as_str(), Some("lag" | "closed")) {
                         break;
                     }

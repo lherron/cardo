@@ -202,13 +202,22 @@ impl Session {
     ) -> Result<Reply, Fail> {
         match self.conn.call_target(op, args, owner, target) {
             Ok(reply) => wire::split(reply).map_err(|error| Fail::Refused(self.addressed(error))),
-            Err(Lost::NotSent(error)) => Err(Fail::Refused(refusal(
+            Err(lost) => Err(self.lost(op, writes, lost)),
+        }
+    }
+
+    /// What a request whose reply never came means: unsent is a refusal to
+    /// repeat; a write's lost reply is outcome unknown (exit 7); a read
+    /// that ran past its wait is a time bound (exit 3).
+    pub(crate) fn lost(&self, op: &str, writes: bool, lost: Lost) -> Fail {
+        match lost {
+            Lost::NotSent(error) => Fail::Refused(refusal(
                 "connection_lost",
                 "",
                 &format!("{op} was not sent to {}: {error}", self.addr.mount),
                 "run the command again",
-            ))),
-            Err(Lost::Unanswered(error)) if writes => Err(Fail::Unknown(refusal(
+            )),
+            Lost::Unanswered(error) if writes => Fail::Unknown(refusal(
                 "outcome_unknown",
                 "",
                 &format!(
@@ -216,13 +225,17 @@ impl Session {
                     self.addr.mount
                 ),
                 "read back what it would have changed before you send it again",
-            ))),
-            Err(Lost::Unanswered(error)) => Err(Fail::Refused(refusal(
+            )),
+            Lost::Unanswered(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                Fail::Timeout(json!({"op": op, "mount": self.addr.mount,
+                    "waited_s": self.conn.wait().as_secs_f64(), "reason": error.to_string()}))
+            }
+            Lost::Unanswered(error) => Fail::Refused(refusal(
                 "connection_lost",
                 "",
                 &format!("{op}'s reply from {} was lost: {error}", self.addr.mount),
                 "run the command again",
-            ))),
+            )),
         }
     }
 

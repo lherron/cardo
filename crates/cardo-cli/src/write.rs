@@ -107,6 +107,9 @@ pub fn invoke(
         )?
         .result;
     let declaration = &declaration["operation"];
+    if let Some(wait) = crate::wire::hold_wait(declaration) {
+        s.conn.set_wait(wait);
+    }
     s.check_target_input(declaration)?;
     s.check_lifecycle(
         name,
@@ -271,4 +274,65 @@ pub fn history(s: &mut Session, verb: &str, words: &[String]) -> Result<(), Fail
     let words = Words::parse(verb, words, &["--fence"], &[])?;
     words.exactly(verb, &[])?;
     graph_write(s, &format!("graph.{verb}"), Map::new(), &words)
+}
+
+/// `cardo <m>[@owner] request JSON|- [--timeout S]`: one whole wire
+/// request `{op, args?, target?, owner?}` sent as given (the CLI adds only
+/// `id`, `client` and `caller`), and the kernel's reply line printed as it
+/// came, `ok` false included. The exit reports the transport: 0 a reply
+/// arrived, 7 a write's reply was lost, 3 a read ran past its wait, 75 no
+/// live mount. The wait is `--timeout`, else a held operation's declared
+/// `timeout` plus a grace, else the default. For a relay that passes wire
+/// shapes through (T-14122).
+pub fn request(s: &mut Session, words: &[String]) -> Result<(), Fail> {
+    let words = Words::parse("request", words, &["--timeout"], &[])?;
+    let [text] = words
+        .exactly("request", &["JSON"])?
+        .try_into()
+        .expect("one");
+    let mut request = args::object("request", &text)?;
+    let Some(Value::String(op)) = request.remove("op") else {
+        return Err(Fail::Usage("request needs \"op\", a string".into()));
+    };
+    let args = request.remove("args").unwrap_or_else(|| json!({}));
+    let target = request.remove("target");
+    let owner = match (request.remove("owner"), &s.addr.owner) {
+        (Some(Value::String(named)), Some(addressed)) if &named != addressed => {
+            return Err(Fail::Usage(format!(
+                "the request names owner {named:?} and the address names {addressed:?}"
+            )));
+        }
+        (Some(Value::String(named)), _) => Some(named),
+        (Some(_), _) => return Err(Fail::Usage("request \"owner\" is a string".into())),
+        (None, addressed) => addressed.clone(),
+    };
+    if let Some(extra) = request.keys().next() {
+        return Err(Fail::Usage(format!(
+            "request takes op, args, target and owner; {extra:?} is not one (the CLI sets id, client and caller)"
+        )));
+    }
+    let declaration = s
+        .conn
+        .call(
+            "registry.discover",
+            json!({"operation": op}),
+            owner.as_deref(),
+        )
+        .ok()
+        .and_then(|reply| crate::wire::split(reply).ok())
+        .map(|reply| reply.result["operation"].clone())
+        .unwrap_or(Value::Null);
+    let writes = declaration["effect"] != json!("read");
+    let wait = match words.one("--timeout")? {
+        Some(_) => std::time::Duration::from_secs_f64(words.seconds("request", "--timeout")?),
+        None => crate::wire::hold_wait(&declaration).unwrap_or(crate::wire::DEFAULT_WAIT),
+    };
+    s.conn.set_wait(wait);
+    match s.conn.call_target(&op, args, owner.as_deref(), target) {
+        Ok(reply) => {
+            out::line(&reply);
+            Ok(())
+        }
+        Err(lost) => Err(s.lost(&op, writes, lost)),
+    }
 }

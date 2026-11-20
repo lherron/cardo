@@ -99,6 +99,13 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     if words.has("--dry-run") {
         args["dry_run"] = json!(true);
     }
+    let seconds = s
+        .read("registry.discover", json!({}), owner.as_deref())?
+        .result["batch_seconds_max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let wait = std::time::Duration::from_secs_f64(seconds.max(0.0)) + crate::wire::HOLD_GRACE;
+    s.conn.set_wait(wait.max(crate::wire::DEFAULT_WAIT));
     let reply = s.call_target("graph.batch", args, owner.as_deref(), true, target)?;
     let mut answer = json!({"result": reply.result});
     if let Some(receipt) = &reply.receipt {
