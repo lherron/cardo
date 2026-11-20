@@ -274,6 +274,12 @@ impl Modules {
         self.shared.dirs.module_status()
     }
 
+    /// Subdirectories of the modules directory that hold no manifest. They
+    /// are not modules and have no status row.
+    pub fn ignored(&self) -> Vec<Value> {
+        self.shared.dirs.ignored()
+    }
+
     pub fn load(&self, owner: &KernelClient, path: &Path) -> Result<Value, DispatchFailure> {
         self.shared
             .dirs

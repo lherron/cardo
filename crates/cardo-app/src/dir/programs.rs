@@ -195,6 +195,14 @@ pub(super) fn log_refused(name: &str, refused: &Value) {
     );
 }
 
+pub(super) fn log_ignored(name: &str, path: &std::path::Path) {
+    log(
+        "info",
+        "module.ignored",
+        json!({"name": name, "path": path, "reason": "no module.json or app.json"}),
+    );
+}
+
 pub(super) fn log_process(name: &str, event: &ProgramEvent) {
     let reason = event.reason.unwrap_or("exited");
     if let Some(exit) = &event.exit {

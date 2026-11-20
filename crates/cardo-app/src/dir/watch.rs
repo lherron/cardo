@@ -1,7 +1,7 @@
 //! Reconcile module trees after two matching observations a second apart.
 use super::{Dirs, Origin, Refused, lock};
 use crate::parts::DirectoryCommands;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak, mpsc};
@@ -130,6 +130,34 @@ impl Drop for Watcher {
 }
 
 impl Dirs {
+    /// Records the modules directory's subdirectories that hold no manifest,
+    /// logging `module.ignored` once when one appears.
+    fn note_ignored(&self, now: BTreeMap<PathBuf, String>) {
+        let mut ignored = lock(&self.ignored);
+        for (path, name) in &now {
+            if !ignored.contains_key(path) {
+                super::programs::log_ignored(name, path);
+            }
+        }
+        *ignored = now
+            .into_iter()
+            .map(|(path, name)| {
+                let row = json!({
+                    "name": name,
+                    "path": path,
+                    "reason": "no module.json or app.json",
+                    "fix": "add module.json with a name matching the directory, or move the directory out",
+                });
+                (path, row)
+            })
+            .collect();
+    }
+
+    /// The modules directory's subdirectories that are not modules.
+    pub(crate) fn ignored(&self) -> Vec<Value> {
+        lock(&self.ignored).values().cloned().collect()
+    }
+
     fn scan(
         &self,
         client: &dyn DirectoryCommands,
@@ -159,20 +187,28 @@ impl Dirs {
         if let Some(root) = &self.options.modules_dir
             && let Ok(entries) = std::fs::read_dir(root)
         {
+            let mut ignored = BTreeMap::new();
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if name.starts_with('.') || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     continue;
                 }
                 let path = entry.path();
-                paths
-                    .entry(path)
-                    .or_insert((name, Origin::ModulesDir, false));
+                // A subdirectory with no manifest is not a module (T-14134 §3).
+                // It is reported apart from module rows, never as a refused module.
+                if super::manifest_path(&path).exists() {
+                    paths
+                        .entry(path)
+                        .or_insert((name, Origin::ModulesDir, false));
+                } else {
+                    ignored.insert(path, name);
+                }
             }
+            self.note_ignored(ignored);
         }
         observed.retain(|path, _| paths.contains_key(path));
         for (path, (name, origin, loaded)) in paths {
-            let current = if origin != Origin::ModulesDir && !super::manifest_path(&path).exists() {
+            let current = if !super::manifest_path(&path).exists() {
                 None
             } else {
                 fingerprint(&path)

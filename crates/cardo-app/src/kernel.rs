@@ -1301,6 +1301,7 @@ impl AppRouter {
             "owners": self.list().into_iter().map(|o| o.name).collect::<Vec<_>>(),
             "dirs": self.dirs.as_ref().map_or(json!([]), |d| d.status()["loaded"].clone()),
             "dirs_failed": self.dirs.as_ref().map_or(json!([]), |d| d.status()["failed"].clone()),
+            "ignored": self.dirs.as_ref().map_or(json!([]), |d| json!(d.ignored())),
             "changes": self.dirs.as_ref().map_or(json!({"hot": null, "warm": null}), |d| d.status()["changes"].clone()),
             "services": self.health.services(),
             "stop": self.stop_fix.as_ref().map_or(json!({"supported":true}),

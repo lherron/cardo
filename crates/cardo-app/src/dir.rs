@@ -266,6 +266,8 @@ pub(crate) struct Dirs {
     pub(crate) options: ModuleOptions,
     pub(crate) credentials: credentials::Credentials,
     module_rows: Mutex<BTreeMap<PathBuf, Value>>,
+    /// Modules-directory subdirectories with no manifest (not modules).
+    ignored: Mutex<BTreeMap<PathBuf, Value>>,
     stopped: std::sync::atomic::AtomicBool,
     own_dirs: Vec<PathBuf>,
     pub(crate) own_requirements: Option<PathBuf>,
@@ -357,6 +359,7 @@ impl Dirs {
             options: ModuleOptions::default(),
             credentials: Default::default(),
             module_rows: Mutex::default(),
+            ignored: Mutex::default(),
             stopped: std::sync::atomic::AtomicBool::new(false),
             own_dirs: own_dirs.to_vec(),
             own_requirements: None,
