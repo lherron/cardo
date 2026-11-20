@@ -14,7 +14,13 @@ use std::time::Duration;
 pub fn help(root: &Path, words: &[String]) -> Result<(), Fail> {
     match words {
         [] => {
-            out::print(&json!({"card": card::base().to_json()}));
+            let mut card = card::base().to_json();
+            card["text"] = json!(format!(
+                "{}\nReserved words: {}",
+                card["text"].as_str().unwrap_or_default(),
+                cardo_app::RESERVED_NAMES.join(", "),
+            ));
+            out::print(&json!({"card": card}));
             Ok(())
         }
         [verb] if verb == "search" => Err(Fail::Usage("help search needs WORDS".into())),

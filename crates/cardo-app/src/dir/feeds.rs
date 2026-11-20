@@ -250,6 +250,7 @@ impl Dirs {
                     self.staged_feeds.clone(),
                     provider,
                     Default::default(),
+                    None,
                 );
                 let own = client.owner_client().expect("single-owner feeds");
                 let process = ProgramProcess::start(ProgramSpec {
@@ -257,7 +258,11 @@ impl Dirs {
                         contribute(ops, caller)?;
                         send(&own, "ingest.attach", attach.clone())
                             .map(|_| ())
-                            .map_err(|e| format!("attach feed: {e:?}"))
+                            .map_err(|e| {
+                                cardo_execution::program::ContributionError::Unavailable(format!(
+                                    "attach feed: {e:?}"
+                                ))
+                            })
                     })),
                     worker: pin.worker("cardo.sources.app", &[]),
                     entry: "cardo.sources.app".into(),
@@ -271,6 +276,7 @@ impl Dirs {
                     name: binding,
                     process,
                     last: json!({"state":"starting"}),
+                    refusal: None,
                     source: vec![],
                 })
             })

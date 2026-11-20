@@ -162,7 +162,7 @@ pub fn configure_slow_runs(wall: Duration, cpu: Duration, sink: Option<SlowRunSi
 }
 
 /// Emit a structured runtime line through the host's existing JSON sink.
-pub(crate) fn emit_log(line: Value) {
+pub fn emit_log(line: Value) {
     let sink = SLOW_RUNS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

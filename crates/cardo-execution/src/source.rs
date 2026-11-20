@@ -45,6 +45,7 @@ impl SourceProcess {
             entry,
             config: Arc::new(move |_| Ok(config.clone())),
             scope: None,
+            observe: None,
             cwd: None,
             initial_restarts,
             program: false,

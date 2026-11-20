@@ -38,6 +38,8 @@ pub enum Fail {
     Timeout(Value),
     /// A write was sent and its reply was lost: an error object.
     Unknown(Value),
+    /// A raw reply carries an unknown effect and keeps its wire envelope.
+    UnknownReply(Value),
     /// No live kernel holds the mount: the object for stdout and the error
     /// for the stderr line.
     NotLive { out: Value, error: Value },
@@ -51,6 +53,7 @@ impl Fail {
             Fail::Refused(error) | Fail::Unknown(error) | Fail::NotLive { error, .. } => {
                 error.clone()
             }
+            Fail::UnknownReply(reply) => reply["error"].clone(),
             Fail::Timeout(out) => json!({"code": "timeout", "details": out}),
             Fail::Usage(message) => json!({"code": "usage", "message": message}),
             Fail::Script(code) => json!({"code": "script", "exit": code}),
@@ -64,7 +67,11 @@ impl Fail {
             Fail::Refused(error) => {
                 print(&json!({"ok": false, "error": error}));
                 refusal_lines(&error);
-                EXIT_REFUSED
+                if unknown_effect(&error) {
+                    EXIT_UNKNOWN
+                } else {
+                    EXIT_REFUSED
+                }
             }
             Fail::Usage(message) => {
                 eprintln!("cardo: {message}");
@@ -80,6 +87,10 @@ impl Fail {
                 refusal_lines(&error);
                 EXIT_UNKNOWN
             }
+            Fail::UnknownReply(reply) => {
+                line(&reply);
+                EXIT_UNKNOWN
+            }
             Fail::NotLive { out, error } => {
                 print(&out);
                 refusal_lines(&error);
@@ -87,6 +98,10 @@ impl Fail {
             }
         }
     }
+}
+
+pub fn unknown_effect(error: &Value) -> bool {
+    error["details"]["effect"] == "unknown"
 }
 
 /// An error object in the one refusal shape (§6.2), with one violation.

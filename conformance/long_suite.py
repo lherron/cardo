@@ -199,7 +199,7 @@ def long_host_kill(binary, root, env=None):
         clean_child(host)
         host.stop()
 
-def refusal_fix(reply):
+def refusal_fix(reply, started_read=False):
     error = reply['error']; details = error['details']
     violations = details.get('violations', [])
     check(len(violations) == 1, 'interrupted call has one actionable violation', reply)
@@ -210,6 +210,8 @@ def refusal_fix(reply):
     if details['effect'] == 'unknown':
         check('read back' in fix and 'before repeating' in fix and 'same idempotency key' in fix
               and 'idempotency_uncertain' in fix, 'uncertain effect explains readback and key replay', reply)
+    elif started_read:
+        check('the read can be repeated' in fix, 'timed-out read explains safe repeat', reply)
     else:
         check('did not run' in fix and 'can be repeated' in fix,
               'no effect explains safe repeat', reply)
@@ -282,8 +284,8 @@ def rust(binary, root):
         check(reply.get('error',{}).get('code') == 'call_cancelled' and reply['error']['details']['effect'] == 'none','parts Rust handler sets cancellation effect',reply)
         refusal_fix(reply)
         reply = wire.call('longrust.timeout')
-        check(reply.get('error',{}).get('code') == 'call_timeout' and reply['error']['details']['effect'] == 'unknown','parts Rust handler honours timeout signal',reply)
-        refusal_fix(reply)
+        check(reply.get('error',{}).get('code') == 'call_timeout' and reply['error']['details']['effect'] == 'none','parts Rust read times out with effect none',reply)
+        refusal_fix(reply, started_read=True)
     finally: host.stop()
 
 def main():

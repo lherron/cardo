@@ -6,14 +6,37 @@ use cardo_runtime::core_adapter::{WorkerCall, WorkerFactory};
 use cardo_runtime::service::DispatchFailure;
 use cardo_store::ledger::{Wake, Waker};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
 
-struct Worker(Arc<AtomicBool>);
+struct Worker {
+    failed: Arc<AtomicBool>,
+    module_data: bool,
+    value: u64,
+}
+
 impl WorkerCall for Worker {
+    fn registry(
+        &mut self,
+        snapshot: Arc<cardo_core::RegistrySnapshot>,
+        _: Duration,
+    ) -> Result<(), DispatchFailure> {
+        if self.module_data
+            && let Some(directory) = snapshot.provider_directory("feed-fixture.settings")
+        {
+            self.value = std::fs::read_to_string(directory.join("data/value"))
+                .expect("read fixture module data")
+                .trim()
+                .parse()
+                .expect("fixture module data is an integer");
+        }
+        Ok(())
+    }
+
     fn call(
         &mut self,
         operation: &str,
@@ -23,7 +46,7 @@ impl WorkerCall for Worker {
         assert_eq!(operation, "feedproof.run");
         assert_eq!(input["config"], json!({"label":"named"}));
         std::thread::sleep(Duration::from_millis(300));
-        if self.0.load(Ordering::SeqCst) {
+        if self.failed.load(Ordering::SeqCst) {
             return Err(DispatchFailure {
                 code: "feed_source_failed".into(),
                 message: "the fixture source failed".into(),
@@ -31,8 +54,8 @@ impl WorkerCall for Worker {
             });
         }
         Ok(
-            json!({"cursor":2,"more":false,"edits":[{"kind":"upsert","type":"feedproof.item",
-            "key":{"key":"observed"},"payload":{"key":"observed","value":2}}]}),
+            json!({"cursor":self.value,"more":false,"edits":[{"kind":"upsert","type":"feedproof.item",
+            "key":{"key":"observed"},"payload":{"key":"observed","value":self.value}}]}),
         )
     }
     fn shutdown(&mut self) {}
@@ -59,10 +82,25 @@ fn control(failed: Arc<AtomicBool>, wake: Waker) -> Unfenced {
     })
 }
 pub fn run() -> Exit {
-    let failed = Arc::new(AtomicBool::new(true));
+    fn modules_argument(rest: &[String]) -> Result<Option<PathBuf>, String> {
+        match rest {
+            [] => Ok(None),
+            [flag, dir] if flag == "--modules-dir" => Ok(Some(dir.into())),
+            _ => Err("expected --modules-dir DIR".into()),
+        }
+    }
+    let argv: Vec<String> = std::env::args().collect();
+    let module_data = argv.iter().any(|arg| arg == "--modules-dir");
+    let failed = Arc::new(AtomicBool::new(!module_data));
     let worker: WorkerFactory = {
         let failed = failed.clone();
-        Arc::new(move || Box::new(Worker(failed.clone())))
+        Arc::new(move || {
+            Box::new(Worker {
+                failed: failed.clone(),
+                module_data,
+                value: 2,
+            })
+        })
     };
     let (wake, source) = Wake::pair();
     let feed = Feed::new(
@@ -83,7 +121,6 @@ pub fn run() -> Exit {
         ingest_slow_cpu: Duration::from_secs(5),
         ..Limits::default()
     };
-    let argv: Vec<String> = std::env::args().collect();
     if argv.iter().any(|a| a == "--parts") {
         let words: Vec<String> = argv
             .into_iter()
@@ -91,7 +128,7 @@ pub fn run() -> Exit {
             .filter(|a| a != "--parts")
             .collect();
         let (args, rest) = Args::parse(&words).unwrap();
-        assert!(rest.is_empty());
+        let modules = modules_argument(&rest).unwrap();
         let root = args.root.unwrap();
         std::fs::create_dir_all(&root).unwrap();
         let socket = args.socket.unwrap_or_else(|| root.join("s"));
@@ -112,6 +149,9 @@ pub fn run() -> Exit {
         openings.handler(control.into());
         openings.feed(feed);
         openings.limits(limits);
+        if let Some(modules) = modules {
+            openings.modules_dir(modules);
+        }
         let signals = cardo_app::process::Shutdown::on_signal();
         let kernel = Kernel::start(
             openings,
@@ -132,7 +172,17 @@ pub fn run() -> Exit {
         kernel.shutdown().unwrap();
         Exit(0)
     } else {
-        let (app, ()) = App::with_arguments("feed-fixture", "feed-fixture", |_| Ok(()));
+        let (app, modules) = App::with_argv(
+            "feed-fixture",
+            "feed-fixture [--modules-dir DIR]",
+            &argv[2..],
+            modules_argument,
+        );
+        let app = if let Some(modules) = modules {
+            app.modules_dir(modules)
+        } else {
+            app
+        };
         app.provider(&provider())
             .graph(graph)
             .handlers([control])

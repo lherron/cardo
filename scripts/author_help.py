@@ -21,7 +21,14 @@ def prose(text):
 
 
 def api(value, name=None):
-    signature = str(inspect.signature(value)).replace(repr(handlers._ON_GRAPH), '<on graph>')
+    signature = inspect.signature(value)
+    if value is handlers.operation:
+        signature = signature.replace(parameters=[
+            p.replace(default={'effect': 'write', 'long': False}[p.name])
+            if p.default is handlers._UNSET else p
+            for p in signature.parameters.values()
+        ])
+    signature = str(signature).replace(repr(handlers._ON_GRAPH), '<on graph>')
     return f'{name or value.__qualname__}{signature}\n{prose(inspect.getdoc(value) or "")}\n'
 
 
@@ -128,11 +135,22 @@ def types():
 
 def operations():
     text = [prose(inspect.getdoc(handlers).split('`python -m')[0].strip()),
-            api(handlers.operation), api(handlers.Refusal),
+            'For an unfenced operation, use graph=None. Declare ctx first to receive the call context.',
+            '    @operation("notes.greet", effect="read", graph=None, example={"name": "Ada"})\n'
+            '    def f(ctx, name: str) -> str:\n'
+            '        """Return a greeting.\n\n'
+            '        :param name: The person to greet.\n'
+            '        """\n'
+            '        return "Hello, " + name + "!"',
+            api(handlers.operation),
+            'Use the module prefix for portable operations. For a graph operation, take graph: Graph first.',
+            'A long operation requires ctx and a positive timeout. Long writes must use graph=None.',
+            'Choose one of example or examples and give each input parameter a type annotation and a :param line.',
+            api(handlers.Refusal),
             'raise Refusal("item_missing", "No item with that id", "query the items and use an id it lists")',
             api(handlers.Graph.get), api(handlers.Graph.query), api(handlers.Graph.new_id),
             api(handlers.Graph.propose), prose(inspect.getdoc(handlers.Graph)),
-            prose(inspect.getdoc(handlers.Context)), 'ctx.caller (ctx is excluded from the input schema)', fixes(handlers._declare),
+            prose(inspect.getdoc(handlers.Context)), 'ctx.caller identifies the admitted caller. The input schema excludes ctx.',
             'annotations -> schema (nullable permits null; only a default makes a parameter optional):']
     annotations = [str, int, float, bool, list[str], dict[str, int], dict, typing.Any,
                    typing.Literal['low', 'medium', 'high'], str | None, dict[str, str | None]]

@@ -415,29 +415,23 @@ where
         }))
     }
 
-    /// A registry reload wakes every binding whose operation the reloaded
-    /// provider serves, so new code catches up at once.
-    pub(super) fn wake_provider(&mut self, provider: &str, changes: &mut Vec<AdapterChange>) {
+    /// Every generation wakes all bindings. A reloaded provider also replaces
+    /// its source children so they pick up new code.
+    pub(super) fn wake_ingest(&mut self, reloaded: Option<&str>, changes: &mut Vec<AdapterChange>) {
         let context = self.context();
-        let keys: Vec<BindingKey> = self
-            .ingest
-            .keys()
-            .filter(|key| {
-                self.ingest.get(key).is_some_and(|binding| {
-                    self.sources
-                        .get(key)
-                        .is_some_and(|source| source.provider == provider)
-                        || context
+        let keys: Vec<BindingKey> = self.ingest.keys().cloned().collect();
+        for key in keys {
+            if let Some(provider) = reloaded
+                && let Some(source) = self.sources.get(&key)
+                && (source.provider == provider
+                    || self.ingest.get(&key).is_some_and(|binding| {
+                        context
                             .registry()
                             .operations()
                             .get(&binding.operation)
                             .is_some_and(|entry| entry.provider == provider)
-                })
-            })
-            .cloned()
-            .collect();
-        for key in keys {
-            if self.sources.contains_key(&key) {
+                    }))
+            {
                 let restarts = self
                     .binding_status(&key)
                     .and_then(|status| status["source"]["restarts"].as_u64())
@@ -690,6 +684,7 @@ where
         let sender = self.ingest_runs.0.clone();
         let waker = self.ingest_waker();
         let timeout = self.timeout;
+        let registry = self.registry.snapshot();
         let key = key.clone();
         // The binding stays running until this answer arrives, so a panic
         // here ends the process rather than wedge the binding.
@@ -697,10 +692,11 @@ where
         run.spawn(move || {
             let timer = crate::perf::Timer::start();
             let reply = fatal_on_panic("an ingest run", || {
-                worker
-                    .lock()
-                    .expect("worker lock")
-                    .call(&operation, input, timeout)
+                let mut worker = worker.lock().expect("worker lock");
+                // The generation wake and the asynchronous registry broadcast
+                // can race. Install the run's snapshot before reading its data.
+                worker.registry(registry, timeout)?;
+                worker.call(&operation, input, timeout)
             });
             let cost = timer.elapsed();
             crate::perf::record_measurement(&format!("ingest.{}.call", key.1), cost);

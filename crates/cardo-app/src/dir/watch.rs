@@ -165,16 +165,14 @@ impl Dirs {
                     continue;
                 }
                 let path = entry.path();
-                if super::manifest_path(&path).exists() {
-                    paths
-                        .entry(path)
-                        .or_insert((name, Origin::ModulesDir, false));
-                }
+                paths
+                    .entry(path)
+                    .or_insert((name, Origin::ModulesDir, false));
             }
         }
         observed.retain(|path, _| paths.contains_key(path));
         for (path, (name, origin, loaded)) in paths {
-            let current = if !super::manifest_path(&path).exists() {
+            let current = if origin != Origin::ModulesDir && !super::manifest_path(&path).exists() {
                 None
             } else {
                 fingerprint(&path)
@@ -282,6 +280,9 @@ impl Dirs {
         } else {
             "refused"
         };
+        if state == "refused" {
+            super::programs::log_refused(name, &error.row());
+        }
         lock(&self.module_rows).insert(
             path.to_owned(),
             json!({

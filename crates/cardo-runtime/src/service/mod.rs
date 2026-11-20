@@ -722,6 +722,7 @@ struct LiveCommand {
     key: Option<IdempotencyKey>,
     receipt: Option<Value>,
     store_writes: cardo_store::managed::CallWrites,
+    read: bool,
 }
 #[derive(Clone, Copy)]
 enum LiveKind {
@@ -1138,6 +1139,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 key: None,
                 receipt: None,
                 store_writes: Default::default(),
+                read: false,
             },
         );
         self.active_clients
@@ -1197,7 +1199,25 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         if !self.claim(id, &request) {
             return;
         }
-        if let Some(live) = self.live.get(&id) {
+        let command = match &request {
+            CommandRequest::Unguarded(command) | CommandRequest::Guarded { command, .. } => command,
+        };
+        if let Some(live) = self.live.get_mut(&id) {
+            // Pin the declared effect to this dispatch, including work that
+            // settles asynchronously after the registry has moved.
+            live.read = self
+                .adapter
+                .inspect_registry()
+                .ok()
+                .flatten()
+                .is_some_and(|registry| {
+                    registry
+                        .operations()
+                        .get(&command.operation)
+                        .is_some_and(|entry| {
+                            entry.declaration.effect == cardo_core::registry::OperationEffect::Read
+                        })
+                });
             cardo_store::managed::enter_call(&live.store_writes);
         }
         let result = match request {
@@ -1241,10 +1261,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     }
                 }
             }
-            Err(mut failure) => {
-                if cardo_store::managed::call_wrote() {
-                    failure.details["effect"] = json!("unknown");
-                }
+            Err(failure) => {
                 self.terminalize(
                     id,
                     RequestOutcome::Command(CommandOutcome::Refused { failure }),
@@ -1965,12 +1982,27 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     }
     fn terminalize(&mut self, id: CommandId, mut outcome: RequestOutcome) {
         if let Some(live) = self.live.remove(&id) {
-            if live.store_writes.wrote()
-                && let RequestOutcome::Command(
-                    CommandOutcome::Refused { failure } | CommandOutcome::Unavailable { failure },
-                ) = &mut outcome
+            if let RequestOutcome::Command(
+                CommandOutcome::Refused { failure } | CommandOutcome::Unavailable { failure },
+            ) = &mut outcome
             {
-                failure.details["effect"] = json!("unknown");
+                if live.store_writes.wrote() {
+                    failure.details["effect"] = json!("unknown");
+                }
+                if live.read && failure.details["effect"] == "unknown" {
+                    failure.details["effect"] = json!("none");
+                    // A tracked read may have run. Its old fix describes
+                    // replay of a write whose effect is unknown.
+                    if failure.details["call"].is_string()
+                        && matches!(failure.code.as_str(), "call_cancelled" | "call_timeout")
+                        && let Some(violations) = failure.details["violations"].as_array_mut()
+                    {
+                        for violation in violations.iter_mut().filter(|v| v["rule"] == failure.code)
+                        {
+                            violation["fix"] = json!("the read can be repeated");
+                        }
+                    }
+                }
             }
             if let (Some(key), RequestOutcome::Command(command)) = (&live.key, &outcome) {
                 self.keys.settle(key, id, command, Instant::now());

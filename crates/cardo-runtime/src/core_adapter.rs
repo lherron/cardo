@@ -1972,10 +1972,10 @@ where
                     None,
                     Some(snapshot.generation()),
                 ));
-                if operation == "registry.reload" {
-                    // A reload wakes the provider's bindings (ingest spec §4).
-                    self.wake_provider(&provider, &mut changes);
-                }
+                self.wake_ingest(
+                    (operation == "registry.reload").then_some(provider.as_str()),
+                    &mut changes,
+                );
                 let ids: Vec<String> = self.graphs.keys().cloned().collect();
                 for id in ids {
                     self.update_bootstrapping(&id, &mut changes);
@@ -2015,6 +2015,7 @@ where
                     None,
                     Some(snapshot.generation()),
                 ));
+                self.wake_ingest(None, &mut changes);
                 json!({"generation": snapshot.generation()})
             }
             discovery::RESOURCE_ATTACH if discovery::attaches(&self.registry.snapshot()) => {
@@ -2632,9 +2633,10 @@ where
                     None,
                     Some(self.registry.generation()),
                 ));
-                if update.reload {
-                    self.wake_provider(&update.provider, &mut changes);
-                }
+                self.wake_ingest(
+                    update.reload.then_some(update.provider.as_str()),
+                    &mut changes,
+                );
                 let _frame = self.derived_frame();
                 self.derived_changes(&mut changes);
                 Ok(changes)

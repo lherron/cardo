@@ -254,7 +254,7 @@ workflows/transcription/
 
 Every operation an interface file defines is implemented in the same module, by a command binding or by a Python handler, or the load refuses `operation_unimplemented`. One implemented by both refuses `duplicate_operation`, as does one defined twice across a kernel's modules.
 
-**Naming.** A portable module defines only the interface of its own name. A kernel's own module (§3.13) may define any interface that is not reserved, and several own modules may share one interface. The same rule names an own module's Python handlers, types and checks. Reserved, refused `name_reserved`: `cardo`, the first name part of every operation the base provider or the kernel host serves (`kernel`, `call`, `graph`, `node`, `registry` and the rest, computed from their declarations), and every name in `cardo_app::RESERVED_NAMES`. A product's own Rust built-ins do not reserve their interface: `sp.project` stays in signal-pipeline's Rust while its modules define other `sp.*` operations.
+**Naming.** A portable module defines only the interface of its own name. A kernel's own module (§3.13) may define any interface that is not reserved, and several own modules may share one interface. The same rule names an own module's Python handlers, types and checks. Reserved, refused `name_reserved`: `cardo`, the first name part of every operation the base provider or the kernel host serves (`kernel`, `call`, `graph`, `node`, `registry` and the rest, computed from their declarations), and every name in `cardo_app::RESERVED_NAMES`. A generated mount command whose leading word is reserved also refuses with `name_reserved` at load and in `cardo check`. A product's own Rust built-ins do not reserve their interface: `sp.project` stays in signal-pipeline's Rust while its modules define other `sp.*` operations.
 
 **Command bindings.** `app.json`'s optional `implements` maps an operation this module defines to its implementation. The one kind is `command`:
 
@@ -295,7 +295,7 @@ Key release follows the effect as for every refusal (wire v3 §16). The kernel n
 
 **A Python handler for a defined operation.** `@operation("sp.foo")` with only the name takes its whole declaration from the interface file. A field the decorator does give must equal the definition's, and the handler's signature must take every input field by keyword (by name or `**kwargs`) and require no other, or the load refuses `definition_mismatch`, naming the field. A handler with no definition is declared as before; it may also declare `errors=[...]`.
 
-**Hot.** `interfaces/*.json` and `implements` are in the hot set (§3.5): a change reloads the module through one `registry.reload`, and a change refused before the publish leaves its previous declarations serving. A command call in flight when its binding changes or goes runs to its end under the binding it started with. `data/`, when a module has it, is watched recursively, ignoring dotfiles and `__pycache__` and not following symlinks; any other change under it reloads the module and raises the generation though no declaration changed. Handlers read it through the module's directory. A module without `data/` sees no change (§3.14's "no resource watcher" holds for it).
+**Hot.** `interfaces/*.json` and `implements` are in the hot set (§3.5): a change reloads the module through one `registry.reload`, and a change refused before the publish leaves its previous declarations serving. A command call in flight when its binding changes or goes runs to its end under the binding it started with. `data/`, when a module has it, is watched recursively, ignoring dotfiles and `__pycache__` and not following symlinks; any other change under it reloads the module and raises the generation though no declaration changed. Handlers read it through the module's directory. Since lattice-v1.6, every in-process Rust provider worker, including an `App::feed` worker, receives the new snapshot in `WorkerCall::registry` on each generation. The snapshot carries no change set. To detect a `data/` edit, read the relevant files and compare their bytes with the bytes last loaded. Each new generation wakes all ingest bindings. A module without `data/` sees no change (§3.14's "no resource watcher" holds for it).
 
 **Offline.** `cardo check DIR [--app NAME] [--var NAME=VALUE]...` checks interface files and bindings with the loader's code. A kernel variable other than `{module}` that no `--var` supplies is listed under `unresolved_vars`, not refused, and its executable is not resolved.
 
@@ -932,6 +932,8 @@ health retains last_failure {at_ms, code, message} and failed_runs after recover
 each failure is logged once. Limits exposes wall and CPU slow-run bounds (250 ms
 and 100 ms defaults). These health additions do not change protocol 2.
 
+Since lattice-v1.6, in-process workers, including `App::feed` workers, receive each new snapshot through `WorkerCall::registry`. The generation carries no change set. Compare the current `data/` bytes with the bytes last loaded to detect edits. Every generation wakes every ingest binding, including bindings owned by a different provider from the edited module.
+
 ### 9.2.2 Named-owner composition
 
 `OwnerControl::start_owner(name, fresh_openings)` constructs one existing RuntimeOwner. Its cloneable OwnerInstance supplies clients and once-only joined shutdown. Rules, graphs, format, feeds, derived authority and rings are local. App registry, directory processes, environments, store and independent-call slots are shared. Child declarations match App-admitted declarations; no private child registry or directory runtime is introduced. App Rust Long handlers are installed on each owner, together with its nonconflicting local handlers. Owners may serve different parts of the shared registry: an operation an owner has no local handler or worker for is unserved there and refuses `worker_unknown`, and is not a startup requirement. A single-owner App still serves its whole registry, so an unhandled operation without a worker refuses its start `worker_configuration_missing`. Host and Python independent calls carry selected-owner metadata; registry-only App calls need no frame.
@@ -1000,21 +1002,43 @@ The current selector supports neutral App/Derived provider bindings only (empty 
 
 ### 9.6 The module host
 
-`App` and kernels with their own adapters compose the same loader. For an owned adapter, construct `parts::Modules` from `ModulesConfig`, attach it to the core adapter before starting the owner, and then call `start(owner_client)`. Each module's environment lives under `<root>/state/<module>/`: pass that root with `ModulesConfig::state_root(path)`, unless `Setup::graphs` has App's layout, `<root>/state/<kernel>/<instance>/graphs`, from which it is derived. Any other layout without `state_root` refuses with `state_root_required`. A wrapping adapter forwards registry phases to its inner adapter using `Modules::forward_phase`. This keeps declarations and endpoints together through registry publication. Pass the part's resolver when binding the wire. Stop the host from the kernel's main thread before stopping the owner, so a program joining at shutdown can finish its registry contribution.
+`App` and kernels with their own adapters compose the same loader. For an owned adapter:
 
-Opt in with `ModulesConfig::modules_dir(path)` or `cardo serve DIR --modules-dir PATH`. Immediate subdirectories containing a manifest load as own modules in name order, with provider names `<kernel>.<module>`. The host waits for two matching tree fingerprints at least one second apart before applying a change. Fingerprints cover relative paths, sizes and modification times and skip dotfiles and `__pycache__`. Modules in this directory cannot contain symlinks. A kernel can supply extra reserved interfaces and a pre-start policy. A policy can start, refuse or wait. Waiting candidates are reconsidered each second.
+1. Construct `parts::Modules` from `ModulesConfig` and attach it to the core adapter. Each module's environment lives under `<root>/state/<module>/`. Pass the state root with `ModulesConfig::state_root` unless `Setup::graphs` follows App's layout, `<root>/state/<kernel>/<instance>/graphs`. Other layouts without a state root refuse with `state_root_required`.
+2. Start the owner with the attached adapter. A wrapper forwards registry phases with `Modules::forward_phase` so declarations and endpoints publish together.
+3. Call `Modules::start(owner_client)`. It enrolls the running owner, loads configured and remembered modules, and starts the directory watcher.
+4. Bind the wire with `wire3::bind_with_credentials` and the host's resolver. Write the registry record with `Record::new(...).serving(incarnation)` at the mount's record path so `cardo ls` lists the kernel.
+5. At shutdown, stop the wire and stop the module host from the kernel's main thread while the owner can still answer a program's registry contribution. Then stop the owner and remove the registry record.
 
-`module.json` is a closed manifest. The legacy `app.json` is read when no `module.json` exists. Use one manifest per module, and when it is in a modules directory, match its name to the directory. The optional dotted Python `entry` runs from the module root alongside any `programs/*.py` contributions. Changing any Python source in the tree restarts the entry. The host stops a program before starting its replacement.
+Opt in with `ModulesConfig::modules_dir(path)` or `cardo serve DIR --modules-dir PATH`. Immediate non-hidden subdirectories load as own modules in name order. A missing manifest or a symlink in the tree refuses the module. The host waits for two matching tree fingerprints at least one second apart before applying a change. Fingerprints cover relative paths, sizes and modification times and skip dotfiles and `__pycache__`. A kernel can supply extra reserved interfaces and a pre-start policy. A policy can start, refuse or wait. Waiting candidates are reconsidered each second.
 
-Program contributions decide which program serves each operation. A declaration from an interface file governs that operation on every contribution. In `implements`, a program operation can set `{"program":{"deadline_ms":5000}}`, up to 30000 ms. The deadline covers time in the queue as well as the call. Refusals before send report `effect: none`. Timeouts and interruption after a call may have reached the child report `effect: unknown`. A static refusal waits for a tree change. A program that crashes keeps retrying with backoff. `Modules::status()` reports module and process state without credentials.
+`module.json` is a closed manifest. The legacy `app.json` is read when no `module.json` exists. Use one manifest per module, and when it is in a modules directory, match its name to the directory. In discovery, handlers and command bindings from an own module use `<kernel>.<module>`. For a module discovered under `--modules-dir`, an `entry` program uses `<kernel>.<module>.entry.<entry>` with the dotted Python entry name, and a `programs/*.py` program uses `<kernel>.<module>.<stem>`. Programs loaded elsewhere use `<module>` as the provider prefix. The entry runs from the module root and a change to any Python source in the tree restarts it. The host stops a program before starting its replacement.
 
-The host supplies each process a credential for its start and the manifest identity. For transport, expiration and caller admission, see [wire v3 §1.2](cardo-wire-v3.md#12-module-credentials).
+Program contributions decide which program serves each operation. A declaration from an interface file governs that operation on every contribution. In `implements`, a program operation can set `{"program":{"deadline_ms":5000}}`, up to 30000 ms. The deadline covers time in the queue as well as the call. Refusals before send and refusals of reads report `effect: none` where the effect is given. A write timeout or interruption after a call may have reached the child reports `effect: unknown`. A static refusal waits for a tree change. A program that crashes keeps retrying with backoff. `Modules::status()` reports the current error and retains the last exit across restarts. The kernel log records module load, refusal, exit, restart and kill transitions.
+
+The host writes one JSON configuration line to the program's stdin at launch.
+
+| Field | Meaning |
+|---|---|
+| `socket` | Kernel socket path, or null when absent. |
+| `credential` | Opaque credential for this process start and socket. See [wire v3 §1.2](cardo-wire-v3.md#12-module-credentials). |
+| `identity` | Manifest identity with the name at `config["identity"]["module"]` and the metadata object at `config["identity"]["metadata"]`. |
+| `mount` | Kernel's mount name. |
+| `dir` | Module root path. |
+| `directory` | Module name. |
+| `program` | Program file stem, or `entry:<entry>` for the manifest entry. |
+| `ledgers` | An object with the ledger service's `socket` and the module name in `directory`. |
+| `app` | Owning app name for an own module, or null for a portable module. |
+| `definitions` | Interface declarations keyed by operation name. |
+| `reserved` | Reserved interface names. |
+
+There is no request-log hook. The runtime's structured `rpc.request` line has `listener`, `op`, `outcome`, `durationMs`, `client` and `caller`, plus `suppressed` for sampled successes when applicable. For a resolved module credential, `caller` is `module:<name>` and `module` is the manifest name. Logs and status omit the credential.
 
 ## 10. Protocol version
 
 **Amended (Lance agreed 2026-11-15):** the one-collective-rev ruling (`docs/decisions.md` §5.4) is replaced. Kernels are separate processes, so the wire is the contract between them, and library revs float.
 
-- Discovery and the registry record carry `protocol: {major, minor}`. The current implementation is 3.8; the original baseline is 3.0.
+- Discovery and the registry record carry `protocol: {major, minor}`. The current implementation is 3.9; the original baseline is 3.0.
 - 3.0 froze at `protocol-3.0` (`c363992`). Subsequent additive wire changes are minors; existing tags never move.
 - **3.1:** optional directory/provider and type `metadata`, provider `checks: [{name}]`, directory support for type `validate` with named checks, and `check_missing` (§3.13–§3.15). Own-directory naming and prepared checks are the corresponding Rust/loader openings; they introduce no separate request member. Full discovery carries metadata; the card points to it.
 - **3.2:** optional top-level request `target`; declared non-base `args.target` remains an operation input (§5.8). CLI and Python clients use the top-level fence on 3.2+ and legacy placement for older kernels. Maintained derived resources and owner composition add Rust APIs without another wire minor (§9.2.2, §9.5.1).
@@ -1024,6 +1048,7 @@ The host supplies each process a credential for its start and the manifest ident
 - **3.6:** optional existing whole-graph outer fence binds save/save-as/copy to observed state at owner execution; unfenced behavior and P2 fenced refusal remain unchanged (wire v3 §8.2).
 - **3.7:** optional same-state `history: {undo_depth, redo_depth}` on `graph.inspect`, each `resync` graph, native graph readbacks and directory graph snapshots (Python `graph.history`, `None` when unavailable); retained counts under the existing history policy, no ownership or reservation, undo/redo admission unchanged (wire v3 §6.1). Directory author: `graph.history` in any graph handler. Users: every attached editor before its first receipt; Arris folds, direction/lane choice and measured fix/search first.
 - **3.8:** optional operation `errors: [{code, description}]`, and the refusal codes of interfaces and command bindings: `operation_unimplemented`, `command_template_invalid`, `command_var_unknown`, `command_executable_relative`, `command_graph_operation`, `definition_mismatch`, `command_output_invalid`, `command_failed` (§3.5.1). Module author: operations defined as data in `interfaces/*.json` and implemented by an executable through `implements`, changed on a running kernel. Users: signal-pipeline's own modules (its T-14127); any portable module whose implementation is an executable.
+- **3.9:** optional request `credential` and the refusal `credential_unknown` ([wire v3 §1.2](cardo-wire-v3.md#12-module-credentials)). Module processes can call their host socket with the manifest identity assigned to that start.
 - A minor version adds: operations, optional fields, error codes. A client ignores what it does not know. A major version changes or removes.
 - A minor request states what a directory author gets and who else uses it (§0, ruled 2026-11-17). The next schema-nullability request gets one rule for every schema node, not a fourth spelling.
 - The CLI and `cardo.mount` refuse a kernel whose major differs, with one line: which side is older and the command that moves it.

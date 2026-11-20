@@ -1,11 +1,14 @@
 //! Startup contribution and the existing sourced-call bridge for programs.
-use super::lock;
+use super::{Origin, Refused, lock, violation};
 use crate::parts::send;
-use cardo_execution::program::{CallError, Contributions, ProgramCaller};
+use cardo_execution::program::{
+    CallError, ContributionError, Contributions, ProgramCaller, ProgramEvent,
+};
 use cardo_runtime::core_adapter::WorkerCall;
-use cardo_runtime::service::{DispatchFailure, KernelClient};
+use cardo_runtime::service::{CommandOutcome, DispatchFailure, KernelClient, RequestOutcome};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -16,20 +19,29 @@ pub(super) fn contribute(
     staged: Staged,
     provider: String,
     deadlines: BTreeMap<String, Duration>,
+    module: Option<(PathBuf, String)>,
 ) -> Contributions {
     let deadlines = Arc::new(deadlines);
     Arc::new(move |mut operations, caller| {
         // In-process registry calls use the kernel's internal graph spelling.
         for op in operations
             .as_array_mut()
-            .ok_or("operations must be an array")?
+            .ok_or_else(|| ContributionError::Unavailable("operations must be an array".into()))?
         {
             if op["fences"] == "graph" {
                 op["fences"] = json!("document");
             }
         }
+        if let Some((dir, mount)) = &module {
+            let violations = super::command_name_violations(mount, operations.as_array().unwrap());
+            if !violations.is_empty() {
+                return Err(ContributionError::Refused(
+                    Refused::new(dir, violations).row(),
+                ));
+            }
+        }
         let discovery = send(&client, "registry.discover", json!({"protocol": 3}))
-            .map_err(|e| format!("program discovery: {e:?}"))?;
+            .map_err(|e| ContributionError::Unavailable(format!("program discovery: {e:?}")))?;
         let exists = discovery["providers"]
             .as_array()
             .into_iter()
@@ -52,9 +64,30 @@ pub(super) fn contribute(
             json!({"provider": provider, "version": "1", "operations": operations}),
         );
         lock(&staged).remove(&provider);
-        result
-            .map(|_| ())
-            .map_err(|e| format!("program contribution {provider}: {e:?}"))
+        result.map(|_| ()).map_err(|error| match (error, &module) {
+            (
+                crate::parts::Failed::Outcome(RequestOutcome::Command(CommandOutcome::Refused {
+                    failure,
+                })),
+                Some((dir, _)),
+            ) if matches!(
+                failure.code.as_str(),
+                "activation_refused"
+                    | "schema_refused"
+                    | "duplicate_operation"
+                    | "name_reserved"
+                    | "definition_mismatch"
+            ) =>
+            {
+                ContributionError::Refused(
+                    Refused::from_failure(dir, failure, &provider, "fix the program declarations")
+                        .row(),
+                )
+            }
+            (error, _) => ContributionError::Unavailable(format!(
+                "program contribution {provider}: {error:?}"
+            )),
+        })
     })
 }
 
@@ -69,9 +102,10 @@ impl Call {
         done: cardo_runtime::core_adapter::CallCompletion,
     ) {
         let timeout = self.1.get(&operation).copied().unwrap_or(timeout);
-        self.0.call(operation, input, timeout, move |outcome| {
-            done(outcome.map_err(program_failure));
-        });
+        self.0
+            .call(operation.clone(), input, timeout, move |outcome| {
+                done(outcome.map_err(|error| program_failure(error, &operation, timeout)));
+            });
     }
 }
 
@@ -98,18 +132,29 @@ impl WorkerCall for Call {
                 let _ = send.send(outcome);
             }),
         );
-        receive.recv().unwrap_or_else(|_| {
-            Err(program_failure(
-                cardo_execution::program::CallError::Interrupted,
-            ))
-        })
+        receive
+            .recv()
+            .unwrap_or_else(|_| Err(program_failure(CallError::Interrupted, operation, timeout)))
     }
 
     // The host owns the supervisor across registry generations.
     fn shutdown(&mut self) {}
 }
 
-fn program_failure(error: CallError) -> DispatchFailure {
+fn program_failure(error: CallError, operation: &str, timeout: Duration) -> DispatchFailure {
+    if error == CallError::Timeout {
+        let message = format!(
+            "{operation} did not answer within {} ms",
+            timeout.as_millis()
+        );
+        return DispatchFailure {
+            code: "call_timeout".into(),
+            details: json!({"effect":"unknown", "violations":[violation(
+                operation, "call_timeout", &message, "inspect its effect before retrying",
+            )]}),
+            message,
+        };
+    }
     let effect = match &error {
         CallError::Unavailable => Some("none"),
         CallError::Interrupted | CallError::Timeout => Some("unknown"),
@@ -130,4 +175,64 @@ fn program_failure(error: CallError) -> DispatchFailure {
             .into(),
         details: error.get("details").cloned().unwrap_or(json!({})),
     }
+}
+
+pub(super) fn log(level: &str, event: &str, data: Value) {
+    cardo_runtime::perf::emit_log(json!({
+        "ts": crate::log::now(), "level": level, "component": "modules",
+        "event": event, "data": data,
+    }));
+}
+
+pub(super) fn log_refused(name: &str, refused: &Value) {
+    log(
+        "warn",
+        "module.refused",
+        json!({
+            "name": name, "code": refused["code"], "message": refused["message"],
+            "fix": refused["violations"][0]["fix"],
+        }),
+    );
+}
+
+pub(super) fn log_process(name: &str, event: &ProgramEvent) {
+    let reason = event.reason.unwrap_or("exited");
+    if let Some(exit) = &event.exit {
+        if matches!(reason, "call_timeout" | "silent" | "violation") {
+            let mut data = json!({"name": name, "pid": exit.pid, "reason": reason});
+            if let Some(ms) = exit.deadline_ms {
+                data["deadline_ms"] = json!(ms);
+            }
+            log("warn", "module.killed", data);
+        }
+        let mut data = json!({"name": name, "pid": exit.pid, "stderr_tail": exit.stderr_tail});
+        if let Some(status) = exit.status {
+            data["status"] = json!(status);
+        }
+        if let Some(signal) = exit.signal {
+            data["signal"] = json!(signal);
+        }
+        log("info", "module.exited", data);
+    }
+    if let Some(refused) = &event.refusal {
+        log_refused(name, refused);
+    } else if event.backoff_ms != 0 {
+        log(
+            "info",
+            "module.restarted",
+            json!({
+                "name": name, "reason": reason, "backoff_ms": event.backoff_ms,
+            }),
+        );
+    }
+}
+
+pub(super) fn log_loaded(name: &str, origin: Origin, generation: &Value) {
+    log(
+        "info",
+        "module.loaded",
+        json!({
+            "name": name, "origin": origin.name(), "generation": generation,
+        }),
+    );
 }

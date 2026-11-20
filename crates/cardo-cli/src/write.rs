@@ -279,9 +279,9 @@ pub fn history(s: &mut Session, verb: &str, words: &[String]) -> Result<(), Fail
 /// `cardo <m>[@owner] request JSON|- [--timeout S]`: one whole wire
 /// request `{op, args?, target?, owner?}` sent as given (the CLI adds only
 /// `id`, `client` and `caller`), and the kernel's reply line printed as it
-/// came, `ok` false included. The exit reports the transport: 0 a reply
-/// arrived, 7 a write's reply was lost, 3 a read ran past its wait, 75 no
-/// live mount. The wait is `--timeout`, else a held operation's declared
+/// came, `ok` false included. Exit 7 means the reply reports an unknown
+/// effect or a write's reply was lost. Exit 0 means another reply arrived,
+/// 3 a read ran past its wait, and 75 no live mount. The wait is `--timeout`, else a held operation's declared
 /// `timeout` plus a grace, else the default. For a relay that passes wire
 /// shapes through (T-14122).
 pub fn request(s: &mut Session, words: &[String]) -> Result<(), Fail> {
@@ -329,6 +329,9 @@ pub fn request(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     };
     s.conn.set_wait(wait);
     match s.conn.call_target(&op, args, owner.as_deref(), target) {
+        Ok(reply) if reply["ok"] == false && out::unknown_effect(&reply["error"]) => {
+            Err(Fail::UnknownReply(reply))
+        }
         Ok(reply) => {
             out::line(&reply);
             Ok(())

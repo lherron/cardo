@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import sys
 
-from cardo.handlers import _Process, _violation
+from cardo.handlers import _DECLARED, _Process, _violation
 
 
 def main():
@@ -21,11 +21,13 @@ def main():
         result = _Process().load({"dir": str(base), "name": sys.argv[2], "app": sys.argv[3] if len(sys.argv) > 3 else None,
                                   "definitions": json.loads(os.environ.get("CARDO_CHECK_DEFINITIONS") or "{}"),
                                   "reserved": json.loads(os.environ.get("CARDO_CHECK_RESERVED") or "[]")})
+        result["program_operations"] = []
         for index, path in enumerate(sorted(base.rglob("*.py"))):
             relative = path.relative_to(base)
             # interfaces/ and data/ are a module's data, never imported.
             if relative == Path("rules.py") or "__pycache__" in relative.parts or relative.parts[0] in ("interfaces", "data") or (relative.parts[0] in ("operations", "checks") and len(relative.parts) == 2):
                 continue
+            before = len(_DECLARED)
             try:
                 # ProgramProcess puts the entry's directory on PYTHONPATH.
                 # Give scratch imports that same sibling-module access.
@@ -38,6 +40,9 @@ def main():
                 result["violations"].append(_violation(
                     str(relative), "import_failed", f"{type(exc).__name__}: {exc}",
                     f"fix {relative} so it imports without running its main loop"))
+            else:
+                result["program_operations"].extend(
+                    {"name": entry["name"]} for entry in _DECLARED[before:])
     print(json.dumps(result))
 
 

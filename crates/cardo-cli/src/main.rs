@@ -165,10 +165,24 @@ fn leading_globals(argv: &[String]) -> usize {
     at.min(argv.len())
 }
 
-/// Takes `--root DIR` and `--text` from anywhere in the command line.
-fn globals(argv: Vec<String>) -> Result<(PathBuf, Vec<String>), Fail> {
-    let mut root = None;
-    let mut text = false;
+#[derive(Clone, Default)]
+struct Globals {
+    root: Option<PathBuf>,
+    text: bool,
+}
+
+impl Globals {
+    fn root(&self) -> PathBuf {
+        self.root
+            .as_ref()
+            .map_or_else(cardo_app::args::default_root, |root| {
+                std::env::current_dir().unwrap_or_default().join(root)
+            })
+    }
+}
+
+fn globals(argv: impl IntoIterator<Item = String>) -> Result<(Globals, Vec<String>), Fail> {
+    let mut options = Globals::default();
     let mut rest = Vec::new();
     let mut words = argv.into_iter();
     while let Some(word) = words.next() {
@@ -177,32 +191,50 @@ fn globals(argv: Vec<String>) -> Result<(PathBuf, Vec<String>), Fail> {
                 let dir = words
                     .next()
                     .ok_or_else(|| Fail::Usage("--root takes a directory".into()))?;
-                root = Some(PathBuf::from(dir));
+                options.root = Some(PathBuf::from(dir));
             }
-            "--text" => text = true,
+            "--text" => options.text = true,
             "start" if rest.len() == 1 => {
                 rest.push(word);
                 rest.extend(words);
                 break;
             }
             _ => match word.strip_prefix("--root=") {
-                Some(dir) => root = Some(PathBuf::from(dir)),
+                Some(dir) => options.root = Some(PathBuf::from(dir)),
                 None => rest.push(word),
             },
         }
     }
-    out::set_text(text);
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let root = match root {
-        Some(root) if root.is_relative() => cwd.join(root),
-        Some(root) => root,
-        None => cardo_app::args::default_root(),
-    };
-    Ok((root, rest))
+    Ok((options, rest))
 }
 
 fn run(argv: Vec<String>) -> Result<(), Fail> {
-    let (root, argv) = globals(argv)?;
+    let leading = leading_globals(&argv);
+    if let Some(flag) = argv.get(leading)
+        && flag.starts_with('-')
+        && !matches!(flag.as_str(), "--help" | "-h")
+    {
+        return Err(Fail::Usage(format!("unknown global flag {flag}")));
+    }
+    if let Some(mount) = argv.get(leading)
+        && !mount.starts_with('-')
+        && !RESERVED_NAMES.contains(&mount.as_str())
+    {
+        let tail = &argv[leading + 1..];
+        let before_verb = leading_globals(tail);
+        if let Some(verb) = tail.get(before_verb)
+            && !generated::is_base_verb(verb)
+        {
+            let (options, _) =
+                globals(argv[..leading].iter().chain(&tail[..before_verb]).cloned())?;
+            let address = Address::parse(mount)?;
+            check_mount(&address)?;
+            return generated::run(&options, &address, &tail[before_verb..]);
+        }
+    }
+    let (options, argv) = globals(argv)?;
+    let root = options.root();
+    out::set_text(options.text);
     let Some((first, rest)) = argv.split_first() else {
         println!("{USAGE}");
         return Ok(());
@@ -229,12 +261,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         _ => {}
     }
     let addr = Address::parse(first)?;
-    if RESERVED_NAMES.contains(&addr.app()) {
-        return Err(Fail::Usage(format!(
-            "{:?} is a cardo command or base verb, so no app is named it",
-            addr.app()
-        )));
-    }
+    check_mount(&addr)?;
     let Some((verb, words)) = rest.split_first() else {
         return Err(Fail::Usage(format!("{first} needs a verb")));
     };
@@ -276,17 +303,24 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "unload" => dirs::unload,
         "calls" => dirs::calls,
         "cancel" => dirs::cancel,
-        "--help" | "-h" => generated::run,
+        "--help" | "-h" => generated::overview,
         word if generated::is_base_verb(word) => {
             return Err(Fail::Usage(format!(
                 "`cardo <mount> {word}` is not built in this cardo yet"
             )));
         }
-        _ => {
-            let mut session = Session::open(&root, &addr)?;
-            return generated::run(&mut session, rest);
-        }
+        _ => return Err(Fail::Usage(format!("unknown mount verb {verb}"))),
     };
     let mut session = Session::open(&root, &addr)?;
     handler(&mut session, words)
+}
+
+fn check_mount(addr: &Address) -> Result<(), Fail> {
+    if RESERVED_NAMES.contains(&addr.app()) {
+        return Err(Fail::Usage(format!(
+            "{:?} is a cardo command or base verb, so no app is named it",
+            addr.app()
+        )));
+    }
+    Ok(())
 }

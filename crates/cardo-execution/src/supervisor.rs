@@ -1,16 +1,18 @@
 //! Shared child lifecycle for sources and programs.
-use crate::program::{CallError, CallOutcome, Contributions, ProgramCaller};
+use crate::program::{CallError, CallOutcome, ContributionError, Contributions, ProgramCaller};
 use crate::worker::{WorkerConfiguration, kill};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) type ConfigFactory = Arc<dyn Fn(u64) -> Result<Value, String> + Send + Sync>;
+pub(crate) type Observer = Box<dyn Fn(&Event) + Send + Sync>;
 pub(crate) type SpawnScope = Box<dyn Fn(&mut Value) -> Box<dyn Send> + Send + Sync>;
 
 #[derive(Clone, Debug)]
@@ -21,13 +23,26 @@ pub struct Event {
     pub backoff_ms: u64,
     pub error: Option<String>,
     pub reason: Option<&'static str>,
-    pub started_at: Option<std::time::SystemTime>,
+    pub started_at: Option<SystemTime>,
+    pub exit: Option<ChildExit>,
+    pub refusal: Option<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChildExit {
+    pub pid: u32,
+    pub status: Option<i32>,
+    pub signal: Option<i32>,
+    pub stderr_tail: String,
+    pub at: SystemTime,
+    pub deadline_ms: Option<u64>,
 }
 pub(crate) struct Spec {
     pub worker: WorkerConfiguration,
     pub entry: String,
     pub config: ConfigFactory,
     pub scope: Option<SpawnScope>,
+    pub observe: Option<Observer>,
     pub cwd: Option<std::path::PathBuf>,
     pub initial_restarts: u64,
     pub program: bool,
@@ -58,6 +73,7 @@ struct Call {
     op: String,
     args: Value,
     until: Instant,
+    deadline: Duration,
     done: Done,
 }
 // The writer marks a call before attempting its first write. The
@@ -204,6 +220,7 @@ impl ProgramCaller {
             op: op.into(),
             args,
             until,
+            deadline,
             done: Box::new(done),
         });
         drop(calls);
@@ -225,7 +242,9 @@ impl Drop for Supervisor {
     }
 }
 
-fn spawn(spec: &Spec, config: &Value) -> Result<Child, String> {
+type StderrReader = JoinHandle<String>;
+
+fn spawn(spec: &Spec, config: &Value) -> Result<(Child, Option<StderrReader>), String> {
     let label = if spec.program { "program" } else { "source" };
     let line = serde_json::to_string(config).map_err(|e| e.to_string())?;
     let mut command = spec.worker.command_for(if spec.program {
@@ -245,20 +264,59 @@ fn spawn(spec: &Spec, config: &Value) -> Result<Child, String> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(if spec.program {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        })
         .spawn()
         .map_err(|e| format!("{label} start failed: {e}"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .map(|stderr| thread::spawn(move || stderr_tail(stderr)));
     if let Err(error) = writeln!(child.stdin.as_mut().expect("piped stdin"), "{line}") {
         kill(child.id());
         let _ = child.wait();
+        if let Some(stderr) = stderr {
+            let _ = stderr.join();
+        }
         return Err(format!("{label} config write failed: {error}"));
     }
-    Ok(child)
+    Ok((child, stderr))
 }
+
+fn stderr_tail(mut pipe: impl Read) -> String {
+    const LIMIT: usize = 2048;
+    let mut tail = VecDeque::with_capacity(LIMIT);
+    let mut buffer = [0; LIMIT];
+    while let Ok(size) = pipe.read(&mut buffer) {
+        if size == 0 {
+            break;
+        }
+        let bytes = &buffer[..size];
+        let _ = std::io::stderr().write_all(bytes);
+        tail.drain(..(tail.len() + size).saturating_sub(LIMIT));
+        tail.extend(bytes);
+    }
+    let mut tail = Vec::from(tail);
+    if tail.last() == Some(&b'\n') {
+        tail.pop();
+    }
+    let line = tail
+        .rsplit(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    String::from_utf8_lossy(line).trim_end_matches('\r').into()
+}
+
 fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
     let mut attempts = spec.initial_restarts;
     let mut delay = Duration::from_secs(1);
-    let emit = |event| {
+    let emit = |event: Event| {
+        if let Some(observe) = &spec.observe {
+            observe(&event);
+        }
         let _ = sender.send(event);
         (spec.updated)();
     };
@@ -275,7 +333,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
             let scope = spec.scope.as_ref().map(|scope| scope(&mut config));
             spawn(&spec, &config).map(|child| (child, scope))
         });
-        let (mut child, scope) = match result {
+        let ((mut child, stderr), scope) = match result {
             Ok(started) => started,
             Err(error) => {
                 if control.stopped.load(Ordering::SeqCst) {
@@ -289,6 +347,8 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                     error: Some(error),
                     reason: Some("start_failed"),
                     started_at: None,
+                    exit: None,
+                    refusal: None,
                 });
                 attempts += 1;
                 control.restarts.store(attempts, Ordering::SeqCst);
@@ -370,6 +430,8 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 error: None,
                 reason: None,
                 started_at: Some(started_at),
+                exit: None,
+                refusal: None,
             });
             (spec.wake)();
         }
@@ -382,6 +444,8 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         let mut pending: BTreeMap<u64, (Call, Arc<AtomicU8>)> = BTreeMap::new();
         let mut next_id = 0u64;
         let mut declared = false;
+        let mut refusal = None;
+        let mut deadline_ms = None;
         let (reason, error) = loop {
             let queued = std::mem::take(&mut control.calls.lock().unwrap().queued);
             for call in queued {
@@ -423,6 +487,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 for id in expired {
                     let (call, state) = pending.remove(&id).unwrap();
                     if state.swap(EXPIRED, Ordering::SeqCst) == SENDING {
+                        deadline_ms.get_or_insert(call.deadline.as_millis() as u64);
                         (call.done)(Err(CallError::Timeout));
                         timed_out = true;
                     } else {
@@ -481,22 +546,20 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                         && !declared
                         && let Some(violations) =
                             value.as_ref().and_then(|v| v["violations"].as_array())
-                        && let Some(first) = violations.iter().find(|v| {
-                            matches!(
-                                v["rule"].as_str(),
-                                Some("definition_mismatch" | "name_reserved")
-                            )
-                        })
+                        && let Some(first) = violations.first()
                     {
-                        let reason = if first["rule"] == "name_reserved" {
-                            "name_reserved"
-                        } else {
-                            "definition_mismatch"
-                        };
-                        break (
-                            reason,
-                            Some(first["message"].as_str().unwrap_or(reason).into()),
+                        let code = first["rule"].as_str().unwrap_or("definition_mismatch");
+                        let message = first["message"].as_str().unwrap_or(code);
+                        let violations: Vec<_> = violations.iter().map(|v| json!({
+                            "path": v["path"].as_str().unwrap_or(&spec.entry),
+                            "rule": v["rule"].as_str().unwrap_or(code),
+                            "message": v["message"].as_str().unwrap_or(message),
+                            "fix": v["fix"].as_str().unwrap_or("fix the program declaration")
+                        })).collect();
+                        refusal = Some(
+                            json!({"code": code, "message": message, "violations": violations}),
                         );
+                        break ("violation", Some(message.into()));
                     }
                     if spec.program
                         && !declared
@@ -512,8 +575,16 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                                 control: control.clone(),
                                 thread: thread::current(),
                             };
-                            if let Err(error) = contribute(operations.clone(), caller) {
-                                break ("violation", Some(error));
+                            match contribute(operations.clone(), caller) {
+                                Err(ContributionError::Refused(error)) => {
+                                    let message = error["message"].as_str().map(str::to_owned);
+                                    refusal = Some(error);
+                                    break ("violation", message);
+                                }
+                                Err(ContributionError::Unavailable(message)) => {
+                                    break ("violation", Some(message));
+                                }
+                                Ok(()) => {}
                             }
                         }
                         declared = true;
@@ -527,6 +598,8 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                                 error: None,
                                 reason: None,
                                 started_at: Some(started_at),
+                                exit: None,
+                                refusal: None,
                             });
                         }
                         (spec.wake)();
@@ -540,6 +613,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                         let (call, _) = pending.remove(&id).unwrap();
                         // A line dequeued after its deadline is still late.
                         if Instant::now() >= call.until {
+                            deadline_ms = Some(call.deadline.as_millis() as u64);
                             (call.done)(Err(CallError::Timeout));
                             break ("call_timeout", Some("child call deadline elapsed".into()));
                         }
@@ -596,6 +670,9 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 .alive_within
                 .is_some_and(|deadline| last_alive.elapsed() >= deadline)
             {
+                deadline_ms = spec
+                    .alive_within
+                    .map(|deadline| deadline.as_millis() as u64);
                 break ("silent", Some("child liveness deadline elapsed".into()));
             }
         };
@@ -625,23 +702,46 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         // Disconnect before joining, including a child flooding the channel.
         drop(lines);
         let _ = reader.join();
-        if control.stopped.load(Ordering::SeqCst) {
+        let stopped = control.stopped.load(Ordering::SeqCst);
+        if stopped && !spec.program {
             break;
         }
         if started.elapsed() >= Duration::from_secs(60) {
             delay = Duration::from_secs(1);
         }
-        let refused = matches!(reason, "definition_mismatch" | "name_reserved");
+        let refused = refusal.is_some();
+        let exit = spec.program.then(|| ChildExit {
+            pid: child.id(),
+            status: exit.as_ref().ok().and_then(|status| status.code()),
+            signal: exit.as_ref().ok().and_then(ExitStatusExt::signal),
+            stderr_tail: stderr
+                .and_then(|reader| reader.join().ok())
+                .unwrap_or_default(),
+            at: SystemTime::now(),
+            deadline_ms,
+        });
         emit(Event {
-            state: if refused { "refused" } else { "restarting" },
+            state: if refused {
+                "refused"
+            } else if stopped {
+                "stopped"
+            } else {
+                "restarting"
+            },
             pid: None,
             restarts: attempts,
-            backoff_ms: if refused { 0 } else { delay.as_millis() as u64 },
+            backoff_ms: if refused || stopped {
+                0
+            } else {
+                delay.as_millis() as u64
+            },
             error,
             reason: Some(reason),
             started_at: Some(started_at),
+            exit,
+            refusal,
         });
-        if refused {
+        if refused || stopped {
             break;
         }
         attempts += 1;

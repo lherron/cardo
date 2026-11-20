@@ -1,7 +1,10 @@
 //! Operations projected into command words from live discovery (§5.5).
 
 use crate::{
+    Globals,
+    address::Address,
     args::Words,
+    globals,
     out::{self, Fail},
     session::Session,
     write,
@@ -39,7 +42,39 @@ fn flag(field: &str) -> String {
     format!("--{}", field.replace('_', "-"))
 }
 
-pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
+pub fn overview(s: &mut Session, words: &[String]) -> Result<(), Fail> {
+    let words = std::iter::once("--help".into())
+        .chain(words.iter().cloned())
+        .collect::<Vec<_>>();
+    resolved(s, &Globals::default(), &words, false)
+}
+
+pub fn run(options: &Globals, address: &Address, words: &[String]) -> Result<(), Fail> {
+    let root = options.root();
+    match Session::open(&root, address) {
+        Ok(mut session) => resolved(&mut session, options, words, false),
+        Err(error) => {
+            // A trailing global root may be the only way to reach the catalogue.
+            // Confirm its meaning against that catalogue before invoking anything.
+            let suffix = words.iter().skip_while(|word| !word.starts_with('-'));
+            let Ok((fallback, _)) = globals(suffix.cloned()) else {
+                return Err(error);
+            };
+            if fallback.root.is_none() || fallback.root() == root {
+                return Err(error);
+            }
+            let mut session = Session::open(&fallback.root(), address)?;
+            resolved(&mut session, options, words, true)
+        }
+    }
+}
+
+fn resolved(
+    s: &mut Session,
+    options: &Globals,
+    words: &[String],
+    fallback: bool,
+) -> Result<(), Fail> {
     let owner = s.owner()?;
     let catalog = s
         .read("registry.discover", json!({}), owner.as_deref())?
@@ -62,6 +97,8 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let help = words.iter().any(|w| w == "--help" || w == "-h");
     let exact: Vec<_> = matches.iter().filter(|(cmd, _)| cmd == &prefix).collect();
     if help || (exact.is_empty() && words.len() == prefix.len()) {
+        let (suffix, _) = globals(words.iter().cloned())?;
+        out::set_text(options.text || suffix.text);
         if matches.is_empty() {
             return Err(Fail::Usage(format!(
                 "no declared command {}",
@@ -142,16 +179,22 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     }
     let (cmd, op) = exact[0];
     let fields = op["input"]["fields"].as_object();
+    let global_root = fields.is_none_or(|fields| !fields.contains_key("root"));
+    let global_text = fields.is_none_or(|fields| !fields.contains_key("text"));
     let mut valued = vec![
         "--fence".to_owned(),
         "--out".to_owned(),
         "--null".to_owned(),
     ];
     let mut switches = Vec::new();
+    if global_root {
+        valued.push("--root".into());
+    }
+    if global_text {
+        switches.push("--text".into());
+    }
     for (name, schema) in fields.into_iter().flatten() {
-        if ["--fence", "--out", "--null", "--help", "--root", "--text"]
-            .contains(&flag(name).as_str())
-        {
+        if ["--fence", "--out", "--null", "--help"].contains(&flag(name).as_str()) {
             return Err(Fail::Usage(format!(
                 "{} has a CLI control flag as a field; use `op NAME JSON`",
                 op["name"]
@@ -170,6 +213,20 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         &switches.iter().map(String::as_str).collect::<Vec<_>>(),
     )?;
     parsed.exactly(&cmd.join(" "), &[])?;
+    let mut selected = options.clone();
+    if global_root && let Some(root) = parsed.all("--root").last() {
+        selected.root = Some((*root).into());
+    }
+    let root = selected.root();
+    if root != s.root {
+        if fallback {
+            return Err(Fail::Usage("put the global --root before the mount to disambiguate it from the operation field".into()));
+        }
+        let address = s.addr.clone();
+        *s = Session::open(&root, &address)?;
+        return resolved(s, options, words, true);
+    }
+    out::set_text(selected.text || (global_text && parsed.has("--text")));
     let mut input = Map::new();
     for (name, schema) in fields.into_iter().flatten() {
         let flag = flag(name);

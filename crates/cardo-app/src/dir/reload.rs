@@ -437,7 +437,7 @@ impl Dirs {
             checked.operations = loaded.operations;
             process = Some(started);
         }
-        violations.extend(checked.bind_operations(&taken));
+        violations.extend(checked.bind_operations(&taken, self.mount_name()));
         let stop = |process: &Option<Arc<HandlerProcess>>| {
             if let Some(process) = process {
                 process.stop();
@@ -583,7 +583,7 @@ impl Dirs {
     ) -> Vec<Value> {
         let name = &checked.name;
         let files: BTreeMap<_, _> = program_sources(dir, checked).into_iter().collect();
-        let mut programs = {
+        let (mut programs, origin, program_loaded) = {
             let mut loaded = lock(&self.loaded);
             let Some(loaded) = loaded.get_mut(name) else {
                 return Vec::new();
@@ -595,16 +595,18 @@ impl Dirs {
                 .cloned()
                 .collect();
             for program in &mut loaded.programs {
-                for event in program.process.updates() {
-                    program.last = super::event_row(&event);
-                }
+                program.collect_updates();
             }
             let unchanged =
                 |p: &Program| files.get(&p.name) == Some(&p.source) && p.last["state"] != "refused";
             if loaded.programs.iter().all(unchanged) && files.len() == loaded.programs.len() {
                 return Vec::new();
             }
-            std::mem::take(&mut loaded.programs)
+            (
+                std::mem::take(&mut loaded.programs),
+                loaded.origin,
+                loaded.program_loaded.clone(),
+            )
         };
         let mut kept = Vec::new();
         let mut records = Vec::new();
@@ -621,12 +623,11 @@ impl Dirs {
                 source => {
                     // Its operations answer program_unavailable from here
                     // until the new process runs (programs v1 §2).
-                    for event in program.process.updates() {
-                        program.last = super::event_row(&event);
-                    }
+                    program.collect_updates();
                     let previous = program.last["pid"].clone();
                     program.process.request_stop();
                     program.process.stop();
+                    program.collect_updates();
                     let outcome = match source {
                         Some(source) => {
                             match self.restart_one(
@@ -634,8 +635,13 @@ impl Dirs {
                                 dir,
                                 (&program.name, source.clone()),
                                 checked,
+                                (origin, program_loaded.clone()),
                             ) {
-                                Some(started) => {
+                                Some(mut started) => {
+                                    if started.last["last_exit"].is_null() {
+                                        started.last["last_exit"] =
+                                            program.last["last_exit"].take();
+                                    }
                                     let row = (started.last.clone(), "restarted");
                                     kept.push(started);
                                     row
@@ -653,7 +659,13 @@ impl Dirs {
             if kept.iter().any(|p| &p.name == stem) || records.iter().any(|r| &r.0 == stem) {
                 continue;
             }
-            match self.restart_one(client, dir, (stem, source.clone()), checked) {
+            match self.restart_one(
+                client,
+                dir,
+                (stem, source.clone()),
+                checked,
+                (origin, program_loaded.clone()),
+            ) {
                 Some(started) => {
                     records.push((stem.clone(), Value::Null, (started.last.clone(), "started")));
                     kept.push(started);
@@ -685,7 +697,11 @@ impl Dirs {
                     }});
                 lock(&self.changes).warm = Some(record.clone());
                 self.announce(Announcement::ProgramRestarted, record.clone());
-                self.log("info", "dir.program_restarted", &record);
+                if outcome == "restarted" {
+                    super::programs::log("info", "module.restarted", json!({
+                        "name": name, "reason": cause.name(), "backoff_ms": 0,
+                    }));
+                }
                 record
             })
             .collect()
@@ -700,15 +716,15 @@ impl Dirs {
         dir: &Path,
         source: (&str, Vec<u8>),
         checked: &super::Checked,
+        lifecycle: (super::Origin, Arc<std::sync::atomic::AtomicBool>),
     ) -> Option<Program> {
         let (said, first) = crossbeam_channel::bounded::<()>(1);
-        let mut program = self.start_program(client, dir, source, checked, move || {
-            let _ = said.try_send(());
-        })?;
+        let mut program =
+            self.start_program(client, dir, source, checked, lifecycle, move || {
+                let _ = said.try_send(());
+            })?;
         let _ = first.recv_timeout(self.options.worker_call);
-        for event in program.process.updates() {
-            program.last = super::event_row(&event);
-        }
+        program.collect_updates();
         Some(program)
     }
 
