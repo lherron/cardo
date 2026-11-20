@@ -2585,6 +2585,10 @@ where
                     }
                     self.stop_provider_sources(&update.provider);
                 }
+                // Every worker the owner holds sees the new generation, as on the
+                // non-App registry paths: an in-process worker reads module data
+                // when its registry moves (lattice §3.5.1, `data/`).
+                self.publish_registry();
                 changes.push(Self::change(
                     ChangeKind::RegistryChanged,
                     None,
