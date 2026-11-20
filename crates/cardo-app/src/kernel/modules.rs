@@ -37,6 +37,7 @@ pub struct ModulesConfig {
     own_dirs: Vec<PathBuf>,
     vars: BTreeMap<String, String>,
     options: ModuleOptions,
+    state_root: Option<PathBuf>,
 }
 
 impl ModulesConfig {
@@ -53,6 +54,7 @@ impl ModulesConfig {
             own_dirs: Vec::new(),
             vars: BTreeMap::new(),
             options,
+            state_root: None,
         }
     }
 
@@ -66,6 +68,14 @@ impl ModulesConfig {
         let path = path.into();
         self.dirs.push(path.clone());
         self.own_dirs.push(path);
+        self
+    }
+
+    /// The directory under which each module's environment lives
+    /// (`<root>/state/<module>/`). Required unless `Setup::graphs` has App's
+    /// layout, `<root>/state/<kernel>/<instance>/graphs`.
+    pub fn state_root(mut self, path: impl Into<PathBuf>) -> Self {
+        self.state_root = Some(path.into());
         self
     }
 
@@ -155,6 +165,19 @@ impl Modules {
             calls.clone(),
             ledgers,
         );
+        dirs.root = match config.state_root.clone() {
+            Some(root) => root,
+            None => crate::dir::derived_root(&config.setup.graphs).ok_or_else(|| {
+                Failure::new(
+                    "state_root_required",
+                    format!(
+                        "graphs {} is not <root>/state/<kernel>/<instance>/graphs, so the modules' environment root cannot be derived",
+                        config.setup.graphs.display()
+                    ),
+                    "pass ModulesConfig::state_root(<the kernel's state root>)",
+                )
+            })?,
+        };
         dirs.options = config.options;
         dirs.vars = config.vars;
         let (stop, fatal) = crossbeam_channel::unbounded();

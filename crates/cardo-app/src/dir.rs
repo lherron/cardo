@@ -225,7 +225,7 @@ pub(crate) struct Dirs {
     graphs_dir: PathBuf,
     remembered: PathBuf,
     python: Python,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     pending_installs: Mutex<Vec<std::fs::File>>,
     pin: Mutex<Option<Pin>>,
     /// Handler processes waiting for `registry.enable` to take them.
@@ -275,6 +275,16 @@ impl Default for ModuleOptions {
             worker_call: crate::parts::Limits::default().worker_call,
         }
     }
+}
+
+/// The root under which modules' environments live (`<root>/state/<module>/`),
+/// derived from a graphs directory only when it has App's layout,
+/// `<root>/state/<kernel>/<instance>/graphs` (`args::Paths`).
+pub(crate) fn derived_root(graphs: &Path) -> Option<PathBuf> {
+    let state = graphs.ancestors().nth(3)?;
+    (graphs.file_name()? == "graphs" && state.file_name()? == "state")
+        .then(|| state.parent().map(Path::to_path_buf))
+        .flatten()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
