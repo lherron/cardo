@@ -80,7 +80,8 @@ impl WorkerCall for Process {
                 .call(
                     "handlers.load",
                     json!({"dir": self.launch.dir, "name":self.launch.name,"app":self.launch.app,
-                "socket":self.launch.socket,"independent":true,"sources":self.sources,"ledgers":self.launch.ledgers}),
+                "socket":self.launch.socket,"independent":true,"sources":self.sources,"ledgers":self.launch.ledgers,
+                "definitions":self.launch.definitions,"reserved":self.launch.reserved}),
                 )
                 .map_err(failed)?;
             if loaded["violations"]

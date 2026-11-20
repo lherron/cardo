@@ -27,8 +27,8 @@ def check(name):
     return decorate
 
 
-def load(base, directory, app=None, sources=None):
-    from cardo.handlers import _violation
+def load(base, directory, app=None, sources=None, reserved=()):
+    from cardo.handlers import _own_prefix, _violation
     folder = Path(base) / 'checks'
     captured = sources.get('checks', {}) if sources is not None else None
     files = sorted(captured) if captured is not None else sorted(p.name for p in folder.glob('*.py'))
@@ -45,7 +45,7 @@ def load(base, directory, app=None, sources=None):
             source = captured[file] if captured is not None else path.read_bytes()
             exec(compile(source, str(path), 'exec'), module.__dict__)
             for name, function in _DECLARED[before:]:
-                if not isinstance(name, str) or not any(name.startswith(prefix + '.') for prefix in (directory, app) if prefix):
+                if not _own_prefix(name, directory, app, reserved):
                     bad.append(_violation('checks/' + file, 'foreign_prefix', f'check {name!r} does not use an allowed prefix',
                         "use the directory's name; only the app's own directories may use the app's name"))
                     continue

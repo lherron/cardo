@@ -1,25 +1,42 @@
 use super::{check_for, violation};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Offline validation: declarations and all Python files, with no kernel or
 /// program supervisor. The scratch interpreter sees the current environment.
-pub(crate) fn validate(root: &Path, dir: &Path, app: Option<&str>) -> Vec<Value> {
+pub(crate) fn validate(
+    root: &Path,
+    dir: &Path,
+    app: Option<&str>,
+    values: &BTreeMap<String, String>,
+) -> (Vec<Value>, Vec<String>) {
     let mut bad = Vec::new();
-    let mut checked = match check_for(dir, app) {
+    let vars = super::interfaces::Vars {
+        values: values.clone(),
+        offline: true,
+    };
+    let mut checked = match check_for(dir, app, &vars) {
         Ok(checked) => Some(checked),
         Err(refused) => {
             bad.extend(refused.violations);
             None
         }
     };
+    let unresolved: Vec<String> = checked
+        .as_ref()
+        .map(|c| c.interfaces.unresolved.iter().cloned().collect())
+        .unwrap_or_default();
+    let definitions = checked
+        .as_ref()
+        .map_or_else(|| serde_json::json!({}), |c| c.definitions());
     let name = match crate::environment::name(dir) {
         Ok(name) => name,
         Err(v) => {
             if bad.is_empty() {
                 bad.push(v);
             }
-            return bad;
+            return (bad, unresolved);
         }
     };
     let python = || -> Result<Value, Value> {
@@ -34,6 +51,11 @@ pub(crate) fn validate(root: &Path, dir: &Path, app: Option<&str>) -> Vec<Value>
             .args(app)
             .env("PYTHONPATH", &config.python_path)
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("CARDO_CHECK_DEFINITIONS", definitions.to_string())
+            .env(
+                "CARDO_CHECK_RESERVED",
+                serde_json::json!(super::interfaces::reserved()).to_string(),
+            )
             .output()
             .map_err(|e| {
                 crate::environment::violation(
@@ -63,7 +85,14 @@ pub(crate) fn validate(root: &Path, dir: &Path, app: Option<&str>) -> Vec<Value>
         }
         Err(v) => bad.push(v),
     }
-    if let Some(checked) = checked {
+    if let Some(mut checked) = checked {
+        // Nothing to collide with offline; only what nothing implements.
+        let empty = super::Taken {
+            operations: Default::default(),
+            types: Default::default(),
+            graphs: Default::default(),
+        };
+        bad.extend(checked.bind_operations(&empty));
         if let Err(refused) = checked.check_checks(dir) {
             bad.extend(refused.violations);
         }
@@ -95,5 +124,5 @@ pub(crate) fn validate(root: &Path, dir: &Path, app: Option<&str>) -> Vec<Value>
             }
         }
     }
-    bad
+    (bad, unresolved)
 }

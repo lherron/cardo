@@ -242,6 +242,8 @@ where
     pub(crate) dirs: Vec<PathBuf>,
     pub(crate) own_dirs: Vec<PathBuf>,
     pub(crate) own_requirements: Option<PathBuf>,
+    /// Kernel variables a module's command bindings may name (§3.5.1).
+    pub(crate) command_vars: std::collections::BTreeMap<String, String>,
     pub(crate) migrations: Vec<(String, Option<u64>, Migration)>,
     pub(crate) compose: Vec<Compose<R>>,
     pub(crate) executor: Option<Arc<dyn WorkExecutor>>,
@@ -319,6 +321,7 @@ where
             dirs: Vec::new(),
             own_dirs: Vec::new(),
             own_requirements: None,
+            command_vars: Default::default(),
             migrations: Vec::new(),
             compose: Vec::new(),
             executor: None,
@@ -370,6 +373,7 @@ where
             dirs: self.dirs,
             own_dirs: self.own_dirs,
             own_requirements: self.own_requirements,
+            command_vars: self.command_vars,
             migrations: self.migrations,
             compose: Vec::new(),
             executor: self.executor,
@@ -425,6 +429,11 @@ where
     /// The installer's own-directory requirements records (§37).
     pub fn own_requirements(&mut self, path: PathBuf) {
         self.own_requirements = Some(path);
+    }
+
+    /// A kernel variable every module's command bindings may name.
+    pub fn command_var(&mut self, name: String, value: String) {
+        self.command_vars.insert(name, value);
     }
 
     /// The interpreter directories' handler processes and programs start
@@ -746,6 +755,7 @@ impl Kernel {
                 })?,
         );
         dirs.own_requirements = openings.own_requirements.take();
+        dirs.vars = std::mem::take(&mut openings.command_vars);
         let dirs = Arc::new(dirs);
         let routed = openings.owners.is_some();
         let shared = AppShared::new(
@@ -1185,6 +1195,11 @@ pub(crate) struct AppRouter {
 const KERNEL_PROVIDER: &str = "kernel";
 /// The saved-graph format of an app made only of directories.
 const DIR_FORMAT: &str = "cardo";
+
+/// The names of the operations the kernel host serves itself.
+pub(crate) fn kernel_operation_names() -> Vec<String> {
+    kernel_operations().into_iter().map(|op| op.name).collect()
+}
 
 fn kernel_operations() -> Vec<OperationDeclaration> {
     let empty = json!({"kind": "object", "fields": {}});

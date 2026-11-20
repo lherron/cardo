@@ -7,6 +7,7 @@ programs should keep their run loop behind ``if __name__ == '__main__'``.
 import contextlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -17,10 +18,13 @@ def main():
     base = Path(sys.argv[1])
     # Imported files may print; stdout remains one machine-readable result.
     with contextlib.redirect_stdout(sys.stderr):
-        result = _Process().load({"dir": str(base), "name": sys.argv[2], "app": sys.argv[3] if len(sys.argv) > 3 else None})
+        result = _Process().load({"dir": str(base), "name": sys.argv[2], "app": sys.argv[3] if len(sys.argv) > 3 else None,
+                                  "definitions": json.loads(os.environ.get("CARDO_CHECK_DEFINITIONS") or "{}"),
+                                  "reserved": json.loads(os.environ.get("CARDO_CHECK_RESERVED") or "[]")})
         for index, path in enumerate(sorted(base.rglob("*.py"))):
             relative = path.relative_to(base)
-            if relative == Path("rules.py") or "__pycache__" in relative.parts or (relative.parts[0] in ("operations", "checks") and len(relative.parts) == 2):
+            # interfaces/ and data/ are a module's data, never imported.
+            if relative == Path("rules.py") or "__pycache__" in relative.parts or relative.parts[0] in ("interfaces", "data") or (relative.parts[0] in ("operations", "checks") and len(relative.parts) == 2):
                 continue
             try:
                 # ProgramProcess puts the entry's directory on PYTHONPATH.

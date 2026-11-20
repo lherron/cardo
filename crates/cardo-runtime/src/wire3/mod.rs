@@ -29,7 +29,7 @@ use transport::{
 };
 
 /// The protocol this module speaks, as discovery reports it.
-pub const PROTOCOL: (u64, u64) = (3, 7);
+pub const PROTOCOL: (u64, u64) = (3, 8);
 
 /// The original protocol 3 envelope and its connection, before admission.
 pub struct CallerRequest<'a> {
@@ -75,6 +75,20 @@ pub fn bind(client: KernelClient, owner: &str, socket: &Path) -> io::Result<Wire
         Arc::new(Owners::new(Kind::One(owner.into()))),
         socket,
     )
+}
+
+/// The first name part of every operation the base provider serves, in
+/// its wire spelling, and `owner` (`owner.list`): interface names a module
+/// may not define (lattice §3.5.1).
+pub fn built_in_interfaces() -> BTreeSet<String> {
+    let names = crate::core_adapter::discovery::built_in_names();
+    names
+        .iter()
+        .map(|name| names::op_out(name).into_owned())
+        .chain(names.iter().cloned())
+        .chain(["owner.list".to_owned()])
+        .filter_map(|name| name.split('.').next().map(str::to_owned))
+        .collect()
 }
 
 /// Serves a router's owners on protocol 3. Host operations that collide

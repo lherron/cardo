@@ -8,17 +8,56 @@ use crate::session::Session;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// `cardo serve DIR [--root R] [--instance I] [--socket S]`: the generic
-/// kernel, `App::new(name).dir(DIR).run()` and nothing else, in the
-/// foreground. `name` is the directory's `app.json` name, and its `limits`
-/// are the app's (design §9.2): `batch_seconds` today.
+/// Takes every `--var NAME=VALUE` out of `argv`: the kernel variables a
+/// module's command bindings may name (lattice §3.5.1).
+pub(crate) fn take_vars(
+    argv: &[String],
+) -> Result<(Vec<String>, std::collections::BTreeMap<String, String>), String> {
+    let mut rest = Vec::new();
+    let mut vars = std::collections::BTreeMap::new();
+    let mut words = argv.iter();
+    while let Some(word) = words.next() {
+        let pair = if word == "--var" {
+            words
+                .next()
+                .ok_or_else(|| "--var takes NAME=VALUE".to_string())?
+                .clone()
+        } else if let Some(pair) = word.strip_prefix("--var=") {
+            pair.to_owned()
+        } else {
+            rest.push(word.clone());
+            continue;
+        };
+        let Some((name, value)) = pair.split_once('=').filter(|(n, _)| !n.is_empty()) else {
+            return Err(format!("--var {pair:?} is not NAME=VALUE"));
+        };
+        if name == "module" {
+            return Err("--var module: {module} is always the module's own directory".into());
+        }
+        vars.insert(name.to_owned(), value.to_owned());
+    }
+    Ok((rest, vars))
+}
+
+/// `cardo serve DIR [--var NAME=VALUE]... [--root R] [--instance I]
+/// [--socket S]`: the generic kernel, `App::new(name).dir(DIR).run()` and
+/// nothing else, in the foreground. `name` is the directory's `app.json`
+/// name, and its `limits` are the app's (design §9.2): `batch_seconds`
+/// today. Each `--var` is a kernel variable for command bindings.
 pub fn serve(argv: &[String]) -> u8 {
     let usage = |problem: &str| -> u8 {
         eprintln!("cardo serve: {problem}");
-        eprintln!("usage: cardo serve DIR {}", cardo_app::args::STANDARD_USAGE);
+        eprintln!(
+            "usage: cardo serve DIR [--var NAME=VALUE]... {}",
+            cardo_app::args::STANDARD_USAGE
+        );
         out::EXIT_USAGE
     };
-    let (args, rest) = match cardo_app::Args::parse(argv) {
+    let (argv, vars) = match take_vars(argv) {
+        Ok(taken) => taken,
+        Err(problem) => return usage(&problem),
+    };
+    let (args, rest) = match cardo_app::Args::parse(&argv) {
         Ok(parsed) => parsed,
         Err(problem) => return usage(&problem),
     };
@@ -34,13 +73,11 @@ pub fn serve(argv: &[String]) -> u8 {
             return out::EXIT_REFUSED;
         }
     };
-    cardo_app::App::new(&name)
-        .args(args)
-        .limits(limits)
-        .dir(dir)
-        .run()
-        .0
-        .clamp(0, 255) as u8
+    let mut app = cardo_app::App::new(&name).args(args).limits(limits);
+    for (name, value) in vars {
+        app = app.command_var(name, value);
+    }
+    app.dir(dir).run().0.clamp(0, 255) as u8
 }
 
 /// The directory's `app.json` name and limits, read only to compose the

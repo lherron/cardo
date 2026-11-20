@@ -41,6 +41,10 @@ pub(crate) struct Launch {
     pub(crate) sources: Value,
     pub(crate) calls: crate::calls::Calls,
     pub(crate) limit: usize,
+    /// The module's interface definitions, by name (§3.5.1).
+    pub(crate) definitions: Value,
+    /// Interface names an own module's handlers may not use.
+    pub(crate) reserved: Value,
 }
 
 pub(crate) struct HandlerProcess {
@@ -421,7 +425,8 @@ fn spawn_before(
             launch.name
         ))
     })?;
-    let arguments = json!({"dir": launch.dir, "name": launch.name, "app":launch.app, "socket": launch.socket, "sources":launch.sources,"ledgers":launch.ledgers});
+    let arguments = json!({"dir": launch.dir, "name": launch.name, "app":launch.app, "socket": launch.socket, "sources":launch.sources,"ledgers":launch.ledgers,
+        "definitions": launch.definitions, "reserved": launch.reserved});
     let answer = match deadline {
         Some(deadline) => cardo_execution::worker::WorkerBackend::call_bounded(
             &mut runtime,

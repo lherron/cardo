@@ -23,12 +23,15 @@ pub fn install(root: &Path, words: &[String]) -> Result<(), Fail> {
 }
 
 pub fn check(root: &Path, words: &[String]) -> Result<(), Fail> {
-    let (dir, app) = match words {
+    let usage = || Fail::Usage("check DIR [--app NAME] [--var NAME=VALUE]...".into());
+    let (words, vars) = crate::dirs::take_vars(words).map_err(|_| usage())?;
+    let (dir, app) = match words.as_slice() {
         [dir] => (dir, None),
         [dir, flag, app] if flag == "--app" => (dir, Some(app.as_str())),
-        _ => return Err(Fail::Usage("check DIR [--app NAME]".into())),
+        _ => return Err(usage()),
     };
-    let mut violations = cardo_app::environment::check_for_app(root, Path::new(dir), app);
+    let (mut violations, unresolved) =
+        cardo_app::environment::check_with_vars(root, Path::new(dir), app, &vars);
     if app.is_none() {
         for violation in &mut violations {
             if violation["rule"] == "foreign_prefix" {
@@ -42,6 +45,12 @@ pub fn check(root: &Path, words: &[String]) -> Result<(), Fail> {
     if !violations.is_empty() {
         return Err(refused(violations));
     }
-    out::print(&json!({"checked": dir, "ok": true}));
+    let mut checked = json!({"checked": dir, "ok": true});
+    if !unresolved.is_empty() {
+        // Offline, a kernel variable only `serve` supplies is listed, not
+        // refused (lattice §3.5.1).
+        checked["unresolved_vars"] = json!(unresolved);
+    }
+    out::print(&checked);
     Ok(())
 }

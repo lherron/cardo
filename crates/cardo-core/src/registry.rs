@@ -328,6 +328,9 @@ pub struct OperationDeclaration {
     /// Retired names this operation succeeds (lattice v1 §7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
+    /// The refusal codes this operation may return (protocol 3.8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ErrorDeclaration>,
 }
 
 /// `field` names a top-level string input field; a settled key is kept for

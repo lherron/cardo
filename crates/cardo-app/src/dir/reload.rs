@@ -1,8 +1,9 @@
 //! The reload contract for a loaded directory (design `cardo-lattice-v1.md`
 //! §3.5, §3.6): the hot and the warm level.
 //!
-//! **Hot.** The hot set is `app.json`, `types/*.json`, `operations/*.py`, `checks/*.py`
-//! and `guides/*.md`. When its bytes differ from what was last loaded or
+//! **Hot.** The hot set is `app.json`, `types/*.json`, `interfaces/*.json`,
+//! `operations/*.py`, `checks/*.py`, `guides/*.md` and every file under
+//! `data/` (§3.5.1). When its bytes differ from what was last loaded or
 //! tried, the directory is checked again, its handlers load in a fresh
 //! handler process beside the one serving, and one `registry.reload`
 //! enables the new declarations, which raises the generation by one. A
@@ -59,6 +60,7 @@ pub(crate) fn hot_files(dir: &Path) -> Files {
         ("migrations", "py"),
         ("guides", "md"),
         ("ledgers", "json"),
+        ("interfaces", "json"),
     ] {
         for file in super::sorted_files(&dir.join(folder), extension) {
             if let (Some(name), Ok(bytes)) = (file.file_name(), std::fs::read(&file)) {
@@ -66,7 +68,39 @@ pub(crate) fn hot_files(dir: &Path) -> Files {
             }
         }
     }
+    data_files(dir, Path::new("data"), &mut files);
     files
+}
+
+/// Every file under `data/`, recursively, by its path under the module.
+/// Dotfiles and `__pycache__` are skipped and symlinks are not followed.
+fn data_files(dir: &Path, relative: &Path, files: &mut Files) {
+    let Ok(entries) = std::fs::read_dir(dir.join(relative)) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        if !data_name(&name.to_string_lossy()) {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = relative.join(&name);
+        if kind.is_dir() {
+            data_files(dir, &path, files);
+        } else if kind.is_file()
+            && let Ok(bytes) = std::fs::read(dir.join(&path))
+        {
+            files.insert(path.to_string_lossy().into_owned(), bytes);
+        }
+    }
+}
+
+fn data_name(name: &str) -> bool {
+    !name.starts_with('.') && name != "__pycache__"
 }
 
 /// `programs/*.py` by program name (the file's stem), in name order.
@@ -91,8 +125,10 @@ pub(crate) fn watched(relative: &Path) -> bool {
         None => true,
         Some("app.json" | "rules.py") => true,
         Some(
-            "types" | "operations" | "checks" | "migrations" | "guides" | "programs" | "ledgers",
+            "types" | "operations" | "checks" | "migrations" | "guides" | "programs" | "ledgers"
+            | "interfaces",
         ) => !parts.any(|part| part == "__pycache__"),
+        Some("data") => parts.all(|part| data_name(&part)),
         _ => false,
     }
 }
@@ -363,13 +399,15 @@ impl Dirs {
         let mut violations = taken.declarations(&checked);
         let mut process = None;
         if process::has_python(dir) {
-            let (started, loaded) = self.start_process(name, dir, &checked.graphs)?;
+            let (started, loaded) =
+                self.start_process(name, dir, &checked.graphs, &checked.definitions())?;
             violations.extend(loaded.violations);
             violations.extend(taken.operations(&loaded.operations));
             checked.checks = loaded.checks;
             checked.operations = loaded.operations;
             process = Some(started);
         }
+        violations.extend(checked.bind_operations(&taken));
         let stop = |process: &Option<Arc<HandlerProcess>>| {
             if let Some(process) = process {
                 process.stop();
@@ -388,6 +426,10 @@ impl Dirs {
         if let Some(process) = &process {
             lock(&self.staged).insert(identity.clone(), process.clone());
         }
+        let commands = self.commands_for(name, dir, &checked);
+        if let Some(commands) = &commands {
+            lock(&self.staged_commands).insert(identity.clone(), commands.clone());
+        }
         let answer = send_with_directory(
             client,
             "registry.reload",
@@ -395,6 +437,7 @@ impl Dirs {
             Some(dir.to_path_buf()),
         );
         lock(&self.staged).remove(&identity);
+        lock(&self.staged_commands).remove(&identity);
         lock(&self.staged_rules).remove(&identity);
         let generation = match answer {
             Ok(answer) => answer["generation"].clone(),
@@ -419,15 +462,22 @@ impl Dirs {
                 });
             }
         };
-        self.ledgers.activate(name, &checked.ledgers).map_err(|e| {
-            Refused::one(
-                dir,
-                "ledgers",
-                "ledger_unavailable",
-                e.to_string(),
-                "check the managed store and retry reload".into(),
-            )
-        })?;
+        // Only a change of ledger declarations activates them again; no other hot edit reaches a step after the
+        // publish that can refuse (§3.5.1).
+        let ledgers_changed = lock(&self.loaded)
+            .get(name)
+            .is_none_or(|l| l.ledgers != checked.ledgers);
+        if ledgers_changed {
+            self.ledgers.activate(name, &checked.ledgers).map_err(|e| {
+                Refused::one(
+                    dir,
+                    "ledgers",
+                    "ledger_unavailable",
+                    e.to_string(),
+                    "check the managed store and retry reload".into(),
+                )
+            })?;
+        }
         self.stop_feeds(client, name);
         // The new generation serves. The old process finishes its calls.
         let (old, entries, graphs) = {
@@ -445,6 +495,8 @@ impl Dirs {
                 .iter()
                 .filter_map(|t| t["name"].as_str().map(str::to_owned))
                 .collect();
+            loaded.commands = commands;
+            loaded.ledgers = checked.ledgers.clone();
             (
                 std::mem::replace(&mut loaded.process, process),
                 loaded.entries.clone(),

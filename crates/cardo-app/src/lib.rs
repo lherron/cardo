@@ -303,6 +303,14 @@ where
         self
     }
 
+    /// A kernel variable `name` with `value`, which every module's command
+    /// bindings may name as `{name}` (lattice §3.5.1). `module` is the
+    /// module's own directory and is not settable.
+    pub fn command_var(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.openings.command_var(name.into(), value.into());
+        self
+    }
+
     /// The interpreter a directory's handler process and programs start
     /// from; `<prefix>/lib/<binary>/runtime.json` by default (programs v1
     /// §3), or `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE`.

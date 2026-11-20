@@ -224,6 +224,7 @@ fn nvext_declarations() -> ProviderDeclarations {
         live_until: None,
     });
     provider.operations.push(OperationDeclaration {
+        errors: Vec::new(),
         replaces: Vec::new(),
         long: false,
         timeout: None,
@@ -281,6 +282,7 @@ fn nvext_declarations() -> ProviderDeclarations {
         examples: Vec::new(),
     });
     provider.operations.push(OperationDeclaration {
+        errors: Vec::new(),
         replaces: Vec::new(),
         long: false,
         timeout: None,
@@ -372,6 +374,7 @@ fn nvingest_declarations() -> ProviderDeclarations {
         live_until: None,
     });
     provider.operations.push(OperationDeclaration {
+        errors: Vec::new(),
         replaces: Vec::new(),
         long: false,
         timeout: None,

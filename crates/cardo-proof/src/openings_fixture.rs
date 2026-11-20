@@ -126,6 +126,13 @@ pub fn run() -> Exit {
     for directory in directories {
         app = app.dir(directory);
     }
+    // `--var NAME=VALUE`: a kernel variable for command bindings (§3.5.1).
+    let argv: Vec<String> = std::env::args().collect();
+    for pair in argv.windows(2).filter(|pair| pair[0] == "--var") {
+        if let Some((name, value)) = pair[1].split_once('=') {
+            app = app.command_var(name, value);
+        }
+    }
     if let Some(records) = records {
         app = app.own_requirements(records);
     }

@@ -55,6 +55,7 @@ import uuid
 __all__ = ["operation", "Graph", "Node", "Proposal", "Refusal"]
 
 _ON_GRAPH = object()
+_UNSET = object()
 _DECLARED = []
 
 
@@ -72,9 +73,9 @@ class Refusal(Exception):
         self.details = dict(details or {})
 
 
-def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None,
-              long=False, idempotency=None, timeout=None, replaces=None, *,
-              inputs=None, output=None):
+def operation(name, effect=_UNSET, graph=_ON_GRAPH, example=None, examples=None,
+              long=_UNSET, idempotency=None, timeout=None, replaces=None, *,
+              inputs=None, output=None, errors=None):
     """Declare `name` as an operation this function answers.
 
     `effect` is "write" or "read". `graph=None` makes it unfenced: it is
@@ -89,15 +90,27 @@ def operation(name, effect="write", graph=_ON_GRAPH, example=None, examples=None
     Schemas are copied. Parameter prose, requiredness and nullability still come
     from the signature and docstring; overrides may narrow the inferred shape.
     Omitted output stays opaque json; return annotations do not infer it.
+    `errors` lists the refusal codes it may return: [{code, description}].
+
+    When an interface file of the module defines `name` (lattice §3.5.1),
+    the definition is the declaration: give only `name`, and any field the
+    decorator does give must equal the definition's.
     """
+    given = {key for key, value in (("effect", effect), ("long", long)) if value is not _UNSET}
+    given |= {key for key, value in (("example", example), ("examples", examples),
+                                      ("idempotency", idempotency), ("timeout", timeout),
+                                      ("replaces", replaces), ("inputs", inputs),
+                                      ("output", output), ("errors", errors)) if value is not None}
+    if graph is not _ON_GRAPH:
+        given.add("graph")
 
     def declare(function):
         _DECLARED.append({
-            "name": name, "effect": effect, "graph": graph, "example": example,
-            "examples": examples, "long": long, "idempotency": idempotency,
-            "timeout": timeout, "replaces": list(replaces or []), "function": function,
-            "inputs": inputs, "output": output,
-            "file": inspect.getsourcefile(function) or "",
+            "name": name, "effect": "write" if effect is _UNSET else effect, "graph": graph,
+            "example": example, "examples": examples, "long": False if long is _UNSET else long,
+            "idempotency": idempotency, "timeout": timeout, "replaces": list(replaces or []),
+            "function": function, "inputs": inputs, "output": output, "errors": errors,
+            "given": given, "file": inspect.getsourcefile(function) or "",
         })
         function.__cardo_operation__ = name
         return function
@@ -362,16 +375,106 @@ def _violation(path, rule, message, fix):
     return {"path": path, "rule": rule, "message": message, "fix": fix}
 
 
-def _declare(entry, directory, base, app=None):
+def _own_prefix(name, directory, app, reserved):
+    """Whether `name` is under the module's own name or, for one of a
+    kernel's own modules, under any interface that is not reserved."""
+    if not isinstance(name, str):
+        return False
+    if name.startswith(directory + "."):
+        return True
+    first, _, rest = name.partition(".")
+    return bool(app) and bool(rest) and first not in reserved
+
+
+def _defined(entry, definition, where):
+    """The declaration an interface definition gives a handler, or its
+    violations: `definition_mismatch` for each decorator field that differs,
+    and for a signature that cannot take every input field by keyword."""
+    name, function = entry["name"], entry["function"]
+    bad = []
+
+    def mismatch(field, message):
+        fix = (f"take every input field of interfaces/{name.split('.')[0]}.json's {name} as a keyword "
+               "parameter (or **kwargs), and no other required parameter") if field == "signature" else (
+               f"remove {field} from @operation: interfaces/{name.split('.')[0]}.json defines it")
+        bad.append(_violation(f"{where}.{field}", "definition_mismatch", f"{name}: {message}", fix))
+
+    given = entry.get("given", set())
+    unfenced = definition.get("fences") == "none"
+    long = bool(definition.get("long", False))
+    if "effect" in given and entry["effect"] != definition.get("effect", "write"):
+        mismatch("effect", f"effect {entry['effect']!r} differs from the definition's {definition.get('effect', 'write')!r}")
+    if "graph" in given and (entry["graph"] is None) != unfenced:
+        mismatch("graph", "graph=None differs from the definition's fences")
+    if "long" in given and bool(entry["long"]) != long:
+        mismatch("long", f"long={entry['long']!r} differs from the definition")
+    if "timeout" in given and entry["timeout"] != definition.get("timeout"):
+        mismatch("timeout", "timeout differs from the definition")
+    if "idempotency" in given:
+        field = entry["idempotency"] if isinstance(entry["idempotency"], str) else (entry["idempotency"] or {}).get("field")
+        if field != (definition.get("idempotency") or {}).get("field"):
+            mismatch("idempotency", "idempotency differs from the definition")
+    if "example" in given or "examples" in given:
+        examples = list(entry["examples"] or [])
+        if entry["example"] is not None:
+            examples.insert(0, {"args": entry["example"]})
+        if examples != definition.get("examples", []):
+            mismatch("examples", "examples differ from the definition")
+    if "replaces" in given and list(entry["replaces"]) != definition.get("replaces", []):
+        mismatch("replaces", "replaces differs from the definition")
+    if "output" in given and entry["output"] != definition.get("output"):
+        mismatch("output", "output differs from the definition")
+    if "errors" in given and list(entry["errors"]) != definition.get("errors", []):
+        mismatch("errors", "errors differ from the definition")
+    fields = (definition.get("input") or {}).get("fields") or {}
+    if "inputs" in given:
+        for field, schema in (entry["inputs"] or {}).items():
+            want = {k: v for k, v in (fields.get(field) or {}).items() if k != "description"}
+            have = {k: v for k, v in (schema or {}).items() if k != "description"} if isinstance(schema, dict) else schema
+            if have != want:
+                mismatch(f"inputs.{field}", f"input {field!r} differs from the definition")
+    parameters = list(inspect.signature(function).parameters.values())
+    context = any(p.name == "ctx" for p in parameters)
+    entry["context"] = context
+    if long and not context:
+        bad.append(_violation(where, "context_parameter", f"{name} takes no context",
+                              "add a parameter named ctx"))
+    parameters = [p for p in parameters if p.name != "ctx"]
+    if not unfenced:
+        if not parameters or parameters[0].kind not in (parameters[0].POSITIONAL_ONLY,
+                                                       parameters[0].POSITIONAL_OR_KEYWORD):
+            bad.append(_violation(where, "graph_parameter", f"{name} takes no graph parameter",
+                                  "make the first parameter `graph: Graph`; the definition takes a graph"))
+        else:
+            parameters = parameters[1:]
+    keywords = {p.name for p in parameters if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)}
+    any_keyword = any(p.kind is p.VAR_KEYWORD for p in parameters)
+    for field in fields:
+        if field not in keywords and not any_keyword:
+            mismatch("signature", f"the handler cannot take input field {field!r} by keyword")
+    for p in parameters:
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty and p.name not in fields:
+            mismatch("signature", f"parameter {p.name!r} is required and the definition has no such field")
+    entry["graph"] = None if unfenced else _ON_GRAPH
+    entry["long"] = long
+    entry["effect"] = definition.get("effect", "write")
+    declaration = copy.deepcopy(definition)
+    declaration["fences"] = "none" if unfenced else "graph"
+    return declaration, bad
+
+
+def _declare(entry, directory, base, app=None, definitions=None, reserved=()):
     """One operation's declaration, or its violations."""
     name, function = entry["name"], entry["function"]
     where = f"{os.path.relpath(entry['file'], base) if entry['file'] else 'operations'}:{function.__name__}"
+    if definitions and isinstance(name, str) and name in definitions:
+        return _defined(entry, definitions[name], where)
     bad = []
-    if not isinstance(name, str) or not any(name.startswith(prefix + ".") for prefix in (directory, app) if prefix):
+    if not _own_prefix(name, directory, app, reserved):
         bad.append(_violation(where, "foreign_prefix",
                               f"operation {name!r} is not named {directory}.<operation>",
                               f"name it {directory}.{function.__name__}: every declaration in the "
-                              f"directory carries its name {directory!r}; only the app's own directories may use the app's name"))
+                              f"directory carries its name {directory!r}; only a kernel's own modules may use another interface"))
     if entry["effect"] not in ("read", "write"):
         bad.append(_violation(where, "invalid_effect", f"effect {entry['effect']!r} is not read or write",
                               "declare effect=\"read\" or effect=\"write\""))
@@ -491,6 +594,8 @@ def _declare(entry, directory, base, app=None):
         declaration["replaces"] = entry["replaces"]
     if examples:
         declaration["examples"] = examples
+    if entry.get("errors"):
+        declaration["errors"] = list(entry["errors"])
     return declaration, bad
 
 
@@ -574,7 +679,8 @@ class _Process:
                     "checks belong in checks/*.py", "move the @check declaration from operations/ into checks/"))
                 del declared_checks[before_checks:]
             for entry in _DECLARED[before:]:
-                declaration, bad = _declare(entry, directory, base, args.get("app"))
+                declaration, bad = _declare(entry, directory, base, args.get("app"),
+                                            args.get("definitions") or {}, set(args.get("reserved") or ()))
                 violations.extend(bad)
                 if declaration["name"] in self.handlers:
                     violations.append(_violation(f"operations/{file}", "duplicate_operation",
@@ -584,7 +690,7 @@ class _Process:
                 self.handlers[declaration["name"]] = (entry, declaration)
                 declarations.append(declaration)
         from cardo.checks import load as load_checks
-        self.checks, bad = load_checks(base, directory, args.get("app"), captured)
+        self.checks, bad = load_checks(base, directory, args.get("app"), captured, set(args.get("reserved") or ()))
         violations.extend(bad)
         from cardo.rules import load as load_rules
         self.rules, bad = load_rules(base, sources=captured)

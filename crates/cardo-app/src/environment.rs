@@ -220,8 +220,20 @@ pub fn check(root: &Path, dir: &Path) -> Vec<Value> {
 
 /// Offline own-directory admission for `cardo check --app`.
 pub fn check_for_app(root: &Path, dir: &Path, app: Option<&str>) -> Vec<Value> {
+    check_with_vars(root, dir, app, &std::collections::BTreeMap::new()).0
+}
+
+/// Offline admission with the kernel variables `vars` resolved as `serve`
+/// would resolve them: the violations, and each variable a command binding
+/// names that `vars` does not supply (lattice §3.5.1).
+pub fn check_with_vars(
+    root: &Path,
+    dir: &Path,
+    app: Option<&str>,
+    vars: &std::collections::BTreeMap<String, String>,
+) -> (Vec<Value>, Vec<String>) {
     match fs::canonicalize(dir) {
-        Ok(dir) => super::dir::validate(root, &dir, app),
-        Err(e) => vec![io(e)],
+        Ok(dir) => super::dir::validate(root, &dir, app, vars),
+        Err(e) => (vec![io(e)], Vec::new()),
     }
 }

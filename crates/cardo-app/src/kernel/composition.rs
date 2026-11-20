@@ -564,6 +564,7 @@ impl AppShared {
                 || !openings.own_dirs.is_empty()
                 || openings.python.is_some()
                 || openings.own_requirements.is_some()
+                || !openings.command_vars.is_empty()
                 || openings.owners.is_some()
                 || openings.store.is_some())
         {

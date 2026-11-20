@@ -132,6 +132,38 @@ pub(crate) const ERRORS: &[(&str, &str)] = &[
         "the call's directory is stopping; wait for it to load before calling again",
     ),
     (
+        "operation_unimplemented",
+        "an interface file defines an operation that nothing in its module implements",
+    ),
+    (
+        "command_template_invalid",
+        "a command binding's argv, flags, options, exit lists or timeout are not valid for its operation",
+    ),
+    (
+        "command_var_unknown",
+        "a command binding names a kernel variable this kernel does not supply",
+    ),
+    (
+        "command_executable_relative",
+        "a command binding's executable is not an absolute path after substitution",
+    ),
+    (
+        "command_graph_operation",
+        "a command binding implements an operation that takes a graph; a command takes fences: none",
+    ),
+    (
+        "definition_mismatch",
+        "a Python handler declares a field that differs from its interface definition",
+    ),
+    (
+        "command_output_invalid",
+        "the command's stdout was not the JSON its exit code requires; inspect its effect before retrying",
+    ),
+    (
+        "command_failed",
+        "the command exited outside its ok and refuse lists, or died by a signal; inspect its effect before retrying",
+    ),
+    (
         "unknown_target",
         "an upsert's {type, key} target names no live node at that point in the batch",
     ),
@@ -1358,13 +1390,18 @@ pub(crate) fn built_in_names() -> Vec<String> {
 }
 
 /// One provider operation in the wire discovery shape, including defaults.
+/// `errors` is present only when the operation declares some (3.8).
 pub(crate) fn operation(provider: &str, d: &OperationDeclaration) -> Value {
-    json!({
+    let mut entry = json!({
         "name": d.name, "provider": provider, "kind": tag(d.kind),
         "fences_on": tag(d.fences), "effect": tag(d.effect), "description": d.description,
         "input": d.input, "output": d.output, "idempotency": d.idempotency,
         "long": d.long, "timeout": d.timeout, "reports_catch_up": d.reports_catch_up, "holds": d.holds, "examples": d.examples,
-    })
+    });
+    if !d.errors.is_empty() {
+        entry["errors"] = json!(d.errors);
+    }
+    entry
 }
 
 /// Every guide in `snapshot`, `{name, provider, text}`, by name.

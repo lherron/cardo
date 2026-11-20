@@ -104,6 +104,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
         .expect("binding");
     let mut provider = ProviderDeclarations::new("demo", "1");
     provider.operations.push(OperationDeclaration {
+        errors: Vec::new(),
         replaces: Vec::new(),
         long: false,
         timeout: None,

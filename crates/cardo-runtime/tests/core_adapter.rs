@@ -214,6 +214,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     });
     provider.operations = vec![
         OperationDeclaration {
+            errors: Vec::new(),
             replaces: Vec::new(),
             long: false,
             timeout: None,
@@ -232,6 +233,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            errors: Vec::new(),
             replaces: Vec::new(),
             long: false,
             timeout: None,
@@ -253,6 +255,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            errors: Vec::new(),
             replaces: Vec::new(),
             long: false,
             timeout: None,
@@ -271,6 +274,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            errors: Vec::new(),
             replaces: Vec::new(),
             long: false,
             timeout: None,
@@ -292,6 +296,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     value(call(&client, "registry.enable", provider.to_json()));
     let mut crash = ProviderDeclarations::new("crash", "1");
     crash.operations.push(OperationDeclaration {
+        errors: Vec::new(),
         replaces: Vec::new(),
         long: false,
         timeout: None,
@@ -312,6 +317,7 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     value(call(&client, "registry.enable", crash.to_json()));
     let mut cancel_provider = ProviderDeclarations::new("cancel", "1");
     cancel_provider.operations.push(OperationDeclaration {
+        errors: Vec::new(),
         replaces: Vec::new(),
         long: false,
         timeout: None,
@@ -691,6 +697,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
     });
     provider.operations = vec![
         OperationDeclaration {
+            errors: Vec::new(),
             replaces: Vec::new(),
             long: false,
             timeout: None,
@@ -709,6 +716,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            errors: Vec::new(),
             replaces: Vec::new(),
             long: false,
             timeout: None,
@@ -730,6 +738,7 @@ fn lane_runtime() -> (RuntimeOwner, KernelClient, ProviderDeclarations) {
             examples: Vec::new(),
         },
         OperationDeclaration {
+            errors: Vec::new(),
             replaces: Vec::new(),
             long: false,
             timeout: None,

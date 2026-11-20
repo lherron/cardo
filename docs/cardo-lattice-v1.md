@@ -1,6 +1,6 @@
 # cardo lattice v1: apps extend cardo, one CLI, discovery as the help
 
-Status: canonical design, complete. Every gate of §12 passed and every product in §11 is on protocol 3; protocol 2 was retired at `151f93f` (2026-11-19). The current protocol is 3.7 (`protocol-3.7`); products pin `lattice-v1.1` or `lattice-v1.2`. Sections 0–15 describe the contract and its current boundaries; Appendix A preserves revision history and Appendix B records the protocol-3.0 gates. The wire contract is `cardo-wire-v3.md`; the Rust and directory authoring paths are in `cardo-app-guide.md`.
+Status: canonical design, complete. Every gate of §12 passed and every product in §11 is on protocol 3; protocol 2 was retired at `151f93f` (2026-11-19). The current protocol is 3.8 (`protocol-3.8`); products pin `lattice-v1.1` or `lattice-v1.2`. Sections 0–15 describe the contract and its current boundaries; Appendix A preserves revision history and Appendix B records the protocol-3.0 gates. The wire contract is `cardo-wire-v3.md`; the Rust and directory authoring paths are in `cardo-app-guide.md`.
 
 Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
 
@@ -230,7 +230,7 @@ This is slower than Rust rules: one process round trip per commit. That is the a
 
 The watcher compares bytes with the last loaded declarations (`dir/reload.rs`, `dir/watch.rs`). A no-change reload is a no-op; a refused change emits `registry.reloaded` with `outcome: refused` and the serving generation.
 
-This is the hot level of the reload contract (§3.6). The kernel watches `app.json`, `types/`, `operations/`, `checks/`, `migrations/`, `ledgers/`, `rules.py` and `guides/` of each loaded directory. On a change it loads that directory's new declarations in a fresh handler process and issues one `registry.reload`. A graph, feed or ledger added to the directory is opened, started or declared by that reload; one removed is closed, stopped or no longer declared, and what it saved is kept. A change under `programs/` is the warm level, and restarts only that program. `requirements.txt` is not watched; it is compared at each reload of its directory, and a difference refuses that reload (§3.7).
+This is the hot level of the reload contract (§3.6). The kernel watches `app.json` (its `implements` among it), `types/`, `interfaces/`, `operations/`, `checks/`, `migrations/`, `ledgers/`, `rules.py`, `guides/` and, recursively, `data/` (§3.5.1) of each loaded directory. On a change it loads that directory's new declarations in a fresh handler process and issues one `registry.reload`. A graph, feed or ledger added to the directory is opened, started or declared by that reload; one removed is closed, stopped or no longer declared, and what it saved is kept. A change under `programs/` is the warm level, and restarts only that program. `requirements.txt` is not watched; it is compared at each reload of its directory, and a difference refuses that reload (§3.7).
 
 For a hot change:
 
@@ -238,6 +238,68 @@ For a hot change:
 - A load that succeeds raises the generation. Stages in flight at the old generation refuse `registry_generation_moved`, as today.
 - A type whose schema changed is checked against the nodes that exist (§3.9). A change no stored node fails is hot. A change some nodes fail needs a raised `schema_version` and a migration, and without them the reload is refused.
 - `cardo <app> reload` forces the same path.
+
+### 3.5.1 Interfaces and command bindings (protocol 3.8)
+
+As built (T-14132; `dir/interfaces.rs`, `dir/commands.rs`, `cardo_execution::command`). A module defines operations as data and may implement them by running an executable, with no Rust and no Python, and changes them on a running kernel:
+
+```
+workflows/transcription/
+  app.json                  "implements" binds an operation to a command
+  interfaces/sp.json        defines sp.queue_episode
+  data/pipeline.json        watched; a change raises the generation
+```
+
+**Interface files.** `interfaces/<interface>.json` is `{"operations": {"<rest>": {...}}}`. The file's stem is the interface and each key is the rest of the operation's name, so `interfaces/sp.json` key `queue_episode` defines `sp.queue_episode`. A definition takes the fields of a provider's operation declaration (`OperationDeclaration`) with the same meanings and defaults, minus `name`, plus optional `errors: [{code, description}]`, the refusal codes the operation may return, which discovery lists on the operation. `fences` defaults to `graph`, as everywhere. The file is closed at every level: an unknown key refuses the load `unknown_field`. A definition is its module provider's own declaration; the module stays one provider (`<kernel>.<module>` for an own module, `<module>` otherwise).
+
+Every operation an interface file defines is implemented in the same module, by a command binding or by a Python handler, or the load refuses `operation_unimplemented`. One implemented by both refuses `duplicate_operation`, as does one defined twice across a kernel's modules.
+
+**Naming.** A portable module defines only the interface of its own name. A kernel's own module (§3.13) may define any interface that is not reserved, and several own modules may share one interface. The same rule names an own module's Python handlers, types and checks. Reserved, refused `name_reserved`: `cardo`, the first name part of every operation the base provider or the kernel host serves (`kernel`, `call`, `graph`, `node`, `registry` and the rest, computed from their declarations), and every name in `cardo_app::RESERVED_NAMES`. A product's own Rust built-ins do not reserve their interface: `sp.project` stays in signal-pipeline's Rust while its modules define other `sp.*` operations.
+
+**Command bindings.** `app.json`'s optional `implements` maps an operation this module defines to its implementation. The one kind is `command`:
+
+```json
+"implements": {
+  "sp.queue_episode": {"command": {
+    "argv": ["{cli}", "queue", "request", "--episode-id", "{episode_id}", "--json"],
+    "flags": {"download": "--download"},
+    "options": {},
+    "stdin": "none",
+    "ok_exit": [0, 1, 4],
+    "refuse_exit": [3],
+    "timeout_s": 300,
+    "cwd": "{module}",
+    "env": {"NO_COLOR": "1"}
+  }}
+}
+```
+
+- `argv` is a non-empty list of strings; nothing runs a shell. `argv[0]` is an absolute path or begins with a kernel variable, and after substitution is absolute, or the load refuses `command_executable_relative`. Nothing is looked up on `PATH`.
+- `{field}` names an input field. It is a whole element and names a required, non-nullable `string`, `integer`, `number` or `enum` field, which renders as its string or decimal form. `flags` maps a `boolean` field to a flag emitted when it is true; `options` maps a scalar field to a flag and its value, emitted when present and not null. Both may name nullable fields; null omits them. They follow `argv`, flags then options, each in field-name order. Any other field kind goes on stdin: `"stdin": "args"` writes the call's arguments as one JSON object and closes it (`none`, the default, gives no stdin).
+- **Kernel variables** are `{module}`, the module's directory, and whatever the kernel supplies: `App::command_var(name, value)` in Rust, `cardo serve DIR --var NAME=VALUE` (repeatable) for the generic kernel. One may sit anywhere in an argv element, `cwd` or an `env` value, as in `"{module}/bin/tool"`. A variable is visible to every module the kernel loads. A name that is neither an input field nor a supplied variable refuses `command_var_unknown`, naming how to supply it. `{{` and `}}` are literal braces.
+- `command_template_invalid` refuses a malformed brace, a field inside a larger element, a name that is both a field and a variable, a field of the wrong kind or requiredness, a missing or non-positive `timeout_s`, an exit code in both `ok_exit` and `refuse_exit`, an `implements` key no interface file of the module defines, and a long definition that sets `timeout` (its binding's `timeout_s` is the timeout discovery shows). `cwd` defaults to `{module}` and must be absolute.
+- A command implements only an operation with `fences: none`; binding one that takes a graph refuses `command_graph_operation`. A command is given no snapshot and proposes no edits.
+
+**A call.** Every command call is a tracked call, long or not: admitted against `limits.long_calls`, announced by `call.started` and `call.ended`, listed by `call.list`, and stopped by `call.cancel`, by its deadline (`timeout_s`) and by unloading the module. The child runs in a process group of its own, in `cwd`, with the kernel's environment plus `env`; a cancel, a timeout and the end of the call kill the whole group. `long` and `holds` keep their discovery meanings; a short definition's deadline is enforced and not published.
+
+| The command | The caller gets |
+|---|---|
+| exits in `ok_exit` (default `[0]`) with exactly one JSON object on stdout | that object as the result, checked against the output schema |
+| exits in `ok_exit` with anything else on stdout, or writes more than 16 MiB | `command_output_invalid`, `effect: unknown` |
+| exits in `refuse_exit` (default `[]`) with `{"error": {code, message, details?, effect?}}`, `code` listed in the definition's `errors` | that refusal, `effect: unknown` unless the command says `"effect": "none"` |
+| exits in `refuse_exit` with any other stdout or an unlisted code | `command_output_invalid`, `effect: unknown` |
+| exits with any other code, or dies by a signal | `command_failed`, `details: {exit_code` or `signal, stderr_tail, effect: unknown}` (the last 2048 bytes of stderr) |
+| passes `timeout_s`, or is cancelled | `call_timeout` or `call_cancelled`, `effect: unknown` |
+
+Key release follows the effect as for every refusal (wire v3 §16). The kernel never repeats a command call.
+
+**A Python handler for a defined operation.** `@operation("sp.foo")` with only the name takes its whole declaration from the interface file. A field the decorator does give must equal the definition's, and the handler's signature must take every input field by keyword (by name or `**kwargs`) and require no other, or the load refuses `definition_mismatch`, naming the field. A handler with no definition is declared as before; it may also declare `errors=[...]`.
+
+**Hot.** `interfaces/*.json` and `implements` are in the hot set (§3.5): a change reloads the module through one `registry.reload`, and a change refused before the publish leaves its previous declarations serving. A command call in flight when its binding changes or goes runs to its end under the binding it started with. A hot reload activates ledgers only when the module's ledger declarations changed, so no edit to interfaces, `implements` or `data/` meets a step after the publish that can refuse. `data/`, when a module has it, is watched recursively, ignoring dotfiles and `__pycache__` and not following symlinks; any other change under it reloads the module and raises the generation though no declaration changed. Handlers read it through the module's directory. A module without `data/` sees no change (§3.14's "no resource watcher" holds for it).
+
+**Offline.** `cardo check DIR [--app NAME] [--var NAME=VALUE]...` checks interface files and bindings with the loader's code. A kernel variable other than `{module}` that no `--var` supplies is listed under `unresolved_vars`, not refused, and its executable is not resolved.
+
+**Explicitly unsupported.** A shell, or an input field inside a larger argv element. An object, array, map, json, reference or file argument in argv (use `"stdin": "args"`). A command implementing an operation that takes a graph. Progress, streaming output or partial results from a command. An executable found on `PATH`. A definition implemented in another module or by a built-in (several providers, T-14135). Listing definitions that nothing implements (T-14135). Retrying a command call. A provider read (§9.5) of a command-bound operation. A managed-store failure while activating changed ledger declarations on a hot reload, including one whose watcher batch also changes interfaces, `implements` or `data/`: that ordering is unchanged and the step is skipped only when ledger declarations are unchanged.
 
 ### 3.6 The reload contract, for every kernel
 
@@ -247,7 +309,7 @@ As built (T-13566): the hot and warm levels are cardo-app's for every directory 
 
 | Level | What changed | What happens | What a client sees |
 |---|---|---|---|
-| **Hot** | Declarations, Python handlers, guides in a loaded directory | Fresh program process, one `registry.reload` | Same pid and incarnation; `generation` rises; stages at the old generation refuse `registry_generation_moved` |
+| **Hot** | Declarations (types, interface files, `implements`), Python handlers, guides and `data/` in a loaded directory | Fresh program process, one `registry.reload` | Same pid and incarnation; `generation` rises; stages at the old generation refuse `registry_generation_moved` |
 | **Warm** | A long-running program's file | The kernel stops that program and starts it again (programs v1 §2) | Its operations answer `program_unavailable` until it is back; everything else is untouched |
 | **Cold** | Rust: rules, Rust handlers, the kernel itself | The process restarts (`cardo <mount> restart`, §5.2) | A new `incarnation`; fences answer `stale_session`; subscriptions end and are taken again (wire v2 §3.5) |
 
@@ -940,7 +1002,7 @@ The current selector supports neutral App/Derived provider bindings only (empty 
 
 **Amended (Lance agreed 2026-11-15):** the one-collective-rev ruling (`docs/decisions.md` §5.4) is replaced. Kernels are separate processes, so the wire is the contract between them, and library revs float.
 
-- Discovery and the registry record carry `protocol: {major, minor}`. The current implementation is 3.7; the original baseline is 3.0.
+- Discovery and the registry record carry `protocol: {major, minor}`. The current implementation is 3.8; the original baseline is 3.0.
 - 3.0 froze at `protocol-3.0` (`c363992`). Subsequent additive wire changes are minors; existing tags never move.
 - **3.1:** optional directory/provider and type `metadata`, provider `checks: [{name}]`, directory support for type `validate` with named checks, and `check_missing` (§3.13–§3.15). Own-directory naming and prepared checks are the corresponding Rust/loader openings; they introduce no separate request member. Full discovery carries metadata; the card points to it.
 - **3.2:** optional top-level request `target`; declared non-base `args.target` remains an operation input (§5.8). CLI and Python clients use the top-level fence on 3.2+ and legacy placement for older kernels. Maintained derived resources and owner composition add Rust APIs without another wire minor (§9.2.2, §9.5.1).
@@ -949,6 +1011,7 @@ The current selector supports neutral App/Derived provider bindings only (empty 
 - **3.5:** per-graph explicit-save persistence facts, save destination locks, optional `graph.save copy`, guarded `graph.close` and same-id `graph.open replace` (wire v3 §8.1).
 - **3.6:** optional existing whole-graph outer fence binds save/save-as/copy to observed state at owner execution; unfenced behavior and P2 fenced refusal remain unchanged (wire v3 §8.2).
 - **3.7:** optional same-state `history: {undo_depth, redo_depth}` on `graph.inspect`, each `resync` graph, native graph readbacks and directory graph snapshots (Python `graph.history`, `None` when unavailable); retained counts under the existing history policy, no ownership or reservation, undo/redo admission unchanged (wire v3 §6.1). Directory author: `graph.history` in any graph handler. Users: every attached editor before its first receipt; Arris folds, direction/lane choice and measured fix/search first.
+- **3.8:** optional operation `errors: [{code, description}]`, and the refusal codes of interfaces and command bindings: `operation_unimplemented`, `command_template_invalid`, `command_var_unknown`, `command_executable_relative`, `command_graph_operation`, `definition_mismatch`, `command_output_invalid`, `command_failed` (§3.5.1). Module author: operations defined as data in `interfaces/*.json` and implemented by an executable through `implements`, changed on a running kernel. Users: signal-pipeline's own modules (its T-14127); any portable module whose implementation is an executable.
 - A minor version adds: operations, optional fields, error codes. A client ignores what it does not know. A major version changes or removes.
 - A minor request states what a directory author gets and who else uses it (§0, ruled 2026-11-17). The next schema-nullability request gets one rule for every schema node, not a fourth spelling.
 - The CLI and `cardo.mount` refuse a kernel whose major differs, with one line: which side is older and the command that moves it.

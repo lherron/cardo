@@ -24,7 +24,9 @@
 //! the old and is enabled by one `registry.reload`, and a changed program
 //! restarts alone.
 
+mod commands;
 mod feeds;
+pub(crate) mod interfaces;
 pub(crate) mod ledger;
 mod long;
 pub(crate) mod process;
@@ -172,6 +174,11 @@ struct Loaded {
     operations: Vec<String>,
     types: Vec<String>,
     process: Option<Arc<HandlerProcess>>,
+    /// Its command bindings, when it has any.
+    commands: Option<Arc<commands::Commands>>,
+    /// The ledger declarations serving, which a reload activates again
+    /// only when they change.
+    ledgers: Vec<Value>,
     programs: Vec<Program>,
     feeds: Vec<Program>,
     loaded_at: String,
@@ -204,6 +211,10 @@ pub(crate) struct Dirs {
     pin: Mutex<Option<Pin>>,
     /// Handler processes waiting for `registry.enable` to take them.
     staged: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
+    /// Command bindings waiting for `registry.enable` to take them.
+    staged_commands: Mutex<BTreeMap<String, Arc<commands::Commands>>>,
+    /// The kernel variables command bindings may name.
+    pub(crate) vars: BTreeMap<String, String>,
     staged_rules: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     rule_processes: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
     staged_programs: programs::Staged,
@@ -251,6 +262,8 @@ impl Dirs {
             pending_installs: Mutex::default(),
             pin: Mutex::new(None),
             staged: Arc::default(),
+            staged_commands: Mutex::default(),
+            vars: BTreeMap::new(),
             rule_processes: Arc::default(),
             staged_rules: Arc::default(),
             staged_programs: Arc::default(),
@@ -273,7 +286,40 @@ impl Dirs {
     }
 
     fn check(&self, dir: &Path) -> Result<Checked, Refused> {
-        check_for(dir, self.own_app(dir))
+        let vars = interfaces::Vars {
+            values: self.vars.clone(),
+            offline: false,
+        };
+        check_for(dir, self.own_app(dir), &vars)
+    }
+
+    /// The bindings a load or reload stages for `registry.enable`.
+    fn commands_for(
+        &self,
+        name: &str,
+        dir: &Path,
+        checked: &Checked,
+    ) -> Option<Arc<commands::Commands>> {
+        (!checked.interfaces.bindings.is_empty()).then(|| {
+            Arc::new(commands::Commands {
+                name: name.into(),
+                bindings: checked.interfaces.bindings.clone(),
+                calls: self.calls.clone(),
+                limit: long_calls(dir),
+            })
+        })
+    }
+
+    fn candidate_commands(&self, provider: &str) -> Option<Arc<commands::Commands>> {
+        lock(&self.staged_commands)
+            .get(provider)
+            .cloned()
+            .or_else(|| {
+                lock(&self.loaded)
+                    .values()
+                    .find(|loaded| self.provider_name(&loaded.name, &loaded.path) == provider)
+                    .and_then(|loaded| loaded.commands.clone())
+            })
     }
 
     fn provider_name(&self, name: &str, dir: &Path) -> String {
@@ -285,6 +331,16 @@ impl Dirs {
         &self,
         provider: &str,
     ) -> Option<cardo_runtime::core_adapter::WorkerFactory> {
+        if let Some(commands) = self.candidate_commands(provider) {
+            let process = self.candidate_process(provider);
+            return Some(Arc::new(move || {
+                let inner = process.clone().map(|process| {
+                    Box::new(process::Call::new(process))
+                        as Box<dyn cardo_runtime::core_adapter::WorkerCall>
+                });
+                Box::new(commands::Call::new(commands.clone(), inner))
+            }));
+        }
         if let Some(process) = self.candidate_process(provider) {
             return Some(Arc::new(move || {
                 Box::new(process::Call::new(process.clone()))
@@ -536,6 +592,7 @@ impl Dirs {
         name: &str,
         dir: &Path,
         graphs: &[Value],
+        definitions: &Value,
     ) -> Result<(Arc<HandlerProcess>, process::Loaded), Refused> {
         let pin = self.interpreter(dir)?;
         HandlerProcess::start(Launch {
@@ -551,12 +608,9 @@ impl Dirs {
             socket: self.socket.clone(),
             ledgers: self.ledgers.config(name),
             calls: self.calls.clone(),
-            limit: std::fs::read(dir.join("app.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                .and_then(|app| app["limits"]["long_calls"].as_u64())
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(8),
+            limit: long_calls(dir),
+            definitions: definitions.clone(),
+            reserved: json!(interfaces::reserved()),
             sources: process::sources(dir).map_err(|failure| {
                 Refused::from_failure(
                     dir,
@@ -709,7 +763,8 @@ impl Dirs {
         // The handler process, when the directory has Python.
         let mut process = None;
         if process::has_python(&dir) {
-            let (started, loaded) = self.start_process(&name, &dir, &checked.graphs)?;
+            let (started, loaded) =
+                self.start_process(&name, &dir, &checked.graphs, &checked.definitions())?;
             let mut violations = loaded.violations;
             violations.extend(taken.operations(&loaded.operations));
             violations.append(&mut collisions);
@@ -721,7 +776,11 @@ impl Dirs {
             checked.operations = loaded.operations;
             process = Some(started);
         }
+        collisions.extend(checked.bind_operations(&taken));
         if !collisions.is_empty() {
+            if let Some(process) = &process {
+                process.stop();
+            }
             return Err(Refused::new(&dir, collisions));
         }
         if let Err(refused) = checked.check_checks(&dir) {
@@ -742,8 +801,13 @@ impl Dirs {
         if let Some(process) = &process {
             lock(&self.staged).insert(identity.clone(), process.clone());
         }
+        let commands = self.commands_for(&name, &dir, &checked);
+        if let Some(commands) = &commands {
+            lock(&self.staged_commands).insert(identity.clone(), commands.clone());
+        }
         let enabled = send_with_directory(client, "registry.enable", provider, Some(dir.clone()));
         lock(&self.staged).remove(&identity);
+        lock(&self.staged_commands).remove(&identity);
         lock(&self.staged_rules).remove(&identity);
         if let Err(failed) = enabled {
             let refused = match failed {
@@ -814,6 +878,8 @@ impl Dirs {
                 operations,
                 types,
                 process,
+                commands,
+                ledgers: checked.ledgers.clone(),
                 programs,
                 feeds,
                 loaded_at: crate::log::now(),
@@ -1173,9 +1239,27 @@ struct Checked {
     operations: Vec<Value>,
     ledgers: Vec<Value>,
     feeds: Vec<Value>,
+    interfaces: interfaces::Interfaces,
 }
 
 impl Checked {
+    /// Every interface definition, by name, for the handler process: an
+    /// `@operation` of a defined name takes its declaration from here.
+    fn definitions(&self) -> Value {
+        json!(self.interfaces.definitions)
+    }
+
+    /// Adds the command-bound operations to what the handlers declared, and
+    /// returns a violation for each definition nothing implements and each
+    /// bound operation the app already serves.
+    fn bind_operations(&mut self, taken: &Taken) -> Vec<Value> {
+        let mut violations = self.interfaces.unimplemented(&self.operations);
+        let bound = self.interfaces.bound_operations();
+        violations.extend(taken.operations(&bound));
+        self.operations.extend(bound);
+        violations
+    }
+
     fn check_checks(&self, dir: &Path) -> Result<(), Refused> {
         let missing: Vec<Value> = self
             .types
@@ -1234,12 +1318,35 @@ impl Checked {
 }
 
 const APP_FIELDS: &[&str] = &[
-    "name", "version", "protocol", "graphs", "feeds", "python", "limits", "metadata",
+    "name",
+    "version",
+    "protocol",
+    "graphs",
+    "feeds",
+    "python",
+    "limits",
+    "metadata",
+    "implements",
 ];
+
+/// `app.json`'s `limits.long_calls`: the tracked calls a module may run at
+/// once.
+fn long_calls(dir: &Path) -> usize {
+    std::fs::read(dir.join("app.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|app| app["limits"]["long_calls"].as_u64())
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(8)
+}
 const GRAPH_FIELDS: &[&str] = &["graph", "durability", "history"];
 
 /// Reads `dir` with the same admission for live and offline own directories.
-fn check_for(dir: &Path, own_app: Option<&str>) -> Result<Checked, Refused> {
+fn check_for(
+    dir: &Path,
+    own_app: Option<&str>,
+    vars: &interfaces::Vars,
+) -> Result<Checked, Refused> {
     let mut bad = Vec::new();
     let mut push = |path: &str, rule: &str, message: String, fix: &str| {
         bad.push(violation(path, rule, &message, fix))
@@ -1282,7 +1389,7 @@ fn check_for(dir: &Path, own_app: Option<&str>) -> Result<Checked, Refused> {
                 &format!("app.json.{key}"),
                 "unknown_field",
                 format!("app.json has no field {key:?}"),
-                "remove it; app.json takes name, version, protocol, graphs, feeds, python and limits",
+                "remove it; app.json takes name, version, protocol, graphs, feeds, python, limits, metadata and implements",
             );
         }
     }
@@ -1342,9 +1449,15 @@ fn check_for(dir: &Path, own_app: Option<&str>) -> Result<Checked, Refused> {
             None
         }
     };
+    // An own module may name its declarations under any interface that is
+    // not reserved (§3.5.1); any other module only under its own name.
+    let reserved = interfaces::reserved();
     let allowed = |n: &str| {
         n.starts_with(&format!("{name}."))
-            || own_app.is_some_and(|app| n.starts_with(&format!("{app}.")))
+            || own_app.is_some_and(|_| {
+                n.split_once('.')
+                    .is_some_and(|(first, rest)| !rest.is_empty() && !reserved.contains(first))
+            })
     };
     let version = match app.get("version") {
         None => "0.0.0".to_string(),
@@ -1600,10 +1713,24 @@ fn check_for(dir: &Path, own_app: Option<&str>) -> Result<Checked, Refused> {
             ),
         }
     }
+    let interfaces = {
+        let mut push = |path: &str, rule: &str, message: String, fix: &str| {
+            bad.push(violation(path, rule, &message, fix))
+        };
+        interfaces::read(
+            dir,
+            &name,
+            own_app,
+            interfaces::implements(&app),
+            vars,
+            &mut push,
+        )
+    };
     if !bad.is_empty() {
         return Err(Refused::new(dir, bad));
     }
     Ok(Checked {
+        interfaces,
         identity: own_app.map_or_else(|| name.clone(), |app| format!("{app}.{name}")),
         metadata,
         checks: Vec::new(),

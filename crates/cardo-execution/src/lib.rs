@@ -20,6 +20,7 @@
 //! [`ExecutionDomain::Submission`] values carried opaquely from submit to the
 //! executor thread.
 
+pub mod command;
 pub mod error;
 pub mod identity;
 pub mod interpreter;
