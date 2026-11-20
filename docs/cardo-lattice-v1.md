@@ -14,7 +14,7 @@ Rulings by Lance are marked **RULED** with the date. Everything else is this spe
 
 **RULED (Lance, 2026-11-17, after the 3.0 to 3.4 audit, T-13682):** a spec that adds an opening, an API or a wire member states, before review, two things:
 
-- **What a directory author gets.** It names the Python handler, directory declaration or CLI path that reaches the same capability. If none is in the change, it says why and names the follow-up. A capability only Rust can reach is the exception, and the spec argues for it.
+- **What a module author gets.** It names the Python handler, module declaration or CLI path that reaches the same capability. If none is in the change, it says why and names the follow-up. A capability only Rust can reach is the exception, and the spec argues for it.
 - **Who else uses it.** It names a second product or use case. If none exists, the spec marks the change product-sized, and the smallest shape that serves the one product wins over a general mechanism built for it alone.
 
 A change that can't state both doesn't go to review. The 3.1 to 3.4 minors were each sized to one product's need, and the directory path fell behind the Rust path. This rule exists so the next product's conversion can't repeat that.
@@ -48,28 +48,29 @@ Each is a gate in §12. Nothing else in this spec is gated. They are in the orde
 
 **RULED (2026-11-15):** "document" is renamed **graph**. The name cardo stays.
 
+**RULED (Lance, 2026-11-20):** cardo is a kernel and kernel modules. "Directory" was never meant to be a term: it is where a module's files live. Terms below follow that ruling (`docs/decisions.md`); prose elsewhere in this spec is being brought in line, and until it is, read "directory" as module and "app" as kernel. Identifiers (`app.json`, `.dir`, `.own_dir`, `kernel.status.dirs`, `cardo serve DIR`, refusal codes) keep their names.
+
 | Term | Meaning | Replaces |
 |---|---|---|
-| **extend** | What an app does to cardo: cardo runs the lifecycle and the app fills openings. Replaces "embed". | "embed" |
-| **lattice** | What cardo is: the structure programs grow on. Like a bone scaffold, it offers openings (a type, an operation, a handler file, a feed), a program starts small in one and grows, and the lattice stays and carries it. Praesidium is the latticework. Used in prose only; nothing in code or on the wire is named lattice. | — |
-| **app** | One named composition of declarations and handlers from directories, Rust or both. An app runs as one or more instances. | "product", "domain" as a noun for the whole |
-| **directory** | A portable directory is the unit of growth: types, handlers, programs and guides under one name of their own (§3.1, §3.8). A directory is loaded into an app that already runs, or served alone as an app of the same name. Its operations and types keep their names either way. | — |
-| **own directory** | A product package listed by a Rust App with `.own_dir(path)`. It may use the app namespace and persists provider identity `<app>.<directory>`. It is not the unit of growth; claim 2 does not apply. Check its declarations offline with `cardo check DIR --app NAME` (§3.13). | — |
-| **instance** | One running copy of an app, with its own kernel, socket, lock and saved state. An app that runs once has one unnamed instance; an app that runs several names each (`arris:roadmap`, `foundry:cardo`). | — |
-| **kernel** | The running process that serves one instance of an app on one socket. | unchanged |
+| **extend** | What a product's kernel does to cardo: cardo runs the lifecycle and the kernel fills openings. | "embed" |
+| **cardo** | A kernel and kernel modules (RULED 2026-11-20). "Lattice" survives only as this spec's name and its tags. | "lattice" as a description of cardo |
+| **kernel** | What a product builds on cardo and an operator mounts: one named composition of declarations and handlers from modules, Rust or both (the arris kernel, the signal kernel). It runs as one or more instances. The Rust type is still `cardo_app::App` and the manifest still `app.json`. | "app", "product", "domain" as a noun for the whole |
+| **kernel module** (**module**) | The unit of growth: types, operations, handlers, checks, rules, guides and programs under one name of their own (§3.1, §3.8). A module is loaded into a kernel that already runs, or served alone as a kernel of the same name. Its operations and types keep their names either way. Its files live in a directory, which is an implementation detail and not a term of this vocabulary (RULED 2026-11-20). | "directory" |
+| **own module** | A module a product's kernel ships with, listed by its Rust `App` with `.own_dir(path)`. It may use the kernel's namespace and persists provider identity `<kernel>.<module>`. It is not portable; claim 2 does not apply. Check its declarations offline with `cardo check DIR --app NAME` (§3.13). | "own directory" |
+| **instance** | One running copy of a kernel: one process, with its own socket, lock and saved state. A kernel that runs once has one unnamed instance; one that runs several names each (`arris:roadmap`, `foundry:cardo`). | "kernel" for the process |
 | **graph** | A set of typed nodes joined by declared references, under one fence. | "document", `doms` |
 | **node**, **type**, **hierarchy**, **fence**, **receipt**, **revision**, **generation**, **operation** | Unchanged. | — |
-| **provider** | Anyone who contributes declarations to the registry: the base provider `cardo`, an app's own, a program's. | "domain" (as contributor), "extension" |
-| **rules** | An app's whole-graph validation, in Rust (`Rules`) or Python (§3.4). | `Domain` |
+| **provider** | Anyone who contributes declarations to the registry: the base provider `cardo`, a kernel's own Rust, a module, a program. | "domain" (as contributor), "extension" |
+| **rules** | A kernel's whole-graph validation, in Rust (`Rules`) or a module's Python (§3.4). | `Domain` |
 | **handler** | The code behind one operation. | "operation binding" |
-| **program** | A Python child a kernel supervises. It may serve handlers, validate, ingest, or run its own loop. | "worker", "extension", "source" as separate ideas |
-| **feed** | A declared link from a source to a graph through an ingest operation. The source may be another app (§7.1). | "ingest binding" |
+| **program** | A module's Python child that its kernel supervises. It may serve handlers, validate, ingest, or run its own loop. | "worker", "extension", "source" as separate ideas |
+| **feed** | A declared link from a source to a graph through an ingest operation. The source may be another kernel (§7.1). | "ingest binding" |
 | **address** | `{mount, owner?, graph, id}` held in a field another graph declares with the `address` schema kind (§7.1). | "binding" in the ecosystem contract |
 | **owner** | One thread inside a kernel that owns a set of graphs. A kernel has one or several (wire v2 §15). Graph names are unique within an owner, not within a kernel. | unchanged |
-| **mount** | The name an operator addresses: `<app>` for an app's only instance, `<app>:<instance>` otherwise. It is bound to a live kernel socket, in the operator's CLI or in a viewer. | unchanged |
+| **mount** | The name an operator addresses: `<kernel>` for a kernel's only instance, `<kernel>:<instance>` otherwise. It is bound to a live kernel socket, in the operator's CLI or in a viewer. | unchanged |
 | **viewer** | A process that mounts kernels and draws them for a person. Loggia is one. | "host" |
-| **opening**, **service** | An opening is a named place an app puts its own code or declarations (§9.2). A service is the opening for a product's own threads. | "embedding" |
-| **card** | The compact description of one app that an operator loads (§6.3). | — |
+| **opening**, **service** | An opening is a named place a kernel or module puts its own code or declarations (§9.2). A service is the opening for a product's own threads. | "embedding" |
+| **card** | The compact description of one kernel that an operator loads (§6.3). | — |
 | **owner frame** | A capability active during one owner turn, tied to that owner's scope and thread; live job reads reject another thread, an expired frame or recursion. | — |
 | **read barrier** | The owner step that observes a job's external resource witness before answering a currentness-sensitive read or publishing success. Unverifiable work becomes obsolete before the answer. | — |
 | **job authority** | The owner-controlled job table and its reducer: the sole path admitting job state, retained results and public events. Executor completion alone is not public success. | — |
