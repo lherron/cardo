@@ -72,6 +72,7 @@ writes (take --fence TOKEN from a read; print the fence after the commit):
   undo --fence T | redo --fence T
 streams:
   watch TYPE [--where …] [--fields …] --for SECONDS
+  watch --args JSON|- --for SECONDS
   wait TYPE [--where …] --until field=value[,value]|gone|any --timeout SECONDS
   follow SOURCE [--filter JSON] [--after CURSOR|start] --for SECONDS
   diff --since RECEIPT|REVISION

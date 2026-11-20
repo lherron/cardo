@@ -69,17 +69,41 @@ fn with_token(s: &Session, owner: Option<&str>, mut body: Value) -> Value {
     body
 }
 
-/// `cardo <m> watch TYPE [--where …] [--fields …] --for SECONDS`: the
-/// matching rows, then each diff, as JSON lines; it ends on the bound
-/// with the last cursor and fence, exit 3. A lagged stream subscribes
-/// again and prints the fresh snapshot.
+/// `cardo <m> watch TYPE [--where …] [--fields …] --for SECONDS`, or
+/// `watch --args JSON|- --for SECONDS` with `query.subscribe`'s own
+/// arguments, sent as given (`graph` from the address only when they name
+/// none): the matching rows, then each diff, as JSON lines; it ends on the
+/// bound with the last cursor and fence, exit 3. A lagged stream
+/// subscribes again with the same arguments and prints the fresh snapshot.
 pub fn watch(s: &mut Session, words: &[String]) -> Result<(), Fail> {
-    let words = Words::parse("watch", words, &["--where", "--fields", "--for"], &[])?;
-    let [kind] = words.exactly("watch", &["TYPE"])?.try_into().expect("one");
+    let words = Words::parse(
+        "watch",
+        words,
+        &["--where", "--fields", "--for", "--args"],
+        &[],
+    )?;
     let end = deadline(words.seconds("watch", "--for")?);
+    let args = match words.one("--args")? {
+        Some(text) => {
+            if words.has("--where") || words.has("--fields") {
+                return Err(Fail::Usage(
+                    "watch --args takes the whole query.subscribe arguments; drop --where and --fields".into(),
+                ));
+            }
+            words.exactly("watch --args", &[])?;
+            let mut args = args::object("watch --args", text)?;
+            if !args.contains_key("graph") {
+                args.insert("graph".into(), json!(s.graph()?));
+            }
+            Value::Object(args)
+        }
+        None => {
+            let [kind] = words.exactly("watch", &["TYPE"])?.try_into().expect("one");
+            let graph = s.graph()?;
+            subscribe_args(&graph, &kind, &words)?
+        }
+    };
     let owner = s.owner()?;
-    let graph = s.graph()?;
-    let args = subscribe_args(&graph, &kind, &words)?;
     let mut cursor = Value::Null;
     let mut fence = Value::Null;
     let finish = |reason: &str, cursor: &Value, fence: &Value| json!({"end": {"reason": reason, "cursor": cursor, "fence": fence}});

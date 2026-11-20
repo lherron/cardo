@@ -43,6 +43,7 @@ Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `re
 | `link ID HIERARCHY PARENT [--order O] --fence T`, `unlink ID HIERARCHY --fence T`, `remove ID --fence T` | `node.link`, `node.unlink`, `node.remove` | 〃 |
 | `undo --fence T`, `redo --fence T` | `graph.undo`, `graph.redo` | 〃 |
 | `watch TYPE [--where …] [--fields …] --for SECONDS` | `query.subscribe` | a `snapshot` line, a `diff` line per change, and `end` with the last cursor and fence; exit 3. A lagged stream subscribes again and prints a new snapshot marked `resubscribed`. |
+| `watch --args JSON\|- --for SECONDS` | `query.subscribe` | as `watch TYPE`, with the request's own arguments sent as given (a client relaying another's subscription, T-14122); `graph` comes from the address only when the arguments name none. Not combined with TYPE, `--where` or `--fields`. |
 | `wait TYPE [--where …] --until EXPR --timeout SECONDS` | `query.subscribe` | `{matched: true, row, fence}` exit 0, or `{matched: false, …}` exit 3 |
 | `follow SOURCE [--filter JSON] [--after CURSOR \| start] --for SECONDS` | `events.subscribe {source, after, incarnation}` | each row as a line, then `end` with the cursor; exit 3 |
 | `diff --since RECEIPT \| REVISION` | `graph.query`, then a ring replay of receipts | the receipts after that point in this session and the ids they changed |
