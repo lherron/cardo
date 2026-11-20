@@ -609,7 +609,9 @@ def fetch(ctx, request: str) -> dict:
     return ctx.app.call("notes.add", {"target": {"fence": fence}, "text": result})
 ```
 
-`app.json` accepts `"limits": {"long_calls": 8}`. `cardo <mount> calls` lists running calls; `cardo <mount> cancel CALL` waits for one to stop. Timeout and cancel reclaim only the per-call process; unload and stop cancel their outstanding calls. Progress goes to the kernel event stream; durable output belongs in a ledger. The wire shapes, refusals and effect field are owned by wire v3 §28.1.
+`app.json` accepts `"limits": {"long_calls": 8}`. `cardo <mount> calls` lists running calls; `cardo <mount> cancel CALL` waits for one to stop. Timeout and cancel reclaim the per-call process group; unload and stop cancel their outstanding calls. Progress goes to the kernel event stream; durable output belongs in a ledger. The wire shapes, refusals and effect field are owned by wire v3 §28.1.
+
+Each process the kernel starts for a module leads its own process group, and every kill reaches the group. A child that must outlive its parent starts its own session, for example with `subprocess.Popen(..., start_new_session=True)`.
 
 Rust uses `Long::new(declaration, timeout, handler)` in `.handlers`, or `Openings::handler` when composing `cardo_app::parts`. The declaration may be unfenced or a graph read. `LongCall` provides `args`, an optional captured `snapshot`, `app` (the own `KernelClient`), `progress(value)` and `cancel`. Rust must honour `cancel.is_cancelled()` or `cancel.wait()` and return; it may call `cancel.effect(Effect::None)` when it knows no effect was taken. The kernel cannot kill a Rust thread and waits for it before announcing the call ended. `Limits::long_calls` bounds these calls.
 

@@ -28,6 +28,7 @@ codes. The loop ends at stdin EOF or when the reply pipe breaks.
 
 import json
 import os
+import signal
 import sys
 import traceback
 
@@ -38,6 +39,34 @@ class InvalidResult(Exception):
     """A handler's result is not strict JSON."""
 
 _CHANNEL = []
+
+
+def _leads_group():
+    return os.getpgrp() == os.getpid()
+
+
+def _exit_group(status=0):
+    if _leads_group():
+        os.killpg(os.getpid(), signal.SIGKILL)
+    os._exit(status)
+
+
+def _request_lines(interrupt_on_eof=False):
+    if not interrupt_on_eof and not _leads_group():
+        return sys.stdin
+
+    import queue
+    import threading
+    requests = queue.Queue()
+
+    def read_requests():
+        for line in sys.stdin:
+            requests.put(line)
+        # A callback can be blocked when the host dies.
+        _exit_group()
+
+    threading.Thread(target=read_requests, daemon=True).start()
+    return iter(requests.get, None)
 
 
 def _take_channel():
@@ -92,6 +121,8 @@ def _send(channel, text):
         stream.write(text + "\n")
         stream.flush()
     except BrokenPipeError:
+        if _leads_group():
+            _exit_group()
         # The host stopped reading; nobody can read this reply. Point the
         # descriptor at /dev/null so finalisation cannot raise, and exit.
         os.dup2(os.open(os.devnull, os.O_WRONLY), fd)
@@ -107,7 +138,7 @@ def serve(operations, to_error=None):
     request's args) until stdin closes. `to_error(exc)` builds the error
     object for a handler that raised; the default is `error_object`."""
     channel = _take_channel()
-    for line in sys.stdin:
+    for line in _request_lines():
         text = reply(line, operations, to_error)
         if text is not None:
             _send(channel, text)

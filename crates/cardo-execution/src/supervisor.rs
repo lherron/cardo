@@ -1,6 +1,6 @@
 //! Shared child lifecycle for sources and programs.
 use crate::program::{CallError, CallOutcome, Contributions, ProgramCaller};
-use crate::worker::WorkerConfiguration;
+use crate::worker::{WorkerConfiguration, kill};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -230,7 +230,7 @@ fn spawn(spec: &Spec, config: &Value) -> Result<Child, String> {
         .spawn()
         .map_err(|e| format!("{label} start failed: {e}"))?;
     if let Err(error) = writeln!(child.stdin.as_mut().expect("piped stdin"), "{line}") {
-        let _ = child.kill();
+        kill(child.id());
         let _ = child.wait();
         return Err(format!("{label} config write failed: {error}"));
     }
@@ -529,7 +529,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         reject_calls(&control);
         control.wake.lock().unwrap().take();
         control.stdin.lock().unwrap().take();
-        let _ = child.kill();
+        kill(child.id());
         let exit = child.wait();
         if let Some(writer) = writer {
             let _ = writer.join();

@@ -705,22 +705,7 @@ def main(independent=False):
     from cardo import worker
     channel = worker._take_channel()
     process = _Process()
-    lines = sys.stdin
-    if independent:
-        import queue
-        import threading
-        requests = queue.Queue()
-
-        def read_requests():
-            for line in sys.stdin:
-                requests.put(line)
-            # The owning kernel died or closed the call. No grace timer:
-            # an independent call has no useful life without its owner.
-            os._exit(0)
-
-        threading.Thread(target=read_requests, daemon=True).start()
-        lines = iter(requests.get, None)
-    for line in lines:
+    for line in worker._request_lines(interrupt_on_eof=independent):
         line = line.strip()
         if not line:
             continue

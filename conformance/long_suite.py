@@ -11,10 +11,41 @@ import socket
 import subprocess
 import sys
 
-from harness import Red, check
+from harness import Red, check, wait_for
 
 SOURCE = '''from cardo import operation
-import os, threading
+import os, subprocess, threading
+from pathlib import Path
+
+def hold_child(detach=False):
+    child = subprocess.Popen(["/bin/sleep", "300"], start_new_session=detach)
+    pidfile = Path(__file__).with_name("child.pid")
+    pending = pidfile.with_suffix(".tmp")
+    pending.write_text(str(child.pid))
+    pending.replace(pidfile)
+    child.wait()
+
+@operation("longpy.child_cancel", graph=None, long=True, timeout=30)
+def child_cancel(ctx, detach: bool = False) -> dict:
+    """Hold a child until the call is cancelled.
+
+    :param detach: Start the child in its own session.
+    """
+    hold_child(detach)
+    return {}
+
+@operation("longpy.child_timeout", graph=None, long=True, timeout=3)
+def child_timeout(ctx) -> dict:
+    """Hold a child past the long deadline."""
+    hold_child()
+    return {}
+
+@operation("longpy.short_timeout", graph=None)
+def short_timeout() -> dict:
+    """Hold a child past the short deadline."""
+    hold_child()
+    return {}
+
 @operation("longpy.block", graph=None, long=True, timeout=2)
 def block(ctx) -> dict:
     """Wait until cancelled, reporting this call's process."""
@@ -59,7 +90,7 @@ class Wire:
         self.file.close(); self.socket.close()
 
 class Host:
-    def __init__(self, binary, root, mode=None):
+    def __init__(self, binary, root, mode=None, env=None):
         self.root = Path(root); self.root.mkdir(parents=True)
         self.dir = self.root/'src'; (self.dir/'operations').mkdir(parents=True)
         (self.dir/'app.json').write_text('{"name":"longpy","limits":{"long_calls":1}}')
@@ -67,7 +98,7 @@ class Host:
         self.log = open(self.root/'host.log','w+')
         self.pids = set()
         self.connections = []
-        env = {**os.environ}
+        env = dict(os.environ if env is None else env)
         if mode: env['CARDO_RUNTIME_BREAK'] = mode
         self.process = subprocess.Popen([str(binary),'long-fixture','--root',str(self.root)],env=env,
             stdout=subprocess.PIPE,stderr=self.log,text=True)
@@ -103,6 +134,70 @@ class Host:
 def gone(pid):
     try: os.kill(pid, 0); return False
     except ProcessLookupError: return True
+
+def child_pid(host):
+    return int((host.dir / 'operations' / 'child.pid').read_text())
+
+def wait_child(host):
+    return wait_for(
+        lambda: child_pid(host) if (host.dir / 'operations' / 'child.pid').exists() else None,
+        6, 'fixture child writes its pid',
+    )
+
+def clean_child(host):
+    try:
+        os.kill(child_pid(host), signal.SIGKILL)
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+
+def cancel_child(binary, root, detach=False):
+    host = Host(binary, root)
+    try:
+        events = host.events()
+        wire = host.wire()
+        wire.send('longpy.child_cancel', {'detach': detach})
+        started = host.event(events, 'call.started')
+        pid = wait_child(host)
+        check(not gone(pid), 'cancel fixture child is running', pid)
+        if detach:
+            check(os.getsid(pid) == pid, 'detached child leads its own session', pid)
+        cancel = host.wire().result('call.cancel', {'call': started['call']})
+        check(cancel['cancelled'], 'cancel was accepted', cancel)
+        reply = wire.recv()
+        check(reply.get('error', {}).get('code') == 'call_cancelled', 'child call was cancelled', reply)
+        if detach:
+            check(not gone(pid), 'cancel: child in a new session survives', pid)
+        else:
+            wait_for(lambda: gone(pid), 6, 'long cancel: child is gone', pid)
+    finally:
+        clean_child(host)
+        host.stop()
+
+def timeout_child(binary, root, operation):
+    host = Host(binary, root)
+    try:
+        wire = host.wire()
+        wire.send(operation)
+        pid = wait_child(host)
+        reply = wire.recv()
+        check(reply.get('error', {}).get('code') == 'call_timeout', 'child call timed out', reply)
+        wait_for(lambda: gone(pid), 6, operation + ': child is gone', pid)
+    finally:
+        clean_child(host)
+        host.stop()
+
+def long_host_kill(binary, root, env=None):
+    host = Host(binary, root, env=env)
+    try:
+        host.wire().send('longpy.child_cancel')
+        pid = wait_child(host)
+        check(not gone(pid), 'host death fixture child is running', pid)
+        host.process.kill()
+        host.process.wait()
+        wait_for(lambda: gone(pid), 6, 'long host SIGKILL: child is gone', pid)
+    finally:
+        clean_child(host)
+        host.stop()
 
 def refusal_fix(reply):
     error = reply['error']; details = error['details']
@@ -194,7 +289,16 @@ def rust(binary, root):
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',required=True);p.add_argument('--red-binary');p.add_argument('--workdir',required=True);p.add_argument('--log-dir');args=p.parse_args()
     binary=Path(args.binary).resolve();root=Path(args.workdir)
-    for name,run in [('held-cancel',held_cancel),('timeout',timeout),('parts-rust',rust)]:
+    green = [
+        ('held-cancel', held_cancel),
+        ('timeout', timeout),
+        ('parts-rust', rust),
+        ('cancel-child', cancel_child),
+        ('cancel-detached-child', lambda binary, root: cancel_child(binary, root, detach=True)),
+        ('long-timeout-child', lambda binary, root: timeout_child(binary, root, 'longpy.child_timeout')),
+        ('short-timeout-child', lambda binary, root: timeout_child(binary, root, 'longpy.short_timeout')),
+    ]
+    for name,run in green:
         run(binary,root/name);print('PASS long-operations '+name,flush=True)
     if args.red_binary:
         for mode,run,claim in [('long_serial',held_cancel,'long-held:'),('long_cancel_leaves_process',held_cancel,'long-cancel:'),('long_timeout_restarts_handler',timeout,'long-timeout:')]:

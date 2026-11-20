@@ -14,6 +14,7 @@ import threading
 import time
 
 import harness
+import long_suite
 
 
 def eventually(check, seconds=6):
@@ -104,12 +105,17 @@ class Suite:
         # importing.
         (self.work / 'wire_program.py').write_text(WIRE_PROGRAM)
         (self.work / 'call_program.py').write_text(CALL_PROGRAM)
-        (self.work / 'probe_program.py').write_text('''import json, os, sys, time
+        (self.work / 'probe_program.py').write_text('''import json, os, subprocess, sys, time
 
 def publish(path, value):
     # Whole or not at all: the suite waits for the file to exist, then reads it.
     with open(path + '.tmp', 'w') as f: json.dump(value, f)
     os.replace(path + '.tmp', path)
+
+def hold_child(config):
+    child = subprocess.Popen(['/bin/sleep', '300'])
+    publish(config['record'] + '.child', child.pid)
+    child.wait()
 
 def main(p):
     publish(p.config['record'], p.config)
@@ -117,6 +123,11 @@ def main(p):
     import cardo
     publish(p.config['record'] + '.runtime', {'package': cardo.__file__, 'path': sys.path})
     mode = p.config['mode']
+    if mode in ('child', 'child-pid-only'):
+        if mode == 'child-pid-only':
+            # Break the shell's EOF cleanup by signaling only the program pid.
+            os.killpg = os.kill
+        hold_child(p.config)
     if mode == 'exit': return
     if mode == 'noise':
         print('print-marker', flush=True)
@@ -134,6 +145,7 @@ def main(p):
 if __name__ == '__main__':
     config = json.loads(sys.stdin.readline())
     if config['mode'] == 'noise': os.write(1, b'print-marker\\nraw-marker\\n')
+    if config['mode'] == 'child': hold_child(config)
     while True: time.sleep(.1)
 ''')
 
@@ -188,6 +200,30 @@ if __name__ == '__main__':
             assert runs[-1]['pid'] != runs[0]['pid'], 'G1 restart replaces pid'
             assert runs[-1]['config']['incarnation'] == 'fresh', 'G1 config factory refreshes each spawn'
         finally: h.close()
+
+    def g1_child(self, broken):
+        for host_death in ([True] if broken else [False, True]):
+            h = Host(self, 'child-pid-only' if broken else 'child', deadline=0, raw=not host_death)
+            child_file = h.dir / 'config.json.child'
+            try:
+                program = h.running()['pid']
+                assert eventually(child_file.exists), 'program fixture child writes its pid'
+                pid = json.loads(child_file.read_text())
+                assert alive(pid), 'program fixture child is running'
+                if host_death:
+                    h.child.kill()
+                    h.child.wait()
+                else:
+                    h.close()
+                assert eventually(lambda: not alive(program), 2), 'program shell exited'
+                action = 'host SIGKILL' if host_death else 'stop'
+                assert eventually(lambda: not alive(pid), 2), f'G1 child {action}: child is gone'
+            finally:
+                if child_file.exists():
+                    pid = json.loads(child_file.read_text())
+                    if alive(pid):
+                        os.kill(pid, signal.SIGKILL)
+                h.close()
 
     def g2(self, broken):
         if not broken:
@@ -1297,7 +1333,8 @@ def main():
             if args.prove_red:
                 try: run(True)
                 except AssertionError as error:
-                    assert str(error).startswith(gate), f'{gate} failed during setup: {error}'
+                    claim = 'G1 child host SIGKILL: child is gone' if gate == 'G1_child' else gate
+                    assert str(error).startswith(claim), f'{gate} failed during setup: {error}'
                     (log / (gate + '.red.log')).write_text(str(error) + '\n')
                     result['red'] = str(error)
                     print(gate, 'RED:', error, flush=True)
@@ -1308,9 +1345,11 @@ def main():
     # Every gate serves its own hosts in its own directories, so they all run
     # at once; each gate's red leg still follows its green one. The first
     # failure, in this order, fails the suite once every gate has ended.
-    jobs = [plain('worker', worker_loop), plain('wait-nothing', wait_nothing)]
+    jobs = [plain('worker', worker_loop), plain('wait-nothing', wait_nothing),
+            plain('long-host-kill-child', lambda s: long_suite.long_host_kill(
+                s.binary, s.work / 'long-host-kill', env=s.env))]
     jobs += [wire_gate(gate, run, claim) for gate, (run, claim) in WIRE_GATES.items()]
-    jobs += [process_gate(gate) for gate in ['G1', 'G2', 'G3', 'G5']]
+    jobs += [process_gate(gate) for gate in ['G1', 'G1_child', 'G2', 'G3', 'G5']]
     outcomes = harness.run_jobs(jobs, range(len(jobs)), lambda _, job: job[1]())
     results = {name: outcome for (name, _), outcome in zip(jobs, outcomes)}
     (suite.work / 'result.json').write_text(json.dumps(results, indent=2) + '\n')

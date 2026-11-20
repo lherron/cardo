@@ -24,6 +24,7 @@
 //! Process separation here is a failure boundary, not a security sandbox.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -157,7 +158,8 @@ impl WorkerConfiguration {
         command
             .args(["-m", module])
             .env("PYTHONPATH", &self.python_path)
-            .env("PYTHONUNBUFFERED", "1");
+            .env("PYTHONUNBUFFERED", "1")
+            .process_group(0);
         command
     }
 }
@@ -186,9 +188,8 @@ pub trait WorkerBackend: Send {
         self.call(op, args)
     }
 
-    /// A pid that can be killed from outside a stuck call, when the adapter
-    /// has one. The whole point of the worker boundary is that it does; an
-    /// in-process adapter honestly does not.
+    /// The pid and group leader of an owned worker that can be killed from
+    /// outside a stuck call. An in-process adapter returns `None`.
     fn abort_pid(&self) -> Option<u32>;
 
     /// Replace the provider generation and report what was actually reset.
@@ -229,11 +230,20 @@ impl WorkerAbort {
 }
 
 pub(crate) fn kill(pid: u32) -> bool {
-    component_command("/bin/kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    use std::ffi::c_int;
+
+    unsafe extern "C" {
+        fn killpg(pgrp: c_int, sig: c_int) -> c_int;
+    }
+    const SIGKILL: c_int = 9;
+
+    // Zero would address the kernel's own group. Only signal a group created
+    // by the worker command, which makes the child's pid its group id.
+    let Ok(group @ 1..) = c_int::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: killpg takes two integer values and uses no Rust memory.
+    unsafe { killpg(group, SIGKILL) == 0 }
 }
 
 /// Map a structured provider-side error onto the neutral vocabulary.
@@ -275,6 +285,7 @@ pub fn map_backend_error(wire: Value) -> ExecutionError {
 pub struct WorkerRuntime {
     progress: Option<Box<dyn Fn(Value) + Send>>,
     child: Child,
+    child_reaped: bool,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
@@ -354,6 +365,7 @@ impl WorkerRuntime {
         let mut runtime = WorkerRuntime {
             progress: None,
             child,
+            child_reaped: false,
             stdin,
             stdout,
             next_id: 0,
@@ -646,11 +658,11 @@ impl WorkerRuntime {
         };
 
         let started = Instant::now();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop_child();
         let configuration = self.configuration.clone();
         let (child, stdin, stdout) = spawn(&configuration)?;
         self.child = child;
+        self.child_reaped = false;
         self.stdin = stdin;
         self.stdout = stdout;
         self.generation_restarts += 1;
@@ -675,8 +687,14 @@ impl WorkerRuntime {
 
     pub fn worker_shutdown(&mut self) {
         let _ = self.call_inner("worker.shutdown", json!({}));
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop_child();
+    }
+
+    fn stop_child(&mut self) {
+        if !self.child_reaped {
+            kill(self.child.id());
+            self.child_reaped = self.child.wait().is_ok();
+        }
     }
 }
 
@@ -722,8 +740,7 @@ impl WorkerBackend for WorkerRuntime {
 impl Drop for WorkerRuntime {
     fn drop(&mut self) {
         // A worker must never outlive its host.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop_child();
     }
 }
 

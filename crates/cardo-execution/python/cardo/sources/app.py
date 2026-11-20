@@ -122,7 +122,8 @@ def main():
     # Same supervisor protocol as cardo.program, with raw ingest calls rather
     # than graph-handler envelopes. Stdin EOF ends this source immediately.
     channel = worker._take_channel()
-    config = json.loads(sys.stdin.readline())
+    lines = iter(worker._request_lines())
+    config = json.loads(next(lines, ''))
     process = _Process()
     loaded = process.load({'name': config['directory'], 'dir': config['dir'],
                            'independent': True, 'sources': config['sources']})
@@ -153,7 +154,7 @@ def main():
                 raise Refusal('feed_contract', 'feed mapper must return a list of ingest edits',
                               'return upsert or remove_by_key edits from the unfenced read handler')
         return {'cursor': cursor, 'edits': edits, 'more': more}
-    for line in sys.stdin:
+    for line in lines:
         reply = worker.reply(line, {config['declaration']['name']: step}, _error)
         if reply is not None:
             worker._send(channel, reply)

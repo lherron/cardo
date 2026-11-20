@@ -96,8 +96,8 @@ impl WorkerCall for Process {
             if let Some(registry) = &self.registry {
                 runtime.call("registry.snapshot", registry.to_json()).map_err(failed)?;
             }
-            // The ticket's deadline/cancel kills only this process. Drop reaps
-            // it before the call is reported ended or a cancel is acknowledged.
+            // The ticket's deadline/cancel kills this call's process group.
+            // Drop reaps the worker before the call ends or cancel is acknowledged.
             runtime.call(operation, input).map_err(failed)
         });
         let result = self.ticket.finish(result);

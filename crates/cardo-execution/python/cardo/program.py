@@ -40,7 +40,7 @@ class Program:
                 while data:
                     data = data[os.write(self._channel, data):]
             except OSError:
-                os._exit(0)
+                worker._exit_group()
 
     @property
     def app(self):
@@ -80,7 +80,7 @@ def _stdin(program, grace):
         program._stop.set()
         # No I/O after EOF. This must work with blocked stderr and a hung main.
         time.sleep(grace)
-        os._exit(0)
+        worker._exit_group()
 
 
 def _serve(program):
@@ -131,6 +131,15 @@ def main():
     channel = os.dup(1)
     os.set_inheritable(channel, False)
     os.dup2(2, 1)
+    program = None
+
+    def exit_program(status):
+        if program is not None and program.stopping:
+            worker._exit_group(status)
+        # On an ordinary exit, the host collects this status and kills
+        # any remaining members of the group itself.
+        os._exit(status)
+
     try:
         entry, flag, grace_ms = sys.argv[1:]
         if flag != '--grace-ms':
@@ -148,15 +157,15 @@ def main():
         _contribute(program, loaded)
         getattr(loaded, function or 'main')(program)
     except Stopped:
-        os._exit(0)
+        exit_program(0)
     except SystemExit as error:
-        os._exit((error.code & 255) if isinstance(error.code, int) else 1)
+        exit_program((error.code & 255) if isinstance(error.code, int) else 1)
     except BaseException:
         try:
             traceback.print_exc()
         finally:
-            os._exit(1)
-    os._exit(0)
+            exit_program(1)
+    exit_program(0)
 
 
 if __name__ == '__main__':
