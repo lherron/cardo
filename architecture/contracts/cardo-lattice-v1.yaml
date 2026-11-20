@@ -73,9 +73,10 @@ amendments:
       - >-
         Registry activation enrolls the serving owner and publishes its
         declaration and endpoint bundle through the existing phases, including
-        through a wrapping adapter. The host stops admitting program starts
-        and joins its supervisors while the owner can still serve their
-        outstanding contribution requests.
+        through a wrapping adapter. The kernel's main thread joins the host's
+        supervisors before the owner stops, never from inside the adapter's
+        shutdown (amended 2026-11-20 by Lance ruling: no separate start
+        admission gate).
       - >-
         A modules directory is opt-in. The host observes a quiet tree before
         applying a change. A program is stopped before its replacement starts.

@@ -462,22 +462,15 @@ impl Dirs {
                 });
             }
         };
-        // Only a change of ledger declarations activates them again; no other hot edit reaches a step after the
-        // publish that can refuse (§3.5.1).
-        let ledgers_changed = lock(&self.loaded)
-            .get(name)
-            .is_none_or(|l| l.ledgers != checked.ledgers);
-        if ledgers_changed {
-            self.ledgers.activate(name, &checked.ledgers).map_err(|e| {
-                Refused::one(
-                    dir,
-                    "ledgers",
-                    "ledger_unavailable",
-                    e.to_string(),
-                    "check the managed store and retry reload".into(),
-                )
-            })?;
-        }
+        self.ledgers.activate(name, &checked.ledgers).map_err(|e| {
+            Refused::one(
+                dir,
+                "ledgers",
+                "ledger_unavailable",
+                e.to_string(),
+                "check the managed store and retry reload".into(),
+            )
+        })?;
         self.stop_feeds(client, name);
         // The new generation serves. The old process finishes its calls.
         let (old, entries, graphs) = {
@@ -496,7 +489,6 @@ impl Dirs {
                 .filter_map(|t| t["name"].as_str().map(str::to_owned))
                 .collect();
             loaded.commands = commands;
-            loaded.ledgers = checked.ledgers.clone();
             (
                 std::mem::replace(&mut loaded.process, process),
                 loaded.entries.clone(),

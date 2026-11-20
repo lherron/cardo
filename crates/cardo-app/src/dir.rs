@@ -176,9 +176,6 @@ struct Loaded {
     process: Option<Arc<HandlerProcess>>,
     /// Its command bindings, when it has any.
     commands: Option<Arc<commands::Commands>>,
-    /// The ledger declarations serving, which a reload activates again
-    /// only when they change.
-    ledgers: Vec<Value>,
     programs: Vec<Program>,
     feeds: Vec<Program>,
     loaded_at: String,
@@ -879,7 +876,6 @@ impl Dirs {
                 types,
                 process,
                 commands,
-                ledgers: checked.ledgers.clone(),
                 programs,
                 feeds,
                 loaded_at: crate::log::now(),
