@@ -499,7 +499,13 @@ class Profile:
 
     def neutral_binding(self):
         """{"binary": absolute cardo-proof, "cardo": exact revision,
-        "protocol": {"major", "minor"}} for a product's neutral rows."""
+        "protocol": {"major", "minor"}} for a product's neutral rows.
+
+        The binary must be an installed cardo-proof, not a bare `cargo build`
+        output: it reads <prefix>/lib/cardo-proof/runtime.json beside its
+        <prefix>/bin/, which `cardo-proof install-python
+        <prefix>/lib/cardo-proof <python>` writes (`just install-proof
+        <prefix>` in the cardo checkout does both)."""
         raise MissingHook(self, "neutral_binding", "neutral rows need an explicitly provisioned cardo-proof")
 
 
@@ -1967,11 +1973,16 @@ class Host:
     def __init__(self, argv, log, env=None, profile=None):
         argv = list(argv) + (profile.host_flags(argv) if profile else V.host_flags(argv))
         with open(log, "a") as stderr:
+            start = stderr.tell()
             self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)
         ready = self.process.stdout.readline()
         if '"serving"' not in ready:
             self.stop()
-            raise RuntimeError(f"{argv[0]} did not print its ready line: {ready!r}")
+            with open(log, errors="replace") as written:
+                written.seek(start)
+                said = written.read().strip()[-2000:]
+            raise RuntimeError(f"{argv[0]} did not print its ready line: {ready!r}; "
+                               f"exit {self.process.returncode}; stderr: {said or '(empty)'}")
 
     def kill(self):
         """SIGKILL: no shutdown runs, so only what each commit wrote survives."""
