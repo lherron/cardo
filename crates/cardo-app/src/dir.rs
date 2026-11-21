@@ -1436,7 +1436,7 @@ impl Dirs {
                 contributions: Some(programs::contribute(
                     client,
                     self.staged_programs.clone(),
-                    provider,
+                    (provider, name.clone()),
                     deadlines,
                     Some((dir.to_path_buf(), self.mount_name().into())),
                 )),
@@ -1748,7 +1748,7 @@ impl Checked {
             })
             .collect();
         let mut provider = json!({"provider": self.identity, "version": self.version,
-            "node_types": self.types, "operations": operations});
+            "module": self.name, "node_types": self.types, "operations": operations});
         if let Some(metadata) = &self.metadata {
             provider["metadata"] = json!(metadata);
         }

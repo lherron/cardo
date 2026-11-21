@@ -1161,6 +1161,39 @@ fn check_current(client: &KernelClient, map: &Current, graphs: &[String]) -> Res
     Ok(())
 }
 
+/// A module's status row lists every operation it provides, its programs'
+/// included (wire 3.11): discovery names each one's `module`.
+fn list_provided(status: &mut Value, discovery: &Value) {
+    for key in ["dirs", "modules"] {
+        if let Some(rows) = status[key].as_array_mut() {
+            list_provided_rows(rows, discovery);
+        }
+    }
+}
+
+/// [`list_provided`] on module rows alone.
+pub(crate) fn list_provided_rows(rows: &mut [Value], discovery: &Value) {
+    let mut provided: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for op in discovery["operations"].as_array().into_iter().flatten() {
+        if let (Some(module), Some(name)) = (op["module"].as_str(), op["name"].as_str()) {
+            provided.entry(module).or_default().insert(name);
+        }
+    }
+    for row in rows {
+        let Some(more) = row["name"].as_str().and_then(|name| provided.get(name)) else {
+            continue;
+        };
+        let mut names: BTreeSet<String> = row["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|op| op.as_str().map(str::to_owned))
+            .collect();
+        names.extend(more.iter().map(|name| (*name).to_owned()));
+        row["operations"] = json!(names);
+    }
+}
+
 fn check_unfenced(unfenced: &[Unfenced]) -> Result<(), Failure> {
     let mut names = BTreeSet::new();
     for handler in unfenced {
@@ -1333,6 +1366,7 @@ impl AppRouter {
             status["incarnation"] = json!(client.host_incarnation());
             if let Ok(Some(discovery)) = client.inspect_discovery() {
                 status["generation"] = discovery["generation"].clone();
+                list_provided(&mut status, &discovery);
             }
         }
         let mut unavailable = BTreeMap::<String, u64>::new();

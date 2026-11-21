@@ -248,7 +248,7 @@ impl Dirs {
                 let contribute = programs::contribute(
                     client.owner_client().expect("single-owner feeds"),
                     self.staged_feeds.clone(),
-                    provider,
+                    (provider, name.clone()),
                     Default::default(),
                     None,
                 );

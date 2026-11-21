@@ -275,8 +275,11 @@ impl Modules {
         self.fatal.as_ref()
     }
 
+    /// One row per module, each listing every operation it provides.
     pub fn status(&self) -> Vec<Value> {
-        self.shared.dirs.module_status()
+        let mut rows = self.shared.dirs.module_status();
+        super::list_provided_rows(&mut rows, &self.shared.catalog());
+        rows
     }
 
     /// Subdirectories of the modules directory that hold no manifest. They

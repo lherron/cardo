@@ -3,14 +3,25 @@
 //! the base card that says, once, everything that is the same in every kernel.
 //!
 //! Both are generated from protocol 3 discovery, never written by hand. An
-//! owner's card has one line per declared type, operation and guide, and one
-//! line of its own error codes; built-ins are on the base card and base
-//! errors are exposed separately by offline help. A card is measured with [`estimate_tokens`] against its budget
-//! ([`owner_budget`], [`BASE_BUDGET`]); one over budget is served with each
-//! description cut to its first sentence, and its first line says so.
+//! owner's card is a first line, then one section per module (by the
+//! `module` discovery names, wire 3.11; a module with an entry program is one
+//! section whichever provider its operations sit under) and one per provider
+//! that is not a module. A section opens with `module <name> <version> ·
+//! <first line of its guide>` or `provider <name> <version>`, then one line
+//! per type, operation and other guide, and one line of its error codes.
+//! Built-ins and the kernel's lifecycle operations are on the base card.
+//!
+//! Each section is fitted on its own against [`section_budget`] with
+//! [`estimate_tokens`]: as declared, then first sentences, then first
+//! sentences with field counts, then names. What the whole
+//! ([`owner_budget`]) leaves unspent then restores the cut sections, cheapest
+//! first, so one large section is cut without cutting the others, and its
+//! first line names each section that was cut. [`module`] is one module's
+//! card ([`module_budget`]); the base card is within [`BASE_BUDGET`].
 //!
 //! [`base`] builds the base card in process, from the base provider's
-//! discovery, so the `cardo` binary prints it with no kernel running.
+//! discovery and [`KERNEL_OPERATIONS`], so the `cardo` binary prints it with
+//! no kernel running.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -18,8 +29,20 @@ use std::collections::BTreeMap;
 /// The base card's budget, in estimated tokens.
 pub const BASE_BUDGET: usize = 1500;
 
-/// An owner card's budget: 40 tokens per declared operation and type, plus 100.
-pub fn owner_budget(operations: usize, types: usize) -> usize {
+/// One section's budget: 40 tokens per operation and type, plus 30 for its
+/// heading.
+pub fn section_budget(operations: usize, types: usize) -> usize {
+    40 * (operations + types) + 30
+}
+
+/// An owner card's budget: its sections' budgets, plus 100 for its first
+/// line.
+pub fn owner_budget(operations: usize, types: usize, sections: usize) -> usize {
+    40 * (operations + types) + 100 + 30 * sections
+}
+
+/// One module's card's budget: 40 tokens per operation and type, plus 100.
+pub fn module_budget(operations: usize, types: usize) -> usize {
     40 * (operations + types) + 100
 }
 
@@ -136,6 +159,9 @@ enum Cut {
     None,
     /// Each description cut to its first sentence.
     Sentences,
+    /// First sentences, with each signature cut to a count of its fields
+    /// and a type's addresses, key and parents left to `describe NAME`.
+    Counts,
     /// One name per line with a count of its fields and no description, so
     /// a catalogue of any width fits; `describe NAME` shows one in full.
     Names,
@@ -145,14 +171,14 @@ fn describe(text: &str, cut: Cut) -> String {
     let text = text.trim();
     match cut {
         Cut::None => text.to_owned(),
-        Cut::Sentences => first_sentence(text).to_owned(),
+        Cut::Sentences | Cut::Counts => first_sentence(text).to_owned(),
         Cut::Names => String::new(),
     }
 }
 
 /// A schema's signature at a cut: its fields, or only how many at `Names`.
 fn signature_at(schema: &Value, noun: &str, cut: Cut) -> String {
-    if cut != Cut::Names {
+    if !matches!(cut, Cut::Counts | Cut::Names) {
         return signature(schema);
     }
     match schema
@@ -243,6 +269,10 @@ fn type_line(node_type: &Value, cut: Cut) -> String {
     if cut == Cut::Names {
         return line;
     }
+    if cut == Cut::Counts {
+        let description = describe(node_type["description"].as_str().unwrap_or(""), cut);
+        return format!("{line}  {description}").trim_end().to_owned();
+    }
     for address in address_fields(&node_type["payload"]) {
         line.push_str(&format!(
             " {name}.{} -> address({})",
@@ -314,6 +344,7 @@ fn fit(budget: usize, render: impl Fn(Cut) -> (String, Vec<String>)) -> Card {
     let mut card = None;
     for (cut, how) in [
         (Cut::Sentences, "cut to first sentences"),
+        (Cut::Counts, "cut to first sentences and field counts"),
         (Cut::Names, "cut to names, describe NAME shows one in full"),
     ] {
         let (head, body) = render(cut);
@@ -332,45 +363,263 @@ fn fit(budget: usize, render: impl Fn(Cut) -> (String, Vec<String>)) -> Card {
     card.expect("a cut was rendered")
 }
 
-/// An owner's card, from its protocol 3 discovery (`catalog`), its open
-/// graphs and its guides (`{name, provider, text}`). Built-ins, base errors
-/// and the base provider's types are left to the base card.
-pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) -> Card {
-    let own = |family: &str| -> Vec<&Value> {
-        catalog[family]
-            .as_array()
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter(|entry| entry["provider"] != "cardo")
-                    .collect()
-            })
-            .unwrap_or_default()
+/// The kernel host's provider: its lifecycle operations are on the base card.
+pub const KERNEL_PROVIDER: &str = "kernel";
+
+/// The lifecycle operations every cardo-app kernel serves under
+/// [`KERNEL_PROVIDER`] (`cardo_app`'s `kernel_operation_names`). The base card
+/// lists them, so an owner card leaves them out.
+pub const KERNEL_OPERATIONS: &[&str] = &[
+    "call.cancel",
+    "call.list",
+    "kernel.health",
+    "kernel.load",
+    "kernel.reload",
+    "kernel.status",
+    "kernel.stop",
+    "kernel.unload",
+];
+
+/// Whether a discovery entry is the base card's: a built-in, or a kernel
+/// lifecycle operation.
+fn on_base(entry: &Value) -> bool {
+    entry["provider"] == "cardo"
+        || (entry["provider"] == KERNEL_PROVIDER
+            && entry["name"]
+                .as_str()
+                .is_some_and(|name| KERNEL_OPERATIONS.contains(&name)))
+}
+
+/// One section of an owner card: a module, or a provider that is not one.
+struct Section<'a> {
+    /// `module` or `provider`.
+    kind: &'static str,
+    name: String,
+    version: String,
+    types: Vec<&'a Value>,
+    operations: Vec<&'a Value>,
+    guides: Vec<&'a Value>,
+    errors: Vec<&'a Value>,
+}
+
+impl Section<'_> {
+    fn budget(&self) -> usize {
+        section_budget(self.operations.len(), self.types.len())
+    }
+
+    /// The guide the heading summarises: the one named after the section,
+    /// or its first.
+    fn heading_guide(&self) -> Option<&Value> {
+        self.guides
+            .iter()
+            .find(|guide| guide["name"] == self.name.as_str())
+            .or_else(|| self.guides.first())
+            .copied()
+    }
+
+    /// `module <name> <version> · <first line of its guide>`, or `provider
+    /// <name> <version>`; a part with nothing to say is left out.
+    fn heading(&self, cut: Cut) -> String {
+        let mut heading = format!("{} {}", self.kind, self.name);
+        if !self.version.is_empty() {
+            heading.push(' ');
+            heading.push_str(&self.version);
+        }
+        if self.kind == "module"
+            && let Some(guide) = self.heading_guide()
+        {
+            let summary = guide_summary(guide["text"].as_str().unwrap_or(""));
+            let summary = if cut == Cut::None {
+                summary
+            } else {
+                first_sentence(summary)
+            };
+            if !summary.is_empty() {
+                heading.push_str(" · ");
+                heading.push_str(summary);
+            }
+        }
+        heading
+    }
+
+    /// The heading and the section's lines, in the owner card's line format.
+    fn render(&self, cut: Cut) -> Vec<String> {
+        let mut body = vec![self.heading(cut)];
+        section(
+            &mut body,
+            "types",
+            self.types.iter().map(|t| type_line(t, cut)).collect(),
+        );
+        section(
+            &mut body,
+            "operations",
+            self.operations
+                .iter()
+                .map(|op| operation_line(op, cut))
+                .collect(),
+        );
+        // The guide named after a module is its heading: `help MODULE`
+        // reads it, so it takes no line of its own.
+        let summarised = (self.kind == "module")
+            .then(|| self.heading_guide())
+            .flatten();
+        section(
+            &mut body,
+            "guides",
+            self.guides
+                .iter()
+                .filter(|guide| guide["name"] != self.name.as_str())
+                .map(|guide| {
+                    let name = guide["name"].as_str().unwrap_or("");
+                    if summarised.is_some_and(|heading| heading == *guide) {
+                        return name.to_owned();
+                    }
+                    let summary = guide_summary(guide["text"].as_str().unwrap_or(""));
+                    let summary = describe(summary, cut);
+                    if summary.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{name}: {summary}")
+                    }
+                })
+                .collect(),
+        );
+        if !self.errors.is_empty() {
+            let codes: Vec<&str> = self
+                .errors
+                .iter()
+                .filter_map(|e| e["code"].as_str())
+                .collect();
+            section(&mut body, "errors", vec![codes.join(", ")]);
+        }
+        body
+    }
+}
+
+/// The section named by `key` (`(is a module, name)`), made when first named.
+fn slot<'m, 'a>(
+    modules: &'m mut BTreeMap<String, Section<'a>>,
+    providers: &'m mut BTreeMap<String, Section<'a>>,
+    key: Option<(bool, String)>,
+) -> Option<&'m mut Section<'a>> {
+    let (is_module, name) = key?;
+    let (map, kind) = if is_module {
+        (modules, "module")
+    } else {
+        (providers, "provider")
     };
-    let operations = own("operations");
-    let types = own("node_types");
-    let errors = own("errors");
-    let providers: Vec<String> = catalog["providers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|provider| provider["name"] != "cardo")
-        .map(|provider| {
-            format!(
-                "{} {}",
-                provider["name"].as_str().unwrap_or(""),
-                provider["version"].as_str().unwrap_or("")
-            )
-        })
-        .collect();
+    Some(map.entry(name.clone()).or_insert_with(|| Section {
+        kind,
+        name,
+        version: String::new(),
+        types: Vec::new(),
+        operations: Vec::new(),
+        guides: Vec::new(),
+        errors: Vec::new(),
+    }))
+}
+
+/// The owner's sections: one per module in name order, then one per
+/// provider that is not a module. A provider's entries go to its module's
+/// section when discovery names one (`module`, wire 3.11).
+fn sections<'a>(catalog: &'a Value, guides: &'a [Value]) -> Vec<Section<'a>> {
+    let mut module_of: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut versions: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    let mut modules: BTreeMap<String, Section<'a>> = BTreeMap::new();
+    let mut providers: BTreeMap<String, Section<'a>> = BTreeMap::new();
+    let blank = |kind, name: &str| Section {
+        kind,
+        name: name.to_owned(),
+        version: String::new(),
+        types: Vec::new(),
+        operations: Vec::new(),
+        guides: Vec::new(),
+        errors: Vec::new(),
+    };
+    for provider in catalog["providers"].as_array().into_iter().flatten() {
+        let name = provider["name"].as_str().unwrap_or("");
+        if name == "cardo" {
+            continue;
+        }
+        let version = provider["version"].as_str().unwrap_or("");
+        match provider["module"].as_str() {
+            Some(module) => {
+                module_of.insert(name, module);
+                // A module's version is its interface provider's, the
+                // shortest of the providers that name it.
+                let shorter = versions
+                    .get(module)
+                    .is_none_or(|(held, _)| name.len() < held.len());
+                if shorter {
+                    versions.insert(module, (name, version));
+                }
+                modules
+                    .entry(module.to_owned())
+                    .or_insert_with(|| blank("module", module));
+            }
+            None => {
+                providers.entry(name.to_owned()).or_insert_with(|| {
+                    let mut section = blank("provider", name);
+                    section.version = version.to_owned();
+                    section
+                });
+            }
+        }
+    }
+    for (module, (_, version)) in versions {
+        if let Some(section) = modules.get_mut(module) {
+            section.version = version.to_owned();
+        }
+    }
+    // The section an entry belongs to: its module's, or its provider's.
+    let key = |entry: &Value, module: Option<&str>| -> Option<(bool, String)> {
+        let provider = entry["provider"].as_str().unwrap_or("");
+        match module.or_else(|| module_of.get(provider).copied()) {
+            Some(module) => Some((true, module.to_owned())),
+            None if provider.is_empty() => None,
+            None => Some((false, provider.to_owned())),
+        }
+    };
+    let family = |key: &str| catalog[key].as_array().into_iter().flatten();
+    for op in family("operations").filter(|op| !on_base(op)) {
+        if let Some(section) = slot(&mut modules, &mut providers, key(op, op["module"].as_str())) {
+            section.operations.push(op);
+        }
+    }
+    for node_type in family("node_types").filter(|t| !on_base(t)) {
+        if let Some(section) = slot(&mut modules, &mut providers, key(node_type, None)) {
+            section.types.push(node_type);
+        }
+    }
+    for error in family("errors").filter(|e| !on_base(e)) {
+        if let Some(section) = slot(&mut modules, &mut providers, key(error, None)) {
+            section.errors.push(error);
+        }
+    }
+    for guide in guides.iter().filter(|g| !on_base(g)) {
+        if let Some(section) = slot(&mut modules, &mut providers, key(guide, None)) {
+            section.guides.push(guide);
+        }
+    }
+    let said = |section: &Section| {
+        !(section.operations.is_empty()
+            && section.types.is_empty()
+            && section.guides.is_empty()
+            && section.errors.is_empty())
+    };
+    // A module with nothing in it still takes its one line; a provider
+    // with nothing to say is left out.
+    modules
+        .into_values()
+        .chain(providers.into_values().filter(said))
+        .collect()
+}
+
+/// The owner card's first line.
+fn owner_head(owner: &str, catalog: &Value, graphs: &[String]) -> String {
     let protocol = &catalog["protocol"];
-    let head = format!(
-        "{} · {} · protocol {}.{} · generation {} · graphs: {}",
-        if providers.is_empty() {
-            "(no providers)".to_owned()
-        } else {
-            providers.join(", ")
-        },
+    format!(
+        "{} · protocol {}.{} · generation {} · graphs: {}",
         if owner.is_empty() {
             "Kernel".into()
         } else {
@@ -384,64 +633,156 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
         } else {
             graphs.join(", ")
         },
-    );
-    fit(owner_budget(operations.len(), types.len()), |cut| {
-        let mut body = Vec::new();
-        for provider in catalog["providers"].as_array().into_iter().flatten() {
-            let name = provider["name"].as_str().unwrap_or("");
-            if name == "cardo" {
+    )
+}
+
+/// An owner's card, from its protocol 3 discovery (`catalog`), its open
+/// graphs and its guides (`{name, provider, text}`): a first line, then one
+/// section per module and per provider that is not a module (wire v3 §4.2).
+/// Each section is fitted to its own budget, so one large section is cut
+/// without cutting the others. Built-ins, the kernel's lifecycle
+/// operations, base errors and the base provider's types are left to the
+/// base card.
+pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) -> Card {
+    let sections = sections(catalog, guides);
+    let (operations, types) = sections.iter().fold((0, 0), |(o, t), s| {
+        (o + s.operations.len(), t + s.types.len())
+    });
+    let budget = owner_budget(operations, types, sections.len());
+    let head = owner_head(owner, catalog, graphs);
+    let levels = [Cut::None, Cut::Sentences, Cut::Counts, Cut::Names];
+    let measure = |lines: &[String]| estimate_tokens(&lines.join("\n"));
+    // Each section at the first level that fits its own budget.
+    let mut fitted: Vec<(usize, Vec<String>, usize)> = sections
+        .iter()
+        .map(|section| {
+            let mut level = 0;
+            loop {
+                let lines = section.render(levels[level]);
+                let tokens = measure(&lines);
+                if tokens <= section.budget() || level == levels.len() - 1 {
+                    return (level, lines, tokens);
+                }
+                level += 1;
+            }
+        })
+        .collect();
+    let note = |fitted: &[(usize, Vec<String>, usize)]| {
+        let mut groups = Vec::new();
+        for (level, how) in [
+            (1, "to first sentences"),
+            (2, "to first sentences and field counts"),
+            (3, "to names"),
+        ] {
+            let names: Vec<&str> = sections
+                .iter()
+                .zip(fitted)
+                .filter(|(_, (at, _, _))| *at == level)
+                .map(|(section, _)| section.name.as_str())
+                .collect();
+            if !names.is_empty() {
+                groups.push(format!("{} {how}", names.join(", ")));
+            }
+        }
+        if groups.is_empty() {
+            head.clone()
+        } else {
+            format!("{head} · cut: {}", groups.join("; "))
+        }
+    };
+    // A long first line can still put the whole over: cut the largest
+    // section that can be cut further until it fits.
+    loop {
+        let total = estimate_tokens(&note(&fitted))
+            + fitted.iter().map(|(_, _, tokens)| tokens).sum::<usize>();
+        let largest = fitted
+            .iter()
+            .enumerate()
+            .filter(|(_, (level, _, _))| *level < levels.len() - 1)
+            .max_by_key(|(_, (_, _, tokens))| *tokens)
+            .map(|(index, _)| index);
+        let Some(index) = largest.filter(|_| total > budget) else {
+            break;
+        };
+        let level = fitted[index].0 + 1;
+        let lines = sections[index].render(levels[level]);
+        let tokens = measure(&lines);
+        fitted[index] = (level, lines, tokens);
+    }
+    // What the total leaves unspent goes back to the cut sections: the one
+    // whose next lesser cut costs least is restored first, while the whole
+    // stays within budget. A section's own budget is its floor, not its cap.
+    loop {
+        let total = |fitted: &[(usize, Vec<String>, usize)]| {
+            estimate_tokens(&note(fitted))
+                + fitted.iter().map(|(_, _, tokens)| tokens).sum::<usize>()
+        };
+        let mut best: Option<(usize, (usize, Vec<String>, usize))> = None;
+        for (index, (level, _, tokens)) in fitted.iter().enumerate() {
+            if *level == 0 {
                 continue;
             }
-            let mut hints = Vec::new();
-            if provider["metadata"].is_object() {
-                hints.push("provider metadata: cardo <mount> op registry.discover");
-            }
-            if types
-                .iter()
-                .any(|t| t["provider"] == name && t["metadata"].is_object())
+            let lines = sections[index].render(levels[level - 1]);
+            let restored = (level - 1, lines.clone(), measure(&lines));
+            let mut trial = fitted.clone();
+            trial[index] = restored.clone();
+            let cost = restored.2.saturating_sub(*tokens);
+            if total(&trial) <= budget
+                && best
+                    .as_ref()
+                    .is_none_or(|(at, held)| cost < held.2.saturating_sub(fitted[*at].2))
             {
-                hints.push("type metadata: cardo <mount> describe <type>");
-            }
-            if !hints.is_empty() {
-                body.push(format!("{name}: metadata exists; {}.", hints.join("; ")));
+                best = Some((index, restored));
             }
         }
-        section(
-            &mut body,
-            "types",
-            types.iter().map(|t| type_line(t, cut)).collect(),
-        );
-        section(
-            &mut body,
-            "operations",
-            operations
-                .iter()
-                .map(|op| operation_line(op, cut))
-                .collect(),
-        );
-        section(
-            &mut body,
-            "guides",
-            guides
-                .iter()
-                .map(|guide| {
-                    let summary = guide_summary(guide["text"].as_str().unwrap_or(""));
-                    let summary = describe(summary, cut);
-                    let name = guide["name"].as_str().unwrap_or("");
-                    if summary.is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{name}: {summary}")
-                    }
-                })
-                .collect(),
-        );
-        if !errors.is_empty() {
-            let codes: Vec<&str> = errors.iter().filter_map(|e| e["code"].as_str()).collect();
-            section(&mut body, "errors", vec![codes.join(", ")]);
-        }
-        (head.clone(), body)
-    })
+        let Some((index, restored)) = best else {
+            break;
+        };
+        fitted[index] = restored;
+    }
+    let cut = fitted.iter().any(|(level, _, _)| *level > 0);
+    let text = [note(&fitted)]
+        .into_iter()
+        .chain(fitted.into_iter().flat_map(|(_, lines, _)| lines))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    Card {
+        tokens: estimate_tokens(&text),
+        text,
+        budget,
+        cut,
+    }
+}
+
+/// The modules an owner card has sections for, by name.
+pub fn modules(catalog: &Value) -> Vec<String> {
+    sections(catalog, &[])
+        .into_iter()
+        .filter(|section| section.kind == "module")
+        .map(|section| section.name)
+        .collect()
+}
+
+/// One module's card (`card MODULE`): the owner card's first line and that
+/// module's section with its descriptions as declared, fitted against
+/// [`module_budget`]. `None` when no module of that name is loaded.
+pub fn module(
+    owner: &str,
+    catalog: &Value,
+    graphs: &[String],
+    guides: &[Value],
+    name: &str,
+) -> Option<Card> {
+    let sections = sections(catalog, guides);
+    let section = sections
+        .iter()
+        .find(|section| section.kind == "module" && section.name == name)?;
+    let head = owner_head(owner, catalog, graphs);
+    Some(fit(
+        module_budget(section.operations.len(), section.types.len()),
+        |cut| (head.clone(), section.render(cut)),
+    ))
 }
 
 /// What is the same in every kernel and is not in discovery: addressing,
@@ -449,7 +790,8 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
 const BASE_TEXT: &[&str] = &[
     "address  cardo <mount>[@<owner>][/<graph>] <verb>. @owner when a kernel has several owners and no default; /graph when the owner serves several graphs.",
     "create   cardo new DIR makes a module, handler and guide; cardo check DIR; cardo serve DIR. cardo new --help explains. Optional rules.py checks its graphs.",
-    "learn    <mount> card: its types and operations; describe NAME: one in full, with examples; help TOPIC: a guide.",
+    "kernel   a kernel is one product's daemon; a module is a plugin directory it loads live (kernel.load).",
+    "learn    <mount> card: each module and its operations; card MODULE: one module; describe NAME: one in full, with examples; help TOPIC: a guide.",
     "author   cardo help types | cardo help operations | cardo help rules | cardo help checks; cardo help errors lists base refusals.",
     "fences   every read prints a fence and a write presents it (--fence TOKEN); a stale one is refused and nothing changes: read again.",
     "writes   a kernel's operations, or node.* on its generic types; a commit moves the revision by one and answers a receipt.",
@@ -458,7 +800,8 @@ const BASE_TEXT: &[&str] = &[
 ];
 
 /// The base card from the base provider's protocol 3 discovery (`catalog`):
-/// the fixed text, built-ins grouped by family and one line per base type.
+/// the fixed text, built-ins and the kernel's lifecycle operations grouped
+/// by family, and one line per base type.
 pub fn from_base(catalog: &Value) -> Card {
     let base = |family: &str| -> Vec<&Value> {
         catalog[family]
@@ -479,8 +822,11 @@ pub fn from_base(catalog: &Value) -> Card {
     fit(BASE_BUDGET, |cut| {
         let mut body: Vec<String> = BASE_TEXT.iter().map(|line| (*line).to_owned()).collect();
         let mut families: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for op in base("operations") {
-            let name = op["name"].as_str().unwrap_or("");
+        let names = base("operations")
+            .into_iter()
+            .filter_map(|op| op["name"].as_str())
+            .chain(KERNEL_OPERATIONS.iter().copied());
+        for name in names {
             let (family, verb) = name.split_once('.').unwrap_or((name, ""));
             families.entry(family).or_default().push(verb);
         }

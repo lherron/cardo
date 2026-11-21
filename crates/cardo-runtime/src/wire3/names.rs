@@ -873,7 +873,8 @@ pub(super) fn discovery_out(mut catalog: Value) -> Value {
 const DISCOVER_DESCRIPTION: &str = "every declaration this owner answers. One argument narrows it \
      to one operation, type or guide, the changes since a generation, or the card";
 
-/// Protocol 3's narrow reads (wire v3 §4.1); at most one is sent.
+/// Protocol 3's narrow reads (wire v3 §4.1); at most one is sent, but for
+/// `module` beside `card: true` (3.11).
 fn discover_input() -> Value {
     let name = |what: &str| json!({"kind": "string", "nonblank": true, "description": what});
     json!({"kind": "object", "fields": {
@@ -884,6 +885,7 @@ fn discover_input() -> Value {
                   "description": "answer what was added, changed and removed since this generation"},
         "card": {"kind": "json",
                  "description": "true answers this owner's card; \"base\" answers the base card"},
+        "module": name("beside card: true, answer this one module's card"),
     }})
 }
 

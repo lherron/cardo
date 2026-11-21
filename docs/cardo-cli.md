@@ -34,6 +34,7 @@ Built here: addressing, `ls`, the base verbs below, fence tokens, `stop` and `re
 | Verb | Sends | Prints |
 |---|---|---|
 | `card` | `registry.discover {card: true}` | the generated owner card, measured tokens and budget, generation and guide names; an unqualified multi-owner mount prints owner rows with addresses |
+| `card MODULE` | `registry.discover {card: true, module: MODULE}` | one module's section of the card, with descriptions as declared (wire 3.11); an unknown module is refused with the loaded modules in its fix |
 | `describe NAME` | `registry.discover {operation}`, then `{type}` | the entry with descriptions, argument prose and examples, and the generation |
 | `query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]]… [--limit N] [--after NEXT]` | `graph.query` | rows, `cursor`, `next`, `fence`, `at` |
 | `get ID` | `graph.inspect` | the node and a node-scoped fence |

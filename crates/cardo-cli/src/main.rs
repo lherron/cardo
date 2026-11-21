@@ -53,7 +53,7 @@ cardo [--root DIR] graphs move FROM[@OWNER]/GRAPH TO[@OWNER]
 cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …
 
 reads (each prints a fence token):
-  card                               the kernel card (owners when ambiguous)
+  card [MODULE]                      the kernel card by module (owners when ambiguous), or one module's
   describe NAME                      one operation or type in full
   help [TOPIC]                       kernel guides
   <operation words> [--flag value]    live generated commands; --help at every level

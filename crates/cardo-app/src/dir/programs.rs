@@ -17,7 +17,7 @@ pub(super) type Staged = Arc<Mutex<BTreeMap<String, Call>>>;
 pub(super) fn contribute(
     client: KernelClient,
     staged: Staged,
-    provider: String,
+    (provider, module_name): (String, String),
     deadlines: BTreeMap<String, Duration>,
     module: Option<(PathBuf, String)>,
 ) -> Contributions {
@@ -61,7 +61,8 @@ pub(super) fn contribute(
             } else {
                 "registry.enable"
             },
-            json!({"provider": provider, "version": "1", "operations": operations}),
+            json!({"provider": provider, "version": "1", "module": module_name,
+                   "operations": operations}),
         );
         lock(&staged).remove(&provider);
         result.map(|_| ()).map_err(|error| match (error, &module) {

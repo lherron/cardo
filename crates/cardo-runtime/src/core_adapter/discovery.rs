@@ -1467,12 +1467,13 @@ pub(super) fn project_with(
             })
         })
         .collect();
-    operations.extend(
-        snapshot
-            .operations()
-            .values()
-            .map(|item| operation(&item.provider, &item.declaration)),
-    );
+    operations.extend(snapshot.operations().values().map(|item| {
+        let mut entry = operation(&item.provider, &item.declaration);
+        if let Some(module) = snapshot.provider_modules().get(&item.provider) {
+            entry["module"] = json!(module);
+        }
+        entry
+    }));
     operations.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let node_types: Vec<Value> = snapshot
         .node_types()
@@ -1533,6 +1534,9 @@ pub(super) fn project_with(
                 let mut value = json!({"name": name, "version": version});
                 if let Some(metadata) = snapshot.provider_metadata().get(name) {
                     value["metadata"] = json!(metadata);
+                }
+                if let Some(module) = snapshot.provider_modules().get(name) {
+                    value["module"] = json!(module);
                 }
                 value
             })

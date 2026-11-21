@@ -25,6 +25,11 @@ pub struct ProviderDeclarations {
     /// Opaque product data, retained in this registry generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
+    /// The module that provides it (wire 3.11): its interface provider and
+    /// its programs' providers name the same module. Absent for built-ins
+    /// and providers compiled into a kernel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckDeclaration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -449,6 +454,7 @@ impl ProviderDeclarations {
             provider: provider.into(),
             version: version.into(),
             metadata: None,
+            module: None,
             checks: Vec::new(),
             node_families: Vec::new(),
             node_types: Vec::new(),
@@ -740,6 +746,7 @@ pub struct RegistrySnapshot {
     generation: u64,
     providers: BTreeMap<String, String>,
     provider_metadata: BTreeMap<String, Map<String, Value>>,
+    provider_modules: BTreeMap<String, String>,
     provider_directories: BTreeMap<String, PathBuf>,
     checks: BTreeMap<String, Entry<CheckDeclaration>>,
     node_families: BTreeMap<String, Entry<NodeFamilyDeclaration>>,
@@ -775,6 +782,10 @@ impl RegistrySnapshot {
     /// Metadata keyed by the loaded provider's identity.
     pub fn provider_metadata(&self) -> &BTreeMap<String, Map<String, Value>> {
         &self.provider_metadata
+    }
+    /// The module each module-provided provider names, by provider.
+    pub fn provider_modules(&self) -> &BTreeMap<String, String> {
+        &self.provider_modules
     }
     /// The loader-admitted canonical directory for this exact provider identity.
     /// Static, absent and disabled providers have no directory origin. The path
@@ -986,6 +997,9 @@ impl RegistrySnapshot {
             if let Some(metadata) = &declarations.metadata {
                 s.provider_metadata
                     .insert(provider.clone(), metadata.clone());
+            }
+            if let Some(module) = &declarations.module {
+                s.provider_modules.insert(provider.clone(), module.clone());
             }
             for item in &declarations.checks {
                 insert(&mut s.checks, "check", &item.name, provider, item, &mut out);

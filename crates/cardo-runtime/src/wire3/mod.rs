@@ -29,7 +29,7 @@ use transport::{
 };
 
 /// The protocol this module speaks, as discovery reports it.
-pub const PROTOCOL: (u64, u64) = (3, 10);
+pub const PROTOCOL: (u64, u64) = (3, 11);
 
 /// Identity assigned by the host that started a module process.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -1137,7 +1137,7 @@ fn discovery_projection(
             None => json!({"generation": generation, "since": since, "whole": true,
                            "discovery": catalog}),
         }),
-        Narrow::Card => {
+        Narrow::Card(None) => {
             let card = card::owner(name, &catalog, &graphs, &guides);
             let mut body = card.to_json();
             if let Some(owner) = owner {
@@ -1148,6 +1148,36 @@ fn discovery_projection(
                 .map(|guide| json!({"name": guide["name"], "provider": guide["provider"]}))
                 .collect();
             Ok(json!({"generation": generation, "card": body, "guides": guides}))
+        }
+        Narrow::Card(Some(module)) => {
+            let guides: Vec<Value> = guides
+                .into_iter()
+                .filter(|guide| {
+                    catalog["providers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|provider| {
+                            provider["name"] == guide["provider"]
+                                && provider["module"] == module.as_str()
+                        })
+                })
+                .collect();
+            match card::module(name, &catalog, &graphs, &guides, &module) {
+                Some(card) => {
+                    let mut body = card.to_json();
+                    if let Some(owner) = owner {
+                        body["owner"] = json!(owner);
+                    }
+                    body["module"] = json!(module);
+                    let guides: Vec<Value> = guides
+                        .iter()
+                        .map(|guide| json!({"name": guide["name"], "provider": guide["provider"]}))
+                        .collect();
+                    Ok(json!({"generation": generation, "card": body, "guides": guides}))
+                }
+                None => Err(unknown_module(&module, &card::modules(&catalog))),
+            }
         }
         Narrow::BaseCard => Ok(json!({"generation": generation, "card": card::base().to_json()})),
     };
@@ -1164,14 +1194,16 @@ enum Narrow {
     Type(String),
     Guide(String),
     Since(u64),
-    Card,
+    /// The owner card, or one module's (`{card: true, module}`, 3.11).
+    Card(Option<String>),
     BaseCard,
 }
 
 impl Narrow {
     fn parse(args: &Value) -> Result<Self, Refusal> {
         const FIX: &str = "send {} for the whole, or exactly one of operation, type, guide (a \
-                           name), since (a generation) or card (true, or \"base\")";
+                           name), since (a generation) or card (true, or \"base\"); card: true \
+                           takes module (a module name) beside it";
         let invalid = |path: &str, message: &str| {
             refusal(
                 "invalid_argument",
@@ -1183,6 +1215,15 @@ impl Narrow {
         let Some(map) = args.as_object() else {
             return Err(invalid("", "discovery takes an object of arguments"));
         };
+        if map.len() == 2 && map.contains_key("module") {
+            if map.get("card") != Some(&json!(true)) {
+                return Err(invalid("module", "module goes beside card: true"));
+            }
+            return match map["module"].as_str().filter(|name| !name.is_empty()) {
+                Some(module) => Ok(Self::Card(Some(module.to_owned()))),
+                None => Err(invalid("module", "module is a non-empty name")),
+            };
+        }
         let mut entries = map.iter();
         let Some((key, value)) = entries.next() else {
             return Ok(Self::Whole);
@@ -1205,10 +1246,11 @@ impl Narrow {
                 .as_u64()
                 .map(Self::Since)
                 .ok_or_else(|| invalid(key, "since is a registry generation")),
-            "card" if *value == json!(true) => Ok(Self::Card),
+            "card" if *value == json!(true) => Ok(Self::Card(None)),
             "card" if *value == json!("base") => Ok(Self::BaseCard),
             "card" => Err(invalid(key, "card is true or \"base\"")),
             "target" => Err(invalid(key, "discovery takes no fence")),
+            "module" => Err(invalid(key, "module goes beside card: true")),
             _ => Err(invalid(key, &format!("discovery has no argument {key}"))),
         }
     }
@@ -1243,6 +1285,23 @@ fn unknown(argument: &str, wanted: &str, known: Vec<&str>) -> Refusal {
         "unknown_declaration",
         &message,
         json!({"violations": [{"path": argument, "rule": "unknown_declaration",
+                               "message": message, "fix": fix}]}),
+    )
+}
+
+/// `{card: true, module}` for a module the owner does not load: the fix
+/// lists the modules it does.
+fn unknown_module(wanted: &str, known: &[String]) -> Refusal {
+    let message = format!("no module {wanted} is loaded");
+    let fix = if known.is_empty() {
+        "this owner loads no module; read its card with card: true".to_owned()
+    } else {
+        format!("name a loaded module: {}", known.join(", "))
+    };
+    refusal(
+        "unknown_declaration",
+        &message,
+        json!({"violations": [{"path": "module", "rule": "unknown_declaration",
                                "message": message, "fix": fix}]}),
     )
 }

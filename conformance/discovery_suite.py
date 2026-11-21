@@ -17,7 +17,8 @@ the standard library only:
                         {since} answer one entry, one guide or a diff
   card                  registry.discover {card: true} and {card: "base"}
                         answer generated cards within their token budgets,
-                        cutting to first sentences when over
+                        grouped by module and cut per section when over;
+                        {card: true, module} answers one module
 
 --prove-red runs each class behind break_proxy.py --protocol 3 --mode <break>
 in front of the socket and requires it red on its claim; a crash is not red.
@@ -36,7 +37,7 @@ import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROTOCOL_MINOR = 10
+PROTOCOL_MINOR = 11
 
 sys.path.insert(0, HERE)
 import harness  # noqa: E402
@@ -252,17 +253,70 @@ def narrow_reads(run):
           "a generation the kernel never answered is answered whole", sorted(unknown))
 
 
+# The kernel's lifecycle operations (provider `kernel`), on the base card
+# with the built-ins (wire v3 §4.2, 3.11).
+LIFECYCLE = {"call.cancel", "call.list", "kernel.health", "kernel.load", "kernel.reload",
+             "kernel.status", "kernel.stop", "kernel.unload"}
+# A module the suite declares through registry.enable: two providers that
+# name one module, as a module's interface provider and its entry program's do.
+SUITE_MODULE = "suitemod"
+
+
+def on_base(entry):
+    """Whether an entry is the base card's: a built-in or a lifecycle operation."""
+    return entry.get("provider") == "cardo" or (entry.get("provider") == "kernel"
+                                                and entry.get("name") in LIFECYCLE)
+
+
+def on_owner_card(entries):
+    return [e for e in entries if not on_base(e)]
+
+
+def card_budget(whole, guides):
+    """40 x (operations + types) + 100 + 30 x sections, from discovery: one
+    section per module and per other provider with an entry on the card."""
+    module_of = {p["name"]: p["module"] for p in whole["providers"] if p.get("module")}
+    sections = {("module", m) for m in module_of.values()}
+    for family in ("operations", "node_types", "errors"):
+        for entry in on_owner_card(whole.get(family, [])):
+            module = entry.get("module") or module_of.get(entry["provider"])
+            sections.add(("module", module) if module else ("provider", entry["provider"]))
+    for guide in guides:
+        module = module_of.get(guide["provider"])
+        sections.add(("module", module) if module else ("provider", guide["provider"]))
+    counted = len(on_owner_card(whole["operations"])) + len(on_owner_card(whole["node_types"]))
+    return 40 * counted + 100 + 30 * len(sections)
+
+
 def _card_lines(text, section=None):
     """The card's entry lines without their labels, or one section's (a
-    label sits in the first ten columns of its section's first line)."""
+    label sits in the first ten columns of its section's first line). A
+    `module …` or `provider …` heading is not an entry line."""
     lines, current = [], None
     for line in text.splitlines()[1:]:
+        if line.startswith(("module ", "provider ")):
+            current = None
+            continue
         label = line[:10].strip()
         if label and line[10:11] == " ":
             current = label
         if section is None or current == section:
             lines.append(line[11:] if line[10:11] == " " else line)
     return lines
+
+
+def _headed(text):
+    """{(kind, name): [entry names]} by section heading."""
+    out, current = {}, None
+    for line in text.splitlines()[1:]:
+        if line.startswith(("module ", "provider ")):
+            kind, name = line.split()[:2]
+            current = out.setdefault((kind, name), [])
+            continue
+        entry = line[11:] if line[10:11] == " " else line
+        if current is not None and "(" in entry:
+            current.append(entry.split("(")[0])
+    return out
 
 
 def card(run):
@@ -280,8 +334,8 @@ def card(run):
               "each listed guide can be read under its provider", fetched)
     body = got.get("card") or {}
     text = body.get("text") or ""
-    operations, types = own(whole["operations"]), own(whole["node_types"])
-    budget = 40 * (len(operations) + len(types)) + 100
+    operations, types = on_owner_card(whole["operations"]), on_owner_card(whole["node_types"])
+    budget = card_budget(whole, guides)
     check(estimate_tokens(text) <= budget, "the card is within its budget",
           {"estimate": estimate_tokens(text), "budget": budget})
     check(body.get("budget") == budget and body.get("tokens") == estimate_tokens(text),
@@ -297,8 +351,9 @@ def card(run):
                   f"the card has one line for {entry['name']}", text)
     check(any(line.startswith(profile["guide"] + ": ") for line in _card_lines(text, "guides")),
           "the card lists the provider's guide", text)
-    check(not any(line.startswith(op["name"] + "(") for op in whole["operations"] if op["provider"] == "cardo"
-                  for line in lines), "the card leaves the built-ins to the base card", text)
+    check(not any(line.startswith(op["name"] + "(") for op in whole["operations"] if on_base(op)
+                  for line in lines), "the card leaves the built-ins and lifecycle operations to the base card", text)
+    check("metadata exists" not in text, "the card has no metadata-exists line", text)
     check(f"protocol 3.{PROTOCOL_MINOR}" in text.splitlines()[0] and body.get("owner") in text.splitlines()[0],
           "the card's first line names its owner and protocol", text.splitlines()[0])
     # The base card: the same in every app, within 1,500 tokens.
@@ -308,7 +363,7 @@ def card(run):
           {"estimate": estimate_tokens(base_text)})
     base_lines = _card_lines(base_text, "built-ins")
     for op in whole["operations"]:
-        if op["provider"] == "cardo" and op["name"] not in OPTIONAL_BUILT_INS:
+        if on_base(op) and op["name"] not in OPTIONAL_BUILT_INS:
             family, dot, verb = op["name"].partition(".")
             listed = [line for line in base_lines if line.startswith(family + ".{")]
             check((not dot and family in base_lines) or
@@ -316,21 +371,63 @@ def card(run):
                   f"the base card lists the built-in {op['name']}", base_text)
     for word in ("fence", "exit", "fix", "@<owner>"):
         check(word in base_text, f"the base card states {word}", base_text)
-    # Over budget: cut to first sentences, and said so on the first line.
+    # Over budget: the probe's section is cut to first sentences, and said so on the first line.
     wire.ok("registry.enable", probe_types(6, sentences=12))
     try:
         whole = discover(wire)
-        cut = discover(wire, {"card": True})["card"]
-        budget = 40 * (len(own(whole["operations"])) + len(own(whole["node_types"]))) + 100
+        answer = discover(wire, {"card": True})
+        cut = answer["card"]
+        budget = card_budget(whole, answer.get("guides", []))
         check(estimate_tokens(cut["text"]) <= budget, "the card is within its budget",
               {"estimate": estimate_tokens(cut["text"]), "budget": budget})
-        check(cut.get("cut") is True and "cut to first sentences" in cut["text"].splitlines()[0],
-              "an over-budget card says on its first line that it was cut", cut["text"].splitlines()[0])
+        first = cut["text"].splitlines()[0]
+        check(cut.get("cut") is True and f"{PROBE} to first sentences" in first,
+              "an over-budget card says on its first line which section was cut", first)
         probe_lines = [line for line in _card_lines(cut["text"], "types") if line.startswith(f"{PROBE}.t")]
         check(len(probe_lines) == 6 and all(line.endswith(f"Probe type {line[len(PROBE) + 2]}.") for line in probe_lines),
               "a cut card keeps each description's first sentence only", probe_lines)
     finally:
         wire.ok("registry.disable", {"provider": PROBE})
+    # A module (3.11): two providers naming one module read as one section,
+    # alongside whatever modules the target serves.
+    halves = [f"{PROBE}.{SUITE_MODULE}", f"{PROBE}.{SUITE_MODULE}.entry.prog"]
+    for index, provider in enumerate(halves):
+        wire.ok("registry.enable", {"provider": provider, "version": "1", "module": SUITE_MODULE, "node_types": [{
+            "name": f"{SUITE_MODULE}.t{index}", "schema_version": 1, "root": True,
+            "description": f"Module type {index}.",
+            "payload": {"kind": "object", "fields": {"label": {"kind": "string", "description": "a label"}}}}]})
+    try:
+        whole = discover(wire)
+        answer = discover(wire, {"card": True})
+        text = answer["card"]["text"]
+        headed = _headed(text)
+        module_of = {p["name"]: p.get("module") for p in whole["providers"]}
+        check(all(module_of.get(p) == SUITE_MODULE for p in halves), "a module's providers carry module in discovery",
+              [p for p in whole["providers"] if p["name"] in halves])
+        modules = sorted({m for m in module_of.values() if m})
+        for module in modules:
+            ops = [op["name"] for op in whole["operations"] if module_of.get(op["provider"]) == module]
+            check(all(op.get("module") == module for op in whole["operations"] if module_of.get(op["provider"]) == module),
+                  f"module {module}'s operations carry module", ops)
+            types = [t["name"] for t in whole["node_types"] if module_of.get(t["provider"]) == module]
+            check(sorted(headed.get(("module", module), [])) == sorted(ops + types)
+                  and not any(name in entries for key, entries in headed.items() if key != ("module", module)
+                              for name in ops + types),
+                  f"module {module} is one section holding its operations and types", {"card": headed, "want": ops + types})
+            one = discover(wire, {"card": True, "module": module})["card"]
+            check(one.get("module") == module and list(_headed(one["text"])) == [("module", module)]
+                  and one["tokens"] <= one["budget"] == 40 * (len(ops) + len(types)) + 100,
+                  f"{{card: true, module: {module}}} answers that section alone, within its budget", one)
+        check(not any(kind == "provider" and name in halves for kind, name in headed),
+              "no provider of a module has a section of its own", list(headed))
+        refused = wire.call("registry.discover", {"card": True, "module": "no-such-module"})
+        violation = ((refused.get("error") or {}).get("details") or {}).get("violations", [{}])[0]
+        check(refused.get("ok") is False and refused["error"]["code"] == "unknown_declaration"
+              and violation.get("path") == "module" and SUITE_MODULE in violation.get("fix", ""),
+              "an unknown module refuses unknown_declaration at module, its fix listing the modules", refused)
+    finally:
+        for provider in reversed(halves):
+            wire.ok("registry.disable", {"provider": provider})
 
 
 def refusal_shape(error):

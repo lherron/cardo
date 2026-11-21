@@ -35,10 +35,18 @@ pub fn help(root: &Path, words: &[String]) -> Result<(), Fail> {
 }
 
 pub fn card(s: &mut Session, words: &[String]) -> Result<(), Fail> {
-    Words::parse("card", words, &[], &[])?.exactly("card", &[])?;
+    let words = Words::parse("card", words, &[], &[])?;
+    let module = match words.positional.as_slice() {
+        [] => None,
+        [module] => Some(module.clone()),
+        _ => {
+            words.exactly("card", &["[MODULE]"])?;
+            None
+        }
+    };
     // An unqualified multi-owner card enumerates destinations, even when
     // the kernel declares a default owner (§5.4).
-    if s.addr.owner.is_none() {
+    if s.addr.owner.is_none() && module.is_none() {
         let listed = s.read("owner.list", json!({}), None)?.result;
         if listed["owners"].as_array().is_some_and(|o| o.len() > 1) {
             let rows: Vec<Value> = listed["owners"]
@@ -56,9 +64,11 @@ pub fn card(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         }
     }
     let owner = s.addr.owner.clone();
-    let result = s
-        .read("registry.discover", json!({"card": true}), owner.as_deref())?
-        .result;
+    let args = match &module {
+        Some(module) => json!({"card": true, "module": module}),
+        None => json!({"card": true}),
+    };
+    let result = s.read("registry.discover", args, owner.as_deref())?.result;
     out::print(&result);
     Ok(())
 }
