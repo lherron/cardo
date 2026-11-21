@@ -276,16 +276,21 @@ def card_budget(whole, guides):
     """40 x (operations + types) + 100 + 30 x sections, from discovery: one
     section per module and per other provider with an entry on the card."""
     module_of = {p["name"]: p["module"] for p in whole["providers"] if p.get("module")}
-    sections = {("module", m) for m in module_of.values()}
+    sections = set()
     for family in ("operations", "node_types", "errors"):
         for entry in on_owner_card(whole.get(family, [])):
             module = entry.get("module") or module_of.get(entry["provider"])
             sections.add(("module", module) if module else ("provider", entry["provider"]))
     for guide in guides:
         module = module_of.get(guide["provider"])
+        # A module's own guide is its heading, not an entry of its own.
+        if module and guide["name"] == module:
+            continue
         sections.add(("module", module) if module else ("provider", guide["provider"]))
+    # Modules with nothing under their heading share one closing line.
+    bare = {("module", m) for m in module_of.values()} - sections
     counted = len(on_owner_card(whole["operations"])) + len(on_owner_card(whole["node_types"]))
-    return 40 * counted + 100 + 30 * len(sections)
+    return 40 * counted + 100 + 30 * (len(sections) + (1 if bare else 0))
 
 
 def _card_lines(text, section=None):
@@ -294,7 +299,7 @@ def _card_lines(text, section=None):
     `module …` or `provider …` heading is not an entry line."""
     lines, current = [], None
     for line in text.splitlines()[1:]:
-        if line.startswith(("module ", "provider ")):
+        if line.startswith(("module ", "provider ")) or line.startswith("modules without operations:"):
             current = None
             continue
         label = line[:10].strip()
@@ -309,7 +314,7 @@ def _headed(text):
     """{(kind, name): [entry names]} by section heading."""
     out, current = {}, None
     for line in text.splitlines()[1:]:
-        if line.startswith(("module ", "provider ")):
+        if line.startswith(("module ", "provider ")) or line.startswith("modules without operations:"):
             kind, name = line.split()[:2]
             current = out.setdefault((kind, name), [])
             continue

@@ -644,11 +644,24 @@ fn owner_head(owner: &str, catalog: &Value, graphs: &[String]) -> String {
 /// operations, base errors and the base provider's types are left to the
 /// base card.
 pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) -> Card {
-    let sections = sections(catalog, guides);
+    // A module with nothing under its heading gets no section of its own:
+    // its name goes on one closing line, and `card MODULE` still shows it.
+    let (sections, bare): (Vec<_>, Vec<_>) = sections(catalog, guides)
+        .into_iter()
+        .partition(|section| section.kind != "module" || section.render(Cut::None).len() > 1);
+    let closing = (!bare.is_empty()).then(|| {
+        let names: Vec<&str> = bare.iter().map(|section| section.name.as_str()).collect();
+        format!("modules without operations: {}", names.join(", "))
+    });
     let (operations, types) = sections.iter().fold((0, 0), |(o, t), s| {
         (o + s.operations.len(), t + s.types.len())
     });
-    let budget = owner_budget(operations, types, sections.len());
+    let budget = owner_budget(
+        operations,
+        types,
+        sections.len() + usize::from(closing.is_some()),
+    );
+    let closing_tokens = closing.as_deref().map_or(0, estimate_tokens);
     let head = owner_head(owner, catalog, graphs);
     let levels = [Cut::None, Cut::Sentences, Cut::Counts, Cut::Names];
     let measure = |lines: &[String]| estimate_tokens(&lines.join("\n"));
@@ -694,6 +707,7 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
     // section that can be cut further until it fits.
     loop {
         let total = estimate_tokens(&note(&fitted))
+            + closing_tokens
             + fitted.iter().map(|(_, _, tokens)| tokens).sum::<usize>();
         let largest = fitted
             .iter()
@@ -715,6 +729,7 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
     loop {
         let total = |fitted: &[(usize, Vec<String>, usize)]| {
             estimate_tokens(&note(fitted))
+                + closing_tokens
                 + fitted.iter().map(|(_, _, tokens)| tokens).sum::<usize>()
         };
         let mut best: Option<(usize, (usize, Vec<String>, usize))> = None;
@@ -744,6 +759,7 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
     let text = [note(&fitted)]
         .into_iter()
         .chain(fitted.into_iter().flat_map(|(_, lines, _)| lines))
+        .chain(closing)
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
