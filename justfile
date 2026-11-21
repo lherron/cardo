@@ -22,8 +22,11 @@ check:
     {{rbuild}} bash -c 'export CARDO_PROOF_PYTHON="$(command -v python3)" CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"; cargo nextest run --workspace --locked && exec cargo test --doc --workspace --locked'
     cargo machete
 
-# Install what this repo ships: the cardo CLI and the proof driver.
-install: install-cli install-proof
+# Install what this repo ships: the cardo CLI, the proof driver, and
+# cardo-ui, the UI kernel Loggia starts from ~/.cargo/bin. A running
+# cardo-ui keeps its old binary until `cardo cardo-ui kernel stop`, after
+# which Loggia's supervisor restarts it on the new one.
+install: install-cli install-proof install-ui
 
 # Install the cardo CLI (docs/cardo-cli.md, T-13539): `cardo <mount> <verb> …`
 # over any protocol 3 kernel, with the wire suite beside it for `conform`,
