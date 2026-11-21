@@ -35,6 +35,16 @@ cardo-runtime = { git = "https://github.com/lherron/cardo", rev = "<sha>" }
 - **Local work patches on the command line.** A committed `path =` dependency is never the pin.
 - **Declare the dependencies in the workspace, and inherit them in the crates** (`dep.workspace = true`).
 
+### 1.1 What a pin move can break
+
+The wire only adds within protocol 3, but the Rust API has changed in a few places a product meets at compile time. Each is listed with the tag that first carries it:
+
+- **Protocol 2 is gone** (151f93f, before lattice-v1.3). The protocol 2 server (`cardo_runtime::wire::bind`) and its reference profiles were retired, so a kernel serves protocol 3 only. A product that kept its own protocol 2 serve mode deletes it. A protocol 2 client meets a removal, not an addition.
+- **`Refusal::InvalidCandidate` has a `details` field** (0e4644f, before lattice-v1). An exhaustive pattern on the variant needs `..`. `Refusal::with_details` sets it.
+- **`OperationDeclaration` has `errors`** (lattice-v1.5, wire 3.8). A struct literal needs the field or `..Default::default()`.
+
+A pin move that meets a break not listed here reports it to cardo's forward-fix ledger, and the list grows by one line.
+
 ## 2. Which crates to compose
 
 | Crate | What a product takes from it |
