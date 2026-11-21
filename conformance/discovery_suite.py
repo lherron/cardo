@@ -496,13 +496,20 @@ def surface(wire):
     """
     whole = discover(wire)
     graphs = None
+    # Name every operation that breaks a per-operation rule, not only the
+    # first, so a product fixes them all in one round.
+    product = [e for e in whole['operations'] if e.get('provider') not in ('cardo', 'kernel')]
+    check(not [e['name'] for e in product if undescribed(e.get('input'), 'input')],
+          'surface: every product input field described',
+          [e['name'] for e in product if undescribed(e.get('input'), 'input')])
+    check(not [e['name'] for e in whole['operations'] if not isinstance(e.get('examples'), list)],
+          'surface: every operation has an examples list',
+          [e['name'] for e in whole['operations'] if not isinstance(e.get('examples'), list)])
+    check(not [e['name'] for e in product if not e.get('examples')],
+          'surface: every product operation has an example',
+          [e['name'] for e in product if not e.get('examples')])
     for entry in whole['operations']:
-        if entry.get('provider') not in ('cardo', 'kernel'):
-            check(not undescribed(entry.get('input'), 'input'), 'surface: every product input field described', entry['name'])
-        examples = entry.get('examples')
-        check(isinstance(examples, list), 'surface: every operation has an examples list', entry['name'])
-        if entry.get('provider') not in ('cardo', 'kernel'):
-            check(bool(examples), 'surface: every product operation has an example', entry['name'])
+        examples = entry['examples']
         for example in examples:
             check(isinstance(example, dict) and isinstance(example.get('args'), dict) and
                   example_matches(entry['input'], example['args']), 'surface: example passes its schema', entry)
