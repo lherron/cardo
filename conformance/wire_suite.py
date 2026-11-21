@@ -5058,6 +5058,8 @@ def perf(run):
 
 
 SOCKET_CLASSES.append(perf)
+# The earlier name, kept for product profiles that list classes by it (same list).
+V2_CLASSES = SOCKET_CLASSES
 RED_CLASSES.append("perf")
 HOST_BREAKS.add("no_span")
 RED_BREAKS["perf"] = "no_span"
