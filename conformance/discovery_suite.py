@@ -504,16 +504,17 @@ def surface(wire):
     graphs = None
     # Name every operation that breaks a per-operation rule, not only the
     # first, so a product fixes them all in one round.
+    # ... and across the three rules at once, so one round fixes them all.
     product = [e for e in whole['operations'] if e.get('provider') not in ('cardo', 'kernel')]
-    check(not [e['name'] for e in product if undescribed(e.get('input'), 'input')],
-          'surface: every product input field described',
-          [e['name'] for e in product if undescribed(e.get('input'), 'input')])
-    check(not [e['name'] for e in whole['operations'] if not isinstance(e.get('examples'), list)],
-          'surface: every operation has an examples list',
-          [e['name'] for e in whole['operations'] if not isinstance(e.get('examples'), list)])
-    check(not [e['name'] for e in product if not e.get('examples')],
-          'surface: every product operation has an example',
-          [e['name'] for e in product if not e.get('examples')])
+    broken = {rule: names for rule, names in (
+        ('an input field has no description', [e['name'] for e in product if undescribed(e.get('input'), 'input')]),
+        ('no examples list', [e['name'] for e in whole['operations'] if not isinstance(e.get('examples'), list)]),
+        ('no example', [e['name'] for e in product if not e.get('examples')]),
+    ) if names}
+    check(not broken,
+          'surface: every product input field is described, every operation has an examples list, '
+          'and every product operation has an example (evidence: each broken rule and the operations that break it)',
+          broken)
     for entry in whole['operations']:
         examples = entry['examples']
         for example in examples:
