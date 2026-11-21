@@ -72,14 +72,25 @@ pub(super) fn refuse_symlinks(root: &Path) -> Result<(), Refused> {
 
 /// A synchronous explicit load observes the same quiet-tree rule.
 pub(super) fn wait_quiet(path: &Path) {
-    let mut previous = fingerprint(path);
-    while previous.is_some() {
+    wait_quiet_all(std::slice::from_ref(&path.to_path_buf()));
+}
+
+/// The quiet-tree rule for several trees at once: one interval for all of
+/// them, then another only while some tree is still changing.
+pub(super) fn wait_quiet_all(paths: &[std::path::PathBuf]) {
+    let mut pending: Vec<_> = paths
+        .iter()
+        .filter_map(|path| fingerprint(path).map(|print| (path, print)))
+        .collect();
+    while !pending.is_empty() {
         std::thread::sleep(INTERVAL);
-        let current = fingerprint(path);
-        if current == previous {
-            break;
-        }
-        previous = current;
+        pending = pending
+            .into_iter()
+            .filter_map(|(path, previous)| {
+                let current = fingerprint(path)?;
+                (current != previous).then_some((path, current))
+            })
+            .collect();
     }
 }
 

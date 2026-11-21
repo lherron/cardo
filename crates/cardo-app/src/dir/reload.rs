@@ -261,17 +261,18 @@ impl Dirs {
             }
             None => lock(&self.loaded).keys().cloned().collect(),
         };
+        let paths: Vec<_> = {
+            let loaded = lock(&self.loaded);
+            names
+                .iter()
+                .filter_map(|name| loaded.get(name).map(|l| l.path.clone()))
+                .collect()
+        };
+        // One quiet-tree wait for every module, not one per module (FF-22).
+        super::watch::wait_quiet_all(&paths);
         let directories: Vec<Value> = names
             .iter()
-            .map(|name| {
-                let path = lock(&self.loaded)
-                    .get(name)
-                    .map(|loaded| loaded.path.clone());
-                if let Some(path) = path {
-                    super::watch::wait_quiet(&path);
-                }
-                self.refresh(client, name, Cause::Command)
-            })
+            .map(|name| self.refresh(client, name, Cause::Command))
             .collect();
         let changed = directories.iter().any(|d| {
             d["hot"]["outcome"] != "unchanged"

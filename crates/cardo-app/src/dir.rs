@@ -935,8 +935,9 @@ impl Dirs {
         client: &dyn crate::parts::DirectoryCommands,
         dirs: &[PathBuf],
     ) -> Result<(), Failure> {
+        // A start is not a change: build-time modules ship with the binary,
+        // so they load at once, without the quiet-tree wait (FF-22).
         for dir in dirs {
-            watch::wait_quiet(dir);
             if let Err(refused) = self.load(client, dir, Origin::Build) {
                 let dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
                 let name = crate::environment::name(&dir).unwrap_or_else(|_| {
@@ -968,7 +969,7 @@ impl Dirs {
             if lock(&self.loaded).contains_key(entry["name"].as_str().unwrap_or("")) {
                 continue;
             }
-            watch::wait_quiet(&path);
+            // Loaded at start without the quiet-tree wait, as build modules are.
             if let Err(refused) = self.load(client, &path, Origin::Load) {
                 self.record_module_failure(
                     &path,
