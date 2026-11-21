@@ -147,11 +147,26 @@ with cardo.mount("notes") as app:
                            "set": {"archived": True}, "target": {"fence": rows["fence"]}})
 ```
 
-`cardo.mount(name, *, root=None, owner=None, program=None)` reads the local live registry, checks protocol 3, reads discovery and returns `cardo.live.Client`. `name` may be `mount@owner`; a multi-owner kernel without a default requires `owner`. `root` defaults to `~/praesidium/var`; `socket=path` addresses a scratch kernel directly. `cardo.mounts(root=None)` reads the live registry each time and returns full records, checking the process and socket lock. A program may mount a peer, but takes that peer's write fence from a read of that same peer.
+`cardo.mount(name=None, *, root=None, socket=None, owner=None, program=None, table=None, **options)` reads the local live registry, checks protocol 3, reads discovery and returns `cardo.live.Client`. `name` may be `mount@owner`; a multi-owner kernel without a default requires `owner`. `root` defaults to `~/praesidium/var`; `socket=path` addresses a scratch kernel directly. `cardo.mounts(root=None)` reads the live registry each time and returns full records, checking the process and socket lock. A program may mount a peer, but takes that peer's write fence from a read of that same peer.
 
 An operation is `app.ops.watch_set(recipe="verify")`; dots in names become underscores. `app.ops["watch.set"]` is the unambiguous spelling when names collide after conversion. Attributes carry the declaration's description as their docstring. `app.call(name, args)` returns the result. `app.reply(name, args)` returns the full envelope, including a top-level fence or receipt; `app.last_reply` retains the most recent envelope. Each client belongs to one thread. There is no automatic retry.
 
 Arguments are checked against the discovered schema before sending; a bad value raises `ValueError` with its path. Discovery builds refusal classes: `app.errors.StaleRevision` (also `app.errors.stale_revision`) is a `cardo.wire.Refused` subclass with `code = "stale_revision"` and the error's description as its docstring. Class identity is retained across catalogue refreshes. A reply whose top-level `generation` differs marks discovery stale; before the next call or tools read, the client requests `registry.discover {since: previous_generation}` and applies its delta or whole replacement. An operation that disappeared is still sent once so the kernel can supply its refusal and replacement fix. Declare a successor with `@operation("notes.new", replaces=["notes.old"], ...)` (Rust: `OperationDeclaration::replaces`). A call to the old name refuses `unknown_operation` with a fix naming `notes.new`. A replaced name cannot also be live, and two successors cannot claim the same name; either refuses activation.
+
+Pass a product's refusal classes as `table=` using the `ERRORS` mapping from §4.2. The client validates and captures that mapping at mount time. A supplied class wins for its code, including codes absent from discovery. For a discovered code, both spellings under `app.errors` refer to the class the client raises. Other discovered codes keep their generated classes. Operation lookup continues to use live discovery, and class identity on the same client survives refreshes and reconnects.
+
+```python
+import cardo
+from cardo.wire import Refused
+from types import SimpleNamespace
+
+class RevisionConflict(Refused):
+    code = "stale_revision"
+
+table = SimpleNamespace(ERRORS={RevisionConflict.code: RevisionConflict})
+with cardo.mount("notes", table=table) as app:
+    assert app.errors.StaleRevision is RevisionConflict
+```
 
 `app.tools()` returns every declared operation as `{name, description, input_schema}`. `input_schema` is JSON Schema, including nested objects, nullable fields, arrays, maps, references, literal/reference unions, addresses, and input/output file descriptors. Unknown schema kinds fail explicitly. The product package uses only the standard library. Conformance compares the tools' names, keys, properties and required fields with discovery; the one-time acceptance independently checks all schemas with the JSON Schema metaschema and every declared example.
 

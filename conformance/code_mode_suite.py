@@ -16,6 +16,8 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
+from types import SimpleNamespace
 
 
 HANDLER = '''
@@ -37,6 +39,11 @@ def labels(graph: Graph) -> dict:
     """Return labels using the same reads as the operator script."""
     rows = graph.query('beta.item', where={'label': {'exists': True}})
     return {'labels': [graph.get(n.id)['label'] for n in rows]}
+
+@operation('beta.reject', effect='read', graph=None)
+def reject():
+    """Return a refusal the product can handle by class."""
+    raise Refusal('edit_rejected', 'the edit was rejected', 'change the edit')
 '''
 
 SCRIPT = '''
@@ -116,6 +123,48 @@ class Proxy:
         self.socket.close()
 
 
+def mount_error_table(cardo, root):
+    from cardo.wire import Refused
+
+    class ProductRejected(Refused):
+        code = 'edit_rejected'
+
+    table = SimpleNamespace(ERRORS={ProductRejected.code: ProductRejected})
+    with cardo.mount('beta', root=root, table=table) as client:
+        fallback = client.errors.UnknownOperation
+
+        def check_refusals():
+            assert client.errors.EditRejected is client.errors.edit_rejected is ProductRejected
+            assert client.errors.UnknownOperation is fallback
+            for operation, cls in [('beta.reject', ProductRejected), ('beta.absent', fallback)]:
+                try:
+                    client.call(operation)
+                except Refused as error:
+                    assert type(error) is cls, error
+                    assert error.code == cls.code and error.request_id is not None, error
+                else:
+                    raise AssertionError(f'{operation} did not refuse')
+
+        check_refusals()
+        generation = client.generation
+        operations = root / 'beta/operations'
+        (operations / 'added.tmp').write_text(
+            "from cardo import operation\n"
+            "@operation('beta.added', effect='read', graph=None)\n"
+            "def added():\n"
+            '    """Return proof of the refreshed catalogue."""\n'
+            "    return {}\n"
+        )
+        (operations / 'added.tmp').rename(operations / 'added.py')
+        deadline = time.monotonic() + 15
+        while client.call('kernel.status')['generation'] == generation:
+            assert time.monotonic() < deadline, 'mount test: catalogue did not reload'
+            time.sleep(0.05)
+        assert client.call('beta.added') == {} and client.generation != generation
+        client.close()
+        check_refusals()
+
+
 def scenario(bindir, package, *, broken=False, work=None, installed=False):
     sys.path.insert(0, str(package))
     import cardo
@@ -182,6 +231,8 @@ def scenario(bindir, package, *, broken=False, work=None, installed=False):
         if broken:
             assert result.returncode == 1 and 'source_missing' in result.stderr, 'red setup: expected missing candidate source: ' + result.stderr
         assert result.returncode == 0, 'code mode: later Python call reads earlier node: ' + result.stderr
+        mount_error_table(cardo, root)
+        evidence['error_table'] = 'product and generated classes survive catalogue refresh and reconnect'
         receipt = json.loads(result.stdout)
         assert receipt['receipt']['revision_after'] == receipt['receipt']['revision_before'] + 1
         assert len(receipt['receipt']['created']) == 2 and receipt['copied'] == {'copied': 'from alpha', 'caller': 'batch-proof'}

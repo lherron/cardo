@@ -1,4 +1,4 @@
-"""A protocol 3 client built from live discovery, never a generated table."""
+"""A protocol 3 client built from live discovery with optional typed refusals."""
 import errno
 import fcntl
 import json
@@ -96,7 +96,8 @@ class Client(wire.Client):
     generation). last_reply retains it as well. Pass a read’s fence as
     args["fence"]; a declared args["target"] remains operation input. Reuse a read's fence only on that same app.
     """
-    def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None, graph=None, transcript=None, protocol=None):
+    def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None, graph=None, transcript=None, protocol=None, table=None):
+        wire._check_table(table)
         super().__init__(wire._Opener(str(socket)), program=program, timeout=timeout, client=client, caller=caller, transcript=transcript or os.environ.get('CARDO_RUN_TRANSCRIPT'))
         self.protocol = protocol
         self.owner = owner
@@ -105,7 +106,7 @@ class Client(wire.Client):
         self.operations = {}
         self._retired = {}
         self.errors = SimpleNamespace()
-        self._classes = {}
+        self._classes = dict(getattr(table, 'ERRORS', None) or {})
         self.generation = None
         self._observed = None
         self.last_reply = None
@@ -310,11 +311,12 @@ class Client(wire.Client):
                 for op in self.operations.values()]
 
 
-def mount(name=None, *, root=None, socket=None, owner=None, program=None, **options):
+def mount(name=None, *, root=None, socket=None, owner=None, program=None, table=None, **options):
     """Find a live mount and discover it. socket bypasses only registry lookup.
 
     name may be mount@owner; several owners without a default require owner.
     root selects a scratch registry, default ~/praesidium/var.
+    table.ERRORS supplies Refused subclasses by code.
     """
     if name is not None and '/' in name:
         name, options['graph'] = name.split('/', 1)
@@ -328,7 +330,7 @@ def mount(name=None, *, root=None, socket=None, owner=None, program=None, **opti
             raise wire.Refused('move the kernel to protocol 3, or use its matching client', code='protocol_mismatch')
         socket = record['socket']
         options['protocol'] = record['protocol']
-    return Client(socket, owner=owner, program=program, **options)
+    return Client(socket, owner=owner, program=program, table=table, **options)
 
 
 class Nodes(list):
