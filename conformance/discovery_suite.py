@@ -287,10 +287,11 @@ def card_budget(whole, guides):
         if module and guide["name"] == module:
             continue
         sections.add(("module", module) if module else ("provider", guide["provider"]))
-    # Modules with nothing under their heading share one closing line.
-    bare = {("module", m) for m in module_of.values()} - sections
+    # Modules with nothing under their heading share one closing line, and
+    # each still counts as a section.
+    sections |= {("module", m) for m in module_of.values()}
     counted = len(on_owner_card(whole["operations"])) + len(on_owner_card(whole["node_types"]))
-    return 40 * counted + 100 + 30 * (len(sections) + (1 if bare else 0))
+    return 40 * counted + 100 + 30 * len(sections)
 
 
 def _card_lines(text, section=None):

@@ -656,11 +656,8 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
     let (operations, types) = sections.iter().fold((0, 0), |(o, t), s| {
         (o + s.operations.len(), t + s.types.len())
     });
-    let budget = owner_budget(
-        operations,
-        types,
-        sections.len() + usize::from(closing.is_some()),
-    );
+    // Each folded module keeps its section's share, so folding only saves.
+    let budget = owner_budget(operations, types, sections.len() + bare.len());
     let closing_tokens = closing.as_deref().map_or(0, estimate_tokens);
     let head = owner_head(owner, catalog, graphs);
     let levels = [Cut::None, Cut::Sentences, Cut::Counts, Cut::Names];

@@ -146,7 +146,7 @@ pub const COMMAND_FIELDS: &[Field] = &[
     ),
     required(
         "timeout_s",
-        "the call's deadline in seconds. Past it the command's process group is killed and the call answers call_timeout.",
+        "the call's deadline in seconds, from spawn to exit: it includes the command's own start, so set it for a cold start (a CLI's first run after a restart), not a warm call. Past it the command's process group is killed and the call answers call_timeout.",
     ),
     field(
         "cwd",
