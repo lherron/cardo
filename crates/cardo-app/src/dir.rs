@@ -599,7 +599,10 @@ impl Dirs {
                 "backoff"
             } else if processes.iter().any(|p| p["state"] == "starting") {
                 "starting"
-            } else if handler_pid.is_some() || processes.iter().any(|p| p["pid"].is_number())
+            } else if handler_pid.is_some()
+                || processes.iter().any(|p| p["pid"].is_number())
+                // A command-only module has no process to wait for; loaded is running.
+                || (module.process.is_none() && processes.is_empty())
             {
                 "running"
             } else {
