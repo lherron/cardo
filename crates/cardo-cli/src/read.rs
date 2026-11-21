@@ -122,6 +122,12 @@ fn parse_time(text: &str) -> Option<u64> {
 /// examples (`registry.discover {operation}` or `{type}`).
 pub fn describe(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let words = Words::parse("describe", words, &[], &[])?;
+    if words.positional.is_empty() {
+        return Err(Fail::Usage(format!(
+            "describe takes NAME, an operation or type; cardo {} card lists them",
+            s.addr.mount
+        )));
+    }
     let [name] = words
         .exactly("describe", &["NAME"])?
         .try_into()

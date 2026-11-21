@@ -40,7 +40,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 cardo --version                       the lattice tag, protocol and commit of this cardo
-cardo [--root DIR] [--text] help [TOPIC | search WORDS]
+cardo [--root DIR] [--text] help [TOPIC | search WORDS]   add a module to a kernel: cardo --text help modules
 cardo [--root DIR] [--text] ls [--all]
 cardo [--root DIR] [--text] apps
 cardo [--root DIR] [--text] map
