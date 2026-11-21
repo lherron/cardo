@@ -368,6 +368,7 @@ pub enum ModuleEvent {
     Refused,
     Ignored,
     Exited,
+    Stopped,
     Restarted,
     Killed,
 }
@@ -378,6 +379,7 @@ impl ModuleEvent {
         ModuleEvent::Refused,
         ModuleEvent::Ignored,
         ModuleEvent::Exited,
+        ModuleEvent::Stopped,
         ModuleEvent::Restarted,
         ModuleEvent::Killed,
     ];
@@ -388,6 +390,7 @@ impl ModuleEvent {
             ModuleEvent::Refused => "module.refused",
             ModuleEvent::Ignored => "module.ignored",
             ModuleEvent::Exited => "module.exited",
+            ModuleEvent::Stopped => "module.stopped",
             ModuleEvent::Restarted => "module.restarted",
             ModuleEvent::Killed => "module.killed",
         }
@@ -404,7 +407,10 @@ impl ModuleEvent {
                 "a directory in the modules directory has no module.json, so it is not a module: name, path."
             }
             ModuleEvent::Exited => {
-                "a handler process or program exited: name, pid, status or signal, stderr_tail."
+                "a handler process or program exited without the kernel asking it to: name, pid, status or signal, stderr_tail."
+            }
+            ModuleEvent::Stopped => {
+                "the kernel stopped a program, at a kernel stop or an unload, ending it by EOF or, after the grace period, by a kill: name, pid, status or signal."
             }
             ModuleEvent::Restarted => {
                 "a program is restarting after an exit or an edit: name, reason, backoff_ms."

@@ -219,7 +219,14 @@ pub(super) fn log_process(name: &str, event: &ProgramEvent) {
         if let Some(signal) = exit.signal {
             data["signal"] = json!(signal);
         }
-        log("info", ModuleEvent::Exited, data);
+        // A stop the kernel asked for is not a crash, even when the grace
+        // period ends in a kill (FF-23).
+        if event.state == "stopped" {
+            data.as_object_mut().map(|d| d.remove("stderr_tail"));
+            log("info", ModuleEvent::Stopped, data);
+        } else {
+            log("info", ModuleEvent::Exited, data);
+        }
     }
     if let Some(refused) = &event.refusal {
         log_refused(name, refused);
