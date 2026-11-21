@@ -1,6 +1,6 @@
 //! One process for one long call, independent of the directory's worker.
 use super::process::Launch;
-use crate::calls::{Calls, Ticket};
+use crate::calls::{Calls, Terms, Ticket};
 use cardo_execution::worker::{WorkerAbort, WorkerRuntime};
 use cardo_runtime::core_adapter::{ContextualCallFactory, WorkerCall};
 use cardo_runtime::service::DispatchFailure;
@@ -17,22 +17,29 @@ pub(super) fn factory(
     limit: usize,
     handler_abort: WorkerAbort,
 ) -> ContextualCallFactory {
-    let timeouts: BTreeMap<String, Duration> = operations
+    let timeouts: BTreeMap<String, (Duration, Terms)> = operations
         .iter()
         .filter(|op| op["long"] == true)
         .filter_map(|op| {
             Some((
                 op["name"].as_str()?.into(),
-                Duration::try_from_secs_f64(op["timeout"].as_f64()?).ok()?,
+                (
+                    Duration::try_from_secs_f64(op["timeout"].as_f64()?).ok()?,
+                    Terms {
+                        read: op["effect"] == "read",
+                        keyed: op["idempotency"].is_object(),
+                        deadline: "timeout",
+                    },
+                ),
             ))
         })
         .collect();
     Arc::new(move |op, caller, command| {
-        let Some(timeout) = timeouts.get(op) else {
+        let Some((timeout, terms)) = timeouts.get(op) else {
             return Ok(None);
         };
         let calls = calls.with_command(command);
-        let ticket = calls.admit(&launch.name, op, caller, limit, *timeout)?;
+        let ticket = calls.admit(&launch.name, op, caller, limit, *timeout, *terms)?;
         Ok(Some(Box::new(Process {
             launch: launch.clone(),
             sources: sources.clone(),

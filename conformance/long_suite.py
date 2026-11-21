@@ -56,6 +56,13 @@ def timeout(ctx) -> dict:
     """Wait past the operation deadline."""
     ctx.progress({"pid":os.getpid()})
     threading.Event().wait()
+@operation("longpy.keyed_timeout", graph=None, long=True, timeout=0.2, idempotency="key")
+def keyed_timeout(ctx, key: str) -> dict:
+    """Wait past the operation deadline, under an idempotency key.
+
+    :param key: The call's idempotency key.
+    """
+    threading.Event().wait()
 @operation("longpy.ping", graph=None, effect="read")
 def ping() -> dict:
     """Read the shared handler process identity."""
@@ -199,17 +206,26 @@ def long_host_kill(binary, root, env=None):
         clean_child(host)
         host.stop()
 
-def refusal_fix(reply, started_read=False):
+def refusal_fix(reply, started_read=False, keyed=False):
     error = reply['error']; details = error['details']
     violations = details.get('violations', [])
     check(len(violations) == 1, 'interrupted call has one actionable violation', reply)
     violation = violations[0]
-    check(violation.get('path') == error['message'].split(' ended:')[0] and violation.get('rule') == error['code']
-          and violation.get('message') == error['message'], 'interrupted call violation identifies refusal', reply)
+    # The refusal's message names the operation; the violation's path does,
+    # and its message does not name it again (T-14138).
+    path = violation.get('path', '')
+    check(path and error['message'].startswith(path + ' ') and violation.get('rule') == error['code']
+          and violation.get('message') == error['message'][len(path) + 1:],
+          'interrupted call violation identifies refusal', reply)
+    if error['code'] == 'call_timeout':
+        check('within its timeout of' in error['message'], 'a timeout names its deadline', reply)
     fix = violation.get('fix', '')
-    if details['effect'] == 'unknown':
+    if details['effect'] == 'unknown' and keyed:
         check('read back' in fix and 'before repeating' in fix and 'same idempotency key' in fix
               and 'idempotency_uncertain' in fix, 'uncertain effect explains readback and key replay', reply)
+    elif details['effect'] == 'unknown':
+        check('read back' in fix and 'before repeating' in fix and 'idempotency' not in fix,
+              'uncertain effect without a key explains readback alone', reply)
     elif started_read:
         check('the read can be repeated' in fix, 'timed-out read explains safe repeat', reply)
     else:
@@ -270,6 +286,9 @@ def timeout(binary, root, mode=None):
               'timed-out process is gone', progress)
         after = wire.call('longpy.ping')
         check(after.get('ok') and before == after.get('result',{}).get('pid'), 'long-timeout: timeout preserves shared handler process',{'before':before,'after':after})
+        keyed = wire.call('longpy.keyed_timeout', {'key': 'k1'})
+        check(keyed.get('error',{}).get('code') == 'call_timeout' and keyed['error']['details']['effect'] == 'unknown', 'keyed timeout answers with effect unknown', keyed)
+        refusal_fix(keyed, keyed=True)
     finally: host.stop()
 
 def rust(binary, root):

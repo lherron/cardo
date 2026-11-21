@@ -101,6 +101,7 @@ impl WorkerCall for Call {
                 caller,
                 commands.limit,
                 binding.timeout,
+                binding.terms,
             )?;
             Ok(Some(Box::new(Run {
                 binding: binding.clone(),
@@ -183,11 +184,12 @@ fn run(
         stdout_cap: STDOUT_CAP,
         stderr_tail: STDERR_TAIL,
     };
+    let after = binding.terms.after_unknown();
     let output = command::run(spec, |abort| ticket.bind(abort)).map_err(|error| {
         refusal(
             operation,
             "command_failed",
-            format!("{operation}: the command did not start: {error}"),
+            format!("the command did not start: {error}"),
             json!({"effect": "none"}),
             "check the binding's executable and cwd exist and the executable is runnable",
         )
@@ -197,9 +199,9 @@ fn run(
         return Err(refusal(
             operation,
             "command_output_invalid",
-            format!("{operation}: stdout passed {STDOUT_CAP} bytes; the command was killed"),
+            format!("stdout passed {STDOUT_CAP} bytes; the command was killed"),
             json!({"effect": "unknown", "stderr_tail": stderr_tail}),
-            "write one JSON object to stdout; read back what the operation changes before repeating it",
+            &format!("write one JSON object to stdout; {after}"),
         ));
     }
     let code = match output.exit {
@@ -208,9 +210,9 @@ fn run(
             return Err(refusal(
                 operation,
                 "command_failed",
-                format!("{operation}: the command died by signal {signal}"),
+                format!("the command died by signal {signal}"),
                 json!({"signal": signal, "stderr_tail": stderr_tail, "effect": "unknown"}),
-                "read the stderr tail; read back what the operation changes before repeating it",
+                &format!("read the stderr tail; {after}"),
             ));
         }
     };
@@ -218,9 +220,9 @@ fn run(
         refusal(
             operation,
             "command_output_invalid",
-            format!("{operation}: exit {code}: {why}"),
+            format!("exit {code}: {why}"),
             json!({"exit_code": code, "stderr_tail": stderr_tail, "effect": "unknown"}),
-            "make the command print exactly one JSON object; read back what the operation changes before repeating it",
+            &format!("make the command print exactly one JSON object; {after}"),
         )
     };
     if binding.ok_exit.contains(&code) {
@@ -274,7 +276,7 @@ fn run(
         "fix": if details["effect"] == "none" {
             "the command says nothing landed; fix what the message names and call again"
         } else {
-            "read back what the operation changes before repeating it"
+            after
         }}]);
         return Err(DispatchFailure {
             code: refused.into(),
@@ -285,12 +287,14 @@ fn run(
     Err(refusal(
         operation,
         "command_failed",
-        format!("{operation}: the command exited {code}"),
+        format!("the command exited {code}"),
         json!({"exit_code": code, "stderr_tail": stderr_tail, "effect": "unknown"}),
-        "read the stderr tail; read back what the operation changes before repeating it",
+        &format!("read the stderr tail; {after}"),
     ))
 }
 
+/// The refusal's message names the operation; its one violation's path
+/// does, so the violation's message does not name it again.
 fn refusal(
     operation: &str,
     code: &str,
@@ -302,7 +306,7 @@ fn refusal(
         json!([{"path": operation, "rule": code, "message": message, "fix": fix}]);
     DispatchFailure {
         code: code.into(),
-        message,
+        message: format!("{operation}: {message}"),
         details,
     }
 }

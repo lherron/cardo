@@ -122,8 +122,8 @@ def types():
     for key in ('validate', 'metadata'):
         description = re.search(r'((?:    ///[^\n]*\n|    #\[[^\n]*\n)*)    pub ' + key + r':', node)[1]
         text.append(key + ': ' + prose(' '.join(re.findall(r'/// ?(.*)', description))))
-    directory = (ROOT / 'crates/cardo-app/src/dir.rs').read_text()
-    assert '"metadata"' in re.search(r'const APP_FIELDS.*?;', directory, re.S)[0]
+    authoring = (ROOT / 'crates/cardo-app/src/authoring.rs').read_text()
+    assert '"metadata"' in re.search(r'const MODULE_FIELDS.*?\n\];', authoring, re.S)[0]
     text.append('module.json metadata: optional opaque JSON object, published with the declaration generation; read with cardo <mount> op registry.discover. Type metadata: cardo <mount> describe <type>.')
     text.append('validate: true requires a same-named check; see cardo help checks.')
     text.append('Targets: ' + ', '.join(re.findall(r'pub (\w+):', structs['Targets'])))

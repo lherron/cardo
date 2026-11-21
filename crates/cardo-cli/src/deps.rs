@@ -42,14 +42,35 @@ pub fn check(root: &Path, words: &[String]) -> Result<(), Fail> {
             }
         }
     }
+    // Which cardo checked: a module is checked against this cardo's
+    // rules, which may not be its kernel's.
+    let cardo = crate::version();
     if !violations.is_empty() {
-        return Err(refused(violations));
+        let Fail::Refused(error) = refused(violations) else {
+            unreachable!("refused builds a refusal")
+        };
+        out::print(&json!({"cardo": cardo, "ok": false, "error": error}));
+        eprintln!("cardo {cardo}");
+        out::refusal_lines(&error);
+        return Err(Fail::Script(out::EXIT_REFUSED));
     }
-    let mut checked = json!({"checked": dir, "ok": true});
+    let mut checked = json!({"cardo": cardo, "checked": dir, "ok": true});
     if !unresolved.is_empty() {
         // Offline, a kernel variable only `serve` supplies is listed, not
         // refused (lattice §3.5.1).
+        let hints: Vec<String> = unresolved
+            .iter()
+            .filter(|name| cardo_app::authoring::is_literal_text(name))
+            .map(|name| {
+                format!(
+                    "{{{name}}} reads as literal text, not a kernel variable: write {{{{ and }}}} for a literal brace, as in \"{{{{{name}}}}}\""
+                )
+            })
+            .collect();
         checked["unresolved_vars"] = json!(unresolved);
+        if !hints.is_empty() {
+            checked["hints"] = json!(hints);
+        }
     }
     out::print(&checked);
     Ok(())

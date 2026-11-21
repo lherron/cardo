@@ -27,17 +27,8 @@ pub(super) fn declarations(app: &Value) -> Result<Vec<Value>, Vec<Value>> {
     };
     for (i, f) in feeds.iter().enumerate() {
         let valid = f.as_object().is_some_and(|m| {
-            m.keys().all(|k| {
-                [
-                    "name",
-                    "into",
-                    "operation",
-                    "source",
-                    "writes",
-                    "interval_ms",
-                ]
-                .contains(&k.as_str())
-            })
+            m.keys()
+                .all(|k| crate::authoring::find(crate::authoring::FEED_FIELDS, k).is_some())
         }) && ["name", "into", "operation"]
             .iter()
             .all(|k| f[*k].as_str().is_some_and(|s| !s.trim().is_empty()))

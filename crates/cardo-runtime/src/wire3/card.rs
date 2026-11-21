@@ -792,7 +792,7 @@ const BASE_TEXT: &[&str] = &[
     "create   cardo new DIR makes a module, handler and guide; cardo check DIR; cardo serve DIR. cardo new --help explains. Optional rules.py checks its graphs.",
     "kernel   a kernel is one product's daemon; a module is a plugin directory it loads live (kernel.load).",
     "learn    <mount> card: each module and its operations; card MODULE: one module; describe NAME: one in full, with examples; help TOPIC: a guide.",
-    "author   cardo help types | cardo help operations | cardo help rules | cardo help checks; cardo help errors lists base refusals.",
+    "author   cardo help modules: a module from an empty directory to a call, its files and fields, status and log. Then cardo help types | operations | rules | checks; cardo help errors lists base refusals.",
     "fences   every read prints a fence and a write presents it (--fence TOKEN); a stale one is refused and nothing changes: read again.",
     "writes   a kernel's operations, or node.* on its generic types; a commit moves the revision by one and answers a receipt.",
     "refusal  {code, message, details: {violations: [{path, rule, message, fix}]}}, printed `code: path: message -- fix: ...`.",

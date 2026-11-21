@@ -1,5 +1,6 @@
 //! Startup contribution and the existing sourced-call bridge for programs.
 use super::{Origin, Refused, lock, violation};
+use crate::authoring::ModuleEvent;
 use crate::parts::send;
 use cardo_execution::program::{
     CallError, ContributionError, Contributions, ProgramCaller, ProgramEvent,
@@ -144,16 +145,13 @@ impl WorkerCall for Call {
 
 fn program_failure(error: CallError, operation: &str, timeout: Duration) -> DispatchFailure {
     if error == CallError::Timeout {
-        let message = format!(
-            "{operation} did not answer within {} ms",
-            timeout.as_millis()
-        );
+        let within = format!("did not answer within {} ms", timeout.as_millis());
         return DispatchFailure {
             code: "call_timeout".into(),
             details: json!({"effect":"unknown", "violations":[violation(
-                operation, "call_timeout", &message, "inspect its effect before retrying",
+                operation, "call_timeout", &within, "inspect its effect before retrying",
             )]}),
-            message,
+            message: format!("{operation} {within}"),
         };
     }
     let effect = match &error {
@@ -178,17 +176,17 @@ fn program_failure(error: CallError, operation: &str, timeout: Duration) -> Disp
     }
 }
 
-pub(super) fn log(level: &str, event: &str, data: Value) {
+pub(super) fn log(level: &str, event: ModuleEvent, data: Value) {
     cardo_runtime::perf::emit_log(json!({
         "ts": crate::log::now(), "level": level, "component": "modules",
-        "event": event, "data": data,
+        "event": event.as_str(), "data": data,
     }));
 }
 
 pub(super) fn log_refused(name: &str, refused: &Value) {
     log(
         "warn",
-        "module.refused",
+        ModuleEvent::Refused,
         json!({
             "name": name, "code": refused["code"], "message": refused["message"],
             "fix": refused["violations"][0]["fix"],
@@ -199,7 +197,7 @@ pub(super) fn log_refused(name: &str, refused: &Value) {
 pub(super) fn log_ignored(name: &str, path: &std::path::Path) {
     log(
         "info",
-        "module.ignored",
+        ModuleEvent::Ignored,
         json!({"name": name, "path": path, "reason": "no module.json or app.json"}),
     );
 }
@@ -212,7 +210,7 @@ pub(super) fn log_process(name: &str, event: &ProgramEvent) {
             if let Some(ms) = exit.deadline_ms {
                 data["deadline_ms"] = json!(ms);
             }
-            log("warn", "module.killed", data);
+            log("warn", ModuleEvent::Killed, data);
         }
         let mut data = json!({"name": name, "pid": exit.pid, "stderr_tail": exit.stderr_tail});
         if let Some(status) = exit.status {
@@ -221,14 +219,14 @@ pub(super) fn log_process(name: &str, event: &ProgramEvent) {
         if let Some(signal) = exit.signal {
             data["signal"] = json!(signal);
         }
-        log("info", "module.exited", data);
+        log("info", ModuleEvent::Exited, data);
     }
     if let Some(refused) = &event.refusal {
         log_refused(name, refused);
     } else if event.backoff_ms != 0 {
         log(
             "info",
-            "module.restarted",
+            ModuleEvent::Restarted,
             json!({
                 "name": name, "reason": reason, "backoff_ms": event.backoff_ms,
             }),
@@ -239,7 +237,7 @@ pub(super) fn log_process(name: &str, event: &ProgramEvent) {
 pub(super) fn log_loaded(name: &str, origin: Origin, generation: &Value) {
     log(
         "info",
-        "module.loaded",
+        ModuleEvent::Loaded,
         json!({
             "name": name, "origin": origin.name(), "generation": generation,
         }),

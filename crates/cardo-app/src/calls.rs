@@ -50,11 +50,51 @@ impl Cancel {
         self.0.signal.lock().expect("call signal").effect = Some(effect);
     }
 }
+/// What a call's refusals tell its caller to do next: a read can simply
+/// be repeated, and only an operation with an idempotency key has one to
+/// repeat with. `deadline` names the field that set the call's timeout.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Terms {
+    pub(crate) read: bool,
+    pub(crate) keyed: bool,
+    pub(crate) deadline: &'static str,
+}
+
+impl Terms {
+    pub(crate) fn of(
+        declaration: &cardo_core::OperationDeclaration,
+        deadline: &'static str,
+    ) -> Terms {
+        Terms {
+            read: declaration.effect == cardo_core::OperationEffect::Read,
+            keyed: declaration.idempotency.is_some(),
+            deadline,
+        }
+    }
+
+    /// The fix for an outcome that may have taken effect.
+    pub(crate) fn after_unknown(self) -> &'static str {
+        if self.read {
+            "the read can be repeated"
+        } else if self.keyed {
+            "read back what the operation changes before repeating it; a repeat with the same idempotency key answers idempotency_uncertain"
+        } else {
+            "read back what the operation changes before repeating it"
+        }
+    }
+}
+
+/// Seconds as a person writes them: `5 s`, `0.5 s`.
+pub(crate) fn seconds(duration: Duration) -> String {
+    format!("{} s", duration.as_secs_f64())
+}
+
 pub(crate) struct Ticket {
     pub(crate) id: String,
     op: String,
     dir: String,
     timeout: Duration,
+    terms: Terms,
     started: Instant,
     signal: Mutex<Signal>,
     changed: Condvar,
@@ -92,6 +132,7 @@ impl Calls {
         caller: &Value,
         limit: usize,
         timeout: Duration,
+        terms: Terms,
     ) -> Result<Arc<Ticket>, DispatchFailure> {
         let mut state = self.inner.lock().expect("calls");
         if state.stopped || state.closed.contains(dir) {
@@ -111,6 +152,7 @@ impl Calls {
             op: op.into(),
             dir: dir.into(),
             timeout,
+            terms,
             started: Instant::now(),
             signal: Mutex::new(Signal {
                 reason: None,
@@ -242,9 +284,19 @@ impl Ticket {
     }
     fn failure(&self, signal: &Signal) -> DispatchFailure {
         let code = signal.reason.unwrap_or("call_cancelled");
+        let message = if code == "call_timeout" {
+            format!(
+                "{} did not answer within its {} of {} and was stopped",
+                self.op,
+                self.terms.deadline,
+                seconds(self.timeout)
+            )
+        } else {
+            format!("{} was cancelled", self.op)
+        };
         let mut failure = DispatchFailure {
             code: code.into(),
-            message: format!("{} ended: {code}", self.op),
+            message,
             details: json!({}),
         };
         self.interruption_details(&mut failure, signal);
@@ -261,11 +313,20 @@ impl Ticket {
         let fix = if error.details["effect"] == "none" {
             "the call did not run and can be repeated"
         } else {
-            "read back what the operation changes before repeating it; a repeat with the same idempotency key answers idempotency_uncertain"
+            self.terms.after_unknown()
         };
+        // The violation's path names the operation; its message does not
+        // name it again.
+        let message = error
+            .message
+            .strip_prefix(&self.op)
+            .map(|rest| rest.trim_start_matches(':').trim_start())
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(&error.message)
+            .to_owned();
         error.details["call"] = json!(self.id);
         error.details["violations"] = json!([{
-            "path": self.op, "rule": error.code, "message": error.message, "fix": fix
+            "path": self.op, "rule": error.code, "message": message, "fix": fix
         }]);
     }
     pub(crate) fn finish(

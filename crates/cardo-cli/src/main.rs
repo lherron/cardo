@@ -39,6 +39,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
+cardo --version                       the lattice tag, protocol and commit of this cardo
 cardo [--root DIR] [--text] help [TOPIC | search WORDS]
 cardo [--root DIR] [--text] ls [--all]
 cardo [--root DIR] [--text] apps
@@ -212,7 +213,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
     let leading = leading_globals(&argv);
     if let Some(flag) = argv.get(leading)
         && flag.starts_with('-')
-        && !matches!(flag.as_str(), "--help" | "-h")
+        && !matches!(flag.as_str(), "--help" | "-h" | "--version")
     {
         return Err(Fail::Usage(format!("unknown global flag {flag}")));
     }
@@ -242,6 +243,10 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
     match first.as_str() {
         "--help" | "-h" => {
             println!("{USAGE}");
+            return Ok(());
+        }
+        "--version" => {
+            println!("cardo {}", version());
             return Ok(());
         }
         "ls" => return read::ls(&root, rest),
@@ -313,6 +318,17 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
     };
     let mut session = Session::open(&root, &addr)?;
     handler(&mut session, words)
+}
+
+/// What this cardo is: `<lattice tag> · protocol <major>.<minor> · <commit>`.
+/// An untagged build's tag reads `lattice-v1.14-3-g<hash>`.
+pub fn version() -> String {
+    let (major, minor) = cardo_runtime::wire3::PROTOCOL;
+    format!(
+        "{} · protocol {major}.{minor} · {}",
+        env!("CARDO_LATTICE"),
+        env!("CARDO_COMMIT")
+    )
 }
 
 fn check_mount(addr: &Address) -> Result<(), Fail> {

@@ -2,6 +2,7 @@
 __pycache__/
 .env.*
 /var/
+/crates/cardo-cli/lattice-describe*
 
 # LLVM profiling / coverage output
 *.profraw

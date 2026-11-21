@@ -9,6 +9,7 @@
 //! module's own directory.
 
 use super::{valid_name, violation};
+use crate::authoring::{self, COMMAND_FIELDS, DEFINITION_FIELDS};
 use cardo_core::{OperationDeclaration, OperationFences, Schema};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,6 +106,9 @@ pub(crate) struct Binding {
     pub(crate) env: BTreeMap<String, String>,
     /// The refusal codes the definition lists.
     pub(crate) errors: BTreeSet<String>,
+    /// Whether the operation reads, and has an idempotency key: what its
+    /// refusals tell the caller to do next.
+    pub(crate) terms: crate::calls::Terms,
 }
 
 /// One argv element: literal text, or one input field's value.
@@ -181,6 +185,10 @@ pub(crate) fn read(
     reserved: &BTreeSet<String>,
 ) -> Interfaces {
     let mut out = Interfaces::default();
+    // What each interface file defined, and the definitions it refused, so
+    // a binding that names neither says what the file did define.
+    let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut refused: BTreeSet<String> = BTreeSet::new();
     for file in super::sorted_files(&dir.join("interfaces"), "json") {
         let stem = file
             .file_stem()
@@ -276,15 +284,14 @@ pub(crate) fn read(
             }
             match declaration(&full, definition) {
                 Ok(op) => {
-                    out.definitions.insert(full, op);
+                    out.definitions.insert(full.clone(), op);
                 }
-                Err((rule, message)) => push(
-                    &at,
-                    &rule,
-                    message,
-                    "fix the definition's field the message names",
-                ),
+                Err((rule, message, fix)) => {
+                    push(&at, &rule, message, &fix);
+                    refused.insert(full.clone());
+                }
             }
+            files.entry(stem.clone()).or_default().push(full);
         }
     }
     match implements {
@@ -318,17 +325,33 @@ pub(crate) fn read(
                     continue;
                 }
                 let Some(definition) = out.definitions.get(operation) else {
-                    push(
-                        &at,
-                        "command_template_invalid",
-                        format!(
-                            "implements names {operation}, which no interface file of this module defines"
+                    // Its definition was refused above; that is the one to fix.
+                    if refused.contains(operation) {
+                        continue;
+                    }
+                    let file = interface_file(operation);
+                    let stem = file.trim_end_matches(".json");
+                    let short = operation.split_once('.').map_or("", |(_, rest)| rest);
+                    let (message, fix) = match files.get(stem) {
+                        Some(defined) => (
+                            format!(
+                                "implements names {operation}, and interfaces/{file} defines {}",
+                                defined.join(", ")
+                            ),
+                            format!(
+                                "key the definition {short:?} under operations: the file's name, {stem}, is its prefix"
+                            ),
                         ),
-                        &format!(
-                            "define it in interfaces/{}, or remove it from implements",
-                            interface_file(operation)
+                        None => (
+                            format!(
+                                "implements names {operation}, which no interface file of this module defines"
+                            ),
+                            format!(
+                                "define it in interfaces/{file} as {{\"operations\": {{{short:?}: {{...}}}}}}, or remove it from implements"
+                            ),
                         ),
-                    );
+                    };
+                    push(&at, "command_template_invalid", message, &fix);
                     continue;
                 };
                 if let Some(binding) = bind(
@@ -355,19 +378,61 @@ pub(crate) fn read(
     out
 }
 
+/// The fix for a definition that is not one: a whole minimal definition.
+const SKELETON: &str = "write {\"input\": {\"kind\": \"object\", \"fields\": {\"name\": {\"kind\": \"string\"}}, \"required\": [\"name\"]}, \"output\": {\"kind\": \"object\", \"fields\": {\"greeting\": {\"kind\": \"string\"}}}}, with \"fences\": \"none\" for an unfenced operation (cardo help modules)";
+
 /// One definition as the owner's declaration: the fields
 /// `OperationDeclaration` takes, minus `name`, plus `errors`.
-fn declaration(full: &str, definition: &Value) -> Result<Value, (String, String)> {
+fn declaration(full: &str, definition: &Value) -> Result<Value, (String, String, String)> {
     let Some(fields) = definition.as_object() else {
         return Err((
             "interface_invalid".into(),
             "a definition is an object".into(),
+            SKELETON.into(),
         ));
     };
     if fields.contains_key("name") {
         return Err((
             "unknown_field".into(),
-            "a definition takes no name: its key is the name".into(),
+            format!("a definition takes no name: its key is the name, so this one is {full}"),
+            "remove name".into(),
+        ));
+    }
+    let unknown: Vec<&str> = fields
+        .keys()
+        .map(String::as_str)
+        .filter(|key| authoring::find(DEFINITION_FIELDS, key).is_none())
+        .collect();
+    if !unknown.is_empty() {
+        return Err((
+            "unknown_field".into(),
+            format!(
+                "{full}: a definition has no field {}; it takes {}",
+                unknown.join(", "),
+                authoring::names(DEFINITION_FIELDS)
+            ),
+            "remove it, or rename it to a field the definition takes (cardo help modules)".into(),
+        ));
+    }
+    let missing: Vec<&str> = DEFINITION_FIELDS
+        .iter()
+        .filter(|f| f.required && !fields.contains_key(f.name))
+        .map(|f| f.name)
+        .collect();
+    if !missing.is_empty() {
+        return Err((
+            "interface_invalid".into(),
+            format!(
+                "{full}: a definition needs {}, and this one has no {}",
+                DEFINITION_FIELDS
+                    .iter()
+                    .filter(|f| f.required)
+                    .map(|f| f.name)
+                    .collect::<Vec<_>>()
+                    .join(" and "),
+                missing.join(" or ")
+            ),
+            SKELETON.into(),
         ));
     }
     let mut with_name = fields.clone();
@@ -385,22 +450,15 @@ fn declaration(full: &str, definition: &Value) -> Result<Value, (String, String)
             } else {
                 "interface_invalid"
             };
-            Err((rule.into(), format!("{full}: {text}")))
+            Err((
+                rule.into(),
+                format!("{full}: {text}"),
+                "fix the definition's field the message names (cardo help modules, cardo help types)"
+                    .into(),
+            ))
         }
     }
 }
-
-const COMMAND_FIELDS: &[&str] = &[
-    "argv",
-    "flags",
-    "options",
-    "stdin",
-    "ok_exit",
-    "refuse_exit",
-    "timeout_s",
-    "cwd",
-    "env",
-];
 
 #[allow(clippy::too_many_arguments)]
 fn bind(
@@ -447,12 +505,15 @@ fn bind(
         push(path, rule, message, fix);
     };
     for key in command.keys() {
-        if !COMMAND_FIELDS.contains(&key.as_str()) {
+        if authoring::find(COMMAND_FIELDS, key).is_none() {
             fail(
                 &format!("{at}.{key}"),
                 "unknown_field",
                 format!("a command has no field {key:?}"),
-                "a command takes argv, flags, options, stdin, ok_exit, refuse_exit, timeout_s, cwd and env",
+                &format!(
+                    "a command takes {} (cardo help modules)",
+                    authoring::names(COMMAND_FIELDS)
+                ),
             );
         }
     }
@@ -543,6 +604,15 @@ fn bind(
                             complete = false;
                         }
                         None => {
+                            let fix = if authoring::is_literal_text(&name) {
+                                format!(
+                                    "{{{name}}} reads as literal text, not a variable: write {{{{ and }}}} for a literal brace, as in \"{{{{{name}}}}}\""
+                                )
+                            } else {
+                                format!(
+                                    "supply the variable: `cardo serve DIR --var {name}=VALUE`, or App::command_var(\"{name}\", value) in a Rust kernel; for a literal brace write {{{{ and }}}}"
+                                )
+                            };
                             fail(
                                 path,
                                 "command_var_unknown",
@@ -554,9 +624,7 @@ fn bind(
                                         field_names()
                                     }
                                 ),
-                                &format!(
-                                    "supply the variable: `cardo serve DIR --var {name}=VALUE`, or App::command_var(\"{name}\", value) in a Rust kernel"
-                                ),
+                                &fix,
                             );
                             return None;
                         }
@@ -877,6 +945,7 @@ fn bind(
         cwd: cwd.unwrap_or_else(|| dir.to_path_buf()),
         env,
         errors,
+        terms: crate::calls::Terms::of(&declared, "timeout_s"),
     })
 }
 

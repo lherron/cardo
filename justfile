@@ -29,6 +29,10 @@ install: install-cli install-proof
 # over any protocol 3 kernel, with the wire suite beside it for `conform`,
 # and `cardo serve DIR`'s pinned interpreter (T-13541).
 install-cli prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
+    # `cardo --version` names the lattice tag; rbuild's build host has the
+    # commit but not the tags, so the tag goes with the tree (build.rs).
+    printf '%s\n%s\n' "$(git describe --tags --match 'lattice-v*' 2>/dev/null || echo unknown)" "$(git rev-parse HEAD)" > crates/cardo-cli/lattice-describe.new
+    cmp -s crates/cardo-cli/lattice-describe.new crates/cardo-cli/lattice-describe && rm crates/cardo-cli/lattice-describe.new || mv crates/cardo-cli/lattice-describe.new crates/cardo-cli/lattice-describe
     {{rbuild}} --mac --pull {{mac_release}}/cardo cargo build --release --locked -p cardo-cli
     install -d {{prefix}}/bin {{prefix}}/lib/cardo/conformance
     install -m 0755 {{mac_release}}/cardo {{prefix}}/bin/cardo

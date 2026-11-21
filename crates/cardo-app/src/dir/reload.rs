@@ -699,7 +699,7 @@ impl Dirs {
                 lock(&self.changes).warm = Some(record.clone());
                 self.announce(Announcement::ProgramRestarted, record.clone());
                 if outcome == "restarted" {
-                    super::programs::log("info", "module.restarted", json!({
+                    super::programs::log("info", crate::authoring::ModuleEvent::Restarted, json!({
                         "name": name, "reason": cause.name(), "backoff_ms": 0,
                     }));
                 }

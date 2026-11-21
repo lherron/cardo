@@ -18,6 +18,7 @@
 //! public in [`parts`] for a product that keeps its own lifecycle.
 
 pub mod args;
+pub mod authoring;
 mod calls;
 mod feed;
 pub use feed::Feed;

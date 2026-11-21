@@ -115,6 +115,7 @@ impl WorkerCall for RustWorker {
                 caller,
                 limit,
                 Duration::from_secs_f64(handler.declaration.timeout.unwrap()),
+                crate::calls::Terms::of(&handler.declaration, "timeout"),
             )?;
             Ok(Some(Box::new(RustWorker {
                 handler: handler.clone(),

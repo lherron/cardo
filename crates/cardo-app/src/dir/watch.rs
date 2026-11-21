@@ -1,5 +1,6 @@
 //! Reconcile module trees after two matching observations a second apart.
 use super::{Dirs, Origin, Refused, lock};
+use crate::authoring::ModuleState;
 use crate::parts::DirectoryCommands;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -269,7 +270,7 @@ impl Dirs {
                 rows.insert(
                     path.to_owned(),
                     json!({
-                        "name":name, "path":path, "origin":origin.name(), "state":"stopped",
+                        "name":name, "path":path, "origin":origin.name(), "state":ModuleState::Stopped.as_str(),
                     }),
                 );
             }
@@ -300,7 +301,7 @@ impl Dirs {
         lock(&self.module_rows).insert(
             path.to_owned(),
             json!({
-                "name": name, "path": path, "origin": origin.name(), "state": "loading",
+                "name": name, "path": path, "origin": origin.name(), "state": ModuleState::Loading.as_str(),
             }),
         );
         match self.load(client, path, origin) {
@@ -323,17 +324,17 @@ impl Dirs {
         error: &Refused,
     ) {
         let state = if error.code == "waiting" {
-            "waiting"
+            ModuleState::Waiting
         } else {
-            "refused"
+            ModuleState::Refused
         };
-        if state == "refused" {
+        if state == ModuleState::Refused {
             super::programs::log_refused(name, &error.row());
         }
         lock(&self.module_rows).insert(
             path.to_owned(),
             json!({
-                "name": name, "path": path, "origin": origin.name(), "state": state,
+                "name": name, "path": path, "origin": origin.name(), "state": state.as_str(),
                 "code": error.code, "message": error.message, "violations": error.violations,
                 "last_error": error.message, "at": crate::log::now(),
             }),

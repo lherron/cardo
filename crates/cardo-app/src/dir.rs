@@ -38,6 +38,7 @@ mod validation;
 pub(crate) use validation::validate;
 mod watch;
 
+use crate::authoring::{self, GRAPH_FIELDS, LIMIT_FIELDS, MODULE_FIELDS, ModuleState};
 use crate::parts::{send_directory as send_with_directory, send_to as send};
 use crate::record;
 use crate::service::Failure;
@@ -614,22 +615,23 @@ impl Dirs {
             let handler = module.process.as_ref().map(|process| process.status());
             let handler_pid = handler.as_ref().and_then(|row| row["pid"].as_u64());
             let state = if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
-                "stopped"
+                ModuleState::Stopped
             } else if processes.iter().any(|p| p["state"] == "refused") {
-                "refused"
+                ModuleState::Refused
             } else if processes.iter().any(|p| p["state"] == "restarting") {
-                "backoff"
+                ModuleState::Backoff
             } else if processes.iter().any(|p| p["state"] == "starting") {
-                "starting"
+                ModuleState::Starting
             } else if handler_pid.is_some()
                 || processes.iter().any(|p| p["pid"].is_number())
                 // A command-only module has no process to wait for; loaded is running.
                 || (module.process.is_none() && processes.is_empty())
             {
-                "running"
+                ModuleState::Running
             } else {
-                "starting"
-            };
+                ModuleState::Starting
+            }
+            .as_str();
             let last_error = processes.iter().rev().find_map(|p| p["error"].as_str()).map(str::to_owned);
             let last_exit = processes.iter().map(|p| &p["last_exit"])
                 .filter(|exit| exit.is_object()).max_by_key(|exit| exit["at"].as_str())
@@ -653,9 +655,15 @@ impl Dirs {
                 for key in ["state", "code", "message", "violations", "last_error"] {
                     row[key] = refused[key].clone();
                 }
-                if refused["state"] == "refused" {
+                if refused["state"] == ModuleState::Refused.as_str() {
+                    // The previous version serves: the message says so, where
+                    // the legacy row's says the module did not load.
+                    let message = refused["message"].as_str().map(|message| {
+                        let reason = message.split_once(" did not load: ").map_or(message, |(_, why)| why);
+                        format!("module {} kept its previous version: the edit was refused: {reason}", module.name)
+                    });
                     current["refused_edit"] = json!({"code": refused["code"],
-                        "message": refused["message"], "violations": refused["violations"],
+                        "message": message, "violations": refused["violations"],
                         "at": refused["at"]});
                 } else {
                     current = row.clone();
@@ -673,12 +681,20 @@ impl Dirs {
                 if let Some(fields) = legacy.as_object_mut() {
                     fields.remove("at");
                 }
-                if row["state"] == "refused" {
+                if row["state"] == ModuleState::Refused.as_str() {
                     not_serving.push(row.clone());
                 }
                 rows.insert(name, legacy);
             }
         }
+        // `cardo help modules` describes every member of a row.
+        debug_assert!(
+            serving
+                .iter()
+                .flat_map(|row| row.as_object().into_iter().flatten())
+                .all(|(key, _)| authoring::find(authoring::STATUS_ROW_FIELDS, key).is_some()),
+            "a module status row member is missing from authoring::STATUS_ROW_FIELDS"
+        );
         (rows.into_values().collect(), serving, not_serving)
     }
 
@@ -689,7 +705,7 @@ impl Dirs {
         let loaded: BTreeSet<String> = lock(&self.loaded).keys().cloned().collect();
         let failed: Vec<_> = rows
             .iter()
-            .filter(|row| row["state"] == "refused")
+            .filter(|row| row["state"] == ModuleState::Refused.as_str())
             .collect();
         let loaded: Vec<_> = rows
             .iter()
@@ -1769,19 +1785,6 @@ impl Checked {
     }
 }
 
-const APP_FIELDS: &[&str] = &[
-    "name",
-    "version",
-    "protocol",
-    "graphs",
-    "feeds",
-    "python",
-    "limits",
-    "metadata",
-    "implements",
-    "entry",
-];
-
 /// Selects the preferred manifest. The loader checks for conflicting files.
 pub fn manifest_path(dir: &Path) -> PathBuf {
     let preferred = dir.join("module.json");
@@ -1812,7 +1815,6 @@ fn long_calls(dir: &Path) -> usize {
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(8)
 }
-const GRAPH_FIELDS: &[&str] = &["graph", "durability", "history"];
 
 /// Reads `dir` with the same admission for live and offline own directories.
 fn check_for(
@@ -1885,12 +1887,15 @@ fn check_for(
         );
     }
     for key in app.keys() {
-        if !APP_FIELDS.contains(&key.as_str()) {
+        if authoring::find(MODULE_FIELDS, key).is_none() {
             push(
                 &format!("module.json.{key}"),
                 "unknown_field",
                 format!("module.json has no field {key:?}"),
-                "remove it; module.json takes name, version, protocol, graphs, feeds, python, limits, metadata and implements",
+                &format!(
+                    "remove it; module.json takes {} (cardo help modules)",
+                    authoring::names(MODULE_FIELDS)
+                ),
             );
         }
     }
@@ -1998,12 +2003,12 @@ fn check_for(
                     continue;
                 };
                 for key in fields.keys() {
-                    if !GRAPH_FIELDS.contains(&key.as_str()) {
+                    if authoring::find(GRAPH_FIELDS, key).is_none() {
                         push(
                             &format!("{at}.{key}"),
                             "unknown_field",
                             format!("a graph has no field {key:?}"),
-                            "a graph takes graph, durability and history",
+                            &format!("a graph takes {}", authoring::names(GRAPH_FIELDS)),
                         );
                     }
                 }
@@ -2078,7 +2083,7 @@ fn check_for(
                         &at,
                         "unknown_field",
                         format!("limits has no field {key:?}"),
-                        "limits takes batch_seconds and long_calls",
+                        &format!("limits takes {}", authoring::names(LIMIT_FIELDS)),
                     ),
                 }
             }

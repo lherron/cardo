@@ -123,13 +123,19 @@ pub fn refusal_lines(error: &Value) {
     match violations {
         Some(violations) if !violations.is_empty() => {
             for v in violations {
+                let path = v["path"].as_str().unwrap_or("");
+                let message = v["message"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| v["message"].to_string());
+                // A message that begins with its own path prints it once.
+                let message = message
+                    .strip_prefix(path)
+                    .and_then(|rest| rest.strip_prefix(": "))
+                    .filter(|_| !path.is_empty())
+                    .map_or(message.clone(), str::to_owned);
                 eprintln!(
-                    "{code}: {}: {} -- fix: {}",
-                    v["path"].as_str().unwrap_or(""),
-                    v["message"]
-                        .as_str()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| v["message"].to_string()),
+                    "{code}: {path}: {message} -- fix: {}",
                     v["fix"].as_str().unwrap_or("")
                 );
             }
@@ -168,7 +174,7 @@ pub fn line(value: &Value) {
 }
 
 /// The `--text` form: scalar members as `key: value` lines, then the
-/// first array of objects as a table.
+/// first array of objects as a table, every value whole.
 fn render(value: &Value) -> String {
     if let Some(instruction) = value["read_first"].as_str() {
         return format!(
@@ -198,7 +204,7 @@ fn render(value: &Value) -> String {
         return card.trim_end().to_owned();
     }
     let Value::Object(map) = value else {
-        return cell(value, usize::MAX);
+        return cell(value);
     };
     let mut lines = Vec::new();
     let mut table: Option<(&str, &Vec<Value>)> = None;
@@ -209,7 +215,7 @@ fn render(value: &Value) -> String {
             {
                 table = Some((key, items));
             }
-            _ => lines.push(format!("{key}: {}", cell(member, 120))),
+            _ => lines.push(format!("{key}: {}", cell(member))),
         }
     }
     if let Some((key, items)) = table {
@@ -254,7 +260,7 @@ fn rows(items: &[Value]) -> Vec<String> {
         .map(|row| {
             columns
                 .iter()
-                .map(|c| row.get(c).map_or(String::new(), |v| cell(v, 48)))
+                .map(|c| row.get(c).map_or(String::new(), cell))
                 .collect()
         })
         .collect();
@@ -284,16 +290,11 @@ fn rows(items: &[Value]) -> Vec<String> {
     out
 }
 
-fn cell(value: &Value, max: usize) -> String {
-    let text = match value {
+/// A value as text, whole: `--text` never cuts what it prints.
+fn cell(value: &Value) -> String {
+    match value {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
         other => other.to_string(),
-    };
-    if text.chars().count() > max {
-        let cut: String = text.chars().take(max.saturating_sub(1)).collect();
-        format!("{cut}…")
-    } else {
-        text
     }
 }

@@ -26,10 +26,10 @@ pub fn help(root: &Path, words: &[String]) -> Result<(), Fail> {
         [verb] if verb == "search" => Err(Fail::Usage("help search needs WORDS".into())),
         [topic] if crate::author::print(topic) => Ok(()),
         [verb, terms @ ..] if verb == "search" && !terms.is_empty() => search(root, terms),
-        [_topic] => {
-            println!("Kernel guides belong to a mount; list them with cardo <mount> help.");
-            Ok(())
-        }
+        [topic] => Err(Fail::Usage(format!(
+            "help has no topic {topic:?}; its topics are {}. A kernel's own guides: cardo <kernel> help lists them, cardo <kernel> help NAME reads one; cardo help search WORDS searches both",
+            crate::author::TOPICS.join(", ")
+        ))),
         _ => Err(Fail::Usage("help takes [TOPIC | search WORDS]".into())),
     }
 }
@@ -195,21 +195,64 @@ fn search(root: &Path, terms: &[String]) -> Result<(), Fail> {
             .map_err(index_error)?;
     }
     tx.commit().map_err(index_error)?;
-    let mut stmt = db.prepare("SELECT scope, kind, name, snippet(help_docs, 3, '[', ']', ' … ', 32)
-        FROM help_docs WHERE help_docs MATCH ?1 ORDER BY bm25(help_docs), scope, kind, name LIMIT 100")
+    // cardo's own topics first, then the kernels' guides, then their live
+    // declarations; within each, by relevance. A kernel's default owner is
+    // indexed under the kernel and under kernel@owner: an entry is listed
+    // once, under the shorter address.
+    let mut stmt = db
+        .prepare(
+            "SELECT scope, kind, name, snippet(help_docs, 3, '[', ']', ' … ', 32), body
+        FROM help_docs WHERE help_docs MATCH ?1
+        ORDER BY CASE WHEN scope = '' THEN 0 WHEN kind = 'guide' THEN 1 ELSE 2 END,
+            bm25(help_docs), length(scope), scope, kind, name LIMIT 400",
+        )
         .map_err(index_error)?;
-    let hits = stmt
+    let rows = stmt
         .query_map([query], |r| {
-            Ok(json!({
-                "address": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?,
-                "name": r.get::<_, String>(2)?, "snippet": r.get::<_, String>(3)?
-            }))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
         })
         .map_err(index_error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(index_error)?;
+    let mut seen = BTreeSet::new();
+    let hits: Vec<Value> = rows
+        .into_iter()
+        .filter(|(scope, kind, name, _, body)| {
+            let kernel = scope.split('@').next().unwrap_or(scope).to_owned();
+            seen.insert((kernel, kind.clone(), name.clone(), body.clone()))
+        })
+        .take(100)
+        .map(|(scope, kind, name, snippet, _)| {
+            let from = match (scope.as_str(), kind.as_str()) {
+                ("", _) => "topic".to_owned(),
+                (_, "guide") => format!("guide of {scope}"),
+                _ => format!("{} of {scope}", singular(&kind)),
+            };
+            let (kind, address) = if scope.is_empty() {
+                ("topic".to_owned(), "cardo".to_owned())
+            } else {
+                (kind, scope)
+            };
+            json!({"from": from, "address": address, "kind": kind, "name": name,
+                "snippet": snippet})
+        })
+        .collect();
     out::print(&json!({"query": terms.join(" "), "matches": hits, "errors": errors}));
     Ok(())
+}
+
+/// A discovery family's one member: `operations` → `operation`.
+fn singular(family: &str) -> String {
+    match family {
+        "hierarchies" => "hierarchy".into(),
+        family => family.strip_suffix('s').unwrap_or(family).replace('_', " "),
+    }
 }
 
 fn refresh(db: &Connection, s: &mut Session, owner: Option<&str>, scope: &str) -> Result<(), Fail> {
