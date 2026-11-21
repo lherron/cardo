@@ -11,6 +11,21 @@ from cardo import wire
 from cardo.schema import json_schema, validate
 
 
+_DEFAULT_TABLE = object()
+_default_errors = {}
+
+
+def _error_classes(table):
+    wire._check_table(table)
+    return dict(getattr(table, 'ERRORS', None) or {})
+
+
+def use_errors(table):
+    """Set the refusal table for future live clients in this process."""
+    global _default_errors
+    _default_errors = _error_classes(table)
+
+
 def _root(root):
     return Path(root or os.environ.get('CARDO_RUN_ROOT') or Path.home() / 'praesidium/var')
 
@@ -96,8 +111,8 @@ class Client(wire.Client):
     generation). last_reply retains it as well. Pass a read’s fence as
     args["fence"]; a declared args["target"] remains operation input. Reuse a read's fence only on that same app.
     """
-    def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None, graph=None, transcript=None, protocol=None, table=None):
-        wire._check_table(table)
+    def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None, graph=None, transcript=None, protocol=None, table=_DEFAULT_TABLE):
+        self._classes = _default_errors.copy() if table is _DEFAULT_TABLE else _error_classes(table)
         super().__init__(wire._Opener(str(socket)), program=program, timeout=timeout, client=client, caller=caller, transcript=transcript or os.environ.get('CARDO_RUN_TRANSCRIPT'))
         self.protocol = protocol
         self.owner = owner
@@ -106,7 +121,6 @@ class Client(wire.Client):
         self.operations = {}
         self._retired = {}
         self.errors = SimpleNamespace()
-        self._classes = dict(getattr(table, 'ERRORS', None) or {})
         self.generation = None
         self._observed = None
         self.last_reply = None
@@ -311,12 +325,13 @@ class Client(wire.Client):
                 for op in self.operations.values()]
 
 
-def mount(name=None, *, root=None, socket=None, owner=None, program=None, table=None, **options):
+def mount(name=None, *, root=None, socket=None, owner=None, program=None, table=_DEFAULT_TABLE, **options):
     """Find a live mount and discover it. socket bypasses only registry lookup.
 
     name may be mount@owner; several owners without a default require owner.
     root selects a scratch registry, default ~/praesidium/var.
-    table.ERRORS supplies Refused subclasses by code.
+    table.ERRORS supplies Refused subclasses by code. Omit table for the
+    process default, or pass None to use the generated classes.
     """
     if name is not None and '/' in name:
         name, options['graph'] = name.split('/', 1)

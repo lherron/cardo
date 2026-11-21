@@ -19,7 +19,7 @@ def __getattr__(name):
     if name in ("Changes", "Violation"):
         from cardo import rules
         return getattr(rules, name)
-    if name in ("mount", "mounts", "search"):
+    if name in ("mount", "mounts", "search", "use_errors"):
         from cardo import live
         return getattr(live, name)
     if name == "check":
@@ -34,4 +34,4 @@ def __getattr__(name):
     raise AttributeError(f"module 'cardo' has no attribute {name!r}")
 
 
-__all__ = ["check", "Stopped", "migration", "Changes", "Violation", "mount", "mounts", "search", *_HANDLERS]
+__all__ = ["check", "Stopped", "migration", "Changes", "Violation", "mount", "mounts", "search", "use_errors", *_HANDLERS]

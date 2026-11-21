@@ -147,7 +147,7 @@ with cardo.mount("notes") as app:
                            "set": {"archived": True}, "target": {"fence": rows["fence"]}})
 ```
 
-`cardo.mount(name=None, *, root=None, socket=None, owner=None, program=None, table=None, **options)` reads the local live registry, checks protocol 3, reads discovery and returns `cardo.live.Client`. `name` may be `mount@owner`; a multi-owner kernel without a default requires `owner`. `root` defaults to `~/praesidium/var`; `socket=path` addresses a scratch kernel directly. `cardo.mounts(root=None)` reads the live registry each time and returns full records, checking the process and socket lock. A program may mount a peer, but takes that peer's write fence from a read of that same peer.
+`cardo.mount(name=None, *, root=None, socket=None, owner=None, program=None, table=..., **options)` reads the local live registry, checks protocol 3, reads discovery and returns `cardo.live.Client`. `name` may be `mount@owner`; a multi-owner kernel without a default requires `owner`. `root` defaults to `~/praesidium/var`; `socket=path` addresses a scratch kernel directly. `cardo.mounts(root=None)` reads the live registry each time and returns full records, checking the process and socket lock. A program may mount a peer, but takes that peer's write fence from a read of that same peer.
 
 An operation is `app.ops.watch_set(recipe="verify")`; dots in names become underscores. `app.ops["watch.set"]` is the unambiguous spelling when names collide after conversion. Attributes carry the declaration's description as their docstring. `app.call(name, args)` returns the result. `app.reply(name, args)` returns the full envelope, including a top-level fence or receipt; `app.last_reply` retains the most recent envelope. Each client belongs to one thread. There is no automatic retry.
 
@@ -167,6 +167,8 @@ table = SimpleNamespace(ERRORS={RevisionConflict.code: RevisionConflict})
 with cardo.mount("notes", table=table) as app:
     assert app.errors.StaleRevision is RevisionConflict
 ```
+
+Call `cardo.use_errors(table)` at import time in a file loaded by the product's handlers or programs to set their process-wide default. Cardo uses it for subsequent `cardo.mount()` calls that omit `table`, including the clients it supplies as `ctx.app` and `program.app`. An explicit `table=` overrides the default for that client. Pass `table=None` to use the generated classes for one client or call `cardo.use_errors(None)` to clear the default for future clients. Each process sets its own default, and replacing it leaves existing clients' classes intact.
 
 `app.tools()` returns every declared operation as `{name, description, input_schema}`. `input_schema` is JSON Schema, including nested objects, nullable fields, arrays, maps, references, literal/reference unions, addresses, and input/output file descriptors. Unknown schema kinds fail explicitly. The product package uses only the standard library. Conformance compares the tools' names, keys, properties and required fields with discovery; the one-time acceptance independently checks all schemas with the JSON Schema metaschema and every declared example.
 
