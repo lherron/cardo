@@ -64,7 +64,18 @@ pub(crate) struct Refused {
 }
 
 impl Refused {
-    fn new(dir: &Path, violations: Vec<Value>) -> Refused {
+    fn new(dir: &Path, mut violations: Vec<Value>) -> Refused {
+        // Refusals name module.json; a module whose manifest is app.json
+        // reads the file it has.
+        if manifest_name(dir) == "app.json" {
+            for violation in &mut violations {
+                for key in ["path", "message", "fix"] {
+                    if let Some(text) = violation[key].as_str() {
+                        violation[key] = json!(text.replace("module.json", "app.json"));
+                    }
+                }
+            }
+        }
         let code = violations
             .first()
             .and_then(|v| v["rule"].as_str())
@@ -83,7 +94,7 @@ impl Refused {
         Refused {
             code,
             message: format!(
-                "directory {} did not load: {}",
+                "module {} did not load: {}",
                 dir.display(),
                 lines.join("; ")
             ),
@@ -708,7 +719,7 @@ impl Dirs {
         };
         if let Err(error) = write() {
             eprintln!(
-                "{}: remember the loaded directories in {}: {error}",
+                "{}: remember the loaded modules in {}: {error}",
                 self.mount,
                 self.remembered.display()
             );
@@ -739,7 +750,7 @@ impl Dirs {
                             "requirements.txt",
                             "environment_unavailable",
                             e.to_string(),
-                            "reinstall the app".into(),
+                            "reinstall the kernel".into(),
                         )
                     })?
                     .join("own-requirements"),
@@ -882,12 +893,7 @@ impl Dirs {
             })?,
         })
         .map_err(|failure| {
-            Refused::from_failure(
-                dir,
-                failure,
-                "operations",
-                "check the directory's interpreter",
-            )
+            Refused::from_failure(dir, failure, "operations", "check the module's interpreter")
         })
     }
 
@@ -939,7 +945,7 @@ impl Dirs {
                     &refused,
                 );
                 eprintln!(
-                    "{}: remembered directory {} did not load: {}",
+                    "{}: remembered module {} did not load: {}",
                     self.mount,
                     path.display(),
                     refused.message
@@ -1007,7 +1013,7 @@ impl Dirs {
         if client.routed()
             && (!checked.graphs.is_empty() || !checked.feeds.is_empty() || checked.has_programs)
         {
-            return Err(Refused::one(dir, "app.json", "invalid_input", "routed App directories cannot declare graphs, programs or feeds".into(), "serve this directory alone with cardo serve DIR, or load it into an app that has one owner".into()));
+            return Err(Refused::one(dir, "module.json", "invalid_input", "modules in a routed App cannot declare graphs, programs or feeds".into(), "serve this module alone with cardo serve DIR, or load it into a kernel that has one owner".into()));
         }
         Ok(())
     }
@@ -1028,7 +1034,7 @@ impl Dirs {
                 "",
                 "directory_unreadable",
                 format!("{}: {error}", path.display()),
-                "name a directory that exists, with an app.json".into(),
+                "name a module directory that exists, with a module.json".into(),
             )
         })?;
         let fingerprint = watch::fingerprint(&dir);
@@ -1062,9 +1068,9 @@ impl Dirs {
         if lock(&self.loaded).contains_key(&name) {
             return Err(Refused::one(
                 &dir,
-                "app.json.name",
+                "module.json.name",
                 "directory_loaded",
-                format!("a directory named {name:?} is already loaded"),
+                format!("a module named {name:?} is already loaded"),
                 format!("unload it first with `cardo {} unload {name}`", self.mount),
             ));
         }
@@ -1318,15 +1324,15 @@ impl Dirs {
         if let Err(failed) = send(client, "document.open", open) {
             let failure = failed.into_failure(&format!("graph {graph_name} did not open"), "");
             let fix = if failure.code == "format_required" {
-                "give the app a saved-graph format (`.format(...)`); a directory's graphs are saved in it".to_string()
+                "give the kernel a saved-graph format (`.format(...)`); a module's graphs are saved in it".to_string()
             } else if file.exists() {
                 format!("repair or move aside the saved graph at {}", file.display())
             } else {
-                "fix the graph's entry in app.json".into()
+                "fix the graph's entry in module.json".into()
             };
             return Err(Refused::one(
                 dir,
-                &format!("app.json.graphs.{graph_name}"),
+                &format!("module.json.graphs.{graph_name}"),
                 &failure.code,
                 failure.message,
                 fix,
@@ -1451,7 +1457,7 @@ impl Dirs {
                 "name",
                 "directory_unknown",
                 format!(
-                    "no directory named {name:?} is loaded; loaded: {}",
+                    "no module named {name:?} is loaded; loaded: {}",
                     if loaded.is_empty() {
                         "none".into()
                     } else {
@@ -1459,7 +1465,7 @@ impl Dirs {
                     }
                 ),
                 format!(
-                    "name one of the loaded directories `cardo {} status` lists",
+                    "name one of the loaded modules `cardo {} status` lists",
                     self.mount
                 ),
             ));
@@ -1586,8 +1592,8 @@ impl Taken {
                 collisions.push(violation(
                     &format!("types/{type_name}"),
                     "duplicate_type",
-                    &format!("type {type_name} is already declared in this app"),
-                    "rename the type, or unload the directory that declares it",
+                    &format!("type {type_name} is already declared in this kernel"),
+                    "rename the type, or unload the module that declares it",
                 ));
             }
         }
@@ -1595,10 +1601,10 @@ impl Taken {
             let graph_name = graph["graph"].as_str().unwrap_or("");
             if self.graphs.contains(graph_name) {
                 collisions.push(violation(
-                    &format!("app.json.graphs.{graph_name}"),
+                    &format!("module.json.graphs.{graph_name}"),
                     "duplicate_graph",
-                    &format!("graph {graph_name:?} is already open in this app"),
-                    "name the graph something no other directory or the app uses",
+                    &format!("graph {graph_name:?} is already open in this kernel"),
+                    "name the graph something no other module or the kernel uses",
                 ));
             }
         }
@@ -1615,8 +1621,8 @@ impl Taken {
                 violation(
                     &format!("operations:{op_name}"),
                     "duplicate_operation",
-                    &format!("operation {op_name} is already served by this app"),
-                    "rename the operation, or unload the directory that declares it",
+                    &format!("operation {op_name} is already served by this kernel"),
+                    "rename the operation, or unload the module that declares it",
                 )
             })
             .collect()
@@ -1753,7 +1759,17 @@ pub fn manifest_path(dir: &Path) -> PathBuf {
     }
 }
 
-/// `app.json`'s `limits.long_calls`: the tracked calls a module may run at
+/// The manifest a message names: `app.json` only when that is the one file
+/// the module has, and `module.json` otherwise.
+pub(crate) fn manifest_name(dir: &Path) -> &'static str {
+    if !dir.join("module.json").exists() && dir.join("app.json").exists() {
+        "app.json"
+    } else {
+        "module.json"
+    }
+}
+
+/// The manifest's `limits.long_calls`: the tracked calls a module may run at
 /// once.
 fn long_calls(dir: &Path) -> usize {
     std::fs::read(manifest_path(dir))
@@ -1786,10 +1802,7 @@ fn check_for(
             "add module.json with a name matching the directory".into(),
         ));
     }
-    let manifest_name = manifest_file
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("app.json");
+    let manifest_name = manifest_name(dir);
     if dir.join("module.json").exists() && dir.join("app.json").exists() {
         return Err(Refused::one(
             dir,
@@ -1805,7 +1818,7 @@ fn check_for(
             manifest_name,
             "app_json_missing",
             format!("{manifest_name}: {error}"),
-            "add a manifest with at least {\"name\": \"<directory name>\"}".into(),
+            "add a module.json with at least {\"name\": \"<module name>\"}".into(),
         )
     })?;
     let app: Map<String, Value> = serde_json::from_slice(&app).map_err(|error| {
@@ -1814,7 +1827,8 @@ fn check_for(
             manifest_name,
             "app_json_invalid",
             format!("{manifest_name}: {error}"),
-            "write one JSON object with the module's manifest".into(),
+            "write module.json as one JSON object with at least {\"name\": \"<module name>\"}"
+                .into(),
         )
     })?;
     let entry = app
@@ -1833,17 +1847,17 @@ fn check_for(
         push(
             "module.json.entry",
             "invalid_field",
-            "entry must be a dotted Python module path".into(),
-            "name an importable module, for example package.main",
+            "entry must be a dotted Python import path".into(),
+            "name an importable Python file by its dotted import path, for example package.main",
         );
     }
     for key in app.keys() {
         if !APP_FIELDS.contains(&key.as_str()) {
             push(
-                &format!("app.json.{key}"),
+                &format!("module.json.{key}"),
                 "unknown_field",
-                format!("app.json has no field {key:?}"),
-                "remove it; app.json takes name, version, protocol, graphs, feeds, python, limits, metadata and implements",
+                format!("module.json has no field {key:?}"),
+                "remove it; module.json takes name, version, protocol, graphs, feeds, python, limits, metadata and implements",
             );
         }
     }
@@ -1854,27 +1868,27 @@ fn check_for(
         .to_string();
     if name.is_empty() {
         push(
-            "app.json.name",
+            "module.json.name",
             "name_missing",
-            "app.json names no directory".into(),
-            "add \"name\": \"<directory name>\"",
+            "module.json names no module".into(),
+            "add \"name\": \"<module name>\"",
         );
     } else if crate::RESERVED_NAMES.contains(&name.as_str()) {
         push(
-            "app.json.name",
+            "module.json.name",
             "name_reserved",
-            format!("{name:?} is a cardo command or base verb, so it cannot name a directory"),
-            "rename the directory, for example by adding a word: \"my-notes\"",
+            format!("{name:?} is a cardo command or base verb, so it cannot name a module"),
+            "rename the module, for example by adding a word: \"my-notes\"",
         );
     } else if !valid_name(&name) && name.contains('.') {
         // A dotted name is the common case when a provider moves over from a
         // product namespace, so say why '.' is refused and what to use.
         let hyphenated = name.replace('.', "-");
         push(
-            "app.json.name",
+            "module.json.name",
             "name_invalid",
             format!(
-                "{name:?} is not a directory name: '.' joins a directory's name to its \
+                "{name:?} is not a module name: '.' joins a module's name to its \
                  declarations (\"{hyphenated}.<type>\"), so it cannot appear in the name itself"
             ),
             &format!(
@@ -1884,9 +1898,9 @@ fn check_for(
         );
     } else if !valid_name(&name) {
         push(
-            "app.json.name",
+            "module.json.name",
             "name_invalid",
-            format!("{name:?} is not a directory name"),
+            format!("{name:?} is not a module name"),
             "name it with lowercase letters, digits, '-' and '_', starting with a letter",
         );
     }
@@ -1895,7 +1909,7 @@ fn check_for(
         Some(Value::Object(object)) => Some(object.clone()),
         Some(_) => {
             push(
-                "app.json.metadata",
+                "module.json.metadata",
                 "invalid_field",
                 "metadata is not an object".into(),
                 "write metadata as a JSON object",
@@ -1917,7 +1931,7 @@ fn check_for(
         Some(Value::String(v)) => v.clone(),
         Some(_) => {
             push(
-                "app.json.version",
+                "module.json.version",
                 "invalid_field",
                 "version is not a string".into(),
                 "write the version as a string, \"0.1.0\"",
@@ -1929,7 +1943,7 @@ fn check_for(
         && protocol != &json!(3)
     {
         push(
-            "app.json.protocol",
+            "module.json.protocol",
             "protocol_mismatch",
             format!("protocol {protocol} is not 3"),
             "write \"protocol\": 3, the protocol this cardo serves",
@@ -1940,7 +1954,7 @@ fn check_for(
         None => {}
         Some(Value::Array(list)) => {
             for (i, graph) in list.iter().enumerate() {
-                let at = format!("app.json.graphs[{i}]");
+                let at = format!("module.json.graphs[{i}]");
                 let Some(fields) = graph.as_object() else {
                     push(
                         &at,
@@ -1982,7 +1996,7 @@ fn check_for(
             }
         }
         Some(_) => push(
-            "app.json.graphs",
+            "module.json.graphs",
             "invalid_field",
             "graphs is not a list".into(),
             "write graphs as a list of {\"graph\": \"<name>\"}",
@@ -2002,7 +2016,7 @@ fn check_for(
         None => {}
         Some(Value::Object(limits)) => {
             for (key, value) in limits {
-                let at = format!("app.json.limits.{key}");
+                let at = format!("module.json.limits.{key}");
                 match key.as_str() {
                     "batch_seconds" => {
                         if !value.as_u64().is_some_and(|n| n > 0) {
@@ -2037,7 +2051,7 @@ fn check_for(
             }
         }
         Some(_) => push(
-            "app.json.limits",
+            "module.json.limits",
             "invalid_field",
             "limits is not an object".into(),
             "write limits as {\"batch_seconds\": 30}",
@@ -2049,7 +2063,7 @@ fn check_for(
             .is_some_and(|p| p.keys().all(|k| k == "minimum"))
     {
         push(
-            "app.json.python",
+            "module.json.python",
             "invalid_field",
             "python takes only minimum".into(),
             "write \"python\": {\"minimum\": \"3.11\"}",
@@ -2111,7 +2125,7 @@ fn check_for(
                     "foreign_prefix",
                     format!("type {type_name:?} is not named {name}.<type>"),
                     &format!(
-                        "name it {name}.{}: only the app's own directories may use the app's name",
+                        "name it {name}.{}: only the kernel's own modules may use the kernel's name",
                         type_name.rsplit('.').next().unwrap_or("thing")
                     ),
                 );
@@ -2142,7 +2156,7 @@ fn check_for(
                     &at,
                     "foreign_prefix",
                     format!("{n:?} is not named {name}.<name>"),
-                    "prefix it with the directory's name; only the app's own directories may use the app's name",
+                    "prefix it with the module's name; only the kernel's own modules may use the kernel's name",
                 );
             }
         }
@@ -2181,15 +2195,6 @@ fn check_for(
         )
     };
     if !bad.is_empty() {
-        if manifest_name == "module.json" {
-            for violation in &mut bad {
-                for key in ["path", "message", "fix"] {
-                    if let Some(text) = violation[key].as_str() {
-                        violation[key] = json!(text.replace("app.json", manifest_name));
-                    }
-                }
-            }
-        }
         return Err(Refused::new(dir, bad));
     }
     Ok(Checked {

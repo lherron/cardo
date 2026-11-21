@@ -92,8 +92,8 @@ pub(super) fn declarations(dir: &Path, directory: &str) -> Result<Vec<Value>, Re
             bad.push(violation(
                 &at,
                 "foreign_prefix",
-                "a ledger name must be <directory>.<ledger>",
-                "prefix the ledger name with the directory's name",
+                "a ledger name must be <module>.<ledger>",
+                "prefix the ledger name with the module's name",
             ));
         }
         if !value
@@ -228,7 +228,7 @@ impl Ledgers {
                 violation(
                     d["name"].as_str().unwrap(),
                     "duplicate_ledger",
-                    "this source is already declared by the app",
+                    "this source is already declared by the kernel",
                     "choose a new ledger name",
                 )
             })
@@ -359,7 +359,7 @@ impl State {
         let name = request["name"].as_str().unwrap_or("");
         let directory = request["directory"].as_str().unwrap_or("");
         let active = lock(&self.active);
-        let schema=active.get(name).filter(|_|name.starts_with(&format!("{directory}."))).ok_or_else(||json!({"code":"source_unknown","message":format!("no declared ledger {name}"),"fix":"load the directory declaring this ledger"}))?;
+        let schema=active.get(name).filter(|_|name.starts_with(&format!("{directory}."))).ok_or_else(||json!({"code":"source_unknown","message":format!("no declared ledger {name}"),"fix":"load the module declaring this ledger"}))?;
         let store = (self.open)().ok_or_else(|| failed("managed store did not open"))?;
         let ledger = Ledger::new(name);
         match request["op"].as_str() {

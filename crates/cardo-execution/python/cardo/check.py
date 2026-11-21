@@ -1,4 +1,4 @@
-"""Offline directory validation, on the directory's selected interpreter.
+"""Offline module validation, on the module's selected interpreter.
 
 Handlers use the same declaration loader as a live process. Other Python
 files are imported in this scratch process under a non-main module name;

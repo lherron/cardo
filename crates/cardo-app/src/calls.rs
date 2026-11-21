@@ -97,7 +97,7 @@ impl Calls {
         if state.stopped || state.closed.contains(dir) {
             return Err(refused(
                 "directory_unloading",
-                "the call's directory is stopping",
+                "the call's module is stopping",
             ));
         }
         if state.running.values().filter(|c| c.dir == dir).count() >= limit {

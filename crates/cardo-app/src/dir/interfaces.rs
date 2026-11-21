@@ -64,7 +64,7 @@ impl Interfaces {
             let by_handler = handled.contains(name.as_str());
             if bound && by_handler {
                 bad.push(violation(
-                    &format!("app.json.implements.{name}"),
+                    &format!("module.json.implements.{name}"),
                     "duplicate_operation",
                     &format!(
                         "{name} is implemented twice: by a manifest binding and by a Python handler"
@@ -77,7 +77,7 @@ impl Interfaces {
                     "operation_unimplemented",
                     &format!("{name} is defined, and nothing in this module implements it"),
                     &format!(
-                        "bind it to a command in app.json's implements, write an @operation(\"{name}\") handler, or remove the definition"
+                        "bind it to a command in module.json's implements, write an @operation(\"{name}\") handler, or remove the definition"
                     ),
                 ));
             }
@@ -291,7 +291,7 @@ pub(crate) fn read(
         None => {}
         Some(Value::Object(implements)) => {
             for (operation, entry) in implements {
-                let at = format!("app.json.implements.{operation}");
+                let at = format!("module.json.implements.{operation}");
                 if let Some(settings) = entry.get("program") {
                     let deadline = settings.get("deadline_ms").and_then(Value::as_u64);
                     let valid = entry.as_object().is_some_and(|fields| fields.len() == 1)
@@ -346,7 +346,7 @@ pub(crate) fn read(
             }
         }
         Some(_) => push(
-            "app.json.implements",
+            "module.json.implements",
             "invalid_field",
             "implements is not an object".into(),
             "write implements as {\"<operation>\": {\"command\": {...}}}",

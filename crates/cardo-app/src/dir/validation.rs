@@ -58,11 +58,7 @@ pub(crate) fn validate(
             )
             .output()
             .map_err(|e| {
-                crate::environment::violation(
-                    "check_failed",
-                    e,
-                    "check the directory's interpreter",
-                )
+                crate::environment::violation("check_failed", e, "check the module's interpreter")
             })?;
         if !output.status.success() {
             return Err(crate::environment::violation(
@@ -125,7 +121,7 @@ pub(crate) fn validate(
                     "types",
                     "declarations_invalid",
                     &other.to_string(),
-                    "fix the directory declarations",
+                    "fix the module's declarations",
                 )),
             }
         }

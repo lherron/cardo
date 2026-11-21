@@ -375,7 +375,7 @@ where
             return Err(unsupported(
                 index,
                 op,
-                "only the node.* verbs among the built-ins run in a batch",
+                "only the node.* operations among the built-ins run in a batch",
             ));
         }
         let Some(entry) = entry else {
@@ -392,7 +392,7 @@ where
         };
         let declaration = &entry.declaration;
         let why = if entry.provider == "cardo" {
-            Some("only the node.* verbs among the built-ins run in a batch")
+            Some("only the node.* operations among the built-ins run in a batch")
         } else if !declaration.kind.is_command() {
             Some("it is an ingest operation")
         } else if !declaration.effect.is_write() {
@@ -420,7 +420,7 @@ where
                     return Err(at(
                         failure(
                             "invalid_argument",
-                            "an extension operation takes a whole_document fence",
+                            "a provider operation takes a whole_document fence",
                         ),
                         index,
                         op,

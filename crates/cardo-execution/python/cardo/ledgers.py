@@ -1,4 +1,4 @@
-"""Narrow managed-ledger access for directory handlers and programs."""
+"""Narrow managed-ledger access for module handlers and programs."""
 import json
 import socket
 

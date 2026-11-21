@@ -1,12 +1,12 @@
-cardo is the shared state, transaction and execution kernel for Praesidium applications, and it is **not an agent runtime**. It is the lattice every other Praesidium project grows on: programs start small in its openings and grow there, and cardo carries them (`docs/decisions.md`).
+cardo is the shared state, transaction and execution kernel for Praesidium products, and it is **not an agent runtime**. It is a kernel and kernel modules, the base every other Praesidium project builds on: programs start small in its openings and grow there, and cardo carries them (`docs/decisions.md`).
 
-A product links cardo as a library and runs a kernel inside its own process. arris, Foundry and the praesidium kernel embed it today; the nonvisual and `ui` reference apps live in this repo (crates `nonvisual-domain` and `ui-domain`). Agent harnesses and product apps live outside cardo.
+A product links cardo as a library and runs a kernel inside its own process. arris, Foundry and the praesidium kernel embed it today; the nonvisual and `ui` reference kernels live in this repo (crates `nonvisual-domain` and `ui-domain`). Agent harnesses and product kernels live outside cardo.
 
 [`docs/README.md`](docs/README.md) is the catalog of the specs, guides and diagrams. Build with `cargo build --workspace --locked`; check with `just check`.
 
 ## End-to-end proof
 
-`cardo-proof` drives the nonvisual reference app (`crates/nonvisual-domain`) through the runtime's public surface only, using a real Python program as its second provider. cardo installs two binaries, the reference hosts `cardo-proof` and `cardo-ui`:
+`cardo-proof` drives the nonvisual reference kernel (`crates/nonvisual-domain`) through the runtime's public surface only, using a real Python program as its second provider. cardo installs two binaries, the reference hosts `cardo-proof` and `cardo-ui`:
 
 ```sh
 just install-proof            # cross-built on build1, installed to ~/.cargo/bin
@@ -35,7 +35,7 @@ It writes `transcript.jsonl` and the saved graphs under `DIR` (default `~/praesi
 export CARDO_PROOF_PYTHON="$(command -v python3)"
 export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
 cargo run --locked -p cardo-proof -- serve --socket /tmp/proof.sock \
-    --program my_program:main --program-path /absolute/path/to/modules \
+    --program my_program:main --program-path /absolute/path/to/programs \
     --program-config '{"socket_path":"/tmp/proof.sock"}' --alive-ms 5000 --grace-ms 1000
 ```
 

@@ -1,4 +1,4 @@
-"""Another local app as an ingest source (§7.1).
+"""Another local kernel as an ingest source (§7.1).
 
 The source supplies rows to an unfenced read handler returning ingest edits.
 Only the kernel commits those edits and their exclusive checkpoint together.

@@ -305,7 +305,7 @@ def _check_table(table):
 
 
 class Client:
-    """Calls over one transport. Built by connect(); see the module doc."""
+    """Calls over one transport. Built by connect(); see this file's docstring."""
 
     def __init__(self, opener, program=None, timeout=30.0, transcript=None, table=None,
                  client=None, caller=None):

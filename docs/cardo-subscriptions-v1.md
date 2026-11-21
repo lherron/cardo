@@ -4,7 +4,7 @@ Status: approved by Daedalus, 2026-10-19. Record: `architecture/contracts/cardo-
 
 ## 0. What this covers
 
-cardo is the lattice programs grow on (`decisions.md`, first entry). A ledger source is one of its openings, and this spec describes how a consumer reads one without missing an event.
+cardo is a kernel and kernel modules (`decisions.md`, first entry). A ledger source is one of its openings, and this spec describes how a consumer reads one without missing an event.
 
 A consumer that must see every event in a product's ledger, across lags, reloads and restarts, uses a **cursored** subscription: it reads the ledger from a committed cursor and never skips. The kernel's own change stream is the **live** class, which is lossy by design (§7). This spec owns:
 - the `LedgerSource` interface and its conformance kit (S1);

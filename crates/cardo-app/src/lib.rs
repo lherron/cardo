@@ -280,10 +280,15 @@ where
         self
     }
 
-    /// A directory of types, Python handlers, programs and guides (§3.8),
+    /// A module of types, Python handlers, programs and guides (§3.8),
     /// loaded at every start; one that does not load refuses the start.
-    /// Directories are also loaded at run time by `kernel.load` (`cardo
+    /// Modules are also loaded at run time by `kernel.load` (`cardo
     /// <mount> load DIR`), and those are loaded again at the next start.
+    pub fn module(self, path: impl Into<PathBuf>) -> Self {
+        self.dir(path)
+    }
+
+    /// The earlier name for [`Self::module`].
     pub fn dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.openings.dir(path.into());
         self
@@ -295,8 +300,13 @@ where
         self
     }
 
-    /// Lists a directory as this app's own without loading it. Own directories
-    /// use `<app>.<directory>` as provider and may declare `<app>.*` names.
+    /// Lists a module as this kernel's own without loading it. Own modules
+    /// use `<kernel>.<module>` as provider and may declare `<kernel>.*` names.
+    pub fn own_module(self, path: impl Into<PathBuf>) -> Self {
+        self.own_dir(path)
+    }
+
+    /// The earlier name for [`Self::own_module`].
     pub fn own_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.openings.own_dir(path.into());
         self
@@ -858,7 +868,7 @@ where
                         "the main-thread service panicked: {}",
                         panic_message(&*payload)
                     ),
-                    "fix the panic the kernel log names, then start the app again",
+                    "fix the panic the kernel log names, then start the kernel again",
                 ),
             },
         };
@@ -883,14 +893,14 @@ fn name_refusal(name: &str) -> Option<Value> {
     let (code, message, fix) = if RESERVED_NAMES.contains(&name) {
         (
             "name_reserved",
-            format!("{name:?} is a cardo command or base verb, so it cannot name an app"),
-            "rename the app, for example by adding a word: \"my-run\"".to_string(),
+            format!("{name:?} is a cardo command or base verb, so it cannot name a kernel"),
+            "rename the kernel, for example by adding a word: \"my-run\"".to_string(),
         )
     } else if !valid {
         (
             "name_invalid",
-            format!("{name:?} is not an app name"),
-            "name the app with lowercase letters, digits, '-' and '_', starting with a letter"
+            format!("{name:?} is not a kernel name"),
+            "name the kernel with lowercase letters, digits, '-' and '_', starting with a letter"
                 .to_string(),
         )
     } else {
@@ -1107,8 +1117,9 @@ fn install_panic_hook() {
                         at: now(),
                         code: "owner_panicked".into(),
                         message: format!("the owner thread panicked{at}: {payload}"),
-                        fix: "read the kernel log for the panic, fix it, then start the app again"
-                            .into(),
+                        fix:
+                            "read the kernel log for the panic, fix it, then start the kernel again"
+                                .into(),
                         log,
                     });
                     let _ = record.write(&path);

@@ -41,7 +41,7 @@ Identifiers keep their names: `app.json`, `.dir`, `.own_dir`, `kernel.status.dir
 
 | Item | State |
 |---|---|
-| Standard owner composition: a refusing work executor, an idle lifecycle participant, the `send` helper, the single-instance lock, the ready line, signal shutdown, ordered teardown with a watchdog | Built: the `cardo-app` crate, which runs it for every app (`App::run`) and exposes it in `cardo_app::parts` and `cardo_app::process` for a product that drops down. How to use it: `cardo-app-guide.md` §3 |
+| Standard owner composition: a refusing work executor, an idle lifecycle participant, the `send` helper, the single-instance lock, the ready line, signal shutdown, ordered teardown with a watchdog | Built: the `cardo-app` crate, which runs it for every kernel (`App::run`) and exposes it in `cardo_app::parts` and `cardo_app::process` for a product that drops down. How to use it: `cardo-app-guide.md` §3 |
 | One socket, several owners, routed per connection | Built: `wire::bind_routed`, wire v2 §15 |
 | A supervisor contract (lease, ready line, backoff, restart cap) with a Rust reference | Not built. Each product's supervisor is its own |
 | Product conformance profiles out of cardo: the suite loads a profile from a path, and each product owns its profile and fake in its own repo. cardo keeps `CardoProfile` and `UiProfile` | Not built. `conformance/wire_suite.py` still carries the Foundry, aspd and Arris profiles, and `conformance/aspd_fake.py` |

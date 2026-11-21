@@ -218,7 +218,7 @@ impl Dirs {
             Ok(watcher) => Some(watcher),
             Err(error) => {
                 eprintln!(
-                    "{}: directories are not watched ({error}); `cardo {} reload` applies a change",
+                    "{}: modules are not watched ({error}); `cardo {} reload` applies a change",
                     self.mount, self.mount
                 );
                 None
@@ -252,9 +252,9 @@ impl Dirs {
                     Path::new(name),
                     "name",
                     "directory_unknown",
-                    format!("no directory named {name:?} is loaded"),
+                    format!("no module named {name:?} is loaded"),
                     format!(
-                        "name one of the loaded directories `cardo {} status` lists",
+                        "name one of the loaded modules `cardo {} status` lists",
                         self.mount
                     ),
                 ));
@@ -406,14 +406,14 @@ impl Dirs {
         if checked.name != name {
             return Err(Refused::one(
                 dir,
-                "app.json.name",
+                "module.json.name",
                 "name_changed",
                 format!(
-                    "app.json now names {:?}; the directory is loaded as {name:?}",
+                    "module.json now names {:?}; the module is loaded as {name:?}",
                     checked.name
                 ),
                 format!(
-                    "a directory's name is fixed while it is loaded: put the name back, or `cardo {} unload {name}` and load it again",
+                    "a module's name is fixed while it is loaded: put the name back, or `cardo {} unload {name}` and load it again",
                     self.mount
                 ),
             ));
@@ -691,8 +691,8 @@ impl Dirs {
                     "previous_pid": previous, "state": last["state"], "generation": generation,
                     "violations": match outcome {
                         "failed" => json!([violation(&format!("programs/{program}.py"), "program_unavailable",
-                            "the program did not start: no interpreter for the directory",
-                            "install the app's Python (its `just install`), or set CARDO_PYTHON")]),
+                            "the program did not start: no interpreter for the module",
+                            "install the kernel's Python (its `just install`), or set CARDO_PYTHON")]),
                         _ => json!([]),
                     }});
                 lock(&self.changes).warm = Some(record.clone());

@@ -182,7 +182,7 @@ pub(crate) fn launch(root: &Path, addr: &Address, launch: Launch<'_>) -> Result<
             "start_failed",
             "start.argv",
             &format!("could not run {}: {error}", argv.join(" ")),
-            "check that the recorded binary still exists, or start the app by hand",
+            "check that the recorded binary still exists, or start the kernel by hand",
         ))
     })?;
     let pid = child.id();
@@ -227,7 +227,7 @@ pub(crate) fn launch(root: &Path, addr: &Address, launch: Launch<'_>) -> Result<
                     argv.join(" ")
                 ),
                 &format!(
-                    "read {} and fix what it names, then start the app again",
+                    "read {} and fix what it names, then start the kernel again",
                     start_log.display()
                 ),
             )));
@@ -272,7 +272,7 @@ pub fn reload(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail>
                 "reload_unsupported",
                 "",
                 &format!(
-                    "{} declares no kernel.reload: it loads no directory, so it has no hot or warm level",
+                    "{} declares no kernel.reload: it loads no module, so it has no hot or warm level",
                     addr.mount
                 ),
                 &format!(
@@ -306,7 +306,7 @@ pub fn log(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
             "log_missing",
             "mount",
             &format!("{} has no log at {}", addr.mount, path.display()),
-            "start the app once; its kernel writes the log",
+            "start the kernel once; it writes the log",
         )));
     };
     for line in tail_lines(&path, lines) {
@@ -368,8 +368,8 @@ pub fn conform(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail
             return Err(Fail::Refused(refusal(
                 "conform_unsupported",
                 "mount",
-                &format!("cardo keeps no conformance profile for app {other}"),
-                "run cardo's suite from that app's own repo, at the cardo tag it pins",
+                &format!("cardo keeps no conformance profile for kernel {other}"),
+                "run cardo's suite from that kernel's own repo, at the cardo tag it pins",
             )));
         }
     };

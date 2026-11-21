@@ -282,7 +282,7 @@ pub(crate) fn admit(
             &id,
             "source_unknown",
             format!("no event source {name:?}; discovery lists the sources"),
-            json!({"source": name, "fix": "load the directory declaring this ledger; discovery lists active sources"}),
+            json!({"source": name, "fix": "load the module declaring this ledger; discovery lists active sources"}),
         ));
     };
     let source = registered.source.clone();

@@ -1,15 +1,15 @@
-//! A complete declared app: one type, one handler and one served guide.
+//! A complete declared module: one type, one handler and one served guide.
 use crate::out::{self, Fail};
 use serde_json::json;
 use std::path::Path;
 
 pub const HELP: &str = "cardo new DIR
-Create a new app directory: app.json, types/item.json, operations/items.py,
+Create a new module in DIR: module.json, types/item.json, operations/items.py,
 and guides/<name>-start.md. Its first graph and mount use DIR's final name.
 Name it with lowercase letters, digits, '-' or '_', starting with a letter.
 The directory must not exist. No kernel or Python process is started.
 
-Commands use the default root DEFAULT_ROOT (~/praesidium/var) unless --root DIR is given; pass one to keep a practice app apart.
+Commands use the default root DEFAULT_ROOT (~/praesidium/var) unless --root DIR is given; pass one to keep a practice kernel apart.
 
 Next: cardo check DIR
       cardo serve DIR
@@ -18,7 +18,7 @@ Then: cardo <name> card
 Authoring: cardo help types | cardo help operations | cardo help rules | cardo help checks.
 The generated guide walks through create, query, patch, undo and the handler.
 Optional rules.py defines validate(graph, changes) returning [] or a list of
-Violation(path, rule, message, fix); it validates this directory's graphs.
+Violation(path, rule, message, fix); it validates this module's graphs.
 ";
 
 pub fn help() -> String {
@@ -56,7 +56,7 @@ pub fn new(words: &[String]) -> Result<(), Fail> {
         return Err(out::refused(
             "name_invalid",
             "DIR",
-            "the final path component is not an app name",
+            "the final path component is not a module name",
             "start with a lowercase letter; use lowercase letters, digits, '-' and '_'",
         ));
     }
@@ -90,7 +90,7 @@ fn scaffold(path: &Path, name: &str) -> std::io::Result<()> {
         std::fs::create_dir(path.join(folder))?;
     }
     std::fs::write(
-        path.join("app.json"),
+        path.join("module.json"),
         serde_json::to_vec_pretty(&json!({
             "name": name, "version": "0.1.0", "protocol": 3,
             "graphs": [{"graph": name}], "python": {"minimum": "3.11"}
@@ -130,9 +130,9 @@ def finish(graph: Graph, id: str) -> dict:
 
 Authoring: `cardo help types`, `cardo help operations`, `cardo help rules`, `cardo help checks`.
 
-Check this directory with `cardo check DIR`, then run `cardo serve DIR`.
+Check this module with `cardo check DIR`, then run `cardo serve DIR`.
 Keep that process running.
-Commands use the default root DEFAULT_ROOT (~/praesidium/var) unless --root DIR is given; pass one to keep a practice app apart.
+Commands use the default root DEFAULT_ROOT (~/praesidium/var) unless --root DIR is given; pass one to keep a practice kernel apart.
 `cardo APP card` lists the live types and operations.
 
 Every read prints a `fence` token. Replace TOKEN with that exact token, and
@@ -147,7 +147,7 @@ read again before each write: a successful write changes the revision.
 7. Read again, then call: `cardo APP op APP.finish '{"id":"first"}' --fence TOKEN`
 
 `cardo APP describe APP.finish` shows its arguments and example.
-Load this same source beside another app with `cardo HOST load DIR`;
+Load this same module into another kernel with `cardo HOST load DIR`;
 its graph is named APP, so it does not compete for a graph named main.
 
 Optional whole-graph rules go in rules.py:

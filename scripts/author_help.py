@@ -110,7 +110,7 @@ def types():
         assert len(fields) == len(re.findall(r'^    pub \w+:', structs[struct], re.M)), struct
         rows.append({'kind': kind, 'keys': fields, 'example': {'kind': kind, **examples.get(kind, {})}})
     assert len(rows) == len(re.findall(r'^    \w+\(', variants, re.M))
-    text = ['types/*.json: {"name":"<app>.issue","description":"An issue.","payload":SCHEMA}',
+    text = ['types/*.json: {"name":"<module>.issue","description":"An issue.","payload":SCHEMA}',
             'Object fields absent from required are optional; nullable permits explicit null, and default never fills an absent value.']
     for row in rows:
         text += [row['kind'] + ': ' + ', '.join(f"{f['name']}{'' if f['required'] else '?'} ({f['type']})" for f in row['keys']),
@@ -124,7 +124,7 @@ def types():
         text.append(key + ': ' + prose(' '.join(re.findall(r'/// ?(.*)', description))))
     directory = (ROOT / 'crates/cardo-app/src/dir.rs').read_text()
     assert '"metadata"' in re.search(r'const APP_FIELDS.*?;', directory, re.S)[0]
-    text.append('app.json metadata: optional opaque JSON object, published with the declaration generation; read with cardo <mount> op registry.discover. Type metadata: cardo <mount> describe <type>.')
+    text.append('module.json metadata: optional opaque JSON object, published with the declaration generation; read with cardo <mount> op registry.discover. Type metadata: cardo <mount> describe <type>.')
     text.append('validate: true requires a same-named check; see cardo help checks.')
     text.append('Targets: ' + ', '.join(re.findall(r'pub (\w+):', structs['Targets'])))
     for name in ('OnDelete', 'Cardinality'):

@@ -229,7 +229,7 @@ where
         let opened = send(&client, "document.open", open);
         if let Err(failed) = opened {
             let fix = if !restore && spec.initial.is_some() {
-                "fix the initial document the app gives this graph".into()
+                "fix the initial document the kernel gives this graph".into()
             } else if restore {
                 format!(
                     "repair or move aside the saved graph at {}, then start again",
@@ -620,7 +620,7 @@ impl AppShared {
             return Err(Failure::new(
                 "invalid_input",
                 "owner Openings introduces App-owned configuration",
-                "declare directories, Python, store and routing on the App",
+                "declare modules, Python, store and routing on the App",
             ));
         }
         for value in &openings.providers {

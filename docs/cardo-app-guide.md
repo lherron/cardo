@@ -1,6 +1,6 @@
-# Writing a cardo app
+# Writing a cardo kernel
 
-cardo is the lattice Praesidium programs grow on (`docs/decisions.md`, first entry). An app **extends** cardo: cardo runs the app's lifecycle, and the app fills named **openings** with its own declarations and code (design `docs/cardo-lattice-v1.md` §9). The app still compiles into its own binary and runs in its own process, so its window, daemon or engine shares memory with its kernel. Its `main` is one expression:
+cardo is a kernel and kernel modules, the base Praesidium programs grow on (`docs/decisions.md`, first entry). A product's kernel **extends** cardo: cardo runs the kernel's lifecycle, and the kernel fills named **openings** with its own declarations and code (design `docs/cardo-lattice-v1.md` §9). The kernel still compiles into the product's own binary and runs in its own process, so the product's window, daemon or engine shares memory with it. Its `main` is one expression:
 
 ```rust
 fn main() -> cardo_app::Exit {
@@ -14,7 +14,7 @@ fn main() -> cardo_app::Exit {
 }
 ```
 
-This guide is how to write that `main`: each opening, a service, the paths and the record cardo keeps, the operations every app answers, testing, and dropping down to the parts. It is written for a reader who has only this guide. The shortest whole app in this repo is `crates/cardo-ui/src/main.rs`; `crates/cardo-proof/src/app.rs` shows workers, ingest, ledger sources, a service and several owners; `crates/cardo-proof/src/fixture.rs` shows unfenced handlers, services that fail and a panicking handler. Code references name a file and a symbol. The specs they point at own the rules; this guide owns the how-to.
+This guide is how to write that `main`: each opening, a service, the paths and the record cardo keeps, the operations every kernel answers, testing, and dropping down to the parts. It is written for a reader who has only this guide. The shortest whole kernel in this repo is `crates/cardo-ui/src/main.rs`; `crates/cardo-proof/src/app.rs` shows workers, ingest, ledger sources, a service and several owners; `crates/cardo-proof/src/fixture.rs` shows unfenced handlers, services that fail and a panicking handler. Code references name a file and a symbol. The specs they point at own the rules; this guide owns the how-to.
 
 ## 1. Pin cardo by git rev
 
@@ -45,20 +45,20 @@ cardo-runtime = { git = "https://github.com/lherron/cardo", rev = "<sha>" }
 | `cardo-store` | Primitives over the product's own SQLite connection: `migrate` and `schema()`, `cursors`, `idempotency`, `retention`, `timers`, the `ledger` trait, reference ledger and conformance kit (§9), cursored subscriptions (`subscribe`), and the read-only open for a store the process does not own (`foreign`, §9.8). Rules: `docs/cardo-subscriptions-v1.md`. The managed store opening (`docs/cardo-store-v1.md`) supplies this setup. |
 | `cardo-execution` | `WorkerConfiguration`, only if the product runs programs (Python providers, ingest sources) composed by hand. |
 | `cardo-runtime-tokio` | `AsyncKernelClient`, `SubscriptionStream`, `ResumeStream`, `spawn_wire` and `WireTask`, for a product on tokio (§7). `cardo-app` itself takes no tokio dependency. |
-| `cardo-agent`, `cardo-agent-contracts` | The durable effect wire for agent tools (`docs/cardo-agent-v1.md`). Kept for Arris and Foundry until they convert; a new app does effects as idempotent unfenced operations instead (design §3.12). |
+| `cardo-agent`, `cardo-agent-contracts` | The durable effect wire for agent tools (`docs/cardo-agent-v1.md`). Kept for Arris and Foundry until they convert; a new kernel does effects as idempotent unfenced operations instead (design §3.12). |
 
-Copy `nonvisual-domain`'s shape for a new app crate: declarations, rules and handlers in a library crate the binary composes. The split keeps the app testable without a socket.
+Copy `nonvisual-domain`'s shape for a new kernel crate: declarations, rules and handlers in a library crate the binary composes. The split keeps the kernel testable without a socket.
 
-## 3. The app
+## 3. The kernel
 
-### 3.1 What `run` does, so that no app writes it
+### 3.1 What `run` does, so that no kernel writes it
 
 `App::run` (`crates/cardo-app/src/lib.rs`), in order:
 
-1. Parses the standard arguments (§3.6). Anything else is a usage error, exit 2, unless the app parses its own (§3.7).
+1. Parses the standard arguments (§3.6). Anything else is a usage error, exit 2, unless the kernel parses its own (§3.7).
 2. Refuses a name that is one of the CLI's commands or base verbs (`cardo_app::RESERVED_NAMES`) with `name_reserved`, and a name that is not lowercase letters, digits, `-` and `_` with `name_invalid`. The refusal is one JSON line on stderr; exit 1; no lock is taken and nothing is written.
 3. Takes the single-instance lock beside the socket. Another instance holding it: one line on stderr, exit 75, nothing written. A live record of the same mount on another socket: the same.
-4. Writes the registry record with `state: "starting"` (§3.8), then opens the log (`logs/<app>/kernel.log`) and routes the runtime's own lines (`rpc.request`, slow runs, panics) into it.
+4. Writes the registry record with `state: "starting"` (§3.8), then opens the log (`logs/<kernel>/kernel.log`) and routes the runtime's own lines (`rpc.request`, slow runs, panics) into it.
 5. Starts the owner with the rules and handlers, enables every provider, and opens every graph. An operation input field with no description refuses here, `activation_refused` with rule `undescribed_argument`, as the wire refuses it at `registry.enable`. The refusal names each operation and input field path on its own line.
 6. Starts the services in declaration order (§3.4).
 7. Binds the protocol 3 wire, rewrites the record as `"serving"` and prints the ready line, `{"status": "serving", "socket", "pid", "mount", "protocol", "graphs"}`, on stdout. Loggia's supervisor reads the first stdout line and requires `status == "serving"`. The ready line means accepting: a projection still bootstrapping says so through its graph's `bootstrapping` flag (§10), not by delaying the line.
@@ -72,40 +72,40 @@ A panic on the owner thread outside a handler (in commit code) ends the process 
 
 ### 3.2 The openings
 
-App builder openings are optional. `Rules::checks` and `OwnerControl::start_owner` are the related rules/control openings. The lattice spec §9.2 maps every opening to its directory author path or Rust-only boundary.
+`App` builder openings are optional. `Rules::checks` and `OwnerControl::start_owner` are the related rules/control openings. The lattice spec §9.2 maps every opening to its module author path or Rust-only boundary.
 
 | Opening | Method | Notes |
 |---|---|---|
-| Rules | `.rules(factory, decode_edits)` | `impl Rules` (`cardo-core`), with the decoder for edits a worker proposes. Call it first: it changes the type the graph handlers are written against. With none, the app has core edits only (`CoreRules`, `decode_core_edits`). |
+| Rules | `.rules(factory, decode_edits)` | `impl Rules` (`cardo-core`), with the decoder for edits a worker proposes. Call it first: it changes the type the graph handlers are written against. With none, the kernel has core edits only (`CoreRules`, `decode_core_edits`). |
 | Types, operations | `.provider(&ProviderDeclarations)`, `.provider_json(Value)` | One per provider, enabled in order. Every operation input field needs a `description`. |
 | Handlers | `.handlers(iter)` | `GraphHandler`s for operations on a graph, `Unfenced` for operations with none (§5). One handler per operation. |
-| Store | `.store(cardo_store::Migrations)` | Opens `state/<app>/<instance>.db` and migrates it; idempotent declarations enable it automatically. Services use `Context::store`, graph handlers `GraphView::store`, unfenced handlers `Call::store`. |
-| Graphs | `.graph(GraphSpec)` | Opened at start from `state/<app>/<instance>/graphs/<graph>.doms.json`, restored when the file exists. The spec carries the file's format; a file without it, or with another, refuses `format_required`. Every graph of one owner has one format, or the start refuses `format_conflict`. |
+| Store | `.store(cardo_store::Migrations)` | Opens `state/<kernel>/<instance>.db` and migrates it; idempotent declarations enable it automatically. Services use `Context::store`, graph handlers `GraphView::store`, unfenced handlers `Call::store`. |
+| Graphs | `.graph(GraphSpec)` | Opened at start from `state/<kernel>/<instance>/graphs/<graph>.doms.json`, restored when the file exists. The spec carries the file's format; a file without it, or with another, refuses `format_required`. Every graph of one owner has one format, or the start refuses `format_conflict`. |
 | Caller | `.caller(\|request\| Option<Value>)` | Receives `CallerRequest { envelope, connection }`; replaces the envelope caller before protocol 3 dispatch. Without it caller JSON passes through. Rust graph contexts, `Call` and `LongCall` expose `caller`; Python handlers may take `ctx` anywhere in the signature and read `ctx.caller`, outside the input schema. `parts::Openings::caller` fills the same opening. |
-| Writes at current | `.current(\|op, requested_graph\| Option<graph>)` | Receives the operation and optional graph named in this request, and maps a graph operation declared `fences: none` to the graph it commits on when the caller sends no fence, last writer wins: for a write that does not depend on what the caller last read (recording an observation, touching a timestamp). Its handler is an ordinary `GraphHandler`: it reads a view and returns edits, and its rules still run in the commit. A client never asks for this: a `"current"` sent over the wire refuses `fence_required`. A mapped operation that is fenced (`current_fenced`) or names a graph the app does not open (`current_graph_unknown`) refuses the start. Single owner only; a router supplies its own `current_graph`. |
+| Writes at current | `.current(\|op, requested_graph\| Option<graph>)` | Receives the operation and optional graph named in this request, and maps a graph operation declared `fences: none` to the graph it commits on when the caller sends no fence, last writer wins: for a write that does not depend on what the caller last read (recording an observation, touching a timestamp). Its handler is an ordinary `GraphHandler`: it reads a view and returns edits, and its rules still run in the commit. A client never asks for this: a `"current"` sent over the wire refuses `fence_required`. A mapped operation that is fenced (`current_fenced`) or names a graph the kernel does not open (`current_graph_unknown`) refuses the start. Single owner only; a router supplies its own `current_graph`. |
 | Format | `.format(Format)` | The saved-file format for graphs clients open at run time with `graph.open`. |
-| Own directories | `.own_dir(path)` | Lists a path as the app's own without loading it; `.dir(path)` or run-time `load` loads it. Provider `<app>.<directory>` and declarations under either name. §11. |
-| Own requirements records | `.own_requirements(path)` | Names the installer's directory of `<directory name>.txt` records. Defaults to `own-requirements/` beside the binary's `runtime.json`. §11. |
-| Directories | `.dir(path)` | Types, Python handlers, programs and guides (design §3.8), loaded at every start; one that does not load refuses the start. Apps load directories at run time (`kernel.load`); routed Apps currently refuse graph/program/feed declarations (§11). §11. |
-| Python | `.python(Pin)` | The interpreter a directory's handler process and programs start from. By default `<prefix>/lib/<binary>/runtime.json` beside the running binary, or `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE` for a build tree. Resolved at the first directory with Python. |
+| Own modules | `.own_module(path)` (earlier `.own_dir`) | Lists a module as the kernel's own without loading it; `.module(path)` or run-time `load` loads it. Provider `<kernel>.<module>` and declarations under either name. §11. |
+| Own requirements records | `.own_requirements(path)` | Names the installer's directory of `<module name>.txt` records. Defaults to `own-requirements/` beside the binary's `runtime.json`. §11. |
+| Modules | `.module(path)` (earlier `.dir`) | Types, Python handlers, programs and guides (design §3.8), loaded at every start; one that does not load refuses the start. Kernels load modules at run time (`kernel.load`); routed kernels currently refuse a module's graph/program/feed declarations (§11). |
+| Python | `.python(Pin)` | The interpreter a module's handler process and programs start from. By default `<prefix>/lib/<binary>/runtime.json` beside the running binary, or `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE` for a build tree. Resolved at the first module with Python. |
 | Migrations | `.migration(type, f)`, `.migration_from(type, version, f)` | Payload rewrites: the preceding version, or an explicit retained step, into the next version (design §3.9). |
 | Resources | `.attacher(type, f)` | The `resource.attach` answer for an attachable type (wire v2 §18). |
-| Owners | `.owners(\|control\| router)` | Several owners behind the product's `OwnerRouter` (design §5.4). Use `control.start_owner(name, fresh_openings)` and retain its `OwnerInstance`. Graphs, rules, format, feeds and derived work belong in those owner openings; providers/directories/processes remain App-shared. `OwnerControl::retire` ends a retired owner's streams once the wire is bound. |
+| Owners | `.owners(\|control\| router)` | Several owners behind the product's `OwnerRouter` (design §5.4). Use `control.start_owner(name, fresh_openings)` and retain its `OwnerInstance`. Graphs, rules, format, feeds and derived work belong in those owner openings; providers, modules and their processes stay shared across the kernel. `OwnerControl::retire` ends a retired owner's streams once the wire is bound. |
 | Maintained derivation | `.derived_with(domain, plan)` | `Derivation` policy, immutable preparation and bounded resource observation; see derived work below and lattice §9.5.1. |
 | Named Rust feeds | `.feed(Feed)` | `Feed::new` takes graph, binding, ingest operation, config, interval and worker factory, with optional `.wake`. §11.6. |
-| Prepared checks | `Rules::checks(nodes, changes, context)` | Return `Vec<PreparedCheck>` for ordinary stages; directory authors declare `@check` and type `validate: true` (§11). |
-| Owner construction | `OwnerControl::start_owner(name, fresh_openings)` | Creates one RuntimeOwner with owner-local graphs/rules/format/feeds/derived work, sharing the App catalog and directory processes; retain its `OwnerInstance`. |
+| Prepared checks | `Rules::checks(nodes, changes, context)` | Return `Vec<PreparedCheck>` for ordinary stages; module authors declare `@check` and type `validate: true` (§11). |
+| Owner construction | `OwnerControl::start_owner(name, fresh_openings)` | Creates one RuntimeOwner with owner-local graphs/rules/format/feeds/derived work, sharing the kernel's catalog and module processes; retain its `OwnerInstance`. |
 | Derived work | `.derived(domain, schedule)` | One evaluation service per owner. The hook takes the committed graph, registry view and opaque context; see below. |
 | Executor | `.executor(Arc<dyn WorkExecutor>)` | Passed to the owner unchanged for pending commands. Derived work uses `.derived`. |
 | Ledger sources | `.ledger_sources(LedgerSources)` | Rust ledger sources (wire v2 §3.7), declared in discovery and served. |
 | Owner composition | `.compose(\|adapter\| …)` | What the named openings do not cover yet: Rust workers and ingest sources (`CoreAdapter::worker`, `source_worker`, `in_process_worker`), cursored subscriptions (`CoreAdapter::subscriptions`). Runs on the adapter before the owner starts. |
 | Clock | `.clock(Clock)` | Everything in the kernel that reads time reads this; the system clock by default. |
 | Limits | `.limits(Limits { … , ..Limits::default() })` | Owner queue, subscriber queues, tombstones, the idle poll, the event ring, the worker-call bound, `ingest_slow_run` / `ingest_slow_cpu` (wall / CPU warning bounds), and `batch_seconds`, the deadline of one `graph.batch` (30 s; discovery's `batch_seconds_max`, wire v3 §7.1). The defaults are what every host used before. |
-| Owner name | `.owner_name(name)` | The single owner's name on the wire; the app's name by default. |
+| Owner name | `.owner_name(name)` | The single owner's name on the wire; the kernel's name by default. |
 | Services | `.service(s)`, `.optional_service(s)` | §3.4. |
 | Main thread | `.main_thread(f)` | §3.5. |
 | Stop policy | `.stop_unsupported(fix)` | Refuses wire `kernel.stop` with the enclosing lifecycle's remedy. |
-| Shutdown bound | `.watchdog(Duration)` | App teardown watchdog, 10 s by default. |
+| Shutdown bound | `.watchdog(Duration)` | Kernel teardown watchdog, 10 s by default. |
 | Arguments | `App::with_arguments`, `with_argv`, `.args` | Standard and product arguments (§3.6–§3.7). |
 
 ### 3.3 Graphs
@@ -118,10 +118,10 @@ The saved file keeps the `cardo_doms` key and layout, so it reads in any cardo v
 
 `GraphSpec::new(...).app_written()` admits in-process writes (including a
 service's client and graph handlers) and refuses wire writes, undo and redo with
-`graph_read_only`. The app writes this graph itself. This is separate from
+`graph_read_only`. The kernel writes this graph itself. This is separate from
 `rebuildable(true)`, which still restricts writes to ingest and refuses
 `projection_read_only` on other writes. `kernel.status` graph metadata and the
-card's graph line disclose app-written graphs.
+card's graph line disclose these kernel-written graphs (`app_written`).
 
 ### 3.4 Services
 
@@ -147,29 +147,29 @@ impl cardo_app::Service for Watcher {
 ```
 
 - **`start` returns once the service is running.** It runs after the graphs open and before the wire binds. An `Err(Failure)` from an essential service refuses the start with that failure in the record; from an optional one it is logged and `kernel.health` shows it.
-- **The context** (`cardo_app::Context`) gives the in-process `KernelClient` of the app's owner (`client()`), the paths (`paths()`, §3.6), a logger on the kernel log (`log()`), the service's stop signal (`stopping()`), `request_stop(reason)` to ask the app to shut down in order, and `fail(failure)` to report a failure. The managed store's handle joins it with T-13546.
+- **The context** (`cardo_app::Context`) gives the in-process `KernelClient` of the kernel's owner (`client()`), the paths (`paths()`, §3.6), a logger on the kernel log (`log()`), the service's stop signal (`stopping()`), `request_stop(reason)` to ask the kernel to shut down in order, and `fail(failure)` to report a failure. The managed store's handle joins it with T-13546.
 - **`ctx.spawn(name, body)`** runs `body` on a thread cardo watches: an `Err` or a panic is the service's failure, and the thread is joined when the service stops. Return once the stop signal is set.
-- **Essential or optional.** `.service(s)` is essential: its failure stops the app with the reason in the record. `.optional_service(s)` is optional: its failure is logged, shown by `kernel.health`, and the app keeps serving.
+- **Essential or optional.** `.service(s)` is essential: its failure stops the kernel with the reason in the record. `.optional_service(s)` is optional: its failure is logged, shown by `kernel.health`, and the kernel keeps serving.
 - **The kernel is always essential.** A product that must keep running while its kernel is down composes the parts instead (§3.11).
 - **A service that wants tokio starts its own runtime**, and uses `cardo-runtime-tokio`'s adapters (§7) over `ctx.client()`.
 
 ### 3.5 The main-thread service
 
-`.main_thread(|ctx| { … Ok(()) })` takes the process's main thread, for a window toolkit that must own it. At most one; it runs once the app serves, and cardo's own work runs on other threads. Its return is a request to stop. It must return once `ctx.stopping()` is set, which happens at shutdown after the wire stops. It is essential: an `Err` or a panic stops the app with the reason in the record.
+`.main_thread(|ctx| { … Ok(()) })` takes the process's main thread, for a window toolkit that must own it. At most one; it runs once the kernel serves, and cardo's own work runs on other threads. Its return is a request to stop. It must return once `ctx.stopping()` is set, which happens at shutdown after the wire stops. It is essential: an `Err` or a panic stops the kernel with the reason in the record.
 
 ### 3.6 Standard arguments and paths
 
-`--socket PATH`, `--root DIR` and `--instance NAME` are the standard arguments. `--started-by start` is passed only by `cardo <app> start` and lands in the record's `start.by`. Every path comes from one root, `~/praesidium/var` unless `--root` names another (`cardo_app::Paths`):
+`--socket PATH`, `--root DIR` and `--instance NAME` are the standard arguments. `--started-by start` is passed only by `cardo <kernel> start` and lands in the record's `start.by`. Every path comes from one root, `~/praesidium/var` unless `--root` names another (`cardo_app::Paths`):
 
 | Path | What |
 |---|---|
-| `run/<app>/kernel.sock` (`<instance>.sock` for a named instance) | the socket, unless `--socket` |
+| `run/<kernel>/kernel.sock` (`<instance>.sock` for a named instance) | the socket, unless `--socket` |
 | `<socket>.lock` | the single-instance lock |
 | `run/cardo/kernels/<mount>.json` | the registry record |
-| `state/<app>/<instance>/graphs/` | saved graphs (`default` for the unnamed instance) |
-| `logs/<app>/kernel.log` (`<instance>.log`) | the kernel log, JSON lines `{ts, level, component, event, data}` |
+| `state/<kernel>/<instance>/graphs/` | saved graphs (`default` for the unnamed instance) |
+| `logs/<kernel>/kernel.log` (`<instance>.log`) | the kernel log, JSON lines `{ts, level, component, event, data}` |
 
-The mount is `<app>` for the unnamed instance and `<app>:<instance>` otherwise. An app names no path of its own for these; `App::paths()` answers them before `run`, for a product that puts files of its own beside them.
+The mount is `<kernel>` for the unnamed instance and `<kernel>:<instance>` otherwise. A kernel names no path of its own for these; `App::paths()` answers them before `run`, for a product that puts files of its own beside them.
 
 ### 3.7 Product arguments
 
@@ -184,7 +184,7 @@ If the binary has already consumed arguments (for example `serve --protocol 3`),
 
 ### 3.8 The registry record
 
-`run` keeps one record per instance (design §4), written only by the lock holder (`cardo_app::record::Record`): `name` (the mount), `app`, `instance`, `socket`, `pid`, `protocol: {major, minor}`, `cardo` (the cardo commit `cardo-app` was built at), `incarnation` (the owner's `host_incarnation`, null while starting), `started_at`, `dirs`, `graphs`, `state` (`starting`, `serving`, `failed`), `failure: {at, code, message, fix, log}` or null, and `start: {by, argv, cwd}` (`by` is `foreground` or `start`).
+`run` keeps one record per instance (design §4), written only by the lock holder (`cardo_app::record::Record`): `name` (the mount), `app`, `instance`, `socket`, `pid`, `protocol: {major, minor}`, `cardo` (the cardo commit `cardo-app` was built at), `incarnation` (the owner's `host_incarnation`, null while starting), `started_at`, `dirs` (the modules it loaded), `graphs`, `state` (`starting`, `serving`, `failed`), `failure: {at, code, message, fix, log}` or null, and `start: {by, argv, cwd}` (`by` is `foreground` or `start`). The record `kernel.status` returns also carries `modules`, the same rows as its `dirs` (wire 3.10).
 
 A record is live when its pid runs and the lock beside its socket is held (`Record::is_live`). `cardo_app::record::list(root)` reads every record under a root and marks each live or not; a SIGKILLed kernel leaves a record that reads as not live, and the next start replaces it.
 
@@ -195,34 +195,34 @@ Use `.serving(incarnation)` when the kernel binds, or `.failed(&failure, log_pat
 when startup fails while the enclosing daemon continues. Hold the instance lock
 while writing the record; the constructor does not acquire it or write a file.
 
-### 3.9 Operations every app answers
+### 3.9 Operations every kernel answers
 
-Beside the base operations of the wire (`docs/cardo-wire-v3.md`), every app answers five unfenced operations under provider `kernel`:
+Beside the base operations of the wire (`docs/cardo-wire-v3.md`), every kernel answers five unfenced operations under provider `kernel`:
 
-- **`kernel.status`**: mount, pid, protocol, owners, incarnation, registry generation, `dirs` (each loaded directory's name, path, origin `build` or `load`, graphs, operations, types, handler pid, programs and when it loaded), `dirs_failed` (remembered directories that did not load at this start, with their violations), services and the record.
-- **`kernel.health`**: `ok`, each service's `{name, essential, main_thread, state, since, failure}`, the programs (each directory program's last state, as `<directory>.<program>`), the feeds (`ingest.status`'s bindings) and `handler_panics`.
-- **`kernel.load {path}`**, **`kernel.unload {name}`** and **`kernel.reload {name?}`**: §11. A routed App loads shared types, operations, handlers and guides, but refuses directories declaring graphs, programs or feeds; use an existing named-owner composition or a single-owner App.
+- **`kernel.status`**: mount, pid, protocol, owners, incarnation, registry generation, `modules` (each loaded module's name, path, origin `build` or `load`, graphs, operations, types, handler pid, programs and when it loaded), `modules_failed` (remembered modules that did not load at this start, with their violations), the same rows under their earlier names `dirs` and `dirs_failed` (wire 3.10; both stay until protocol 4), `ignored`, services and the record.
+- **`kernel.health`**: `ok`, each service's `{name, essential, main_thread, state, since, failure}`, the programs (each module program's last state, as `<module>.<program>`), the feeds (`ingest.status`'s bindings) and `handler_panics`.
+- **`kernel.load {path}`**, **`kernel.unload {name}`** and **`kernel.reload {name?}`**: §11. A routed kernel loads shared types, operations, handlers and guides, but refuses modules declaring graphs, programs or feeds; use an existing named-owner composition or a single-owner kernel.
 - **`kernel.stop`**: answers `{"stopping": true}`, then starts the ordered shutdown of §3.1 once the answer is written. `App::stop_unsupported(fix)` or `parts::Openings::stop_unsupported(fix)` instead refuses `stop_unsupported` with that fix; `kernel.status.stop` reports `{supported: false, fix}` (default `{supported: true}`).
 
-### 3.10 Testing an app
+### 3.10 Testing a kernel
 
-`cardo_app::test::start(app)` runs the whole app in the test's process on a scratch root under `/tmp`, and returns once it serves (`Running`: `socket()`, `record()`, `paths`, `stop()`, `wait()`). It installs no signal handlers and prints no ready line. A start that refuses answers `Refused { exit, paths }`, whose `record()` is the failed record. `crates/cardo-app/tests/app.rs` is the example. `cardo <mount> conform` runs the wire suite's socket classes against a served app (`docs/cardo-cli.md` §4).
+`cardo_app::test::start(app)` runs the whole kernel in the test's process on a scratch root under `/tmp`, and returns once it serves (`Running`: `socket()`, `record()`, `paths`, `stop()`, `wait()`). It installs no signal handlers and prints no ready line. A start that refuses answers `Refused { exit, paths }`, whose `record()` is the failed record. `crates/cardo-app/tests/app.rs` is the example. `cardo <mount> conform` runs the wire suite's socket classes against a served kernel (`docs/cardo-cli.md` §4).
 
 ### Derived work
 
-`App::derived` and `parts::Openings::derived` host `cardo-execution::EvaluationService` on the owner (`crates/cardo-app/src/derived.rs`, `Derived`). The hook takes `(&Graph<R>, &RegistryView, &Value)` and returns `Result<Option<JobInput<D::Submission>>, Refusal>`. `JobInput` has a `worker: Value` and a `private: D::Submission`; the domain passes only the worker part across its process boundary. Presentation, resource snapshots and identity projection belong in those product values. No product fields enter the shared job table. A derived domain's worker code lives in a directory the app loads, so the path given to `.dir()` is always a valid directory (design §3.8, §11 below): it has an app.json, and the derived service is handed the paths of the directories `.dir()` names.
+`App::derived` and `parts::Openings::derived` host `cardo-execution::EvaluationService` on the owner (`crates/cardo-app/src/derived.rs`, `Derived`). The hook takes `(&Graph<R>, &RegistryView, &Value)` and returns `Result<Option<JobInput<D::Submission>>, Refusal>`. `JobInput` has a `worker: Value` and a `private: D::Submission`; the domain passes only the worker part across its process boundary. Presentation, resource snapshots and identity projection belong in those product values. No product fields enter the shared job table. A derived domain's worker code lives in a module the kernel loads, so the path given to `.module()` (earlier `.dir()`) is always a valid module (design §3.8, §11 below): it has a manifest (`module.json`, or `app.json`), and the derived service is handed the paths of the modules `.module()` names.
 
-An `ExecutionDomain` implements `execute` for a minimal worker adapter, or overrides `execute_job` to receive `JobContext { job_id, binding, cancel }` and return `JobOutput { result, diagnostics }`. The domain is long-lived. A native domain needs no backend; a worker domain overrides `backend_start` with the factory that `EvaluationService` starts, owns and replaces. The service receives the final app directories at activation; registry changes queue a worker reload before later jobs. A reload failure fails jobs until a successful reload rather than running stale provider code. A domain panic fails that job and the next job can run.
+An `ExecutionDomain` implements `execute` for a minimal worker adapter, or overrides `execute_job` to receive `JobContext { job_id, binding, cancel }` and return `JobOutput { result, diagnostics }`. The domain is long-lived. A native domain needs no backend; a worker domain overrides `backend_start` with the factory that `EvaluationService` starts, owns and replaces. The service receives the kernel's final module paths at activation; registry changes queue a worker reload before later jobs. A reload failure fails jobs until a successful reload rather than running stale provider code. A domain panic fails that job and the next job can run.
 
 After each commit, undo and redo, the hook runs with `{}` context; `job.start {graph, target, context?}` uses the same hook. The context may be any JSON value except a root `null`, which the input schema refuses like every other non-nullable field; omit it for `{}`. Nulls nested inside the context are opaque and kept. Equal whole-fence, registry-generation and context bindings join a queued, running or succeeded job before the expensive hook runs. The response's `scheduled` member carries `{job_id, binding}` or `{error}`; a hook refusal leaves the commit intact and explicit start returns that refusal. Receipt event details also carry `scheduled`, including for a product handler whose answer is a scalar.
 
 A graph handler's `GraphView` carries `jobs`. `ctx.jobs.result(job_id, allow_stale)` returns a shared `Arc<Value>` through the same authority as the wire; `ctx.jobs.status(job_id)` reads metadata without serializing the result. Payload byte counts are measured once on the executor, cached when recorded and zeroed on release. `ctx.jobs.invalidate(reason, Which::Job(id))` (or `Which::Graph(name)`, `Which::All`) requests product invalidation in that operation's change set. `ctx.jobs.keep_for_inspection(reason, which)` explicitly retains a completed result. Ordinary invalidation releases payloads; late results keep facts, never bytes. Inspection payloads remain fetchable with `job.result {job_id, allow_stale: true}` until their binding moves or a newer success for that same binding releases them. `job.status {job_id}` reports stored state, diagnostics, invalidation, late facts, finished status and retained payload bytes. `job.cancel {job_id}` signals cancellation and prevents pending publication.
 
-The worker wakes the owner immediately on start and completion; only the owner records events and results, without committing or extending undo history. Protocol 3 `resync` includes `jobs` rows with one state field and no `current` flag. Commit, undo, redo, graph close/open, registry reload and graph replacements invalidate in the originating change set. A directory's hot reload is one `registry.reload` (reason `registry_changed`) and opens or closes its graphs through `graph.open` and `graph.close` (reasons `graph_opened`, `graph_closed`), so it invalidates through the same reducer with no seam of its own; a future path that replaces a graph's contents in place reports `GraphReplaced`. See lattice design §9.5 (r21) for the contract, `crates/cardo-proof/src/derived.rs` for a complete fixture, and `conformance/derived_suite.py` for the commit, session and directory-reload regression classes and their break proxies.
+The worker wakes the owner immediately on start and completion; only the owner records events and results, without committing or extending undo history. Protocol 3 `resync` includes `jobs` rows with one state field and no `current` flag. Commit, undo, redo, graph close/open, registry reload and graph replacements invalidate in the originating change set. A module's hot reload is one `registry.reload` (reason `registry_changed`) and opens or closes its graphs through `graph.open` and `graph.close` (reasons `graph_opened`, `graph_closed`), so it invalidates through the same reducer with no seam of its own; a future path that replaces a graph's contents in place reports `GraphReplaced`. See lattice design §9.5 (r21) for the contract, `crates/cardo-proof/src/derived.rs` for a complete fixture, and `conformance/derived_suite.py` for the commit, session and module-reload regression classes and their break proxies.
 
 `derived_with(domain, plan)` adds `Derivation<R,D>: Send + Sync`: `policy` chooses Skip/Evaluate for Automatic/Explicit, `prepare` freezes a `Prepared { input, resources }`, and `observe` verifies that witness with a bounded `ProviderReads` capability. Each job observation has 100 ms including process-slot and transport time; unavailable verification makes that job obsolete. `Jobs::current(&graph.fence(), context.registry().generation())` captures the newest eligible result and full binding across questions atomically. These methods require the active owner frame; stored immutable captures do not.
 
-A routed factory returns fresh `Openings` each time; nonclone domains and FnOnce composition are consumed once. Declare matching shared providers on the App first, then call `control.start_owner`. `OwnerInstance::client(role)` addresses that owner; `shutdown` joins once. App-addressed `Call.registry` uses the shared snapshot even with no owner; `Call.client` remains optional and uses the selected/default owner. Ownerless base discovery preserves a configured default owner; with no default it uses the shared App catalog. Shared activation is specified in lattice §9.2.2; observation and replay ordering are in §9.5.1.
+A routed factory returns fresh `Openings` each time; nonclone domains and FnOnce composition are consumed once. Declare matching shared providers on the `App` first, then call `control.start_owner`. `OwnerInstance::client(role)` addresses that owner; `shutdown` joins once. Kernel-addressed `Call.registry` uses the shared snapshot even with no owner; `Call.client` remains optional and uses the selected/default owner. Ownerless base discovery preserves a configured default owner; with no default it uses the kernel's shared catalog. Shared activation is specified in lattice §9.2.2; observation and replay ordering are in §9.5.1.
 
 ### 3.11 Dropping down: the parts
 
@@ -248,7 +248,7 @@ std::fs::remove_file(&paths.record)?; drop(lock);
 
 A tokio embedder calls `wire.join()` and `kernel.shutdown()` from `spawn_blocking`. A product that drops down inherits nothing, so the conformance suite grades it on every policy an `App` would have given it: the record and its states, the reload contract, `kernel.status` and `kernel.health`, the surface rules of design §8, the log line shape. A product either inherits a policy or proves it. A product that builds cardo's CLI to run the suites builds it in a target directory of its own per pinned cardo revision: a target directory shared across a pin move leaves stale artifacts, and the build fails on symbols the new revision added.
 
-Import `Profile, grade` from `conformance/embed_suite.py` in a pinned cardo checkout to grade `record`, `standard_ops`, `surface`, `log` and `reload`. The product profile supplies exact start/stop hooks, registry root, mount, socket, log destination, directory capability, wire-stop capability, the cardo CLI and an optional failed-start hook. No directory reports reload `n/a`; absent failed-start support is an explicit untested subcheck. Run the wire suite separately.
+Import `Profile, grade` from `conformance/embed_suite.py` in a pinned cardo checkout to grade `record`, `standard_ops`, `surface`, `log` and `reload`. The product profile supplies exact start/stop hooks, registry root, mount, socket, log destination, module capability (`directory`), wire-stop capability, the cardo CLI and an optional failed-start hook. With no module (`directory=None`), reload reports `n/a`; absent failed-start support is an explicit untested subcheck. Run the wire suite separately.
 
 
 ### 3.12 Calling the owner in process
@@ -302,8 +302,8 @@ GraphHandler::new("notes.rename", "notes", |view, context, args| {
 
 - **The handler sees a `GraphView`, never the graph.** `view.graph()` reads the committed graph; `view.provision(count, prefix)` takes new ids. There is no `stage` and no `commit`: a handler changes the graph only through the edits it returns, which the runtime stages on a candidate and commits as one receipt. `OperationResult::read(value)` commits nothing.
 - **A read can return `view.fence_value()`**: `{kind: "whole_graph", graph, session, revision}`, ready for a protocol 3 caller to echo as `target.fence`. `view.graph().fence()` keeps its core serialization.
-- **Declare every handled op** in a provider the app enables, under the same provider as the handler; a mismatch refuses the call `provider_mismatch`. A declared op with no Rust handler routes to that provider's worker (`.compose`, §3.2).
-- **Arguments** arrive checked against the declared input schema, with the routing fields removed. Since protocol 3.2, an operation of any provider other than the base provider `cardo` may declare an input named `target`: `args.target` then remains operation input, and the request’s top-level `target` carries its fence. Otherwise `args.target` remains a fence, with the top-level placement also accepted; giving a fence in both places refuses `invalid_argument`. `graph` stays in `args`. A graph op needs a fence (`target`) from a read, unless the app maps it to commit at current (`.current`, §3.2); without either it refuses `target_required`. The value it answers is checked against the declared output.
+- **Declare every handled op** in a provider the kernel enables, under the same provider as the handler; a mismatch refuses the call `provider_mismatch`. A declared op with no Rust handler routes to that provider's worker (`.compose`, §3.2).
+- **Arguments** arrive checked against the declared input schema, with the routing fields removed. Since protocol 3.2, an operation of any provider other than the base provider `cardo` may declare an input named `target`: `args.target` then remains operation input, and the request’s top-level `target` carries its fence. Otherwise `args.target` remains a fence, with the top-level placement also accepted; giving a fence in both places refuses `invalid_argument`. `graph` stays in `args`. A graph op needs a fence (`target`) from a read, unless the kernel maps it to commit at current (`.current`, §3.2); without either it refuses `target_required`. The value it answers is checked against the declared output.
 - **Refuse with `Refusal::invalid(code, message)`**, or `Refusal::invalid_fix` to give the refusal its fix sentence; its rule accepts `impl Into<String>`, including a code built at run time (`crates/cardo-core/src/lib.rs`).
 - **Evidence travels beside the fix, never inside it.** `.with_details(object)` gives an invalid-candidate refusal the product's facts; the wire answers them as `details`, with the generated `violations` beside them, and the fix stays its one sentence:
 
@@ -317,9 +317,9 @@ GraphHandler::new("notes.rename", "notes", |view, context, args| {
   It applies to the invalid-candidate refusal, the one `Refusal::invalid`, `invalid_fix`, `invalid_at` and `invalid_candidate` build; on any other variant it panics rather than turn a guard, schema or persistence refusal into one. The evidence is a `RefusalDetails`, checked when it is built and immutable after: the root must be a JSON object, and its top-level `violations`, `effect` and `__cardo_output_violations` are reserved (lattice A.r23); anything else panics at construction, a programming error. Nested JSON, arrays, scalars and `null` included, arrives intact, and nested members with those names are ordinary data. Put a root scalar, array or `null`, or a product fact with a reserved name, under a named member. The wire still owns its top-level names (`graph`, the fence's), so nest a source field that collides with one. A handler that refuses before returning edits commits nothing.
 - **Pin move past the evidence change.** `Refusal::InvalidCandidate` gained `details: Option<Box<RefusalDetails>>`. A literal `Refusal::InvalidCandidate { rule, message, violations }` becomes `Refusal::invalid_candidate(rule, message, violations)` (or adds `details: None`); an exact field pattern `Refusal::InvalidCandidate { rule, message, violations }` adds `..`.
 - **A panic does not end the process.** A panic in a handler, or in `impl Rules` while it applies or validates the candidate (including the re-run when commit rebases a node-scoped stage onto a graph that moved), is caught at the boundary (`crates/cardo-runtime/src/guard.rs`): the call refuses `handler_panicked` with `details: {panic: {payload, location}, effect}`, no candidate is committed, the panic is logged as `handler.panicked`, and `kernel.health` counts it. A declared-write handler panic or output-schema failure reports `effect: "unknown"` and keeps its idempotency key uncertain, including when no managed write was recorded; the same key cannot invoke again. An ordinary returned refusal without tracked effects still releases the key. Other candidate-rule panics retain existing managed-effect accounting. An id taken through `provision` before the panic is a gap and is never handed out again. Undo and redo restore history and run no product rules, so pressing undo cannot reach a rules panic. A panic in commit code after the rules passed, and a rules panic during an ingest run's staging, still end the process (§3.1).
-- **A graph handler runs on the owner thread.** Every command, on every graph, waits behind it. Keep it short, and never call the app's own kernel from it: a `KernelClient` request from inside one waits on itself.
+- **A graph handler runs on the owner thread.** Every command, on every graph, waits behind it. Keep it short, and never call its own kernel's owner from it: a `KernelClient` request from inside one waits on itself.
 
-The CLI and `cardo.mount` select fence placement from the kernel record: top-level `target` for protocol 3.2 or later, `args.target` for older kernels. Against a kernel older than 3.2 they refuse an app operation declaring a `target` input with one line explaining the version requirement; built-ins remain callable. Use `cardo <mount> <operation> --target VALUE --fence TOKEN`, or `cardo <mount> op NAME '{"target":"VALUE"}' --fence TOKEN`. In Python, `app.call(NAME, {"target": "VALUE", "fence": read.fence})` keeps the input and fence separate, including in queued and live batches. Each batch call carries only its operation inputs.
+The CLI and `cardo.mount` select fence placement from the kernel record: top-level `target` for protocol 3.2 or later, `args.target` for older kernels. Against a kernel older than 3.2 they refuse a kernel's own operation declaring a `target` input with one line explaining the version requirement; built-ins remain callable. Use `cardo <mount> <operation> --target VALUE --fence TOKEN`, or `cardo <mount> op NAME '{"target":"VALUE"}' --fence TOKEN`. In Python, `client.call(NAME, {"target": "VALUE", "fence": read.fence})` keeps the input and fence separate, including in queued and live batches. Each batch call carries only its operation inputs.
 
 ### 5.2 Unfenced handlers
 
@@ -335,8 +335,8 @@ Unfenced::new(declaration, |call: &cardo_app::Call| {
 })
 ```
 
-- **The declaration** is an `OperationDeclaration` named `<provider>.<verb>`; its fences are forced to `none`. Discovery lists it under that provider.
-- **It runs on the calling connection's thread, never on the owner.** It may block. Each connection runs its calls one at a time, and connections run side by side, so many blocked handlers wait at once while the owner keeps committing. `call.client` is the in-process client of the app's owner, for a handler that reads (`KernelClient::snapshot`) or writes through it.
+- **The declaration** is an `OperationDeclaration` named `<provider>.<operation>`; its fences are forced to `none`. Discovery lists it under that provider.
+- **It runs on the calling connection's thread, never on the owner.** It may block. Each connection runs its calls one at a time, and connections run side by side, so many blocked handlers wait at once while the owner keeps committing. `call.client` is the in-process client of the kernel's owner, for a handler that reads (`KernelClient::snapshot`) or writes through it.
 - **Arguments** are checked against the declared input before the handler runs; a mismatch refuses `invalid_input` with one violation and fix per field.
 - **Refuse with `Err(Failure::new(code, message, fix))`.**
 - **An idempotency key** (`idempotency: {field, horizon_s}` in the declaration) is claimed before the handler runs: a done key answers its stored result without running the handler again, a refusal releases the key, a call in flight refuses `idempotency_in_flight`. A panic refuses `handler_panicked` with `effect: "unknown"`, and the key is kept uncertain, so a repeat answers `idempotency_uncertain` and runs nothing: read back before deciding to call again with a new key.
@@ -386,7 +386,7 @@ The core is synchronous. `KernelClient::request` returns a receipt whose `reply`
 
 ## 8. One SQLite build
 
-cardo links exactly one SQLite: the copy that `rusqlite` builds from source with the `bundled` feature. Every app built on cardo (Foundry, the praesidium kernel) links that same copy. This section is the rule that keeps it that way.
+cardo links exactly one SQLite: the copy that `rusqlite` builds from source with the `bundled` feature. Every kernel built on cardo (Foundry, the praesidium kernel) links that same copy. This section is the rule that keeps it that way.
 
 ### What the workspace pins
 
@@ -394,11 +394,11 @@ cardo links exactly one SQLite: the copy that `rusqlite` builds from source with
 - The `bundled` build always compiles in **FTS5**, **JSON1**, FTS3, R*Tree, STAT4 and the dbstat vtab (`libsqlite3-sys` `build.rs`, `bundled` arm). No extra feature or `cfg` is needed for FTS5 or JSON1; JSON1 is also built into every SQLite since 3.38.
 - `crates/cardo-agent/tests/sqlite_features.rs` creates and queries an FTS5 table (`MATCH`, `bm25`, `snippet`) and uses JSON1 (`json_extract`, `->>`, `json_each`, `json_valid`). A bump that loses either one fails `just check`.
 
-### The rule for an app
+### The rule for a kernel
 
 1. **Declare `rusqlite` at cardo's version with `features = ["bundled"]`**, and nothing that links another SQLite: no `sqlite3-sys` or system-library build, no `libsqlite3-sys` at a different version, no `bundled-sqlcipher`. "cardo's version" is the version at the cardo rev the product pins.
 2. **Change SQLite compile-time options only in cardo.** Cargo unifies features, so a product that turns on a `libsqlite3-sys` feature which changes the C build (`session`, `preupdate_hook`, `unlock_notify`, `sqlcipher`) changes the SQLite cardo runs on. Propose the feature in cardo's workspace and add it to the test above. `rusqlite` features that only add Rust API (`functions`, `vtab`, `serde_json`) are fine for a product to add.
-3. **Bump in one window.** A `rusqlite` bump lands in cardo first; each app moves its cardo rev and its `rusqlite` line in the same change. `libsqlite3-sys` declares `links = "sqlite3"`, so a product whose `rusqlite` line has drifted to another major fails to resolve. Drift shows up at build time, never at runtime.
+3. **Bump in one window.** A `rusqlite` bump lands in cardo first; each product moves its cardo rev and its `rusqlite` line in the same change. `libsqlite3-sys` declares `links = "sqlite3"`, so a product whose `rusqlite` line has drifted to another major fails to resolve. Drift shows up at build time, never at runtime.
 4. **A product's other readers need the same features.** Processes outside the daemon that open the product's file (`cardo-projections-v1.md` §7) bring their own SQLite. Before a store uses FTS5 tables, JSON1 in views, indexes or `CHECK` constraints, or a newer file-format feature, check that every reader's SQLite supports it.
 
 ### Checking a product
@@ -509,15 +509,15 @@ A projection of another store is a rebuildable graph that only ingest writes. Th
 
 `App::run` routes the runtime's slow-run and wire-request JSON objects into the kernel log (§3.6). A product that composes the parts routes them itself with `cardo_runtime::perf::configure_slow_runs(wall, cpu, Some(sink))`. `cardo_agent::configure_effect_log_sink(Some(sink))` independently routes cardo-agent's effect-wire request and stream JSON objects. Both sink types are `Arc<dyn Fn(serde_json::Value) + Send + Sync>`. Configure them before serving; the callback runs outside the configuration lock. The effect sink's default writes the same JSON line to stderr; passing `None` restores that default.
 
-## 11. Directories
+## 11. Modules
 
-`cardo new DIR` creates a complete app with no build: `app.json`, `types/item.json`, `operations/items.py` and `guides/<name>-start.md`. The directory must not exist; its final component becomes the app name and first graph name. Reserved and invalid names refuse. Run `cardo check DIR`, then `cardo serve DIR --root ROOT`, and in another terminal `cardo --root ROOT <name> help <name>-start`. The served guide walks through create, query, patch, undo and the example `finish` handler, and shows an optional rules.py. Each scaffold's guide name includes its app name so several scaffolds load beside each other. `cardo new --help` is available without a running kernel.
+`cardo new DIR` creates a complete module with no build: `module.json`, `types/item.json`, `operations/items.py` and `guides/<name>-start.md`. The directory must not exist; its final component becomes the module name and first graph name. Reserved and invalid names refuse. Run `cardo check DIR`, then `cardo serve DIR --root ROOT`, and in another terminal `cardo --root ROOT <name> help <name>-start`. The served guide walks through create, query, patch, undo and the example `finish` handler, and shows an optional rules.py. Each scaffold's guide name includes its module name so several scaffolds load beside each other. `cardo new --help` is available without a running kernel.
 
-A portable directory is types, Python handlers, programs and guides under one name of its own (design §3.1, §3.8). An App's own directory is instead a product package: it is not the unit of growth, and claim 2 does not apply. Check it offline with `cardo check DIR --app NAME`. Routed Apps share directory declarations and processes but currently refuse directories declaring graphs, programs or feeds; serve a portable directory alone or load it into a single-owner App. This remains a known growth gap (design §13.1). `crates/cardo-app/src/dir.rs` loads it; the stock `cardo serve DIR` is `App::new(name).dir(DIR).run()` (`crates/cardo-cli/src/dirs.rs`).
+A portable module is types, Python handlers, programs and guides under one name of its own (design §3.1, §3.8). A kernel's own module is instead a product package: it ships with that kernel, and claim 2 does not apply. Check it offline with `cardo check DIR --app NAME`. Routed kernels share module declarations and processes but currently refuse modules declaring graphs, programs or feeds; serve a portable module alone or load it into a single-owner kernel. This remains a known growth gap (design §13.1). `crates/cardo-app/src/dir.rs` loads it; the stock `cardo serve DIR` is `App::new(name).dir(DIR).run()` (`crates/cardo-cli/src/dirs.rs`).
 
 ```
 notes/
-  app.json              {"name": "notes", "version": "0.1.0", "protocol": 3, "graphs": [{"graph": "notes"}]}
+  module.json           {"name": "notes", "version": "0.1.0", "protocol": 3, "graphs": [{"graph": "notes"}]}
   types/note.json       a node type, or {node_types, node_families, hierarchies}
   operations/notes.py   handlers: from cardo import operation, Graph
   checks/note.py        optional predicates: from cardo import check, Violation
@@ -525,43 +525,43 @@ notes/
   guides/start.md       optional prose, served through discovery
 ```
 
-**Loading** (`.dir(path)` at startup, `kernel.load {path}` / `cardo <mount> load DIR` at run time), in order:
+**Loading** (`.module(path)` at startup, `kernel.load {path}` / `cardo <mount> load DIR` at run time), in order:
 
-1. `app.json` is checked as a closed object: `name`, `version`, `protocol` (3), `graphs` (`[{graph, durability?, history?}]`, `durability` `per_commit` by default or `explicit_save`), `feeds` (§15), `python` (`{minimum}`) and `limits` (`{batch_seconds}`, a positive whole number), and optional opaque `metadata` (a JSON object). Each problem is one violation `{path, rule, message, fix}`, and the load refuses with the first violation's rule as its code. `limits` are the app's when the directory is served alone: `cardo serve DIR` sets `Limits::batch_seconds` from them (discovery's `batch_seconds_max`); loaded into another app, the host's limits apply. `limits.long_calls`, `long=True`, `idempotency=` and `timeout=` are described in §11.3; directory ledgers are in §11.4.
+1. The manifest, `module.json`, is checked as a closed object (a module with only the earlier `app.json` is read the same way; both files present refuses `app_json_invalid`): `name`, `version`, `protocol` (3), `graphs` (`[{graph, durability?, history?}]`, `durability` `per_commit` by default or `explicit_save`), `feeds` (§15), `python` (`{minimum}`) and `limits` (`{batch_seconds}`, a positive whole number), and optional opaque `metadata` (a JSON object). Each problem is one violation `{path, rule, message, fix}`, and the load refuses with the first violation's rule as its code. `limits` are the kernel's when the module is served alone: `cardo serve DIR` sets `Limits::batch_seconds` from them (discovery's `batch_seconds_max`); loaded into another kernel, the host's limits apply. `limits.long_calls`, `long=True`, `idempotency=` and `timeout=` are described in §11.3; module ledgers are in §11.4.
 2. The name: one of `cardo_app::RESERVED_NAMES` refuses `name_reserved`; one that is not lowercase letters, digits, `-` and `_` refuses `name_invalid`; one already loaded refuses `directory_loaded`.
-3. Every type, family, hierarchy, operation and check is named `<name>.<thing>`; another prefix refuses `foreign_prefix`. A Rust app may list paths with `.own_dir(path)`: those directories may also declare `<app>.<thing>`, and their provider identity is `<app>.<directory>`, with `<app>` from `App::new`, independent of mount or instance. Listing does not load; also use `.dir(path)` or run-time `load`. The directory name remains one plain word for `load`, `unload` and the `status` directory list. Other directories cannot use the app prefix. `cardo serve DIR` lists no own directories. A type is `schema_version: 1` unless it says otherwise, and admits the generic `node.*` verbs (`edits: generic`) unless it says `"edits": "handlers_only"`.
-4. A type or operation name the app already has refuses `duplicate_type` or `duplicate_operation`, and a graph the app already has open refuses `duplicate_graph`.
+3. Every type, family, hierarchy, operation and check is named `<name>.<thing>`; another prefix refuses `foreign_prefix`. A Rust kernel may list paths with `.own_module(path)` (earlier `.own_dir`): those modules may also declare `<kernel>.<thing>`, and their provider identity is `<kernel>.<module>`, with `<kernel>` from `App::new`, independent of mount or instance. Listing does not load; also use `.module(path)` or run-time `load`. The module name remains one plain word for `load`, `unload` and the `status` module list. Other modules cannot use the kernel prefix. `cardo serve DIR` lists no own modules. A type is `schema_version: 1` unless it says otherwise, and admits the generic `node.*` operations (`edits: generic`) unless it says `"edits": "handlers_only"`.
+4. A type or operation name the kernel already has refuses `duplicate_type` or `duplicate_operation`, and a graph the kernel already has open refuses `duplicate_graph`.
 5. With Python under `operations/`, its one handler process starts (`python -m cardo.handlers`, programs v1 §4.5) and imports every file there. A file that does not import is one `import_failed` violation at its line; a handler whose declaration is wrong is one violation per problem (`unannotated_parameter`, `undescribed_argument`, …).
 6. The provider `<name>` is enabled from the types, the handlers' declarations and `guides/` (each guide's name is its file stem). The handler process becomes the owner's worker for that provider through `CoreAdapter::worker_source`.
-7. Its graphs open from `state/<app>/<instance>/graphs/<graph>.doms.json`, restored when the file exists, in the app's saved-graph format. An app made only of directories, which names no format, saves in format `cardo`; an app with no format loading a directory with graphs refuses `format_required`.
+7. Its graphs open from `state/<kernel>/<instance>/graphs/<graph>.doms.json`, restored when the file exists, in the kernel's saved-graph format. A kernel made only of modules, which names no format, saves in format `cardo`; a kernel with no format loading a module with graphs refuses `format_required`.
 8. Its `programs/*.py` start under the supervisor (programs v1 §2), each with the config `{socket, mount, dir, directory, program}`.
-9. A directory loaded at run time is remembered in `state/<app>/<instance>/dirs.json` and loaded again at the next start; the record's `dirs` and `kernel.status` list it. A remembered directory that does not load at a start is reported in `dirs_failed`, stays remembered, and the app serves without it. A `.dir()` directory that does not load refuses the start (a cold failure, design §3.6).
+9. A module loaded at run time is remembered in `state/<kernel>/<instance>/dirs.json` and loaded again at the next start; the record's `dirs` and `kernel.status`'s `modules` list it. A remembered module that does not load at a start is reported in `modules_failed` (also `dirs_failed`), stays remembered, and the kernel serves without it. A `.module()` module that does not load refuses the start (a cold failure, design §3.6).
 
 A step that refuses undoes the steps before it: the graphs it opened close, the provider is disabled, the handler process stops.
 
-**Handlers.** A handler's call holds no write lane. A write handler is given a read-only snapshot of its graph; the nodes it reads (`graph.get`, `graph.query`, `graph.nodes`) are recorded, and with the caller's own node-scoped reads they are the node-scoped fence its proposed edits are staged under when it returns (`crates/cardo-runtime/src/core_adapter/sourced.rs`). A node it read that another client changed meanwhile refuses the call `stale_read`; a change to any other node does not. The caller's own fence is checked when the call is dispatched. Since protocol 3.7, `graph.history` is a deeply read-only mapping `{"undo_depth", "redo_depth"}`: the owner's retained undo/redo counts at the snapshot's session and revision (wire v3 §6.1), so a handler can tell at entry whether undo or redo is available without a receipt of its own. In a batch it describes the committed graph the batch's fence names, not the calls before it. It is `None` when the snapshot carries no observation (an older kernel, or `rules.py`'s candidate graph). Reading it is not a reservation: an undo still presents a fence, and a stale fence refuses. Its proposal holds either core edits (`set`, `patch`, `link`, `unlink`, `remove`, `upsert`, `remove_by_key`) staged with `stage_core`, or the app's own edits: the whole ordered list passes once to the decoder supplied to `App::rules` and uses ordinary staging. Both paths run the app's rules and checks. Mixed core/app proposals refuse `edit_rejected`. Any loaded directory may propose host kinds; a kernel without an app decoder retains its unknown-kind refusal. A write that proposes nothing commits nothing. A read handler and an unfenced handler answer a value. Calls to one directory run one at a time in its handler process, under the worker-call bound (`Limits::worker_call`); a call past it kills the process and answers `call_timeout`, and the next call starts a fresh process. Calls to two directories run side by side.
+**Handlers.** A handler's call holds no write lane. A write handler is given a read-only snapshot of its graph; the nodes it reads (`graph.get`, `graph.query`, `graph.nodes`) are recorded, and with the caller's own node-scoped reads they are the node-scoped fence its proposed edits are staged under when it returns (`crates/cardo-runtime/src/core_adapter/sourced.rs`). A node it read that another client changed meanwhile refuses the call `stale_read`; a change to any other node does not. The caller's own fence is checked when the call is dispatched. Since protocol 3.7, `graph.history` is a deeply read-only mapping `{"undo_depth", "redo_depth"}`: the owner's retained undo/redo counts at the snapshot's session and revision (wire v3 §6.1), so a handler can tell at entry whether undo or redo is available without a receipt of its own. In a batch it describes the committed graph the batch's fence names, not the calls before it. It is `None` when the snapshot carries no observation (an older kernel, or `rules.py`'s candidate graph). Reading it is not a reservation: an undo still presents a fence, and a stale fence refuses. Its proposal holds either core edits (`set`, `patch`, `link`, `unlink`, `remove`, `upsert`, `remove_by_key`) staged with `stage_core`, or the kernel's own edits: the whole ordered list passes once to the decoder supplied to `App::rules` and uses ordinary staging. Both paths run the kernel's rules and checks. Mixed core/kernel proposals refuse `edit_rejected`. Any loaded module may propose host kinds; a kernel without its own decoder retains its unknown-kind refusal. A write that proposes nothing commits nothing. A read handler and an unfenced handler answer a value. Calls to one module run one at a time in its handler process, under the worker-call bound (`Limits::worker_call`); a call past it kills the process and answers `call_timeout`, and the next call starts a fresh process. Calls to two modules run side by side.
 
-**Unloading** (`kernel.unload {name}` / `cardo <mount> unload NAME`), in design §3.8's order: new calls to the directory refuse `directory_unloading`, and the one in flight finishes within its own deadline and its completion reaches the owner before anything else happens (`HandlerProcess::drain`, woken by `WorkerCall::finished`), so a write in flight commits; its programs stop; the provider is disabled, so its operations leave discovery; its handler process stops; its graphs close, saved; it is forgotten, and the record and `dirs.json` are rewritten.
+**Unloading** (`kernel.unload {name}` / `cardo <mount> unload NAME`), in design §3.8's order: new calls to the module refuse `directory_unloading`, and the one in flight finishes within its own deadline and its completion reaches the owner before anything else happens (`HandlerProcess::drain`, woken by `WorkerCall::finished`), so a write in flight commits; its programs stop; the provider is disabled, so its operations leave discovery; its handler process stops; its graphs close, saved; it is forgotten, and the record and `dirs.json` are rewritten.
 
-**Reloading** (design §3.5, §3.6; `crates/cardo-app/src/dir/reload.rs`, `dir/watch.rs`). Every loaded directory is watched (one `notify` watcher per kernel: FSEvents on macOS, inotify on Linux), and `kernel.reload {name?}` / `cardo <mount> reload` does what the watcher does, now. Either compares the directory's files with what it last loaded, so an event that changed nothing changes nothing, and a reload with nothing changed answers `{changed: false}` with each directory's hot outcome `unchanged`.
+**Reloading** (design §3.5, §3.6; `crates/cardo-app/src/dir/reload.rs`, `dir/watch.rs`). Every loaded module is watched (one `notify` watcher per kernel: FSEvents on macOS, inotify on Linux), and `kernel.reload {name?}` / `cardo <mount> reload` does what the watcher does, now. Either compares the module's files with what it last loaded, so an event that changed nothing changes nothing, and a reload with nothing changed answers `{changed: false}` with each module's hot outcome `unchanged`.
 
-- **Hot**: `app.json`, `types/*.json`, `operations/*.py`, `checks/*.py`, `rules.py` and `guides/*.md`. A difference checks the directory again (every loading check above, against what the app and the other directories declare), loads its handlers in a fresh handler process beside the one serving and issues one `registry.reload`, so the generation rises by one and the kernel's pid and incarnation do not change. A graph added to `app.json` opens, one removed closes (what it saved stays), one whose entry changed closes and opens again. A refusal at any step before the registry takes the reload changes nothing: the running generation and its process keep serving. A changed `app.json` `name` refuses `name_changed`.
+- **Hot**: the manifest (`module.json` or `app.json`), `types/*.json`, `operations/*.py`, `checks/*.py`, `rules.py` and `guides/*.md`. A difference checks the module again (every loading check above, against what the kernel and the other modules declare), loads its handlers in a fresh handler process beside the one serving and issues one `registry.reload`, so the generation rises by one and the kernel's pid and incarnation do not change. A graph added to the manifest opens, one removed closes (what it saved stays), one whose entry changed closes and opens again. A refusal at any step before the registry takes the reload changes nothing: the running generation and its process keep serving. A changed manifest `name` refuses `name_changed`.
 - **Calls in flight finish.** The old handler process is retired: the call it is running finishes within its own deadline and the process exits, never to start again; a call that reaches it after that refuses `registry_generation_moved`. An unfenced or read call returns its result across the reload; a write handler's proposal is refused `registry_generation_moved` (`sourced.rs` checks the generation only for a proposal that would commit), so its caller reads again and retries.
-- **Warm**: `programs/*.py`. A changed file stops that program as `unload` does and starts it again; one added starts and one removed stops. The directory's handler process and the other programs are untouched.
+- **Warm**: `programs/*.py`. A changed file stops that program as `unload` does and starts it again; one added starts and one removed stops. The module's handler process and the other programs are untouched.
 - **One report.** Each change is one event on the owner's stream, announced through `cardo_runtime::core_adapter::Announcer`: `registry.reloaded {directory, outcome: reloaded | refused, generation, cause: watch | command, graphs_opened, graphs_closed, violations}` (a refused one carries the generation still serving) and `program.restarted {directory, program, outcome: restarted | started | stopped | failed, pid, previous_pid, state, generation}`. Each is one kernel log line (`dir.reloaded`, `dir.reload_refused`, `dir.program_restarted`). `kernel.status`'s `changes` holds the last change at each level (`hot`, `warm`, and `cold`, this incarnation's start), and `cardo <mount> status` prints one `code: path: message -- fix: …` line on stderr per violation of a refused one.
 - A file saved by writing it in place can be seen half written: that load refuses or loads what was there, and the event for the rest of the write loads it again. Saving to a temporary name and renaming over the file, as most editors do, loads once.
 
-**Interpreter and packages.** `just install-cli` pins cardo's interpreter with `cardo install-python`. A directory without `requirements.txt` uses the app's pin (`.python`, §3.2). An own directory listed by `.own_dir(path)` uses that same pin even with requirements: the product installer prepares its packages once, independently of the data root. Every other directory with requirements uses `<root>/state/<directory name>/venv/bin/python`, shared by every kernel that loads that directory, with cardo's package directory first on the path (`Dirs::interpreter`, `cardo_app::environment::select`). Handlers and programs use that same selection, and a hot reload of a directory with Python or a `requirements.txt` asks it again before anything changes, so a changed `requirements.txt` refuses that reload `dependencies_not_installed` and the running generation keeps serving.
+**Interpreter and packages.** `just install-cli` pins cardo's interpreter with `cardo install-python`. A module without `requirements.txt` uses the kernel's pin (`.python`, §3.2). An own module listed by `.own_module(path)` uses that same pin even with requirements: the product installer prepares its packages once, independently of the data root. Every other module with requirements uses `<root>/state/<module name>/venv/bin/python`, shared by every kernel that loads that module, with cardo's package directory first on the path (`Dirs::interpreter`, `cardo_app::environment::select`). Handlers and programs use that same selection, and a hot reload of a module with Python or a `requirements.txt` asks it again before anything changes, so a changed `requirements.txt` refuses that reload `dependencies_not_installed` and the running generation keeps serving.
 
-For each own directory with a `requirements.txt`, the product installer must copy that file to `<directory name>.txt` in the records directory after installing its packages. `.own_requirements(path)` names that directory; the default is `own-requirements/` beside the binary's `runtime.json`, including when `.python(pin)` names the interpreter. At startup, run-time load and hot reload, the kernel compares the file's bytes with that record. An absent or different record refuses `dependencies_not_installed`, names its path and says to reinstall the app. A refused reload leaves the serving generation in place. No requirements file means no record is needed. The kernel only reads these records; it does not inspect installed packages or resolve `-r` includes. Keeping included files and packages in step is the installer's responsibility. Own directories still have separate handler processes. `cardo deps install` does not select the shipped environment. Offline `cardo check --app NAME` applies own-directory declaration admission, but does not reconstruct the binary's own-path list, interpreter pin or requirements records.
+For each own module with a `requirements.txt`, the product installer must copy that file to `<module name>.txt` in the records directory after installing its packages. `.own_requirements(path)` names that directory; the default is `own-requirements/` beside the binary's `runtime.json`, including when `.python(pin)` names the interpreter. At startup, run-time load and hot reload, the kernel compares the file's bytes with that record. An absent or different record refuses `dependencies_not_installed`, names its path and says to reinstall the kernel. A refused reload leaves the serving generation in place. No requirements file means no record is needed. The kernel only reads these records; it does not inspect installed packages or resolve `-r` includes. Keeping included files and packages in step is the installer's responsibility. Own modules still have separate handler processes. `cardo deps install` does not select the shipped environment. Offline `cardo check --app NAME` applies own-module declaration admission, but does not reconstruct the binary's own-path list, interpreter pin or requirements records.
 
-For every other directory, `cardo [--root ROOT] deps install DIR` explicitly rebuilds the environment with the recorded interpreter, then pip installs `requirements.txt`. It requires no running app. Every live registry record is checked under the directory's install lock; a loaded directory refuses `directory_loaded`, naming `cardo <mount> unload NAME`. Unload it from every kernel before installing. A failed install prints pip's last lines and removes the incomplete environment. A successful install stores the exact requirements bytes in `venv/requirements.txt`. Loading a directory whose requirements differ, or whose environment is absent, refuses `dependencies_not_installed` with `cardo deps install DIR`. The kernel never installs packages. The install lock is outside the environment at `state/<name>/deps.lock`; a load holds a shared lock from validation through registry publication, while installs serialize on an exclusive lock. A cold start retains its locks until its initial directory record is published. Two source directories with requirements need different names.
+For every other module, `cardo [--root ROOT] deps install DIR` explicitly rebuilds the environment with the recorded interpreter, then pip installs `requirements.txt`. It requires no running kernel. Every live registry record is checked under the module's install lock; a loaded module refuses `directory_loaded`, naming `cardo <mount> unload NAME`. Unload it from every kernel before installing. A failed install prints pip's last lines and removes the incomplete environment. A successful install stores the exact requirements bytes in `venv/requirements.txt`. Loading a module whose requirements differ, or whose environment is absent, refuses `dependencies_not_installed` with `cardo deps install DIR`. The kernel never installs packages. The install lock is outside the environment at `state/<name>/deps.lock`; a load holds a shared lock from validation through registry publication, while installs serialize on an exclusive lock. A cold start retains its locks until its initial module record is published. Two modules with requirements need different names.
 
-`cardo [--root ROOT] check DIR [--app NAME]` checks `app.json`, type schemas and Python declarations without a kernel. It imports every Python file in a scratch process on the directory's current interpreter and environment (`cardo.check`), prints one refusal line per violation and exits 1 on any problem. Programs should guard their run loop with `if __name__ == "__main__"`. Checking never installs packages. `--app NAME` applies the App's own-directory admission, accepting both directory and app prefixes through the same loader.
+`cardo [--root ROOT] check DIR [--app NAME]` checks the manifest (`module.json`, or `app.json`), type schemas and Python declarations without a kernel. It imports every Python file in a scratch process on the module's current interpreter and environment (`cardo.check`), prints one refusal line per violation and exits 1 on any problem. Programs should guard their run loop with `if __name__ == "__main__"`. Checking never installs packages. `--app NAME` applies the kernel's own-module admission, accepting both module and kernel prefixes through the same loader.
 
 Metadata is for handlers and is never the only home of a fact an operator needs. Put operator-facing facts in descriptions, schemas, guides or discoverable operations.
 
-**Metadata and the registry (protocol 3.1).** `app.json` and each type declaration may carry an opaque JSON object `metadata`; cardo retains it without interpretation. Rust uses `context.registry().provider_metadata()` and each type's `declaration.metadata`. Full discovery carries declared metadata; the card names each provider carrying metadata and points to `cardo <mount> op registry.discover` for provider metadata and `cardo <mount> describe <type>` for type metadata. It belongs to the same immutable generation as the declarations: a successful load or hot reload publishes it atomically, a refused change preserves it, and unload removes it.
+**Metadata and the registry (protocol 3.1).** The manifest (`module.json`) and each type declaration may carry an opaque JSON object `metadata`; cardo retains it without interpretation. Rust uses `context.registry().provider_metadata()` and each type's `declaration.metadata`. Full discovery carries declared metadata; the card names each provider carrying metadata and points to `cardo <mount> op registry.discover` for provider metadata and `cardo <mount> describe <type>` for type metadata. It belongs to the same immutable generation as the declarations: a successful load or hot reload publishes it atomically, a refused change preserves it, and unload removes it.
 
 Every Python handler receiving `ctx` reads `ctx.registry`; graph handlers also read `graph.registry`. Both expose the same deeply read-only snapshot current at the call:
 
@@ -586,15 +586,15 @@ def note(value, registry):
         Violation("payload.title", "title_required", "Title is blank", "Set a nonempty title.")]
 ```
 
-Set `"validate": true` on `notes.note` to run that same-named check for every created or changed node, in any graph, including a graph the app opens itself. A flag without its check refuses directory load. Return `[]` or a list of `Violation(path, rule, message, fix)` objects or equivalent dictionaries. A check receives just its value and the deeply read-only registry snapshot, no graph or client. It may read its own directory's files; it cannot read other nodes, write or call the kernel. Checks do not run when opening a saved file or for a migration rewrite, and changing their code does not recheck saved nodes. Ingest retains its refusal of `validate: true` types.
+Set `"validate": true` on `notes.note` to run that same-named check for every created or changed node, in any graph, including a graph the kernel opens itself. A flag without its check refuses the module's load. Return `[]` or a list of `Violation(path, rule, message, fix)` objects or equivalent dictionaries. A check receives just its value and the deeply read-only registry snapshot, no graph or client. It may read its own module's files; it cannot read other nodes, write or call the kernel. Checks do not run when opening a saved file or for a migration rewrite, and changing their code does not recheck saved nodes. Ingest retains its refusal of `validate: true` types.
 
-The host's Rust `Rules::checks(nodes, changes, context)` for ordinary stages (excluding ingest and migration) may also return `Vec<PreparedCheck>`, each `{provider, check, value, path}`. Product rules choose those values and destinations; cardo interprets no metadata. Check violations are prefixed by the host's path. A missing provider or undeclared check refuses `check_missing`, naming both. All returned violations are collected before any commit. Checks run before both ordinary and batch dry-run results under the existing extension bound, at the stage's generation. An exception or deadline refuses without committing. Changed `checks/*.py` reload hot with the directory's declarations and operations. `rules.py` remains whole-graph validation for the directory's listed graphs.
+The host's Rust `Rules::checks(nodes, changes, context)` for ordinary stages (excluding ingest and migration) may also return `Vec<PreparedCheck>`, each `{provider, check, value, path}`. Product rules choose those values and destinations; cardo interprets no metadata. Check violations are prefixed by the host's path. A missing provider or undeclared check refuses `check_missing`, naming both. All returned violations are collected before any commit. Checks run before both ordinary and batch dry-run results under the existing worker-call bound (`Limits::worker_call`), at the stage's generation. An exception or deadline refuses without committing. Changed `checks/*.py` reload hot with the module's declarations and operations. `rules.py` remains whole-graph validation for the module's listed graphs.
 
-**Graph rules.** Optional `rules.py` defines `validate(graph, changes)` in the directory's handler process (`cardo.rules`). Import `Graph`, `Changes` and `Violation` from `cardo`. `graph` is the full read-only candidate; `changes.created`, `changes.changed` and `changes.deleted` are sets of node ids. Return `[]` to accept, or a list of `Violation(path, rule, message, fix)` objects or dictionaries with those four string fields. Rule, message and fix must be nonempty. Rules run on loads and stages of the directory's listed graphs, including a batch's final candidate, ingest and migration candidates; they do not check the host's graphs or another directory's graphs. Undo and redo restore snapshots without running rules. A violation refuses with its rule and fix. An exception refuses `rules_failed`, a malformed result `rules_contract`, and a deadline `rules_timeout`, each naming rules.py with a fix; the graph stays unchanged. Exceptions leave the process serving; a timed-out running check kills it, and the next call starts it again. The bound includes a wait behind a handler sharing the process. A hot reload replaces rules and handlers together only when the registry accepts the new generation.
+**Graph rules.** Optional `rules.py` defines `validate(graph, changes)` in the module's handler process (`cardo.rules`). Import `Graph`, `Changes` and `Violation` from `cardo`. `graph` is the full read-only candidate; `changes.created`, `changes.changed` and `changes.deleted` are sets of node ids. Return `[]` to accept, or a list of `Violation(path, rule, message, fix)` objects or dictionaries with those four string fields. Rule, message and fix must be nonempty. Rules run on loads and stages of the module's listed graphs, including a batch's final candidate, ingest and migration candidates; they do not check the host's graphs or another module's graphs. Undo and redo restore snapshots without running rules. A violation refuses with its rule and fix. An exception refuses `rules_failed`, a malformed result `rules_contract`, and a deadline `rules_timeout`, each naming rules.py with a fix; the graph stays unchanged. Exceptions leave the process serving; a timed-out running check kills it, and the next call starts it again. The bound includes a wait behind a handler sharing the process. A hot reload replaces rules and handlers together only when the registry accepts the new generation.
 
 ### 11.3 Long operations
 
-For independent Python work, declare an unfenced operation with `long=True, timeout=SECONDS` and take `ctx` first. A graph read may also be long, taking `ctx, graph: Graph`; a graph write cannot. Each call gets its own process using the directory's interpreter and loaded code. A reload changes new calls while old calls finish on their original code.
+For independent Python work, declare an unfenced operation with `long=True, timeout=SECONDS` and take `ctx` first. A graph read may also be long, taking `ctx, graph: Graph`; a graph write cannot. Each call gets its own process using the module's interpreter and loaded code. A reload changes new calls while old calls finish on their original code.
 
 ```python
 @operation("notes.fetch", graph=None, long=True, timeout=600, idempotency="request")
@@ -609,21 +609,21 @@ def fetch(ctx, request: str) -> dict:
     return ctx.app.call("notes.add", {"target": {"fence": fence}, "text": result})
 ```
 
-`app.json` accepts `"limits": {"long_calls": 8}`. `cardo <mount> calls` lists running calls; `cardo <mount> cancel CALL` waits for one to stop. Timeout and cancel reclaim the per-call process group; unload and stop cancel their outstanding calls. Progress goes to the kernel event stream; durable output belongs in a ledger. The wire shapes, refusals and effect field are owned by wire v3 §28.1.
+The manifest accepts `"limits": {"long_calls": 8}`. `cardo <mount> calls` lists running calls; `cardo <mount> cancel CALL` waits for one to stop. Timeout and cancel reclaim the per-call process group; unload and stop cancel their outstanding calls. Progress goes to the kernel event stream; durable output belongs in a ledger. The wire shapes, refusals and effect field are owned by wire v3 §28.1.
 
 Each process the kernel starts for a module leads its own process group, and every kill reaches the group. A child that must outlive its parent starts its own session, for example with `subprocess.Popen(..., start_new_session=True)`.
 
 Rust uses `Long::new(declaration, timeout, handler)` in `.handlers`, or `Openings::handler` when composing `cardo_app::parts`. The declaration may be unfenced or a graph read. `LongCall` provides `args`, an optional captured `snapshot`, `app` (the own `KernelClient`), `progress(value)` and `cancel`. Rust must honour `cancel.is_cancelled()` or `cancel.wait()` and return; it may call `cancel.effect(Effect::None)` when it knows no effect was taken. The kernel cannot kill a Rust thread and waits for it before announcing the call ended. `Limits::long_calls` bounds these calls.
 
-### 11.4 Directory ledgers
+### 11.4 Module ledgers
 
-Add `ledgers/activity.json` to a directory named `notes`:
+Add `ledgers/activity.json` to a module named `notes`:
 
 ```json
 {"name":"notes.activity","row":{"kind":"object","fields":{"text":{"kind":"string","description":"What happened."}},"required":["text"]}}
 ```
 
-The directory gets a managed store automatically. An unfenced short handler
+The module gets a managed store automatically. An unfenced short handler
 can request context as its first parameter:
 
 ```python
@@ -691,12 +691,12 @@ Successful rewrites make one ordinary history commit and receipt per graph.
 One undo restores old payloads and versions verbatim; those nodes become
 unavailable until redo. `kernel.status.unavailable` counts them per type.
 A closed graph runs declared migrations before it is served at its next open,
-including a cold start and directory load. A storage failure during a
+including a cold start and module load. A storage failure during a
 multi-graph migration ends the owner; saved graphs are independent and the
 next start catches up the rest.
 
-Move a directory in this order: unload it, copy each saved graph, then load it
-into the destination app:
+Move a module in this order: unload it, copy each saved graph, then load it
+into the destination kernel:
 
 ```sh
 cardo first unload notes
@@ -706,10 +706,10 @@ cardo second load ./notes
 
 Neither mount needs to be live. The command refuses if either owner has the
 graph open, and refuses to overwrite a destination. It copies the saved file
-whole, including feed checkpoint nodes; operation names stay the directory's.
+whole, including feed checkpoint nodes; operation names stay the module's.
 The source copy is retained. Ledger rows and idempotency outcomes do not move.
-Single-owner graphs use `state/<app>/<instance>/graphs/`; routed owners use
-`state/<app>/<instance>/owners/<owner>/graphs/` by default, obtained through
+Single-owner graphs use `state/<kernel>/<instance>/graphs/`; routed owners use
+`state/<kernel>/<instance>/owners/<owner>/graphs/` by default, obtained through
 `OwnerControl::graphs_directory`. Explicit `@owner` accepts a single owner's
 recorded name. Custom owner directories are advertised live and refuse an
 offline move with a fix to start the kernel or use the default layout.
@@ -737,9 +737,9 @@ its graph, binding, operation, code and message. Protocol 2 health is unchanged.
 `Limits::ingest_slow_run` (wall, 250 ms) and `Limits::ingest_slow_cpu` (CPU, 100 ms)
 configure the existing slow-run warnings; the defaults are unchanged.
 
-Discovery compatibility: an actual configured default, including a single-owner App, retains default-owner discovery and card identity. With no configured default, ownerless discovery uses the shared App catalog, including zero or multiple active owners; it never chooses a first or sole frame. Named discovery is unchanged. `Call.registry` always captures the App registry.
+Discovery compatibility: an actual configured default, including a single-owner `App` kernel, retains default-owner discovery and card identity. With no configured default, ownerless discovery uses the kernel's shared catalog, including zero or multiple active owners; it never chooses a first or sole frame. Named discovery is unchanged. `Call.registry` always captures the kernel's registry.
 
-## 15. Joining apps through declarations
+## 15. Joining kernels through declarations
 
 A field may declare `{"kind":"address","type":"origin.item"}`. Its value is
 `{"mount":"origin","owner":"a","graph":"items","id":"item-1"}` (`owner`
@@ -747,13 +747,13 @@ is optional). Core checks only these nonblank string fields and rejects extra
 keys. The type is discovery metadata; committing never connects to the target.
 Discovery includes each type's `address_fields`, and the generated card prints
 `type.field -> address(target-type)`. `cardo map` lists those declarations and
-app-source feeds, without guessing destinations from schema. Use
+kernel-source feeds (`source: {app, …}`), without guessing destinations from schema. Use
 `cardo dest check-addresses [TYPE]` for counts and `dangling`/`unreachable`
 addresses, and `cardo dest resolve ID FIELD` to read the addressed node.
 Nested objects, arrays and maps are supported; resolve uses concrete paths such
 as `sources[0]` or `by_name.home`.
 
-A directory can declare another local app as a feed source:
+A module can declare another local kernel as a feed source:
 
 ```json
 {"name":"dest","graphs":[{"graph":"items"}],"feeds":[
@@ -791,7 +791,7 @@ when that is the desired projection. It does no writes itself: cardo commits
 its edits with the source checkpoint through the existing ingest engine.
 Destination types have natural keys and a family declaring the string `source`
 domain attribute, which ingest stamps. Optional `writes: [TYPE, ...]` restricts
-the destination types; the default is the directory's keyed types. Optional
+the destination types; the default is the module's keyed types. Optional
 `interval_ms` sets the safety-net interval (minimum and default 1000 ms).
 
 `cardo.sources.app` is shipped in the Python package and runs under the program

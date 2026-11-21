@@ -137,11 +137,11 @@ pub(crate) const ERRORS: &[(&str, &str)] = &[
     ),
     (
         "long_calls_full",
-        "all of the directory's long-call slots are occupied; wait for a call to settle",
+        "all of the module's long-call slots are occupied; wait for a call to settle",
     ),
     (
         "directory_unloading",
-        "the call's directory is stopping; wait for it to load before calling again",
+        "the call's module is stopping; wait for it to load before calling again",
     ),
     (
         "operation_unimplemented",
@@ -245,15 +245,15 @@ pub(crate) const ERRORS: &[(&str, &str)] = &[
     ),
     (
         "extension_check_missing",
-        "the extension check is no longer pending; prepare the operation again",
+        "the provider's candidate check is no longer pending; prepare the operation again",
     ),
     (
         "extension_checks_pending",
-        "the candidate still has pending extension checks; complete them before committing",
+        "the candidate still has pending provider checks; complete them before committing",
     ),
     (
         "extension_validation_refused",
-        "an extension refused a candidate check; correct the edits using its validation result",
+        "a provider refused a candidate check; correct the edits using its validation result",
     ),
     (
         "fence_required",
@@ -461,11 +461,11 @@ pub(crate) const ERRORS: &[(&str, &str)] = &[
     ),
     (
         "extension_callback_failed",
-        "the extension callback failed; inspect details.extension_code and its traceback before retrying",
+        "the provider's callback failed; inspect details.extension_code and its traceback before retrying",
     ),
     (
         "extension_contract_violation",
-        "the extension violated its callback contract; correct the provider using the error details",
+        "the provider violated its callback contract; correct it using the error details",
     ),
     (
         "internal_error",
@@ -1589,7 +1589,7 @@ pub(super) fn is_built_in(name: &str) -> bool {
 pub(super) fn with_batch(discovery: &mut Value, seconds: u64) {
     let call = json!({"kind": "object", "fields": {
         "op": described(json!({"kind": "string", "nonblank": true}),
-            "a node.* verb, or a provider command with fences_on graph and effect write"),
+            "a node.* operation, or a provider command with fences_on graph and effect write"),
         "args": described(json!({"kind": "json"}),
             "the operation's arguments, without graph or target"),
     }, "required": ["op"]});

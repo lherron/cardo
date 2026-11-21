@@ -1676,7 +1676,7 @@ fn stage_ingest<D: Rules>(
                 return Err((
                     cardo_core::Refusal::invalid(
                         "ingest_edit_refused",
-                        "an ingest type may not declare an extension validate",
+                        "an ingest type may not declare a provider validate",
                     ),
                     stage.core_edits().to_vec(),
                 ));

@@ -27,7 +27,7 @@ pub fn help(root: &Path, words: &[String]) -> Result<(), Fail> {
         [topic] if crate::author::print(topic) => Ok(()),
         [verb, terms @ ..] if verb == "search" && !terms.is_empty() => search(root, terms),
         [_topic] => {
-            println!("App guides belong to a mount; list them with cardo <mount> help.");
+            println!("Kernel guides belong to a mount; list them with cardo <mount> help.");
             Ok(())
         }
         _ => Err(Fail::Usage("help takes [TOPIC | search WORDS]".into())),

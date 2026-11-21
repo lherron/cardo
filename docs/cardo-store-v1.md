@@ -2,13 +2,13 @@
 
 ## 1. Managed database
 
-`App::store(Migrations)` opens `<root>/state/<app>/<instance>.db`, using
+`App::store(Migrations)` opens `<root>/state/<kernel>/<instance>.db`, using
 `default` for the unnamed instance and the workspace's pinned bundled SQLite.
-The application lock precedes this open. WAL, full synchronous writes, foreign
+The instance lock precedes this open. WAL, full synchronous writes, foreign
 keys and a bounded busy timeout apply. `Store::open` applies cardo-store's schema
 before the product component. A migration failure or a file ahead of this
-binary refuses startup with the database path and a fix line. An app declaring
-idempotency or a directory ledger gets this database even without `.store(...)`.
+binary refuses startup with the database path and a fix line. A kernel declaring
+idempotency or a module ledger gets this database even without `.store(...)`.
 
 Services receive `Context::store`; unfenced handlers receive `Call::store`;
 graph handlers receive `GraphView::store`. `Store::read` opens a read-only
@@ -59,7 +59,7 @@ wire-call rows become uncertain; repeats refuse `idempotency_uncertain` and
 never dispatch. Subscription intents carry no wire-call marker and keep their
 own recovery policy. Refusals that landed nothing release the key; unknown
 effects retain it. Done rows expire after the declared horizon, measured from
-settlement using database time; open and uncertain rows never expire. Operations enabled later use the same shared lazy opener: an app that never
+settlement using database time; open and uncertain rows never expire. Operations enabled later use the same shared lazy opener: a kernel that never
 claims a key and never requests a store creates no database. Parts composers
 may supply `Openings::managed_store`. A custom owner router passes
 `OwnerControl::idempotency_keys()` into each owner's `RuntimeOwner::start_with_keys`;
@@ -86,9 +86,9 @@ are outside the transaction and need their own idempotency.
 Code: `cardo-store::managed::Store`, `migrate::Migrations`, `timers::Scheduler`,
 `cardo-runtime::keys::Keys`, `cardo-app::App::store`.
 
-## 5. Directory ledgers
+## 5. Module ledgers
 
-`ledgers/*.json` declares `{name, row}`. Names carry the directory prefix;
+`ledgers/*.json` declares `{name, row}`. Names carry the module prefix;
 row fields have descriptions and use the core schema checker. Declaring one
 lazily opens the same managed store as idempotency, with one shared opener.
 `cardo_ledger_schemas` retains each accepted row schema; only adding optional
@@ -112,7 +112,7 @@ Code: `cardo-app::dir::ledger::Ledgers`, `cardo.ledgers.Ledger`,
 `cardo-runtime::ledger::LedgerSources`, `cardo-store::schema::schema`.
 
 The `directory-ledgers` conformance leg (`conformance/ledger_suite.py`) uses
-real directory handlers, long-call processes, programs and ledger follow.
+real module handlers, long-call processes, programs and ledger follow.
 Its redproof modes are `CARDO_RUNTIME_BREAK=ledger_invalid_row` (append a row
 that fails its schema) and `ledger_repeat_cursor` (repeat a resumed row).
 Both must fail their named schema/resume assertion. `conformance/gate.py`

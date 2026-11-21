@@ -327,7 +327,7 @@ where
             return Err(rooted(
                 failure(
                     "edit_rejected",
-                    "a proposal holds core edits or the app's own edits, not both",
+                    "a proposal holds core edits or the kernel's own edits, not both",
                 ),
                 &wire,
             ));

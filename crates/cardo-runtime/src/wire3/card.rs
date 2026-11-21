@@ -1,6 +1,6 @@
 //! The card (design `cardo-lattice-v1.md` §6.3, wire v3 §4.2): the compact
-//! description of one owner that an operator loads to operate an app, and
-//! the base card that says, once, everything that is the same in every app.
+//! description of one owner that an operator loads to operate a kernel, and
+//! the base card that says, once, everything that is the same in every kernel.
 //!
 //! Both are generated from protocol 3 discovery, never written by hand. An
 //! owner's card has one line per declared type, operation and guide, and one
@@ -372,7 +372,7 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
             providers.join(", ")
         },
         if owner.is_empty() {
-            "App".into()
+            "Kernel".into()
         } else {
             format!("owner {owner}")
         },
@@ -444,15 +444,15 @@ pub fn owner(owner: &str, catalog: &Value, graphs: &[String], guides: &[Value]) 
     })
 }
 
-/// What is the same in every app and is not in discovery: addressing,
+/// What is the same in every kernel and is not in discovery: addressing,
 /// fences, the refusal shape and the CLI's exit codes (design §5.1, §6.2).
 const BASE_TEXT: &[&str] = &[
     "address  cardo <mount>[@<owner>][/<graph>] <verb>. @owner when a kernel has several owners and no default; /graph when the owner serves several graphs.",
-    "create   cardo new DIR makes an app, handler and guide; cardo check DIR; cardo serve DIR. cardo new --help explains. Optional rules.py checks its graphs.",
+    "create   cardo new DIR makes a module, handler and guide; cardo check DIR; cardo serve DIR. cardo new --help explains. Optional rules.py checks its graphs.",
     "learn    <mount> card: its types and operations; describe NAME: one in full, with examples; help TOPIC: a guide.",
     "author   cardo help types | cardo help operations | cardo help rules | cardo help checks; cardo help errors lists base refusals.",
     "fences   every read prints a fence and a write presents it (--fence TOKEN); a stale one is refused and nothing changes: read again.",
-    "writes   an app's operations, or node.* on its generic types; a commit moves the revision by one and answers a receipt.",
+    "writes   a kernel's operations, or node.* on its generic types; a commit moves the revision by one and answers a receipt.",
     "refusal  {code, message, details: {violations: [{path, rule, message, fix}]}}, printed `code: path: message -- fix: ...`.",
     "exit     0 ok, 1 refused, 2 usage, 3 time bound, 4 script raised, 7 outcome unknown (read before retrying), 75 no live mount.",
 ];

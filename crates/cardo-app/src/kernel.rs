@@ -423,13 +423,23 @@ where
         self.modules_dir = Some(path.into());
     }
 
-    /// A directory loaded at every start (design §3.8). A directory that
-    /// does not load refuses the start.
+    /// A module loaded at every start (design §3.8). A module that does not
+    /// load refuses the start.
+    pub fn module(&mut self, path: PathBuf) {
+        self.dir(path);
+    }
+
+    /// The earlier name for [`Self::module`].
     pub fn dir(&mut self, path: PathBuf) {
         self.dirs.push(path);
     }
 
-    /// Lists a directory as the host app's own. This does not load it.
+    /// Lists a module as the host kernel's own. This does not load it.
+    pub fn own_module(&mut self, path: PathBuf) {
+        self.own_dir(path);
+    }
+
+    /// The earlier name for [`Self::own_module`].
     pub fn own_dir(&mut self, path: PathBuf) {
         self.own_dirs.push(path);
     }
@@ -1067,7 +1077,7 @@ impl Wire {
             Ok(Err(error)) => Err(Failure::new(
                 "wire_failed",
                 format!("the wire's listener failed: {error}"),
-                "read the kernel log, then start the app again",
+                "read the kernel log, then start the kernel again",
             )),
             Err(_) => Err(Failure::new(
                 "wire_panicked",
@@ -1141,9 +1151,9 @@ fn check_current(client: &KernelClient, map: &Current, graphs: &[String]) -> Res
                 return Err(Failure::new(
                     "current_graph_unknown",
                     format!(
-                        "{name} is mapped to graph {graph:?}, which the app does not open at start"
+                        "{name} is mapped to graph {graph:?}, which the kernel does not open at start"
                     ),
-                    format!("open {graph} with .graph, or map {name} to a graph the app opens"),
+                    format!("open {graph} with .graph, or map {name} to a graph the kernel opens"),
                 ));
             }
         }
@@ -1217,28 +1227,28 @@ pub(crate) fn kernel_operation_names() -> Vec<String> {
 fn kernel_operations() -> Vec<OperationDeclaration> {
     let empty = json!({"kind": "object", "fields": {}});
     let load = json!({"kind": "object", "required": ["path"], "fields": {"path": {"kind": "string",
-        "description": "The directory's absolute path on the kernel's filesystem."}}});
+        "description": "The module directory's absolute path on the kernel's filesystem."}}});
     let unload = json!({"kind": "object", "required": ["name"], "fields": {"name": {"kind": "string",
-        "description": "The loaded directory's name, its app.json name."}}});
+        "description": "The loaded module's name, its module.json name."}}});
     let reload = json!({"kind": "object", "fields": {"name": {"kind": "string",
-        "description": "One loaded directory's name; every loaded directory when left out."}}});
+        "description": "One loaded module's name; every loaded module when left out."}}});
     let mut operations: Vec<OperationDeclaration> = [
         ("call.list", empty.clone(), "list the independent calls running"),
         ("call.cancel", json!({"kind":"object","required":["call"],"fields":{"call":{"kind":"string","description":"The running call id."}}}), "cancel a running independent call and wait for its worker to exit"),
         (
             "kernel.load",
             load,
-            "load a directory of types, handlers, programs and guides into this app, and load it again at every start",
+            "load a module of types, handlers, programs and guides into this kernel, and load it again at every start",
         ),
         (
             "kernel.unload",
             unload,
-            "stop loading a directory: its calls finish, its programs stop, its operations leave discovery and its graphs close, saved",
+            "stop loading a module: its calls finish, its programs stop, its operations leave discovery and its graphs close, saved",
         ),
         (
             "kernel.reload",
             reload,
-            "apply what changed in the loaded directories now, as the watcher does: changed declarations, handlers and guides by one registry reload, changed programs by restarting them; nothing changed is a no-op that says so",
+            "apply what changed in the loaded modules now, as the watcher does: changed declarations, handlers and guides by one registry reload, changed programs by restarting them; nothing changed is a no-op that says so",
         ),
     ]
     .into_iter()
@@ -1253,7 +1263,7 @@ fn kernel_operations() -> Vec<OperationDeclaration> {
             (
                 "kernel.status",
                 "read",
-                "this kernel's record, generation, directories, graphs and services",
+                "this kernel's record, generation, modules, graphs and services",
             ),
             (
                 "kernel.health",
@@ -1294,15 +1304,22 @@ impl AppRouter {
     }
 
     fn status(&self) -> Value {
+        // `dirs` and `dirs_failed` are the earlier names for `modules` and
+        // `modules_failed` (wire 3.10); both carry the same rows until protocol 4.
+        let loaded = self.dirs.as_ref().map(|d| d.status());
+        let modules = loaded.as_ref().map_or(json!([]), |s| s["loaded"].clone());
+        let modules_failed = loaded.as_ref().map_or(json!([]), |s| s["failed"].clone());
         let mut status = json!({
             "mount": self.setup.mount,
             "pid": std::process::id(),
             "protocol": {"major": wire3::PROTOCOL.0, "minor": wire3::PROTOCOL.1},
             "owners": self.list().into_iter().map(|o| o.name).collect::<Vec<_>>(),
-            "dirs": self.dirs.as_ref().map_or(json!([]), |d| d.status()["loaded"].clone()),
-            "dirs_failed": self.dirs.as_ref().map_or(json!([]), |d| d.status()["failed"].clone()),
+            "dirs": modules.clone(),
+            "dirs_failed": modules_failed.clone(),
+            "modules": modules,
+            "modules_failed": modules_failed,
             "ignored": self.dirs.as_ref().map_or(json!([]), |d| json!(d.ignored())),
-            "changes": self.dirs.as_ref().map_or(json!({"hot": null, "warm": null}), |d| d.status()["changes"].clone()),
+            "changes": loaded.as_ref().map_or(json!({"hot": null, "warm": null}), |s| s["changes"].clone()),
             "services": self.health.services(),
             "stop": self.stop_fix.as_ref().map_or(json!({"supported":true}),
                 |fix| json!({"supported":false,"fix":fix})),
@@ -1343,7 +1360,9 @@ impl AppRouter {
         if let (Some(dirs), Some(record)) = (&self.dirs, status.get_mut("record"))
             && record.is_object()
         {
-            record["dirs"] = json!(dirs.records());
+            let records = json!(dirs.records());
+            record["dirs"] = records.clone();
+            record["modules"] = records;
         }
         // The cold level's last change is this incarnation's start (§3.6).
         status["changes"]["cold"] = json!({"at": status["record"]["started_at"],
@@ -1485,8 +1504,8 @@ impl AppRouter {
             return Err(failure_refusal(
                 &Failure::new(
                     "load_unsupported",
-                    "an app with an owner router does not load directories",
-                    "load the directory into an app with one owner",
+                    "a kernel with an owner router does not load modules",
+                    "load the module into a kernel with one owner",
                 ),
                 "",
             ));
@@ -1726,7 +1745,7 @@ impl OwnerRouter for AppRouter {
             return Err(Failure::new(
                 "graph_read_only",
                 format!("{graph} is app-written"),
-                "the app writes this graph itself; use its declared app operations",
+                "the kernel writes this graph itself; use its declared operations",
             )
             .refusal("graph"));
         }

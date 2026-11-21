@@ -8,7 +8,7 @@ class Stopped(SystemExit):
         super().__init__(0)
 
 
-# A directory's handlers declare themselves with these (design §3.3). They
+# A module's handlers declare themselves with these (design §3.3). They
 # are imported on first use, so that `python -m cardo.handlers` (the handler
 # process) does not find its own module imported by the package before it
 # runs.

@@ -5,7 +5,7 @@ Status: ruled by Lance (2026-09-24, task T-08874) and built. §13 records each r
 
 ## 0. Scope
 
-cardo is the lattice Praesidium programs grow on (`decisions.md`, first entry). This spec describes the part of the structure every opening rests on: the graph model and the transaction authority, plus the Registry they read. cardo is **not an agent runtime**. It covers:
+cardo is a kernel and kernel modules (`decisions.md`, first entry). This spec describes the part every opening rests on: the graph model and the transaction authority, plus the Registry they read. cardo is **not an agent runtime**. It covers:
 
 - the graph model
 - the Registry, schemas and the content model
@@ -23,10 +23,10 @@ Specified elsewhere:
 - how each product adopts cardo, which is that product's own work
 
 Terms:
-- **App / product:** what an operator addresses by name. arris, the drawing product (arris names only the product, never the kernel); Foundry; the praesidium kernel; Loggia's `ui` app; the nonvisual reference app.
+- **Kernel:** what a product builds on cardo and an operator addresses by name: the arris kernel (arris alone names the drawing product); Foundry; the praesidium kernel; Loggia's `ui` kernel; the nonvisual reference kernel. A running copy is an instance.
 - **Graph:** a set of typed nodes joined by declared references, under one fence. It was called the document, and its data `doms`; the saved file keeps the `cardo_doms` key (§8.1).
-- **Provider:** anyone who contributes declarations to the Registry: the base provider `cardo`, an app's own, a program's.
-- **Rules:** an app's Rust layer (`Rules`), holding its edit kinds and its whole-graph validation.
+- **Provider:** anyone who contributes declarations to the Registry: the base provider `cardo`, a kernel's built-in, a module's, a program's.
+- **Rules:** a kernel's Rust layer (`Rules`), holding its edit kinds and its whole-graph validation.
 - **Program:** a Python child the kernel supervises. As a provider it contributes node types, validation, evaluation and operations.
 - **Handler:** the code behind one operation.
 - **Client:** anything that asks for a change: GUI, agent tool, CLI, socket, Python client.
@@ -41,7 +41,7 @@ cardo-execution      jobs & currentness · providers, workers, programs         
 cardo-runtime        owner & admission · operations · events · ingest · the wire depends on core, execution, store
 cardo-runtime-tokio  async adapter                                               depends on runtime, store
 cardo-agent          effect authority for agent tool calls                       depends on cardo-agent-contracts only
-cardo-app            an app's lifecycle, openings, registry record; the parts    depends on core, runtime
+cardo-app            a kernel's lifecycle, openings, registry record; the parts    depends on core, runtime
 ```
 
 **RULED (C-24854).** `cardo-core` must never depend on a product, on Python, on a GUI, or on an agent runtime. `just check` enforces the allowed dependencies of core, execution and runtime (`scripts/check_layering.py`) and keeps the agent crates apart from them (`scripts/check_agent_boundary.py`). The wire is a module of `cardo-runtime`, not a crate.
@@ -50,18 +50,18 @@ cardo-app            an app's lifecycle, openings, registry record; the parts   
 
 ### 2.1 Every graph has one model
 
-Every app's graph is a set of **typed nodes** that link to each other through **declared reference fields**. Its data is `GraphData` (`cardo_core::graph_data`).
+Every kernel's graph is a set of **typed nodes** that link to each other through **declared reference fields**. Its data is `GraphData` (`cardo_core::graph_data`).
 - Some reference fields are declared as **hierarchies**. A hierarchy is single-valued, acyclic, and optionally ordered.
 - The kernel owns the *structure*. Node *meaning* stays opaque to it.
-- The model is required for every app. Foundry's graph is shallow: situational nodes with few or no hierarchies.
-- It is a graph, deliberately not a "DOM": not a single browser tree. An app may declare zero, one or several hierarchies.
+- The model is required for every kernel. Foundry's graph is shallow: situational nodes with few or no hierarchies.
+- It is a graph, deliberately not a "DOM": not a single browser tree. A kernel may declare zero, one or several hierarchies.
 
 ### 2.2 The three layers of a node
 
 | Layer | Owned and checked by | Contents |
 |---|---|---|
 | Kernel attributes | cardo-core | `id`, `type`, `schema_version`, `provider`; `created_revision` and `updated_revision` (used by node-scoped fences, §4.1); for each declared hierarchy, the node's parent and (if the hierarchy is ordered) its order key |
-| Domain attributes (`domain_attributes`, the stored name) | the app, against its declared node-family schema | e.g. arris placement transform, plane/depth, attachment points, `display_name` |
+| Domain attributes (`domain_attributes`, the stored name) | the kernel, against its declared node-family schema | e.g. arris placement transform, plane/depth, attachment points, `display_name` |
 | Payload | the type's provider, against its declared payload schema | e.g. `arris.rectangle` width, height, fill, corner radius |
 
 References are typed fields in the domain-attribute or payload layers. The kernel finds them through the schemas (§3.3). Rules write no references hook and no payload hook.
@@ -79,7 +79,7 @@ For every declared hierarchy, the kernel enforces: the parent exists, there is e
 The arris mapping keeps today's structure unchanged:
 - `group` is logical membership, unordered. It replaces `parent_group`.
 - `owner` is visual containment, ordered. It replaces `placement.owner`, and its order key replaces `placement.order`.
-- **Planes (RULED):** plane stays a domain attribute. The `owner` hierarchy sorts page-level children by `(plane index, order)`, and ground-sorted surfaces sort by depth fields through a sort key the app declares. There are no plane subtrees.
+- **Planes (RULED):** plane stays a domain attribute. The `owner` hierarchy sorts page-level children by `(plane index, order)`, and ground-sorted surfaces sort by depth fields through a sort key the kernel declares. There are no plane subtrees.
 - **Symbols (RULED):** definitions sit under a `defs` root in the `owner` hierarchy and are never painted directly. An instance is a placed node with a `definition` reference (on delete: refuse) and an overrides payload.
 
 Field mapping for arris (RULED, C-24852):
@@ -106,7 +106,7 @@ Domain attributes and payloads are stored as **JSON values in the graph**, with 
 
 Reasons:
 - Program payload schemas are declared at runtime from Python, so they are dynamic anyway.
-- Making the graph generic over each app's Rust node enum would complicate the kernel for one consumer.
+- Making the graph generic over each kernel's Rust node enum would complicate the kernel for one consumer.
 
 ### 2.6 Derived data never enters the graph
 
@@ -133,7 +133,7 @@ An observation records a fact about an **external system**. It is not derived fr
 - "kernel.rs is 1,034 lines with complexity 108 at commit 83c4484"
 - "T-08872 is in progress"
 
-Observation nodes are allowed in a graph. A node type is an observation type when its declaration sets `observation: true`. The kernel reads that flag in two places: only observation types may live in a rebuildable graph (§2.12), and an observation type may not admit the generic `node.*` verbs.
+Observation nodes are allowed in a graph. A node type is an observation type when its declaration sets `observation: true`. The kernel reads that flag in two places: only observation types may live in a rebuildable graph (§2.12), and an observation type may not admit the generic `node.*` operations.
 
 Provenance is a product rule. A type may declare domain attributes such as `observed_at` and `about` (a commit sha, a task id) so a reader can judge whether an observation still applies; the kernel does not interpret them. The one attribute the runtime knows is `source`: a type written by an ingest operation declares a string `source` domain attribute, and the runtime stamps it (ingest v1 §3.1).
 
@@ -191,7 +191,7 @@ after checking ends the owner; it is not a refused reload that keeps serving.
 
 ### 3.3 Schema content model v1
 
-The `address` kind (`{"kind":"address","type":NAME?}`) is a cross-app
+The `address` kind (`{"kind":"address","type":NAME?}`) is a cross-kernel
 value `{mount, owner?, graph, id}`: required nonblank strings for mount, graph
 and id, an optional nonblank owner, and no other fields. `type` is declaration
 metadata, not a local or foreign reference constraint. The checker never
@@ -208,19 +208,19 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 | `boolean` | default |
 | `string` | nonblank, pattern, max length |
 | `enum` | closed value list |
-| `object` | closed field list (unknown fields refused); `required` and `nullable` name fields. A nullable field stores an explicit `null` as authored, distinct from absent, because an app may distinguish explicit none from unset (D2.b) |
+| `object` | closed field list (unknown fields refused); `required` and `nullable` name fields. A nullable field stores an explicit `null` as authored, distinct from absent, because a kernel may distinguish explicit none from unset (D2.b) |
 | `array` | item schema, max length |
 | `reference` | allowed target node types or capabilities; on delete of target: `refuse` \| `clear` \| `cascade`; cardinality one \| list |
 | `reference-or-literal` | a reference as above, or an inline value of a declared schema (arris edge endpoints) |
 | `port reference` | a reference plus a port name, where the port is declared by the target type |
-| `json` | none: any non-null value, unchecked, never walked for references. For opaque app values such as nonvisual `value` and arris symbol overrides (D2.a) |
+| `json` | none: any non-null value, unchecked, never walked for references. For opaque product values such as nonvisual `value` and arris symbol overrides (D2.a) |
 | `map` | string keys, values of one schema (no references); `nullable_values` lets an entry hold an explicit `null`, distinct from an absent key, while every non-null entry still satisfies the values schema (protocol 3.4, T-13680) |
 
-**Wire values:** a reference is an id string, or an array of ids when its cardinality is list. A reference-or-literal is `{"ref": id}` or `{"literal": value}`. A port reference is `{"node": id, "port": name}`, or an array of those. `null` is never a value except in a field its object declares `nullable` or an entry of a map declared `nullable_values`, and an absent field means unset. `default` is declarative only: the checker never fills one in, and a graph stores only what was authored. The declarations use the same JSON form for Rust domains (through serde) and for extensions, and unknown keys are refused.
+**Wire values:** a reference is an id string, or an array of ids when its cardinality is list. A reference-or-literal is `{"ref": id}` or `{"literal": value}`. A port reference is `{"node": id, "port": name}`, or an array of those. `null` is never a value except in a field its object declares `nullable` or an entry of a map declared `nullable_values`, and an absent field means unset. `default` is declarative only: the checker never fills one in, and a graph stores only what was authored. The declarations use the same JSON form for built-in providers (through serde) and for module and program providers, and unknown keys are refused.
 
 **A node-type declaration** gives:
 - the payload schema;
-- the domain-attribute schema, from the app's family declaration;
+- the domain-attribute schema, from the kernel's family declaration;
 - capabilities, which are interface-like tags such as `placed` or `captionable`;
 - ports (name plus result schema);
 - the allowed parent types per hierarchy;
@@ -228,11 +228,11 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 - `validate`: whether its program declares a `validate`, so each created or changed node of the type queues a program check (§4.2 step 7);
 - an optional **natural key** (§2.11);
 - `observation` (§2.9), and for an observation an optional `live_until` attribute (projections v1 §4);
-- `edits`: whether the kernel's generic `node.*` verbs may change it (wire v2 §7);
+- `edits`: whether the kernel's generic `node.*` operations may change it (wire v2 §7);
 - `attachable`: whether `resource.attach` answers for it (wire v2 §18);
 - a description and advisory presentation hints (wire v2 §1.1).
 
-**A hierarchy declaration** gives: its name; ordered or not; and its sort key, which is either the authored order key or a key the app declares.
+**A hierarchy declaration** gives: its name; ordered or not; and its sort key, which is either the authored order key or a key the kernel declares.
 
 **Excluded from v1:** inheritance and subtyping (capabilities cover the need), computed or derived fields, and cross-field rules (they stay in program `validate`). Queries over a graph are a wire operation (`document.query`, wire v2 §2), not part of the content model.
 
@@ -267,7 +267,7 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
   - The write is refused as stale if any predicate no longer holds.
   - **Program operations get their predicates recorded automatically** from what they read through their read-only snapshot, so they cannot under-declare. Wire clients declare their own; soundness is relative to what they declare.
   - Commits to unrelated nodes (an ingest adapter's observations, or another client editing a different box) no longer invalidate it.
-  - The whole-graph fence stays the default. Program operations, undo and redo take only a whole-graph fence and refuse a node-scoped one `invalid_argument`; Rust-bound operations and the `node.*` verbs accept it.
+  - The whole-graph fence stays the default. Program operations, undo and redo take only a whole-graph fence and refuse a node-scoped one `invalid_argument`; Rust-bound operations and the `node.*` operations accept it.
   - Rules `validate` still runs on the whole candidate, so cross-node rules hold regardless of how narrow the fence is.
   - The receipt records which fence form was used.
 - **Wire form.** A write names a `Target`: `"current"`, or `{"fence": {"kind": …}}` where the kind is `whole_document` (`document_id`, `session`, `revision`) or `node_scoped` (`document_id`, `session`, `reads`; wire v1 §3.1). Unknown keys and kinds are refused. Sessions are minted from wall-clock nanoseconds, process id and a process counter, so a session held from before a restart or a load never matches.
@@ -285,7 +285,7 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 3. **Apply.** Edits are decoded into the rules' edit kinds and applied by the rules to the candidate only.
 4. **Schema checks.** Every created or changed node's payload and domain attributes are checked against their declared schemas. A type missing from the Context is refused at that node.
 5. **Structural checks.** Hierarchy invariants (§2.3), reference targets and cardinality (§3.3), and the identity namespace (§2.4).
-6. **Rules validate.** The app's whole-graph rules, run on every stage and load, including batches made only of core edits. Load always checks the whole graph. At stage the default is the same whole-graph check; rules whose `apply` already validated the candidate may check only the changed nodes (`validate_staged`).
+6. **Rules validate.** The kernel's whole-graph rules, run on every stage and load, including batches made only of core edits. Load always checks the whole graph. At stage the default is the same whole-graph check; rules whose `apply` already validated the candidate may check only the changed nodes (`validate_staged`).
 7. **Program checks.** Queued for each changed node whose type declares a program `validate` (§4.3).
 8. **Commit.** Re-check the fence and the generation; push history; swap; issue a receipt.
 
@@ -335,7 +335,7 @@ Receipts may carry an optional rules summary value from the validated stage.
 |---|---|---|---|---|
 | Schema checks | nobody: derived from declarations | kernel | one node's fields | kinds, ranges, enums, required and unknown fields, reference targets |
 | Program `validate` | program author (Python) | program | one node of its own type, read-only | per-object rules a schema cannot state (e.g. corner radius ≤ ½ min(width, height)) |
-| Rules `validate` | app (Rust) | owner thread | the whole graph at load; the whole candidate at stage unless the rules narrow it (§4.2 step 6) | cross-node rules (e.g. edge endpoints attachable, style slots resolvable) |
+| Rules `validate` | kernel (Rust) | owner thread | the whole graph at load; the whole candidate at stage unless the rules narrow it (§4.2 step 6) | cross-node rules (e.g. edge endpoints attachable, style slots resolvable) |
 
 Rule of thumb: a rule the schema can express is declared, not coded. A rule about one object goes in the program. A rule about relationships or the whole graph goes in the rules.
 
@@ -353,7 +353,7 @@ An operation is a declaration plus exactly one handler.
 Programs may register operations. Such an operation:
 - is declared with schemas in the Registry and runs in the program;
 - receives a read-only snapshot plus its arguments: `{"snapshot": {"fence", "generation", "nodes"}, "arguments"}`;
-- returns a **proposed edit batch** carrying the fence and generation it read at: exactly `{"fence", "generation", "edits", "value"}`, with unknown keys refused. The app's decoder turns `edits` into its rules' edits;
+- returns a **proposed edit batch** carrying the fence and generation it read at: exactly `{"fence", "generation", "edits", "value"}`, with unknown keys refused. The kernel's decoder turns `edits` into its rules' edits;
 - enters the write lane (§4.3) and is committed through the normal path;
 - never touches state directly;
 - is never re-run by undo.
@@ -404,7 +404,7 @@ All modes that write use one routine (RULED C-24856):
 A failure before rename leaves the existing destination unchanged. A directory-sync failure after rename may leave changed destination bytes and is reported as uncertain, without a claim of unchanged bytes or a confirmed new saved baseline. Only per-commit mode claims crash durability for every acknowledged commit; explicit save claims it for the save alone. Protocol 3.5 explicit-save baseline, destination lock handoff and guarded lifecycle actions are owned by wire v3 §8.1; they do not add recovery machinery.
 
 - Graphs persist independently. There is no atomic save across graphs.
-- cardo defines one generic native codec. Apps own only their format identity and version.
+- cardo defines one generic native codec. Kernels own only their format identity and version.
 - **No migration (RULED, C-24851):** cardo-based arris starts a fresh native format. v1–v10 graphs are read with an old binary.
 
 **In `cardo_core::persist`:**
@@ -445,7 +445,7 @@ Foundry's persisted currentness (HEAD, config revision, entry version, handler d
 
 ### 11.1 Positive adoption gate
 
-P-00520 extracted a core that its original product never adopted, and it passed on preservation alone. So adoption is gated positively: a source scan proves that an app's rules declare no revision counter, undo stack or commit of its own and that its graph is a cardo `Graph`, and the scan is shown to fail when a local undo stack is restored. In this repo the scan is `scripts/check_graph_adoption.py` over the nonvisual app, run by `just check`; each product carries its own.
+P-00520 extracted a core that its original product never adopted, and it passed on preservation alone. So adoption is gated positively: a source scan proves that a kernel's rules declare no revision counter, undo stack or commit of its own and that its graph is a cardo `Graph`, and the scan is shown to fail when a local undo stack is restored. In this repo the scan is `scripts/check_graph_adoption.py` over the nonvisual reference kernel, run by `just check`; each product carries its own.
 
 Every consumer workspace also runs an unused-dependency gate (`cargo machete` here), because a declared-but-unused dependency is how P-00520's graph checks were satisfied.
 
@@ -471,7 +471,7 @@ Thresholds on this fixture (not enforced by a gate): one-node stage + commit <16
 
 | Id | Decision | Status |
 |---|---|---|
-| A1 | Every graph is one typed-node model; node meaning opaque; required for every app | RULED C-24848, amended C-24851, named C-24853 |
+| A1 | Every graph is one typed-node model; node meaning opaque; required for every kernel | RULED C-24848, amended C-24851, named C-24853 |
 | A1.a | Hierarchies declared; arris `group` + `owner`; three node layers; field mapping | RULED C-24852 |
 | A1.b | Symbols under a `defs` root; planes as a domain attribute with hierarchy sort keys | RULED C-24852 |
 | A1.c | Identity reuses arris rules; `ids.provision`; no extra gates | RULED C-24852 |

@@ -1,6 +1,6 @@
-"""Directory handlers (docs/cardo-lattice-v1.md §3.3, docs/cardo-programs-v1.md §4.5).
+"""Module handlers (docs/cardo-lattice-v1.md §3.3, docs/cardo-programs-v1.md §4.5).
 
-A handler is a Python function under a directory's `operations/`, declared
+A handler is a Python function under a module's `operations/`, declared
 by the decorator and its own signature:
 
     from cardo import operation, Graph
@@ -24,15 +24,15 @@ Only a default makes it optional. Omission uses that Python default, while
 explicit null passes None. Defaults, including non-JSON sentinels, are not
 published in the declaration.
 
-`python -m cardo.handlers` is a directory's one handler process. The kernel
-(cardo-app) talks to it in the worker protocol, one JSON line per request
+`python -m cardo.handlers` is a module's one handler process. The kernel
+(cardo-app) talks to it in the stdio protocol, one JSON line per request
 and reply (programs v1 §4.3): `handlers.load {dir, name, socket}` imports
 `operations/*.py` and answers the declarations and violations, and each
 call is `{op: <operation>, args: {arguments, snapshot?}}`. A write handler
 is given a read-only snapshot of its graph; what it reads is recorded and
 sent back as `reads`, the node-scoped premise of the edits it proposes. A
 read handler returns a value. An unfenced handler (`graph=None`) has no
-graph. A short handler is given no client for its own app, and a socket it
+graph. A short handler is given no client for its own kernel, and a socket it
 opens to its own kernel is refused `reentrant_call` at once.
 
 Standard library only.
@@ -79,7 +79,7 @@ def operation(name, effect=_UNSET, graph=_ON_GRAPH, example=None, examples=None,
     """Declare `name` as an operation this function answers.
 
     `effect` is "write" or "read". `graph=None` makes it unfenced: it is
-    addressed to the app, takes no graph and may act outside cardo.
+    addressed to the kernel, takes no graph and may act outside cardo.
     `example` is one call's arguments; `examples` a list of `{args, note?}`.
     `long=True, timeout=SECONDS` runs a call independently (§3.10).
     `idempotency` names the string input field used for durable deduplication.
@@ -477,7 +477,7 @@ def _declare(entry, directory, base, app=None, definitions=None, reserved=()):
         bad.append(_violation(where, "foreign_prefix",
                               f"operation {name!r} is not named {directory}.<operation>",
                               f"name it {directory}.{function.__name__}: every declaration in the "
-                              f"directory carries its name {directory!r}; only a kernel's own modules may use another interface"))
+                              f"module carries its name {directory!r}; only a kernel's own modules may use another interface"))
     if entry["effect"] not in ("read", "write"):
         bad.append(_violation(where, "invalid_effect", f"effect {entry['effect']!r} is not read or write",
                               "declare effect=\"read\" or effect=\"write\""))
@@ -506,7 +506,7 @@ def _declare(entry, directory, base, app=None, definitions=None, reserved=()):
     except Exception as exc:  # noqa: BLE001 - reported as a violation
         hints = {}
         bad.append(_violation(where, "annotation_invalid", f"{name}'s annotations do not resolve: {exc}",
-                              "annotate with types the module imports"))
+                              "annotate with types the handler's file imports"))
     parameters = list(inspect.signature(function).parameters.values())
     context = any(p.name == "ctx" for p in parameters)
     if context and not unfenced and not entry["long"] and "ledger" in function.__code__.co_names:
@@ -678,7 +678,7 @@ class _Process:
                 if isinstance(exc, SyntaxError) and exc.lineno:
                     at = f"operations/{file}:{exc.lineno}"
                 violations.append(_violation(at, "import_failed", f"{type(exc).__name__}: {exc}",
-                                             f"fix operations/{file} so it imports, then load the directory again"))
+                                             f"fix operations/{file} so it imports, then load the module again"))
                 continue
             if len(declared_checks) > before_checks:
                 violations.append(_violation(f"operations/{file}", "check_location",
@@ -750,7 +750,7 @@ def _invoke(function, arguments):
 
 
 def _guard(path):
-    """A short handler never calls its own app (§3.3): connecting to the
+    """A short handler never calls its own kernel (§3.3): connecting to the
     kernel's own socket from this process refuses `reentrant_call`."""
     if not path:
         return
@@ -762,7 +762,7 @@ def _guard(path):
             target = os.fsdecode(address)
             if os.path.realpath(target) == own:
                 raise Refusal("reentrant_call",
-                              "a short handler called its own app; the call would wait on the "
+                              "a short handler called its own kernel; the call would wait on the "
                               "handler process it is running in",
                               "declare the operation long=True so it runs in a process of its own "
                               "(long operations land with T-13557), or read what it needs from its graph")

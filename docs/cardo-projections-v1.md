@@ -5,7 +5,7 @@ Amended 2026-11-09 by `architecture/contracts/cardo-ingest-unit-isolation-v1.yam
 
 ## 0. What this covers
 
-cardo is the lattice programs grow on (`decisions.md`, first entry). A projection is the opening a product's own store grows into: a graph its feeds keep equal to that store.
+cardo is a kernel and kernel modules (`decisions.md`, first entry). A projection is the opening for a product's own store: a graph its feeds keep equal to that store.
 
 A projection is a rebuildable graph that mirrors state a product keeps in its own store. Only ingest writes it, and a rebuild from the store equals the live graph. This spec owns the rules for:
 - in-process Rust ingest workers (B1, §1);

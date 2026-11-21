@@ -324,7 +324,7 @@ impl Context {
                             ctx.inner.service,
                             panic_message(&*payload)
                         ),
-                        "fix the panic the service names in the kernel log, then start the app again",
+                        "fix the panic the service names in the kernel log, then start the kernel again",
                     ),
                 };
                 ctx.fail(failure);

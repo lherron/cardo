@@ -1,1 +1,1 @@
-"""Sources shipped with cardo, supervised like directory programs."""
+"""Sources shipped with cardo, supervised like module programs."""

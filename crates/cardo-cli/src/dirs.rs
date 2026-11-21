@@ -41,8 +41,8 @@ pub(crate) fn take_vars(
 
 /// `cardo serve DIR [--modules-dir PATH] [--var NAME=VALUE]... [--root R] [--instance I]
 /// [--socket S]`: the generic kernel, `App::new(name).dir(DIR).run()` and
-/// nothing else, in the foreground. `name` is the directory's `app.json`
-/// name, and its `limits` are the app's (design §9.2): `batch_seconds`
+/// nothing else, in the foreground. `name` is the module's manifest
+/// name, and its `limits` are the kernel's (design §9.2): `batch_seconds`
 /// today. Each `--var` is a kernel variable for command bindings.
 pub fn serve(argv: &[String]) -> u8 {
     let usage = |problem: &str| -> u8 {
@@ -77,7 +77,7 @@ pub fn serve(argv: &[String]) -> u8 {
         Err(problem) => return usage(&problem),
     };
     let [dir] = rest.as_slice() else {
-        return usage("name one directory");
+        return usage("name one module directory");
     };
     let dir = absolute(dir);
     let (name, limits) = match app_name(&dir) {
@@ -98,20 +98,26 @@ pub fn serve(argv: &[String]) -> u8 {
     app.dir(dir).run().0.clamp(0, 255) as u8
 }
 
-/// The directory's `app.json` name and limits, read only to compose the
-/// app; the kernel checks the directory in full when it loads it, and a
+/// The module's manifest name and limits, read only to compose the
+/// kernel; the kernel checks the module in full when it loads it, and a
 /// `limits` it refuses refuses the start there.
 fn app_name(dir: &Path) -> Result<(String, cardo_app::Limits), Value> {
     let file = cardo_app::manifest_path(dir);
+    // A module with only app.json reads that file's name; otherwise module.json.
+    let manifest = if file.exists() && file.ends_with("app.json") {
+        "app.json"
+    } else {
+        "module.json"
+    };
     let app: Value = std::fs::read(&file)
         .map_err(|e| e.to_string())
         .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
         .map_err(|error| {
             out::refusal(
                 "app_json_invalid",
-                "app.json",
+                manifest,
                 &format!("{}: {error}", file.display()),
-                "give the directory an app.json with at least {\"name\": \"<directory name>\"}",
+                "give the module a module.json with at least {\"name\": \"<module name>\"}",
             )
         })?;
     let mut limits = cardo_app::Limits::default();
@@ -121,9 +127,9 @@ fn app_name(dir: &Path) -> Result<(String, cardo_app::Limits), Value> {
     let name = app["name"].as_str().map(str::to_owned).ok_or_else(|| {
         out::refusal(
             "name_missing",
-            "app.json.name",
-            "app.json names no directory",
-            "add \"name\": \"<directory name>\" to app.json",
+            &format!("{manifest}.name"),
+            &format!("{manifest} names no module"),
+            &format!("add \"name\": \"<module name>\" to {manifest}"),
         )
     })?;
     Ok((name, limits))
@@ -141,7 +147,9 @@ fn absolute(path: &str) -> PathBuf {
 /// `cardo <mount> load DIR`: `kernel.load {path}`.
 pub fn load(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let [dir] = words else {
-        return Err(Fail::Usage("load takes one directory: load DIR".into()));
+        return Err(Fail::Usage(
+            "load takes one module directory: load DIR".into(),
+        ));
     };
     let path = absolute(dir);
     let reply = s.write("kernel.load", json!({"path": path}), None)?;
@@ -153,7 +161,7 @@ pub fn load(s: &mut Session, words: &[String]) -> Result<(), Fail> {
 pub fn unload(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let [name] = words else {
         return Err(Fail::Usage(
-            "unload takes one directory name: unload NAME".into(),
+            "unload takes one module name: unload NAME".into(),
         ));
     };
     let reply = s.write("kernel.unload", json!({"name": name}), None)?;

@@ -43,9 +43,9 @@ cardo [--root DIR] [--text] help [TOPIC | search WORDS]
 cardo [--root DIR] [--text] ls [--all]
 cardo [--root DIR] [--text] apps
 cardo [--root DIR] [--text] map
-cardo [--root DIR] <app>[:instance] start [ARGS]
+cardo [--root DIR] <kernel>[:instance] start [ARGS]
 cardo run [SCRIPT|-] [--timeout S] [--max-output BYTES]  run Python once
-cardo new DIR                         scaffold a declared app (new --help)
+cardo new DIR                         scaffold a declared module (new --help)
 cardo serve DIR [--modules-dir PATH] [--root DIR] [--instance NAME] [--socket PATH]
 cardo [--root DIR] check DIR [--app NAME]
 cardo [--root DIR] deps install DIR
@@ -53,9 +53,9 @@ cardo [--root DIR] graphs move FROM[@OWNER]/GRAPH TO[@OWNER]
 cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …
 
 reads (each prints a fence token):
-  card                               the app card (owners when ambiguous)
+  card                               the kernel card (owners when ambiguous)
   describe NAME                      one operation or type in full
-  help [TOPIC]                       app guides
+  help [TOPIC]                       kernel guides
   <operation words> [--flag value]    live generated commands; --help at every level
   query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]] [--limit N] [--after NEXT]
   get ID                             one node and a node-scoped fence
@@ -80,7 +80,7 @@ streams:
 the kernel:
   status | reload | stop [--timeout S] | restart [--timeout S]
   calls | cancel CALL                 running long calls and cancellation
-  load DIR | unload NAME              a directory of types, handlers and programs
+  load DIR | unload NAME              a module of types, handlers and programs
   log [--lines N] [--for SECONDS] | perf | conform
 
 exit: 0 ok, 1 refused, 2 usage, 3 time bound, 4 script exception, 7 outcome unknown, 75 no such live mount";
@@ -318,7 +318,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
 fn check_mount(addr: &Address) -> Result<(), Fail> {
     if RESERVED_NAMES.contains(&addr.app()) {
         return Err(Fail::Usage(format!(
-            "{:?} is a cardo command or base verb, so no app is named it",
+            "{:?} is a cardo command or base verb, so no kernel is named it",
             addr.app()
         )));
     }

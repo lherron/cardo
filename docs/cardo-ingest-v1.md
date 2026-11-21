@@ -4,7 +4,7 @@ Status: approved by Lance, 2026-09-25. Amended by the unit-isolation contract `c
 
 ## 0. Why and scope
 
-cardo is the lattice programs grow on (`decisions.md`, first entry). A feed is one of its openings, and this spec describes it: how facts owned elsewhere reach a graph through an ingest operation. A feed is what the code and the protocol 2 wire call an ingest binding; its wire name stays `binding`.
+cardo is a kernel and kernel modules (`decisions.md`, first entry). A feed is one of its openings, and this spec describes it: how facts owned elsewhere reach a graph through an ingest operation. A feed is what the code and the protocol 2 wire call an ingest binding; its wire name stays `binding`.
 
 Foundry and the praesidium kernel each keep a **situational graph**: mirrored facts owned by other systems (wrkq tasks, HRC seats and runtimes) plus observations (semantics §2.9–2.12). This spec builds on `cardo-core-semantics-v1.md` and makes one exception to a ruled rule there: the program-operation lifecycle, for ingest calls (§3.4). The design rules:
 - The base ingest facility lives in cardo, so every consumer gets it.
@@ -178,7 +178,7 @@ Each feed has one state: `idle`, `running`, or `running_dirty` (the names `inges
 A **source** is a long-lived watcher process, declared by the provider on its ingest operation as exactly `source: {entry: <string>}`. It exists only to say "something changed".
 
 - **Process:** the runtime starts one source process per feed that has `source: true`, separate from the provider's request worker, so watching never blocks ingest calls. It runs `entry` under the process configuration the host registered for the provider (`CoreAdapter::source_worker`). It receives the feed config on stdin as one JSON line. Stdin then stays open, and the source must exit when it reaches EOF, so a host that dies leaves no watcher. Stderr goes to the host's log.
-- **Protocol:** the source writes JSON lines to stdout. The only message is `{"wake": {}}`. Anything else is a protocol violation: the process is killed and restarted, and the violation is reported in status. A source has no path to the graph.
+- **Stdio protocol:** the source writes JSON lines to stdout. The only message is `{"wake": {}}`. Anything else is a stdio protocol violation: the process is killed and restarted, and the violation is reported in status. A source has no path to the graph.
 - **Supervision:** if the process exits or is killed, it is restarted with backoff (1 s doubling to 60 s, reset after 60 s of healthy running). Each (re)start wakes the feed, and the cursor covers whatever changed while it was down. Detach, `document.close`, `registry.disable` and shutdown stop the process and reap it.
 - **Hot reload:** `registry.reload` of the provider kills the feed's source, starts the new code, and wakes the feed. A run in flight under the old generation is discarded at commit (§3.3), then re-run.
 - **Correctness does not depend on the source.** A source that misses events, dies or is not declared costs only latency until the next wake or scheduled run.
@@ -215,7 +215,7 @@ A **source** is a long-lived watcher process, declared by the provider on its in
   - `quarantined`, present only when non-zero, counts nodes quarantined or re-refused by this run; it does not count untouched prior entries.
   - `cause` is wire v2 §12's, from the ingest answer.
   - `error` is `{code, message}` for `error`, and `{code: "discarded", message}` for `discarded`.
-- A source restart or protocol violation publishes `ingest.source {document_id, binding, state, restarts, pid, backoff_ms, error, violation}`; `pid` and `error` are `null` when there is none.
+- A source restart or stdio protocol violation publishes `ingest.source {document_id, binding, state, restarts, pid, backoff_ms, error, violation}`; `pid` and `error` are `null` when there is none.
 - In process these are `ChangeKind::IngestSettled` and `ChangeKind::IngestSource`, with the body under `detail`.
 
 ### 7.1 Event subscription over cardo-wire
@@ -232,12 +232,12 @@ cardo ships the mechanism and knows no product. An adapter is an ordinary provid
 
 - Every source must offer a cursor with replay.
 
-### 9.1 A declared source in another app
+### 9.1 A declared source in another kernel
 
 `app.json` feeds accept `source: {app, owner?, ledger}` or
 `source: {app, owner?, query: {type, where?, graph?}}` on the same node.
 `cardo.sources.app` is the shipped adapter: a program under the existing
-supervisor, discovering its source in the live registry. The directory's
+supervisor, discovering its source in the live registry. The module's
 unfenced read mapper takes `rows: list` and returns ingest edits. Ledger rows
 are payloads; query rows carry their ordinary query shape, with `removed: true`
 for removals. The generated ingest operation declares the destination types
@@ -258,7 +258,7 @@ is named. A source outage leaves the consumer serving, publishes
 only after answering that refusal. The supervisor retries with its backoff;
 a restart reattaches the same stream and resumes its graph checkpoint.
 Unload detaches and stops; reload replaces the captured mapper and feeds.
-`registry.discover` lists app-feed declarations (`name`, `graph`, `operation`,
+`registry.discover` lists declared-source feeds (`name`, `graph`, `operation`,
 `source`, `state`), and each node type lists its `address_fields`.
 
 The stdlib `conformance/joints_suite.py` proves gate 4 and red-proves three

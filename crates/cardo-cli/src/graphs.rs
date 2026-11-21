@@ -74,7 +74,7 @@ fn location(root: &Path, addr: &Address, graph: &str) -> Result<PathBuf, Fail> {
                 "graph_open",
                 "graph",
                 &format!("{}/{} is open", addr.mount, graph),
-                "unload its directory or close the graph before moving it",
+                "unload its module or close the graph before moving it",
             )));
         }
         directory = cardo_app::graph_layout::read(&paths.state).and_then(|layout| {
@@ -130,7 +130,7 @@ fn location(root: &Path, addr: &Address, graph: &str) -> Result<PathBuf, Fail> {
                 return Err(Fail::Refused(refusal(
                     "owner_unknown",
                     "owner",
-                    "the offline single-owner app has no such owner",
+                    "the offline single-owner kernel has no such owner",
                     "name its recorded owner",
                 )));
             }

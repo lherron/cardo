@@ -26,7 +26,10 @@ pub fn name(dir: &Path) -> Result<String, Value> {
     if !super::dir::valid_name(name) || crate::RESERVED_NAMES.contains(&name) {
         return Err(violation(
             "name_invalid",
-            "app.json needs a valid directory name",
+            format!(
+                "{} needs a valid module name",
+                crate::dir::manifest_name(dir)
+            ),
             "use lowercase letters, digits, '-' and '_', starting with a letter; commands are reserved",
         ));
     }
@@ -93,7 +96,7 @@ pub fn select(
                     "requirements.txt differs from the installer's record, or the record is missing: {}",
                     record.display()
                 ),
-                "reinstall the app to install its packages and requirements records",
+                "reinstall the kernel to install its packages and requirements records",
             ));
         }
         return Ok(pin);
@@ -147,7 +150,7 @@ pub fn install(root: &Path, dir: &Path) -> Result<PathBuf, Value> {
         return Err(violation(
             "directory_name_conflict",
             format!("{name} already belongs to {previous}"),
-            "give these directories different names",
+            "give these modules different names",
         ));
     }
     let requirements = fs::read(dir.join("requirements.txt")).map_err(io)?;

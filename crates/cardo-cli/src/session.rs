@@ -175,7 +175,7 @@ impl Session {
                 "protocol_mismatch",
                 "protocol",
                 "the kernel is older than 3.2",
-                "update it to call an app operation with a target input",
+                "update it to call a kernel operation with a target input",
             )));
         }
         Ok(())

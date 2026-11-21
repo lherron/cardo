@@ -37,7 +37,7 @@ pub fn check(root: &Path, words: &[String]) -> Result<(), Fail> {
             if violation["rule"] == "foreign_prefix" {
                 let fix = violation["fix"].as_str().unwrap_or("");
                 violation["fix"] = json!(format!(
-                    "{fix}; for an app's own directory use cardo check DIR --app <name>"
+                    "{fix}; for a kernel's own module use cardo check DIR --app <name>"
                 ));
             }
         }

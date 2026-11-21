@@ -1245,7 +1245,7 @@ impl<D: Rules> Graph<D> {
         if !pending.is_empty() || fresh.prepared_checks != stage.checked_prepared {
             return Err(guard(
                 "extension_checks_pending",
-                format!("rebase changed nodes needing extension checks: {pending:?}"),
+                format!("rebase changed nodes needing provider checks: {pending:?}"),
             ));
         }
         fresh.extension_checks_passed();

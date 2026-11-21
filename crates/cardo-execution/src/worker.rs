@@ -260,7 +260,7 @@ pub fn map_backend_error(wire: Value) -> ExecutionError {
     let message = wire
         .get("message")
         .and_then(Value::as_str)
-        .unwrap_or("extension callback failed")
+        .unwrap_or("provider callback failed")
         .to_string();
     let neutral_code = match code.as_str() {
         "extension_contract_violation" => codes::EXTENSION_CONTRACT_VIOLATION,

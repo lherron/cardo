@@ -1,6 +1,6 @@
 # cardo docs catalog
 
-cardo is the lattice every other Praesidium project grows on (`decisions.md`, first entry); these documents describe the lattice and the openings programs grow into.
+cardo is a kernel and kernel modules, the base every other Praesidium project builds on (`decisions.md`, first entry); these documents describe it and the openings programs grow into.
 
 Every document cardo keeps, with its kind, the code it describes and what grades it. The tables with the header `Document | Kind | Code | Grader` are read by Foundry's fitkit (`doc-set`, `doc-currency`): a tracked document with no row, a spec with no grader, or a spec left behind by its code is a finding.
 
@@ -30,8 +30,8 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 - `cardo-projections-v1.md`: Rebuildable graphs fed from a product store.
 - `cardo-programs-v1.md`: Hosting Python programs and the `cardo` Python package.
 - `cardo-agent-v1.md`: The effect authority for agent tool calls.
-- `cardo-ecosystem-contract-v1.md`: Vocabulary shared by kernels and hosts, the three kinds of verb, who the kernels and the host are.
-- `cardo-lattice-v1.md`: The lattice design: apps extend cardo, the one `cardo` CLI, discovery as the help, the reload contract, code mode, the protocol version. Section 14 records the campaign build order.
+- `cardo-ecosystem-contract-v1.md`: Vocabulary shared by kernels and hosts, and who the kernels and the host are.
+- `cardo-lattice-v1.md`: The kernel and module design: kernels extend cardo, modules load live, the one `cardo` CLI, discovery as the help, the reload contract, code mode, the protocol version. Section 14 records the campaign build order.
 
 ## Guide and decisions
 
@@ -42,7 +42,7 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 | [cardo-code-mode.md](cardo-code-mode.md) | guide | `crates/cardo-cli/src/run.rs`, `cardo.live`, `cardo.batch`, `cardo.run` | T-13547 `accept.py`; `conformance/code_mode_suite.py` |
 | [decisions.md](decisions.md) | decisions | | |
 
-- `cardo-app-guide.md`: how to write a cardo app: its `main`, each opening, a service, the record and standard operations, testing, and dropping down to the parts; the product's SQLite, handlers, subscriptions, async, the one-SQLite rule (§8), ledger sources (§9) and projections (§10). How-to with code; the specs own the rules. It replaces the embedding guide.
+- `cardo-app-guide.md`: how to write a cardo kernel: its `main`, each opening, a service, the record and standard operations, testing, and dropping down to the parts; the product's SQLite, handlers, subscriptions, async, the one-SQLite rule (§8), ledger sources (§9) and projections (§10). How-to with code; the specs own the rules. It replaces the embedding guide.
 - `cardo-cli.md`: the `cardo` binary as built: addressing, output and exit codes, fence tokens, each base verb, status, stop and restart, the protocol check.
 - `decisions.md`: Lance's rulings that the code cannot express.
 

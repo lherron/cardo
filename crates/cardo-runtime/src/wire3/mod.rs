@@ -29,7 +29,7 @@ use transport::{
 };
 
 /// The protocol this module speaks, as discovery reports it.
-pub const PROTOCOL: (u64, u64) = (3, 9);
+pub const PROTOCOL: (u64, u64) = (3, 10);
 
 /// Identity assigned by the host that started a module process.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]

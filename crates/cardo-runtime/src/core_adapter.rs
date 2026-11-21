@@ -2411,7 +2411,7 @@ where
                         if matches!(target, Target::Fence(Fence::NodeScoped(_))) {
                             return Err(failure(
                                 "invalid_argument",
-                                "an extension operation takes a whole_document fence",
+                                "a provider operation takes a whole_document fence",
                             ));
                         }
                         let doc = self.graph(&id)?;
@@ -2777,7 +2777,7 @@ where
                     if left.is_zero() {
                         Err(failure(
                             "call_timeout",
-                            "registry update exhausted the extension call deadline",
+                            "registry update exhausted the provider call deadline",
                         ))
                     } else {
                         worker.call(&operation, input, left)

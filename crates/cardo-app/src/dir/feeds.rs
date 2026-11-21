@@ -19,7 +19,7 @@ pub(super) fn declarations(app: &Value) -> Result<Vec<Value>, Vec<Value>> {
     let mut names = BTreeSet::new();
     let Some(feeds) = feeds.as_array() else {
         return Err(vec![violation(
-            "app.json.feeds",
+            "module.json.feeds",
             "feed_invalid",
             "feeds must be a list",
             "declare feeds as [{name, into, operation, source}]",
@@ -72,7 +72,7 @@ pub(super) fn declarations(app: &Value) -> Result<Vec<Value>, Vec<Value>> {
                     .is_some_and(|n| n >= cardo_runtime::ingest::MIN_INTERVAL_MS)
             });
         if !valid {
-            bad.push(violation(&format!("app.json.feeds[{i}]"),"feed_invalid","invalid or duplicate feed declaration","declare a unique name, into graph, operation, and source {app, owner?, ledger} or {app, owner?, query: {type, where?, graph?}}"));
+            bad.push(violation(&format!("module.json.feeds[{i}]"),"feed_invalid","invalid or duplicate feed declaration","declare a unique name, into graph, operation, and source {app, owner?, ledger} or {app, owner?, query: {type, where?, graph?}}"));
         }
     }
     if bad.is_empty() {
@@ -94,7 +94,7 @@ fn declaration(checked: &super::Checked, feed: &Value) -> Value {
     });
     json!({
         "name":format!("{}.feed_{}.step",checked.name,feed["name"].as_str().unwrap_or("")),
-        "description":"Consume another app through its declared source.",
+        "description":"Consume another kernel through its declared source.",
         "kind":"ingest", "effect":"write", "fences":"document",
         "input":{"kind":"json"}, "output":{"kind":"json"}, "writes":writes
     })
@@ -104,13 +104,13 @@ fn declaration(checked: &super::Checked, feed: &Value) -> Value {
 pub(super) fn check_mappers(dir: &Path, checked: &super::Checked) -> Result<(), Refused> {
     for feed in &checked.feeds {
         let bad = |code: &str, message: &str, fix: &str| {
-            Refused::one(dir, "app.json.feeds", code, message.into(), fix.into())
+            Refused::one(dir, "module.json.feeds", code, message.into(), fix.into())
         };
         if !checked.graphs.iter().any(|g| g["graph"] == feed["into"]) {
             return Err(bad(
                 "graph_unknown",
-                "feed destination is not a directory graph",
-                "declare the into graph in app.json.graphs",
+                "feed destination is not one of this module's graphs",
+                "declare the into graph in module.json.graphs",
             ));
         }
         if !checked.operations.iter().any(|o| {
@@ -141,8 +141,8 @@ pub(super) fn check_mappers(dir: &Path, checked: &super::Checked) -> Result<(), 
             let Some(t) = checked.types.iter().find(|t| &t["name"] == written) else {
                 return Err(bad(
                     "feed_writes",
-                    "feed writes names no type in this directory",
-                    "name a keyed type declared by this directory",
+                    "feed writes names no type in this module",
+                    "name a keyed type declared by this module",
                 ));
             };
             let source = checked
@@ -183,7 +183,7 @@ impl Dirs {
                         "feeds",
                         "source_check",
                         e.to_string(),
-                        "check the directory interpreter".into(),
+                        "check the module's interpreter".into(),
                     )
                 })?;
             let config = json!({"source":feed["source"],"root":self.root});
@@ -326,7 +326,7 @@ impl cardo_runtime::core_adapter::WorkerCall for Call {
         self.0.call(operation, input, timeout).map_err(|mut error| {
             if matches!(error.code.as_str(), "program_unavailable" | "call_timeout") {
                 error.code = "source_unavailable".into();
-                error.message = "the app source is unavailable while its supervisor restarts it".into();
+                error.message = "the kernel source is unavailable while its supervisor restarts it".into();
                 error.details = json!({"violations":[violation("source", "source_unavailable", &error.message, "start the source mount; the supervisor retries with backoff")]});
             }
             error

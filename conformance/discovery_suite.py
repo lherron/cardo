@@ -36,7 +36,7 @@ import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROTOCOL_MINOR = 9
+PROTOCOL_MINOR = 10
 
 sys.path.insert(0, HERE)
 import harness  # noqa: E402

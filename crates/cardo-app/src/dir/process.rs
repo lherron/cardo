@@ -257,7 +257,7 @@ impl HandlerProcess {
                 return Err(refusal(
                     codes::CALL_TIMEOUT,
                     "handler process is occupied past the call deadline",
-                    "keep rules.py and short handlers within the extension deadline",
+                    "keep rules.py and short handlers within the handler deadline",
                 ));
             };
             busy = self
@@ -284,7 +284,7 @@ impl HandlerProcess {
             return Err(refusal(
                 "registry_generation_moved",
                 &format!(
-                    "directory {} reloaded before this call started",
+                    "module {} reloaded before this call started",
                     self.launch.name
                 ),
                 "call again: the new generation answers",
@@ -302,7 +302,7 @@ impl HandlerProcess {
                     ),
                     first["fix"]
                         .as_str()
-                        .unwrap_or("fix the directory, then unload and load it"),
+                        .unwrap_or("fix the module, then unload and load it"),
                 ));
             }
             let mut runtime = runtime;
@@ -440,7 +440,7 @@ fn spawn_before(
         refusal(
             "handler_process_failed",
             &message,
-            "check the directory's interpreter starts: `cardo-proof`'s or `cardo`'s runtime.json, or CARDO_PYTHON",
+            "check the module's interpreter starts: `cardo-proof`'s or `cardo`'s runtime.json, or CARDO_PYTHON",
         )
     };
     let started = match deadline {
@@ -565,7 +565,7 @@ impl WorkerCall for Call {
         if self.process.draining.load(Ordering::SeqCst) {
             return Err(refusal(
                 "directory_unloading",
-                "directory is unloading",
+                "module is unloading",
                 "retry after loading",
             ));
         }

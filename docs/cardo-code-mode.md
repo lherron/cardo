@@ -9,17 +9,17 @@ Omit the file, or use `-`, to read a script from stdin.
 import cardo
 
 print([entry['name'] for entry in cardo.mounts()])
-with cardo.mount('notes/items') as app:
-    print(app.card())
-    print(app.describe('notes.archive'))
-    help(app.ops.notes_archive)
-    rows = app.query('notes.note', where={'archived': False})
+with cardo.mount('notes/items') as client:
+    print(client.card())
+    print(client.describe('notes.archive'))
+    help(client.ops.notes_archive)
+    rows = client.query('notes.note', where={'archived': False})
     print([(node.id, node['title']) for node in rows])
 ```
 
 Mount addresses are `name[:instance][@owner][/graph]`. With one open graph,
 read helpers and batches can infer it; otherwise select it in the address or
-pass `graph=...`. The low-level `app.call(name, arguments)` and `app.reply`
+pass `graph=...`. The low-level `client.call(name, arguments)` and `client.reply`
 remain available; `reply` includes the receipt and generation. Discovered
 operation methods accept wire arguments as keywords. For graph operations,
 `fence=rows.fence` is shorthand for `target={'fence': rows.fence}`.
@@ -31,10 +31,10 @@ to `cardo --root DIR run`.
 ## One graph, one commit
 
 ```python
-with cardo.mount('notes/items') as app:
-    rows = app.query('notes.note')
-    ids = app.ids(2)
-    with app.batch(fence=rows.fence) as batch:
+with cardo.mount('notes/items') as client:
+    rows = client.query('notes.note')
+    ids = client.ids(2)
+    with client.batch(fence=rows.fence) as batch:
         batch.ops.node_set(id=ids[0], type='notes.note', payload={'title': 'Queue'})
         batch.ops.node_set(id=ids[1], type='notes.note', payload={'title': 'Worker'})
         archived = batch.ops.notes_archive(older_than_days=30)
@@ -50,13 +50,13 @@ a refused call commits nothing and names its zero-based index under
 arguments)` also queues a call. IDs are provisioned before the batch, so a
 refused or abandoned batch may leave ID gaps.
 
-With `app.batch(fence=rows.fence, live=True)`, each call dry-runs the list
+With `client.batch(fence=rows.fence, live=True)`, each call dry-runs the list
 so far and returns its value immediately. `batch.changed` holds the whole
 candidate nodes under `created` and `changed`, and ids under `deleted`.
 A clean block exit commits the calls once; an exception commits nothing.
 
 ```python
-with app.batch(fence=app.query().fence, live=True) as batch:
+with client.batch(fence=client.query().fence, live=True) as batch:
     answer = batch.ops.notes_create(title='Draft')
     batch.ops.notes_archive(id=answer['id'])
     print(batch.changed)
@@ -73,13 +73,13 @@ A reused prefix carries its elapsed time into the next request's deadline.
 The cache holds no lane and disappears when the connection closes.
 
 Rust and Python write handlers see the candidate left by earlier calls.
-Directory proposals use the same core-edit decoder as independent handler
+Proposals from a module's handlers use the same core-edit decoder as independent handler
 calls (`core_adapter::sourced::decode_edits`) and their edits join the batch
 stage (`core_adapter::batch::complete_batch_worker`). The lane stays held
-across every call. Schema and structure checks apply in order; app rules
-judge the final candidate once. A successful batch produces one revision,
-one receipt, and one undo step. Several apps can be used by a script, but
-there is no transaction across graphs or apps. The CLI's `batch FILE --fence
+across every call. Schema and structure checks apply in order; whole-graph
+rules judge the final candidate once. A successful batch produces one revision,
+one receipt, and one undo step. Several kernels can be used by a script, but
+there is no transaction across graphs or kernels. The CLI's `batch FILE --fence
 TOKEN` is the same operation without Python.
 
 ## Grow the script into a handler
@@ -97,9 +97,9 @@ read their given snapshot and record their read premise.
 Start with a script:
 
 ```python
-with cardo.mount('notes/items') as app:
-    rows = app.query('notes.note', where={'archived': False})
-    with app.batch(fence=rows.fence) as batch:
+with cardo.mount('notes/items') as client:
+    rows = client.query('notes.note', where={'archived': False})
+    with client.batch(fence=rows.fence) as batch:
         for node in rows:
             batch.ops.node_patch(id=node.id, set={'archived': True})
     print({'archived': len(rows)})
@@ -120,7 +120,7 @@ def archive_all(graph: Graph) -> dict:
     ], value={'archived': len(rows)})
 ```
 
-The directory reload contract publishes this operation for subsequent scripts
+The module reload contract publishes this operation for subsequent scripts
 and CLI commands. No operator-specific helper library is required.
 
 ## Bounds and evidence

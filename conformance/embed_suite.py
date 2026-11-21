@@ -22,7 +22,7 @@ import discovery_suite as discovery
 import reload_suite as reloads
 from harness import Wire, Red, check, wait_for
 
-PROTOCOL_MINOR = 9
+PROTOCOL_MINOR = 10
 
 CLASSES = ('record', 'standard_ops', 'surface', 'log', 'reload')
 
@@ -100,6 +100,14 @@ def standard_ops(profile, wire):
           status.get('protocol') == {'major': 3, 'minor': PROTOCOL_MINOR}, 'standard_ops: status identity', status)
     for field in ('owners', 'dirs', 'dirs_failed', 'services'):
         check(isinstance(status.get(field), list), 'standard_ops: status ' + field, status)
+    # 3.10 names the same rows `modules` and `modules_failed`; older kernels carry only `dirs`.
+    protocol = status.get('protocol') or {}
+    if (protocol.get('major', 0), protocol.get('minor', 0)) >= (3, 10):
+        check(status.get('modules') == status['dirs'] and status.get('modules_failed') == status['dirs_failed'],
+              'standard_ops: modules and modules_failed are dirs and dirs_failed', status)
+        record = status.get('record')
+        if isinstance(record, dict) and 'dirs' in record:
+            check(record.get('modules') == record['dirs'], 'standard_ops: record modules are record dirs', record)
     check(isinstance(status.get('changes'), dict) and isinstance(status.get('unavailable'), dict),
           'standard_ops: status changes and unavailable', status)
     health = wire.result('kernel.health')

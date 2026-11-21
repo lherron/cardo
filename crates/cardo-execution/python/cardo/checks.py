@@ -13,7 +13,7 @@ def check(name):
 
     Return [] to accept, or Violation(path, rule, message, fix) values (or
     equivalent dictionaries). The registry is deeply read-only; no graph or
-    kernel client is supplied. Checks may read their directory's own files; they cannot read other nodes,
+    kernel client is supplied. Checks may read their module's own files; they cannot read other nodes,
     write or call the kernel. A type's validate: true requires a same-named
     check and runs it for every created or changed node in any graph before
     commit and ordinary or batch dry runs. Missing checks refuse load. Checks
@@ -47,7 +47,7 @@ def load(base, directory, app=None, sources=None, reserved=()):
             for name, function in _DECLARED[before:]:
                 if not _own_prefix(name, directory, app, reserved):
                     bad.append(_violation('checks/' + file, 'foreign_prefix', f'check {name!r} does not use an allowed prefix',
-                        "use the directory's name; only the app's own directories may use the app's name"))
+                        "use the module's name; only the kernel's own modules may use the kernel's name"))
                     continue
                 if name in functions:
                     bad.append(_violation('checks/' + file, 'duplicate_check', f'check {name!r} is declared twice', 'give each check one predicate'))

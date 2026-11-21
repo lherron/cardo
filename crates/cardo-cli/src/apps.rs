@@ -32,7 +32,7 @@ fn records(root: &Path) -> Result<BTreeMap<String, Value>, Fail> {
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         if record["app"].as_str() != Some(name) || record["binary"].as_str().is_none() {
             return Err(Fail::Usage(format!(
-                "{} must declare its app name and binary",
+                "{} must declare its `app` name and binary",
                 path.display()
             )));
         }
@@ -73,7 +73,7 @@ pub fn list(root: &Path, words: &[String]) -> Result<(), Fail> {
 pub fn start(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
     if addr.owner.is_some() || addr.graph.is_some() {
         return Err(Fail::Usage(
-            "start takes an app or app:instance, without an owner or graph".into(),
+            "start takes a kernel or kernel:instance, without an owner or graph".into(),
         ));
     }
     let installed = records(root)?;
@@ -81,8 +81,8 @@ pub fn start(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> 
         out::refused(
             "app_not_installed",
             "app",
-            &format!("{} has no installed app record", addr.app()),
-            "install the app so it writes <root>/state/cardo/apps/<app>.json",
+            &format!("{} has no installed kernel record", addr.app()),
+            "install the kernel so it writes <root>/state/cardo/apps/<kernel>.json",
         )
     })?;
     let mut argv = vec![record["binary"].as_str().unwrap().to_owned()];
@@ -108,7 +108,7 @@ pub fn start(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> 
         (None, Some("first_arg_stem")) => {
             let first = words.first().ok_or_else(|| {
                 Fail::Usage(
-                    "this app needs a path argument to name its instance; or pass --instance NAME"
+                    "this kernel needs a path argument to name its instance; or pass --instance NAME"
                         .into(),
                 )
             })?;

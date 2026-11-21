@@ -2,7 +2,7 @@
 
 This contract defines how kernels, hosts and clients work together over
 [Cardo protocol 3](cardo-wire-v3.md). The lattice design defines addressing,
-discovery and composition. Its Loggia amendment puts host verbs on Loggia's
+discovery and composition. Its Loggia amendment puts the host's own commands on Loggia's
 own Cardo mount as unfenced operations. The original approval and amendments
 are recorded in [the ecosystem contract record](../architecture/contracts/cardo-ecosystem-v1.yaml)
 and [the lattice design](cardo-lattice-v1.md).
@@ -104,13 +104,13 @@ Cardo keeps the reference wire profiles for `cardo-proof` and
 `cardo-ui`. Products own their own conformance profiles and fixtures
 and use the suite at their pinned Cardo revision. The suite can import a
 profile file or be called by the product's own runner. `embed_suite`
-grades the App record, standard operations, declared surface, log and
+grades the kernel's registry record, standard operations, declared surface, log and
 applicable reload checks. The effect wire has its own
 [contract](cardo-agent-v1.md).
 
 `python3 conformance/wire_suite.py --target praesidium --workdir DIR`
 grades the installed Praesidium kernel read-only. The probe checks
-protocol discovery, the ingest-only refusal, settled catch-up, graph
+wire protocol discovery, the ingest-only refusal, settled catch-up, graph
 queries, a naturally occurring seat diff and attachment descriptors.
 Its deliberately malformed `node.set` has no edit fields. It reads
 descriptors without opening attachments and checks both forms of fenced

@@ -64,6 +64,11 @@ impl ModulesConfig {
     }
 
     /// Load this own module at every kernel start.
+    pub fn own_module(self, path: impl Into<PathBuf>) -> Self {
+        self.own_dir(path)
+    }
+
+    /// The earlier name for [`Self::own_module`].
     pub fn own_dir(mut self, path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         self.dirs.push(path.clone());

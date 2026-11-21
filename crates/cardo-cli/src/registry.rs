@@ -173,7 +173,7 @@ pub fn not_live(mount: &str, entry: Option<&Entry>) -> Fail {
                     "mount_unknown",
                     "mount",
                     &message,
-                    "name a live mount from `cardo ls`, or start the app",
+                    "name a live mount from `cardo ls`, or start the kernel",
                 ),
             }
         }

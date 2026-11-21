@@ -132,7 +132,7 @@ class DeleteRefused(Refused):
 
 
 class DirectoryUnloading(Refused):
-    "the call's directory is stopping; wait for it to load before calling again"
+    "the call's module is stopping; wait for it to load before calling again"
 
     code = 'directory_unloading'
 
@@ -162,31 +162,31 @@ class EditRejected(Refused):
 
 
 class ExtensionCallbackFailed(Refused):
-    'the extension callback failed; inspect details.extension_code and its traceback before retrying'
+    "the provider's callback failed; inspect details.extension_code and its traceback before retrying"
 
     code = 'extension_callback_failed'
 
 
 class ExtensionCheckMissing(Refused):
-    'the extension check is no longer pending; prepare the operation again'
+    "the provider's candidate check is no longer pending; prepare the operation again"
 
     code = 'extension_check_missing'
 
 
 class ExtensionChecksPending(Refused):
-    'the candidate still has pending extension checks; complete them before committing'
+    'the candidate still has pending provider checks; complete them before committing'
 
     code = 'extension_checks_pending'
 
 
 class ExtensionContractViolation(Refused):
-    'the extension violated its callback contract; correct the provider using the error details'
+    'the provider violated its callback contract; correct it using the error details'
 
     code = 'extension_contract_violation'
 
 
 class ExtensionValidationRefused(Refused):
-    'an extension refused a candidate check; correct the edits using its validation result'
+    'a provider refused a candidate check; correct the edits using its validation result'
 
     code = 'extension_validation_refused'
 
@@ -348,7 +348,7 @@ class LoadReadFailed(Refused):
 
 
 class LongCallsFull(Refused):
-    "all of the directory's long-call slots are occupied; wait for a call to settle"
+    "all of the module's long-call slots are occupied; wait for a call to settle"
 
     code = 'long_calls_full'
 
