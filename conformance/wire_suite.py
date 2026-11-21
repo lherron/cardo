@@ -893,18 +893,42 @@ class ServedLifecycle:
             shutil.rmtree(self.scratch, ignore_errors=True)
 
 
-class ServedProductProfile(ServedLifecycle, CardoProfile):
-    """An ingest-only product served on a private root over a fake upstream."""
+class GenerationFixture:
+    """The generation fixture for a product host with no reference provider of
+    its own to toggle: the suite enables a one-type provider, `wiresuite-gen`,
+    and the registry classes switch it off and on. Mix it in ahead of
+    CardoProfile (`class MyProfile(GenerationFixture, CardoProfile)`); it also
+    sets the generic edit kinds and no idempotent operation. It replaces what
+    a product profile once inherited from FoundryProfile, retired at 151f93f.
+    """
 
-    serves_ledger = False
-    redproof_host = False
     idempotent_op = None
     edit_kinds = ["upsert", "remove_by_key"]
-    BINDING = "wiresuite"
     GENERATION_FIXTURE = {"provider": "wiresuite-gen", "version": "1", "node_types": [{
         "name": "wiresuite.gen", "schema_version": 1, "root": True,
         "payload": {"kind": "object", "fields": {"label": {"kind": "string"}}}}]}
     GEN = GENERATION_FIXTURE
+
+    def setup(self, wire):
+        wire.call("registry.disable", {"provider": "wiresuite-gen"})
+        wire.ok("registry.enable", self.GEN)
+
+    def provider_declared(self, wire):
+        return any(t["name"] == "wiresuite.gen" for t in wire.ok(self.discover_op)["result"]["node_types"])
+
+    def provider_off(self, wire):
+        return wire.ok("registry.disable", {"provider": "wiresuite-gen"})["result"]["generation"]
+
+    def provider_on(self, wire):
+        return wire.ok("registry.enable", self.GEN)["result"]["generation"]
+
+
+class ServedProductProfile(ServedLifecycle, GenerationFixture, CardoProfile):
+    """An ingest-only product served on a private root over a fake upstream."""
+
+    serves_ledger = False
+    redproof_host = False
+    BINDING = "wiresuite"
     CELLS = []
     EXTRA = []
 
@@ -922,21 +946,13 @@ class ServedProductProfile(ServedLifecycle, CardoProfile):
 
     def setup(self, wire):
         sources = wire.ok(self.discover_op)["result"].get("sources", [])
+        # host_binary is None on a target the suite cannot start (above).
+        host = os.path.basename(self.host_binary) if self.host_binary else type(self).__name__
         check(not any(source.get("durability") == "ledger" for source in sources),
-              f"{os.path.basename(self.host_binary)} declares no ledger source "
+              f"{host} declares no ledger source "
               "(else the durable classes are gradable: revisit serves_ledger)",
               sources)
-        wire.call("registry.disable", {"provider": "wiresuite-gen"})
-        wire.ok("registry.enable", self.GEN)
-
-    def provider_declared(self, wire):
-        return any(t["name"] == "wiresuite.gen" for t in wire.ok(self.discover_op)["result"]["node_types"])
-
-    def provider_off(self, wire):
-        return wire.ok("registry.disable", {"provider": "wiresuite-gen"})["result"]["generation"]
-
-    def provider_on(self, wire):
-        return wire.ok("registry.enable", self.GEN)["result"]["generation"]
+        GenerationFixture.setup(self, wire)
 
     def binding(self, wire):
         bindings = wire.ok("ingest.status", {V.G: self.attached})["result"]["bindings"]
@@ -1398,7 +1414,8 @@ def _discovery_contract(run):
     edit_kinds = _named(result["edit_kinds"])
     for name in p.edit_kinds:
         kind = edit_kinds.get(name)
-        check(kind is not None, f"edit kind {name} is discovered", sorted(edit_kinds))
+        check(kind is not None, f"the profile's edit kind {name} is among the kinds discovery lists "
+              "(set the profile's edit_kinds to what the host declares)", sorted(edit_kinds))
         check(isinstance(kind.get("schema"), dict) and kind["schema"].get("kind") == "object",
               f"edit kind {name} has an object schema", kind)
     # 6. the error vocabulary

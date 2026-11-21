@@ -43,6 +43,10 @@ The wire only adds within protocol 3, but the Rust API has changed in a few plac
 - **`Refusal::InvalidCandidate` has a `details` field** (0e4644f, before lattice-v1). An exhaustive pattern on the variant needs `..`. `Refusal::with_details` sets it.
 - **`OperationDeclaration` has `errors`** (lattice-v1.5, wire 3.8). A struct literal needs the field or `..Default::default()`.
 
+- **`wire_suite.FoundryProfile` is gone** (151f93f). A product conformance profile that subclassed it fails at import. Subclass `wire_suite.GenerationFixture` ahead of `CardoProfile` (`class MyProfile(GenerationFixture, CardoProfile)`): it carries the `wiresuite-gen` generation fixture, the generic edit kinds and no idempotent operation, which is what FoundryProfile supplied (lattice-v1.19).
+
+Not a break, but asked on every move: module hosting is opt-in. `cardo-app` has no file watcher of its own, and `parts::Kernel::start` without a `ModulesConfig` (or an App without `.modules_dir()`) hosts no modules, so a kernel that loads none needs no change for them.
+
 A pin move that meets a break not listed here reports it to cardo's forward-fix ledger, and the list grows by one line.
 
 ## 2. Which crates to compose
