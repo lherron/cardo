@@ -61,7 +61,7 @@ cardo runs no agent. These crates govern the *effects* of agent tool calls.
 That last case is outside the guarantee by design. It is reachable: `SqliteActionStore::reclaim_actions` also retires terminals under byte pressure.
 
 ### 3.3 Operations
-All ops take closed schemas (unknown or missing fields → `invalid_input`). An unknown op refuses `unknown_operation`. A host refusal is `HostError {code, message}` (`cardo-agent-contracts`), with no `details` member: a product with structured refusal fields has nowhere but `message` to carry them across agent.sock, and the protocol 3 structured-data check (wire v3 §violations) doesn't see this path. A product that needs structured refusals sends that write as an operation on the kernel's protocol 3 socket instead.
+All ops take closed schemas (unknown or missing fields → `invalid_input`). An unknown op refuses `unknown_operation`. A host refusal is `HostError {code, message}` (`cardo-agent-contracts`), with no `details` member: a product with structured refusal fields has nowhere but `message` to carry them across agent.sock, and the protocol 3 structured-data check (wire v3 §15) doesn't see this path. A product that needs structured refusals sends that write as an operation on the kernel's protocol 3 socket instead.
 
 A `record` is an `ActionRecord`. Its `status` serializes in snake_case: `proposed`, `refused`, `deferred`, `dispatch_prepared`, `running`, `outcome_known`, `outcome_uncertain`, `delivery_pending`, `delivered`. This doc names statuses by their Rust variants.
 
