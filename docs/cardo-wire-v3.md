@@ -19,7 +19,7 @@ The current minor is **3.10**. Additive members by minor (unknown optional respo
 | 3.7 | Optional same-state `history: {undo_depth, redo_depth}` on graph readbacks and module graph-handler snapshots; no request member changes. | §6.1 |
 | 3.8 | Optional operation `errors: [{code, description}]` in discovery and in a provider's operation declarations; refusal codes `operation_unimplemented`, `command_template_invalid`, `command_var_unknown`, `command_executable_relative`, `command_graph_operation`, `definition_mismatch`, `command_output_invalid` and `command_failed`. | §4; lattice §3.5.1 |
 | 3.9 | Optional request `credential` and refusal `credential_unknown`. | §1.2 |
-| 3.10 | Optional `modules` and `modules_failed` in kernel.status and `modules` in the registry record, the same rows as `dirs` and `dirs_failed`; no request member changes. | lattice §9 |
+| 3.10 | Optional `modules` and `modules_failed` in kernel.status and `modules` in the registry record. Rows have the shape of `dirs` and `dirs_failed`; a module whose last hot edit was refused while its previous version still serves stays under `modules`, with its serving state and `refused_edit: {code, message, violations, at}`, and `modules_failed` lists only refused modules that serve nothing. `dirs` and `dirs_failed` keep their split. No request member changes. | lattice §9 |
 
 Own-module identity, shipped requirements, immutable module-root origins for Rust handlers, maintained derivation and owner construction are loader/Rust openings, not additional wire members. See lattice §3.7.1, §3.13, §3.14 and §9.
 

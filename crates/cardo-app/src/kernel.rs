@@ -1304,20 +1304,21 @@ impl AppRouter {
     }
 
     fn status(&self) -> Value {
-        // `dirs` and `dirs_failed` are the earlier names for `modules` and
-        // `modules_failed` (wire 3.10); both carry the same rows until protocol 4.
+        // `dirs` and `dirs_failed` keep their split until protocol 4.
+        // `modules` lists every module that serves, a refused edit beside
+        // it as `refused_edit`; `modules_failed` only those that serve
+        // nothing (wire 3.10).
         let loaded = self.dirs.as_ref().map(|d| d.status());
-        let modules = loaded.as_ref().map_or(json!([]), |s| s["loaded"].clone());
-        let modules_failed = loaded.as_ref().map_or(json!([]), |s| s["failed"].clone());
+        let list = |key: &str| loaded.as_ref().map_or(json!([]), |s| s[key].clone());
         let mut status = json!({
             "mount": self.setup.mount,
             "pid": std::process::id(),
             "protocol": {"major": wire3::PROTOCOL.0, "minor": wire3::PROTOCOL.1},
             "owners": self.list().into_iter().map(|o| o.name).collect::<Vec<_>>(),
-            "dirs": modules.clone(),
-            "dirs_failed": modules_failed.clone(),
-            "modules": modules,
-            "modules_failed": modules_failed,
+            "dirs": list("loaded"),
+            "dirs_failed": list("failed"),
+            "modules": list("modules"),
+            "modules_failed": list("modules_failed"),
             "ignored": self.dirs.as_ref().map_or(json!([]), |d| json!(d.ignored())),
             "changes": loaded.as_ref().map_or(json!({"hot": null, "warm": null}), |s| s["changes"].clone()),
             "services": self.health.services(),

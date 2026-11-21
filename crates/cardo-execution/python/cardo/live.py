@@ -200,7 +200,7 @@ class Client(wire.Client):
 
     def _check_target_input(self, declaration):
         if _target_input(declaration) and not self._envelope_fence():
-            raise ValueError('the kernel is older than 3.2; update it to call an app operation with a target input')
+            raise ValueError('the kernel is older than 3.2; update it to call a kernel operation with a target input')
 
     def reply(self, op, args=None, timeout=None):
         """Call once and retain the complete wire response."""

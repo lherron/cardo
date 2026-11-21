@@ -100,11 +100,20 @@ def standard_ops(profile, wire):
           status.get('protocol') == {'major': 3, 'minor': PROTOCOL_MINOR}, 'standard_ops: status identity', status)
     for field in ('owners', 'dirs', 'dirs_failed', 'services'):
         check(isinstance(status.get(field), list), 'standard_ops: status ' + field, status)
-    # 3.10 names the same rows `modules` and `modules_failed`; older kernels carry only `dirs`.
+    # 3.10 adds `modules` (every module that serves, a refused edit beside it)
+    # and `modules_failed` (only modules that serve nothing); older kernels carry only `dirs`.
     protocol = status.get('protocol') or {}
     if (protocol.get('major', 0), protocol.get('minor', 0)) >= (3, 10):
-        check(status.get('modules') == status['dirs'] and status.get('modules_failed') == status['dirs_failed'],
-              'standard_ops: modules and modules_failed are dirs and dirs_failed', status)
+        names = lambda *lists: {row.get('name') for rows in lists for row in rows or []}
+        check(isinstance(status.get('modules'), list) and isinstance(status.get('modules_failed'), list) and
+              names(status['modules'], status['modules_failed']) == names(status['dirs'], status['dirs_failed']),
+              'standard_ops: modules and modules_failed name the modules dirs and dirs_failed name', status)
+        check(not names(status['modules']) & names(status['modules_failed']),
+              'standard_ops: a module is under modules or modules_failed, not both', status)
+        for row in status['modules_failed']:
+            for operation in row.get('operations') or []:
+                wire.refused(operation, {}, 'unknown_operation',
+                             'standard_ops: a module under modules_failed answers no operation')
         record = status.get('record')
         if isinstance(record, dict) and 'dirs' in record:
             check(record.get('modules') == record['dirs'], 'standard_ops: record modules are record dirs', record)

@@ -324,7 +324,7 @@ impl Dirs {
             json!({
                 "name": name, "path": path, "origin": origin.name(), "state": state,
                 "code": error.code, "message": error.message, "violations": error.violations,
-                "last_error": error.message,
+                "last_error": error.message, "at": crate::log::now(),
             }),
         );
     }

@@ -594,9 +594,20 @@ impl Dirs {
     }
 
     pub(crate) fn module_status(&self) -> Vec<Value> {
+        self.module_views().0
+    }
+
+    /// The module rows three ways: the legacy rows `dirs` and `dirs_failed`
+    /// filter, the modules that serve (`modules`), and the refused modules
+    /// that serve nothing (`modules_failed`). A loaded module whose last
+    /// edit was refused still serves its previous version, so under
+    /// `modules` it keeps its serving state and carries the refusal as
+    /// `refused_edit`; the legacy row reports it `refused` as before.
+    fn module_views(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
         let programs = self.programs();
         let failures = lock(&self.module_rows);
         let loaded = lock(&self.loaded);
+        let mut serving = Vec::new();
         let mut rows: BTreeMap<&str, Value> = loaded.values().map(|module| {
             let mut processes: Vec<Value> = programs.iter().filter(|p| p["dir"] == module.name)
                 .cloned().collect();
@@ -637,24 +648,44 @@ impl Dirs {
                 }
                 row["last_error"] = refused["message"].clone();
             }
+            let mut current = row.clone();
             if let Some(refused) = failures.get(&module.path) {
                 for key in ["state", "code", "message", "violations", "last_error"] {
                     row[key] = refused[key].clone();
                 }
+                if refused["state"] == "refused" {
+                    current["refused_edit"] = json!({"code": refused["code"],
+                        "message": refused["message"], "violations": refused["violations"],
+                        "at": refused["at"]});
+                } else {
+                    current = row.clone();
+                }
             }
+            serving.push(current);
             (module.name.as_str(), row)
         }).collect();
+        let mut not_serving = Vec::new();
         for row in failures.values() {
-            if let Some(name) = row["name"].as_str() {
-                rows.entry(name).or_insert_with(|| row.clone());
+            if let Some(name) = row["name"].as_str()
+                && !rows.contains_key(name)
+            {
+                let mut legacy = row.clone();
+                if let Some(fields) = legacy.as_object_mut() {
+                    fields.remove("at");
+                }
+                if row["state"] == "refused" {
+                    not_serving.push(row.clone());
+                }
+                rows.insert(name, legacy);
             }
         }
-        rows.into_values().collect()
+        (rows.into_values().collect(), serving, not_serving)
     }
 
-    /// Preserve the existing directory lists and add process state.
+    /// The legacy lists (`loaded`, `failed`) as before, the module lists
+    /// (`modules`, `modules_failed`, wire 3.10), and the change levels.
     pub(crate) fn status(&self) -> Value {
-        let rows = self.module_status();
+        let (rows, modules, modules_failed) = self.module_views();
         let loaded: BTreeSet<String> = lock(&self.loaded).keys().cloned().collect();
         let failed: Vec<_> = rows
             .iter()
@@ -668,7 +699,8 @@ impl Dirs {
                     .is_some_and(|name| loaded.contains(name))
             })
             .collect();
-        json!({"loaded": loaded, "failed": failed, "changes": lock(&self.changes).to_json()})
+        json!({"loaded": loaded, "failed": failed, "modules": modules,
+            "modules_failed": modules_failed, "changes": lock(&self.changes).to_json()})
     }
 
     /// Every directory program's last state, for `kernel.health`.
