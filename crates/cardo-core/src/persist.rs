@@ -404,15 +404,19 @@ pub fn lock_destination(path: &Path) -> io::Result<File> {
 /// The lock for a graph file is `<lock dir>/<fnv-1a 64 of its normalized
 /// path>.lock`, so every process of the user (any kernel, any root, the
 /// CLI) finds the same lock for the same file and nothing is left beside
-/// it. The lock file outlives the lock on purpose: unlinking it on release
-/// would let a waiter lock an orphaned inode while a newcomer locks a new
-/// one. Without HOME the lock falls back to `<path>.lock`; a process with
-/// HOME and one without do not exclude each other (unsupported).
+/// it. The lock file outlives the lock, and [`sweep_locks`] removes ones
+/// nobody holds once they are a week old. A lock is taken only when the path
+/// still names the file that was locked: a sweep may unlink a file between
+/// another process's open and its lock, and that process then retries on a
+/// fresh file rather than holding an orphaned inode. Without HOME the lock
+/// falls back to `<path>.lock`; a process with HOME and one without do not
+/// exclude each other (unsupported).
 fn lock_path(path: &Path) -> io::Result<File> {
     let identity = normalize_path(path);
     let lock = match lock_dir() {
         Some(dir) => {
             fs::create_dir_all(&dir)?;
+            sweep_locks_daily(&dir);
             dir.join(format!(
                 "{:016x}.lock",
                 fnv1a64(identity.as_os_str().as_encoded_bytes())
@@ -424,14 +428,86 @@ fn lock_path(path: &Path) -> io::Result<File> {
             PathBuf::from(name)
         }
     };
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(lock)?;
-    file.try_lock().map_err(io::Error::other)?;
-    Ok(file)
+    loop {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock)?;
+        file.try_lock().map_err(io::Error::other)?;
+        if same_file(&file, &lock) {
+            return Ok(file);
+        }
+    }
+}
+
+/// Whether `path` still names the open `file` (same device and inode).
+fn same_file(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), fs::metadata(path)) {
+        (Ok(held), Ok(named)) => held.dev() == named.dev() && held.ino() == named.ino(),
+        _ => false,
+    }
+}
+
+/// Removes the `.lock` files in `dir` that nobody holds and that were last
+/// modified more than `older_than` ago, and returns how many it removed. Each
+/// is unlinked while this process holds it, so a holder never loses its
+/// lock, and a process that opened it just before is sent to a fresh file by
+/// [`lock_path`]'s same-file check.
+pub fn sweep_locks(dir: &Path, older_than: std::time::Duration) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "lock") {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > older_than);
+        if !old {
+            continue;
+        }
+        let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
+            continue;
+        };
+        if file.try_lock().is_ok() && same_file(&file, &path) && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// At most once a day per user, on a thread of its own so no start waits
+/// for it: a week-old lock nobody holds is removed. `.swept`'s mtime marks
+/// the last sweep.
+fn sweep_locks_daily(dir: &Path) {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    let marker = dir.join(".swept");
+    let due = fs::metadata(&marker)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|at| std::time::SystemTime::now().duration_since(at).ok())
+        .is_none_or(|age| age > DAY);
+    if !due {
+        return;
+    }
+    STARTED.call_once(|| {
+        let dir = dir.to_path_buf();
+        let _ = File::create(&marker);
+        let _ = std::thread::Builder::new()
+            .name("cardo-lock-sweep".into())
+            .spawn(move || sweep_locks(&dir, 7 * DAY));
+    });
 }
 
 /// `~/.cache/cardo/locks`: per user and independent of any app root. Not

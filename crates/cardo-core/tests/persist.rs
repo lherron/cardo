@@ -374,3 +374,37 @@ fn a_graph_lock_leaves_nothing_beside_the_graph_and_excludes_every_spelling() {
     // A destination whose directory is missing still refuses, as the write would.
     assert!(persist::lock_destination(&dir.join("missing/x.json")).is_err());
 }
+
+/// A lock file nobody holds is swept once it is old enough; a held one and a
+/// young one stay, and a holder keeps its lock.
+#[test]
+fn a_lock_sweep_removes_only_old_locks_nobody_holds() {
+    let dir = dir();
+    let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    let aged = std::time::SystemTime::now() - week - std::time::Duration::from_secs(60);
+    let make = |name: &str, old: bool| {
+        let path = dir.join(name);
+        let file = fs::File::create(&path).unwrap();
+        if old {
+            file.set_modified(aged).unwrap();
+        }
+        path
+    };
+    let stale = make("a.lock", true);
+    let held_path = make("b.lock", true);
+    let young = make("c.lock", false);
+    let other = make("d.txt", true);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&held_path)
+        .unwrap();
+    held.try_lock().unwrap();
+
+    assert_eq!(persist::sweep_locks(&dir, week), 1);
+    assert!(!stale.exists(), "an old lock nobody holds is removed");
+    assert!(held_path.exists(), "a held lock stays");
+    assert!(young.exists(), "a young lock stays");
+    assert!(other.exists(), "only .lock files are swept");
+    assert!(held.try_lock().is_ok(), "the holder still holds its lock");
+}
