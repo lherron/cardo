@@ -23,6 +23,11 @@ pub(super) enum Mode {
         /// The last confirmed saved content, never exposed. `None`: no
         /// content of this graph has been confirmed saved.
         baseline: Option<GraphData>,
+        /// A graph opened with no source (fresh, or from `initial` content)
+        /// and never saved: its content at open. Until the first authored
+        /// change it reads clean, since nothing is lost by closing it.
+        /// `None` once saved, and for a graph read from a source.
+        pristine: Option<GraphData>,
     },
     PerCommit {
         path: PathBuf,
@@ -108,12 +113,14 @@ impl Backing {
             Mode::ExplicitSave {
                 destination,
                 baseline,
+                pristine,
             } => PersistenceReadback::ExplicitSave {
                 active_destination: destination.as_ref().map(|d| d.given.display().to_string()),
                 saved_revision: baseline.as_ref().map(GraphData::revision),
                 dirty: baseline
                     .as_ref()
-                    .is_none_or(|saved| !same_authored(graph, saved)),
+                    .or(pristine.as_ref())
+                    .is_none_or(|reference| !same_authored(graph, reference)),
             },
             Mode::PerCommit { path } => PersistenceReadback::PerCommit {
                 active_destination: path.display().to_string(),

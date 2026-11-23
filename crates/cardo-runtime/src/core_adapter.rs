@@ -1793,6 +1793,9 @@ where
                             .map(graph_files::Destination::new);
                         // Only a source read at the destination itself is a
                         // confirmed save there (wire v3 §8.1.1).
+                        // A graph with no source has lost nothing until it is
+                        // first edited; one read from elsewhere is unsaved here.
+                        let pristine = (args.source.is_none()).then(|| graph.graph_data().clone());
                         let baseline = match (&destination, source_content) {
                             (Some(destination), Some((source, content)))
                                 if destination.identity == source =>
@@ -1804,6 +1807,7 @@ where
                         graph_files::Mode::ExplicitSave {
                             destination,
                             baseline,
+                            pristine,
                         }
                     }
                     Durability::PerCommit { path } => {
@@ -2186,6 +2190,7 @@ where
                         backing.mode = graph_files::Mode::ExplicitSave {
                             destination: Some(target.clone()),
                             baseline: Some(graph.graph_data().clone()),
+                            pristine: None,
                         };
                         changes.push(Self::change(
                             ChangeKind::PersistenceChanged,
