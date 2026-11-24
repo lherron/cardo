@@ -45,20 +45,21 @@ cardo runs no agent. These crates govern the *effects* of agent tool calls.
   - `turn` is optional: a caller with no turn id is keyed by (conversation, call).
   - A product mints the call id itself for callers with no provider call id.
   - The primary key uses `turn` = `""` when it is absent. Serde `default` + `skip_serializing_if = "Option::is_none"`, so a record without a correlation serializes exactly as it did before the field existed.
-- **A table `action_correlations`** with `conversation, turn, call` as the primary key and an `action_id` column. The row is written in the **same transaction** as the action's `Proposed` event (`SqliteActionStore::append`).
+- **The correlation is three columns of the action's own row** (`conversation`, `turn`, `call`, unique together), written in the **same transaction** as its `Proposed` record (`SqliteActionStore::append`). Each part is at most 1 KiB (`CORRELATION_PART_LIMIT`); a longer one is refused `invalid_input` before anything is written.
 - **One live action per correlation.** A second new action under a held correlation fails that insert and is refused `correlation_conflict` (§3.3 says how the wire answers it).
 - **The correlation is recorded by the host at admission** from values the product adapter supplies (`HostExecutor::invoke_correlated`, `HostClient::try_invoke_correlated`, `DelegatedExecutionHost::admit_correlated`). **It is never read back from the agent provider for reconciliation**: a provider's own record of an interrupted turn need not hold the host-facing call id. The product's receipt lookup (`CapabilityProvider::reconcile`) is the reconciliation authority.
 
-**Retention:**
-- The correlation row lives exactly as long as its action record. When `SqliteActionStore::retire` removes a terminal record, the same transaction deletes its correlation row.
-- Pending and uncertain records are never retired, so their correlations never retire either.
-- Correlation metadata is therefore bounded by the same limits as the records: 10,000 terminals / 7 days, inside the 256 MiB action-journal budget. The budget counts the SQLite database, WAL and shared-memory file. Compaction vacuums first and then checkpoints with truncation before measuring storage again. There are no correlation tombstones.
+**Retention.** The correlation lives exactly as long as its record, because it is the record's row. A record leaves the journal in two ways, and nothing else removes one:
+- **Age.** A finished (`Refused`, `Delivered`) or `DeliveryPending` record is retired 7 days after its last change (`ACTION_RETENTION_MS`), confirmed or not. A caller that reconnects has 7 days to collect a result. `Deferred` and `OutcomeUncertain` records are not aged.
+- **Pressure.** The cap (`ACTION_JOURNAL_LIMIT`, 1 GiB) is where eviction starts, not a bound on the file. When the journal's used bytes (`(page_count − freelist_count) × page_size`; the WAL is not data) pass 90% of it, a pass frees up to 16 MiB in one transaction. It takes from the caller (`caller_id`) holding the most bytes, oldest first: its finished records, then its `DeliveryPending`, `Deferred` and `OutcomeUncertain` records. A smaller caller loses nothing while a larger one has something to give. A parked record (`Deferred`, `DeliveryPending`, `OutcomeUncertain`) is taken only when it has not changed for an hour (`PARKED_IDLE_MS`).
+
+In-flight records (`Proposed`, `DispatchPrepared`, `Running`, `OutcomeKnown`) are never evicted or aged, and the pass does not run during recovery. If nothing evictable is left the file grows past the cap, and `journal.stats` says so. Nothing is ever refused for space. There is no VACUUM; deleted rows' pages are reused. There are no tombstones and no history table: each record carries its own transition log (version, status, sequence and time of each step; `HostExecutor::ledger_history`), and after a record is retired its id is `unknown_action`.
 
 **Replay guarantee, bounded explicitly:**
 - A re-propose whose correlation resolves to a live record is answered from the record (§3.3).
 - A correlation whose record has been retired is unknown, and a re-propose is a new proposal.
 
-That last case is outside the guarantee by design. It is reachable: `SqliteActionStore::reclaim_actions` also retires terminals under byte pressure.
+That last case is outside the guarantee by design. It is reachable by age, by pressure, and by a store replacement (§3.5).
 
 ### 3.3 Operations
 All ops take closed schemas (unknown or missing fields → `invalid_input`). An unknown op refuses `unknown_operation`. A host refusal is `HostError {code, message}` (`cardo-agent-contracts`), with no `details` member: a product with structured refusal fields has nowhere but `message` to carry them across agent.sock, and the protocol 3 structured-data check (wire v3 §15) doesn't see this path. A product that needs structured refusals sends that write as an operation on the kernel's protocol 3 socket instead.
@@ -77,6 +78,7 @@ Every result that carries a record also carries `outcome_sequence` when the reco
 | `action.reconcile` | `{action_id}` | `{record, outcome_sequence?}`. Runs `HostExecutor::reconcile_uncertain` on an `OutcomeUncertain` record; only `effect_confirmed` advances it, through `OutcomeKnown` to `DeliveryPending`. Refusals: `not_uncertain`; `reconciliation_unavailable` when the descriptor declares `ReconciliationKind::None`. |
 | `action.lookup` | `{action_id}` or `{correlation}` | `{record, outcome_sequence?}`, or `unknown_action` |
 | `action.unresolved` | `{}` | `{records}`: **every non-terminal record** (status not `Refused`/`Delivered`), exactly `ActionStore::list_pending` |
+| `journal.stats` | `{}` | `JournalStats`, exactly `HostExecutor::journal_stats` (§3.5): durability, every store replacement, cap and used bytes, record counts by group, evictions, recovery failures, dropped event writes, one row per caller. |
 | `events.subscribe` | `{}`, and only as the first request on a connection (otherwise `invalid_input`) | `{}`, then one `{"event": HostEvent}` line per event with `EventBus` semantics: bounded, durable before fan-out, and `Gap` markers for coalesced progress. Any later request on that connection refuses `connection_subscribed`. |
 
 `action.propose` has three result shapes:
@@ -112,6 +114,14 @@ A dispatch token is one-use (`DelegatedExecutionHost::consume`).
 - Until that point the record stays `DeliveryPending` and is listed by `unresolved`. On the wire, a route-host action is left `DeliveryPending` with no delivery attempt (`DeliveryDirective::Await`).
 
 ### 3.5 Recovery
+**The journal fails open.** One workspace has one store (`WorkspaceControl`): the executor, the delegated host and every handle share one connection to each file under `run_root/host/`.
+- **A store error while running** (any SQLite or I/O error on a read or a write, including a lock wait over 5 s) sets the file aside as `action-journal.broken-<ms>.sqlite3`, with its WAL and its `captures` directory, and opens a fresh file. The newest three broken files are kept. If no fresh file can be created, the store continues in memory with the same schema and a 64 MiB cap (`MEMORY_JOURNAL_LIMIT`).
+- The call that hit the error returns it. Actions in flight at that instant end as they would in a crash: their next transition finds no record and is refused `invalid_transition`, so their callers see an error. Every later action proceeds normally. Logic refusals (`invalid_transition`, `correlation_conflict`, `invalid_input`) are not store errors.
+- **At start**, a file that cannot be opened is set aside the same way, and a file not stamped `PRAGMA user_version = 1` is set aside as `action-journal.v<N>-<ms>.sqlite3` (`host-event-journal.v<N>-<ms>.sqlite3`). Nothing is migrated: the host starts fresh. A set-aside file stays readable with `sqlite3`; the running host never reads it.
+- A capture that cannot be written is omitted (`omission_reason: "capture_write_failed"`); it does not fail the action.
+- **The host-event journal** is a ring of the newest 50,000 events (`HOST_EVENT_RING`), deleted by sequence range in the append transaction, whatever their kind. Its sequence continues from the stored maximum at open. It follows the same replacement rule, and a failed event write never fails the action that caused it (`event_writes_dropped`).
+- **Stats** (`HostExecutor::journal_stats`, `journal.stats`) show every replacement with its reason, time and set-aside path, and whether the store is in memory. The signals worth a warning are: a replacement; the store in memory; used bytes over the cap; a parked record evicted under pressure; a caller evicted under pressure in the last hour. Cardo reports; the embedder decides what to warn on.
+
 **On store reopen.** Three functions, each containing the one before it. Every step uses a transition `valid_transition` (`journal.rs`) allows.
 - `SqliteActionStore::reopen` applies the dispositions that need no projector: `Proposed`, `DispatchPrepared` and `Running`.
 - `HostExecutor::reopen` calls it, then moves each `OutcomeKnown` record to `DeliveryPending` with its projection rebuilt (below).
@@ -130,8 +140,10 @@ A dispatch token is one-use (`DelegatedExecutionHost::consume`).
 **Rebuilding an `OutcomeKnown` projection at reopen** (`HostExecutor::rebuild_known`). `provider_outcome.value` is persisted sanitized, so reopen first recovers the original bytes (`SqliteActionStore::rehydrate_provider_output`):
 - **Inline value** (≤ 64 KiB): project it through the ordinary path (`HostExecutor::project_known`).
 - **Captured value:** rehydrate the original bytes from the content-addressed capture, then project through the ordinary path.
-- **Omitted value** (above the 1 MiB capture limit): the `effect_known_capture_omitted` projection.
-- **Capability no longer in the catalog:** the projection is `{"status": "delivery_failed", "code": "capability_missing"}`.
+- **Omitted value** (above the 1 MiB capture limit), or a capture that is missing or corrupt: the `effect_known_capture_omitted` projection.
+- **Capability no longer in the catalog:** the projection is `{"status": "delivery_failed", "code": "capability_missing"}`. A catalog that errors gives the same shape with the catalog's code, and the record is counted as a recovery failure.
+
+**Each record is recovered on its own.** A record whose recovery fails is left parked with the reason and counted (`JournalStats::recovery_failures`); `recover` does not return its error.
 
 A storage marker is never validated or projected as if it were provider output.
 
@@ -140,8 +152,8 @@ A storage marker is never validated or projected as if it were provider output.
 - `HostExecutor::recover` calls `reconcile_uncertain` for every `OutcomeUncertain` record whose descriptor declares a `reconciliation` other than `None`.
   - The reference host and Foundry's kernel call `recover` at startup, and `action.reconcile` re-triggers one record.
   - Arris calls `reconcile_uncertain` itself, in its reset ladder (`arris-codex-adapter`, `lifecycle.rs`).
-- Records whose kind is `None`, or whose lookup does not confirm, stay `OutcomeUncertain` as durable evidence. They are listed and surfaced, and never replayed.
-- They are not retired. The count is bounded by the number of crashes that land mid-effect; there is no manual-acknowledge transition.
+- Records whose kind is `None`, or whose lookup does not confirm, stay `OutcomeUncertain` as durable evidence. They are listed and surfaced, and never replayed. A lookup that errors during `recover` leaves the record `OutcomeUncertain` with reconciliation `recovery_failed` and the error as its evidence.
+- They are not aged. They leave only under pressure, and only after an hour unchanged; there is no manual-acknowledge transition.
 
 **When the executor restarted but the journal owner did not** (a wire client reconnecting to a live host). The caller settles from `unresolved` using only `action_id`:
 
