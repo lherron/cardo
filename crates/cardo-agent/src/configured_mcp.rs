@@ -11,15 +11,15 @@ use crate::events::EventBus;
 use crate::journal::SqliteActionStore;
 use crate::rules;
 use crate::{
-    ControlState, HostConfiguration, HostHandle, fresh_action_id, now_ms, require_live,
-    retired_terminal_error,
+    ControlState, HostConfiguration, HostHandle, Journal, fresh_action_id, lock_journal, now_ms,
+    require_live,
 };
 use cardo_agent_contracts::*;
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -195,17 +195,25 @@ fn verify(
 #[derive(Clone)]
 pub struct WorkspaceControl {
     pub(crate) run_root: PathBuf,
+    /// The workspace's one journal: one connection to each file, so a store
+    /// replacement is seen by every route at once.
+    pub(crate) journal: Journal,
     pub(crate) state: Arc<ControlState>,
     pub(crate) slot: Arc<SlotGate>,
     pub(crate) events: Arc<Mutex<EventBus>>,
 }
 
 impl WorkspaceControl {
+    /// Opens the workspace's journal under `run_root/host/`. Never fails: a
+    /// journal that cannot be opened is set aside (cardo-agent v1 §3.5).
     pub fn new(run_root: impl AsRef<Path>, configuration: HostConfiguration) -> Self {
         let initial_turn = configuration.turn_id.clone();
+        let journal = SqliteActionStore::open(run_root.as_ref());
+        let events = EventBus::starting_at(journal.next_event_sequence());
         Self {
             run_root: run_root.as_ref().to_path_buf(),
-            events: Arc::new(Mutex::new(EventBus::default())),
+            journal: Arc::new(Mutex::new(journal)),
+            events: Arc::new(Mutex::new(events)),
             state: Arc::new(ControlState {
                 workspace_id: configuration.workspace_id,
                 actor_instance_id: Mutex::new(configuration.actor_instance_id),
@@ -243,7 +251,7 @@ pub struct DelegatedExecutionHost {
     admission: Arc<dyn Admission>,
     projector: Arc<dyn ResultProjector>,
     reconciler: Mutex<Option<Box<dyn CapabilityProvider + Send>>>,
-    journal: Mutex<SqliteActionStore>,
+    journal: Journal,
     events: Arc<Mutex<EventBus>>,
     state: Arc<ControlState>,
     slot: Arc<SlotGate>,
@@ -280,14 +288,13 @@ impl DelegatedExecutionHost {
         projector: Arc<dyn ResultProjector>,
         reconciler: Option<Box<dyn CapabilityProvider + Send>>,
     ) -> HostResult<Self> {
-        let journal = SqliteActionStore::open(&workspace.run_root)?;
         Ok(Self {
             run_root: workspace.run_root,
             catalog,
             admission,
             projector,
             reconciler: Mutex::new(reconciler),
-            journal: Mutex::new(journal),
+            journal: workspace.journal,
             events: workspace.events,
             state: workspace.state,
             slot: workspace.slot,
@@ -296,9 +303,13 @@ impl DelegatedExecutionHost {
 
     pub fn handle(&self) -> HostHandle {
         HostHandle {
-            run_root: self.run_root.clone(),
+            journal: self.journal.clone(),
             state: self.state.clone(),
         }
+    }
+
+    fn journal(&self) -> MutexGuard<'_, SqliteActionStore> {
+        lock_journal(&self.journal)
     }
 
     pub fn run_root(&self) -> &Path {
@@ -311,44 +322,24 @@ impl DelegatedExecutionHost {
         self.slot.holder()
     }
 
+    /// The live record; a retired action is unknown (`None`).
     pub fn inspect(&self, action_id: &ActionId) -> HostResult<Option<ActionRecord>> {
-        let journal = self.journal.lock().expect("journal mutex");
-        if let Some(record) = journal.inspect(action_id)? {
-            return Ok(Some(record));
-        }
-        if let Some(retired) = journal.retired(action_id)? {
-            return Err(retired_terminal_error(action_id, retired.status));
-        }
-        Ok(None)
+        self.journal().inspect(action_id)
     }
 
-    /// Read the compact durable fact for a terminal configured-MCP action
-    /// after its full record has retired.
-    pub fn inspect_retired_action(
-        &self,
-        action_id: &ActionId,
-    ) -> HostResult<Option<RetiredActionRecord>> {
-        self.journal
-            .lock()
-            .expect("journal mutex")
-            .retired(action_id)
-    }
-
-    pub fn history(&self, action_id: &ActionId) -> HostResult<Vec<ActionRecord>> {
-        self.journal
-            .lock()
-            .expect("journal mutex")
-            .history(action_id)
+    /// The record's transition log, oldest first.
+    pub fn history(&self, action_id: &ActionId) -> HostResult<Vec<ActionTransition>> {
+        self.journal().history(action_id)
     }
 
     pub fn pending(&self) -> HostResult<Vec<ActionRecord>> {
-        self.journal.lock().expect("journal mutex").list_pending()
+        self.journal().list_pending()
     }
 
     /// Applies the durable restart rule to unresolved dispatches without
     /// replaying their provider operation.
     pub fn reopen(&self) -> HostResult<Vec<ActionRecord>> {
-        self.journal.lock().expect("journal mutex").reopen()
+        self.journal().reopen()
     }
 
     /// Current generation to capture when constructing a resident proposal.
@@ -432,8 +423,20 @@ impl DelegatedExecutionHost {
     // --- internals ---
 
     fn require(&self, action_id: &ActionId) -> HostResult<ActionRecord> {
-        let journal = self.journal.lock().expect("journal mutex");
-        require_live(&journal, action_id)
+        let found = require_live(&self.journal(), action_id);
+        if found.is_err() {
+            self.release_if_lost(action_id);
+        }
+        found
+    }
+
+    /// An action whose record is no longer in the journal (its file was
+    /// replaced after a store error) can never complete. Its dispatch slot
+    /// is freed so the next action proceeds (spec §3.2).
+    fn release_if_lost(&self, action_id: &ActionId) {
+        if matches!(self.journal().inspect(action_id), Ok(None)) {
+            self.slot.release_action(action_id);
+        }
     }
 
     fn transition(
@@ -444,8 +447,16 @@ impl DelegatedExecutionHost {
         record.record_version += 1;
         record.updated_at_ms = now_ms();
         record.status = status;
-        let mut journal = self.journal.lock().expect("journal mutex");
-        let record = journal.append(record)?;
+        let action_id = record.action_id.clone();
+        let mut journal = self.journal();
+        let record = match journal.append(record) {
+            Ok(record) => record,
+            Err(error) => {
+                drop(journal);
+                self.release_if_lost(&action_id);
+                return Err(error);
+            }
+        };
         let mut events = self.events.lock().expect("events mutex");
         let event = events.next_action_event(record.action_id.clone(), record.status);
         events.publish_durable(&mut journal, event)?;
@@ -663,7 +674,7 @@ impl DelegatedExecutionHost {
             correlation,
             outcome_sequence: None,
         };
-        let mut journal = self.journal.lock().expect("journal mutex");
+        let mut journal = self.journal();
         let record = journal.append(record)?;
         let mut events = self.events.lock().expect("events mutex");
         let event = events.next_action_event(record.action_id.clone(), record.status);
@@ -886,13 +897,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
                 "only an acknowledged outcome can be delivered",
             ));
         }
-        // The record carries its OutcomeKnown sequence; a record written
-        // before it did falls back to its history.
-        let expected = match record.outcome_sequence {
-            Some(sequence) => Some(sequence),
-            None => self.outcome_sequence(action_id)?,
-        };
-        if expected != Some(outcome_sequence) {
+        if record.outcome_sequence != Some(outcome_sequence) {
             return Err(HostError::new(
                 "stale_outcome_sequence",
                 "the acknowledged outcome sequence is not this action's",
@@ -975,20 +980,6 @@ impl DelegatedExecutionHost {
         self.transition(record, ActionStatus::Refused)?;
         self.slot.release_action(&action_id);
         Ok(ConsumeOutcome::Refused { refusal })
-    }
-
-    fn outcome_sequence(&self, action_id: &ActionId) -> HostResult<Option<u64>> {
-        Ok(self
-            .history(action_id)?
-            .iter()
-            .rev()
-            .find(|record| {
-                matches!(
-                    record.status,
-                    ActionStatus::OutcomeKnown | ActionStatus::OutcomeUncertain
-                )
-            })
-            .map(|record| record.sequence))
     }
 }
 
@@ -1213,9 +1204,11 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
     }
 
+    // cardo-agent v1 §3.4/§3.5: a retired configured action is unknown, like
+    // one that never existed; there are no tombstones.
     #[test]
-    fn retired_terminal_is_distinct_from_an_unknown_configured_action() {
-        let (host, path) = host("retired-terminal", Rule::Refuse, false);
+    fn a_retired_configured_action_is_unknown() {
+        let (host, path) = host("retired-unknown", Rule::Refuse, false);
         let AdmissionOutcome::Refused {
             action_id: Some(action_id),
             ..
@@ -1227,47 +1220,23 @@ mod tests {
             rusqlite::Connection::open(path.join("host/action-journal.sqlite3")).unwrap();
         connection
             .execute(
-                "UPDATE action_records SET terminal_at_ms=0 WHERE action_id=?1",
+                "UPDATE actions SET updated_at_ms = 0 WHERE action_id = ?1",
                 [action_id.as_str()],
             )
             .unwrap();
         drop(connection);
+        // The next new action ages the week-old refusal out.
         let _ = host.admit(proposal()).unwrap();
         assert_eq!(
             host.readmit(&action_id, 2).unwrap_err().code,
-            "retired_terminal"
+            "unknown_action"
         );
-        assert_eq!(
-            host.inspect(&action_id).unwrap_err().code,
-            "retired_terminal"
-        );
+        assert!(host.inspect(&action_id).unwrap().is_none());
         assert_eq!(
             host.reconcile(&action_id).unwrap_err().code,
-            "retired_terminal"
+            "unknown_action"
         );
-        let compact = host.inspect_retired_action(&action_id).unwrap().unwrap();
-        assert!(!compact.facts.externally_effected && !compact.facts.delivered);
-        assert!(compact.expires_at_ms > compact.retired_at_ms);
-        drop(host);
-        let descriptor = descriptor();
-        let reopened = DelegatedExecutionHost::open(
-            &path,
-            HostConfiguration {
-                workspace_id: WorkspaceId::parse("workspace:test").unwrap(),
-                actor_instance_id: Some(ActorInstanceId::parse("actor-instance:test").unwrap()),
-                turn_id: Some(TurnId::parse("turn:test").unwrap()),
-                provider: descriptor.provider.clone(),
-            },
-            Arc::new(Catalog(descriptor)),
-            Arc::new(Policy(Rule::Refuse)),
-            Arc::new(Projector),
-            Some(Box::new(ReceiptLookup { confirmed: false })),
-        )
-        .unwrap();
-        assert_eq!(
-            reopened.inspect_retired_action(&action_id).unwrap(),
-            Some(compact)
-        );
+        let reopened = host;
         let never = ActionId::parse("action:never-known").unwrap();
         assert_eq!(
             reopened.readmit(&never, 1).unwrap_err().code,
@@ -1331,6 +1300,36 @@ mod tests {
             "resume must rerun the pre-dispatch fences, saw {repeated:?}"
         );
         assert_eq!(authorization.action_id, action_id);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    // Spec §3.2: a store error mid-dispatch costs that action only. Its
+    // record went with the old file, so it releases the serial slot and the
+    // next admission is authorized at once.
+    #[test]
+    fn a_store_error_mid_dispatch_frees_the_serial_slot() {
+        let (host, path) = host("store-error-slot", Rule::Proceed, false);
+        let AdmissionOutcome::Authorized { authorization } = host.admit(proposal()).unwrap() else {
+            panic!("expected an authorization");
+        };
+        assert!(matches!(
+            host.consume(&authorization).unwrap(),
+            ConsumeOutcome::Ready { .. }
+        ));
+        host.journal().break_for_test();
+        let outcome = DelegatedCallOutcome::Completed {
+            value: json!({"name": "note"}),
+            is_error: false,
+        };
+        assert!(host.complete(&authorization, outcome).is_err());
+        assert_eq!(host.slot_holder(), None);
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            host.admit(proposal()).unwrap(),
+            AdmissionOutcome::Authorized { .. }
+        ));
+        assert!(started.elapsed() < SLOT_WAIT / 2);
+        assert_eq!(host.journal().stats().replacements.len(), 1);
         std::fs::remove_dir_all(path).unwrap();
     }
 
@@ -2062,7 +2061,7 @@ mod shared_workspace_tests {
         .sum();
 
         // Reopen the journal independently of either host.
-        let store = SqliteActionStore::open(&root).unwrap();
+        let store = SqliteActionStore::open(&root);
         let events = store.replay_host_events().unwrap();
         let sequences: Vec<u64> = events
             .iter()
@@ -2120,6 +2119,13 @@ mod shared_workspace_tests {
             )
             .unwrap();
         assert_eq!(another.run_root(), pair.executor.run_root());
+        // One store per workspace: every route holds the same connection, so
+        // a store replacement is seen by all of them at once (spec §3.2).
+        assert!(Arc::ptr_eq(
+            &pair.configured.journal,
+            &pair.executor.journal
+        ));
+        assert!(Arc::ptr_eq(&another.journal, &pair.executor.journal));
         release(&pair);
         std::fs::remove_dir_all(pair.root).unwrap();
     }

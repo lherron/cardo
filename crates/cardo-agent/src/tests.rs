@@ -276,7 +276,7 @@ fn defer_reopens_and_only_host_resume_dispatches() {
     assert_eq!(deferred.status, ActionStatus::Deferred);
     assert_eq!(deferred.deferred_owner.as_deref(), Some("host"));
     drop(host);
-    let mut reopened = SqliteActionStore::open(&path).unwrap();
+    let mut reopened = SqliteActionStore::open(&path);
     assert_eq!(reopened.reopen().unwrap()[0].status, ActionStatus::Deferred);
     drop(reopened);
     let host = executor(&path, Arc::new(PassingAdmission), calls.clone());
@@ -310,7 +310,7 @@ fn delivery_retry_never_reinvokes_provider() {
     assert_eq!(pending.status, ActionStatus::DeliveryPending);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     drop(host);
-    let mut reopened = SqliteActionStore::open(&path).unwrap();
+    let mut reopened = SqliteActionStore::open(&path);
     assert_eq!(
         reopened.reopen().unwrap()[0].status,
         ActionStatus::DeliveryPending
@@ -337,7 +337,7 @@ fn running_reopens_as_uncertain_without_replay() {
     assert_eq!(error.code, "injected_crash_window");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     drop(host);
-    let mut reopened = SqliteActionStore::open(&path).unwrap();
+    let mut reopened = SqliteActionStore::open(&path);
     let records = reopened.reopen().unwrap();
     assert_eq!(records[0].status, ActionStatus::OutcomeUncertain);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -424,7 +424,7 @@ fn confirmed_reconciliation_enters_delivery_pending_and_redelivers_without_reinv
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     drop(host);
 
-    let mut store = SqliteActionStore::open(&path).unwrap();
+    let mut store = SqliteActionStore::open(&path);
     let uncertain = store.reopen().unwrap().remove(0);
     drop(store);
 
@@ -481,7 +481,7 @@ fn uncertain_reconciliation_appends_its_evidence_durably() {
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     drop(host);
 
-    let mut store = SqliteActionStore::open(&path).unwrap();
+    let mut store = SqliteActionStore::open(&path);
     let uncertain = store.reopen().unwrap().remove(0);
     let history_before = store.history(&uncertain.action_id).unwrap().len();
     drop(store);
@@ -502,7 +502,7 @@ fn uncertain_reconciliation_appends_its_evidence_durably() {
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     drop(host);
 
-    let reopened = SqliteActionStore::open(&path).unwrap();
+    let reopened = SqliteActionStore::open(&path);
     let durable = reopened.inspect(&uncertain.action_id).unwrap().unwrap();
     assert_eq!(
         reopened.history(&uncertain.action_id).unwrap().len(),
@@ -518,7 +518,7 @@ fn uncertain_reconciliation_appends_its_evidence_durably() {
 #[test]
 fn event_pressure_coalesces_with_durable_gap_and_terminal() {
     let path = root("events");
-    let mut store = SqliteActionStore::open(&path).unwrap();
+    let mut store = SqliteActionStore::open(&path);
     let mut bus = EventBus::default();
     let subscriber = bus.subscribe();
     for index in 0..10_000 {
@@ -1914,9 +1914,9 @@ fn oversized_invalid_effect_is_captured_once_and_its_effect_fact_survives() {
         .unwrap();
     assert_eq!(fact.disposition, "captured");
     assert!(fact.original_bytes > INLINE_PAYLOAD_LIMIT);
-    let store = SqliteActionStore::open(&path).unwrap();
+    let store = SqliteActionStore::open(&path);
     assert!(store.capture_bytes().unwrap() <= CAPTURE_TOTAL_LIMIT);
-    assert!(store.storage_bytes() <= ACTION_JOURNAL_LIMIT);
+    assert!(store.stats().used_bytes <= ACTION_JOURNAL_LIMIT);
     fs::remove_dir_all(path).unwrap();
 }
 
@@ -2004,227 +2004,58 @@ fn transformed_decision_is_bounded_on_disk_but_dispatches_the_original_value() {
         "decision and final request share one durable payload fact"
     );
     let database = rusqlite::Connection::open(path.join("host/action-journal.sqlite3")).unwrap();
-    for table in ["action_records", "action_events"] {
-        let mut statement = database
-            .prepare(&format!("SELECT record_json FROM {table}"))
-            .unwrap();
-        let rows: Vec<String> = statement
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            rows.iter()
-                .all(|row| row.len() as u64 <= INLINE_PAYLOAD_LIMIT)
-        );
-    }
+    let mut statement = database.prepare("SELECT record_json FROM actions").unwrap();
+    let rows: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
     assert!(
-        host.ledger_history(&returned.action_id)
-            .unwrap()
-            .iter()
-            .all(|record| match record.decision.as_ref() {
-                Some(Decision::Proceed { final_input, .. }) => {
-                    final_input["status"] == "payload_not_retained_in_history"
-                }
-                _ => true,
-            })
+        rows.iter()
+            .all(|row| row.len() as u64 <= INLINE_PAYLOAD_LIMIT)
     );
     fs::remove_dir_all(path).unwrap();
 }
 
+// cardo-agent v1 §3.5: each record carries its own transition log, version,
+// status, sequence and time for every step, and it survives reopen.
 #[test]
-fn history_rows_keep_only_the_facts_known_at_each_transition() {
-    let path = root("truthful-history");
+fn each_record_carries_its_own_transition_log() {
+    let path = root("transition-log");
     let host = executor(
         &path,
         Arc::new(PassingAdmission),
         Arc::new(AtomicUsize::new(0)),
     );
     let record = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
-    let history = host.ledger_history(&record.action_id).unwrap();
-    let proposed = history.first().unwrap();
-    assert_eq!(proposed.status, ActionStatus::Proposed);
-    assert!(!proposed.facts.externally_effected);
-    assert!(!proposed.facts.delivered);
-    assert!(proposed.provider_outcome.is_none());
-    assert!(proposed.delivered_projection.is_none());
-    let delivered = history.last().unwrap();
-    assert_eq!(delivered.status, ActionStatus::Delivered);
-    assert!(delivered.facts.externally_effected);
-    assert!(delivered.facts.delivered);
-    assert!(delivered.provider_outcome.is_some());
-    assert!(delivered.delivered_projection.is_some());
-    let sequence_and_status: Vec<_> = history
-        .iter()
-        .map(|record| (record.sequence, record.status, record.facts.clone()))
-        .collect();
+    let log = host.ledger_history(&record.action_id).unwrap();
+    assert_eq!(log.first().unwrap().status, ActionStatus::Proposed);
+    let last = log.last().unwrap();
+    assert_eq!(last.status, ActionStatus::Delivered);
+    assert_eq!(last.record_version, record.record_version);
+    assert_eq!(last.sequence, record.sequence);
+    assert!(
+        log.iter()
+            .enumerate()
+            .all(|(index, step)| step.record_version == index as u64 + 1)
+    );
+    assert!(
+        log.windows(2)
+            .all(|pair| pair[0].sequence < pair[1].sequence)
+    );
     drop(host);
-    let reopened = SqliteActionStore::open(&path).unwrap();
-    let restored = reopened.history(&record.action_id).unwrap();
-    assert_eq!(
-        restored
-            .iter()
-            .map(|record| (record.sequence, record.status, record.facts.clone()))
-            .collect::<Vec<_>>(),
-        sequence_and_status
-    );
+    let reopened = SqliteActionStore::open(&path);
+    assert_eq!(reopened.history(&record.action_id).unwrap(), log);
+    let never = ActionId::parse("action:never-known").unwrap();
+    assert!(reopened.history(&never).unwrap().is_empty());
     fs::remove_dir_all(path).unwrap();
 }
 
+// cardo-agent v1 §3.4: a finished or DeliveryPending record is retired a week
+// after its last change. Its id is then unknown, and its capture goes with it.
 #[test]
-fn legacy_migration_sanitizes_every_payload_field_with_the_shared_policy() {
-    let path = root("legacy-full-payload-migration");
-    let action_id = ActionId::parse("action:legacy-large").unwrap();
-    let mut record = ActionRecord {
-        action_id: action_id.clone(),
-        record_version: 2,
-        sequence: 1,
-        created_at_ms: 1,
-        updated_at_ms: 2,
-        status: ActionStatus::Delivered,
-        original_proposal: proposal(),
-        decision: None,
-        rule_observations: vec![],
-        final_request: None,
-        provider_outcome: Some(ProviderOutcome {
-            value: json!({"output":"o".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)}),
-            receipt: Some(json!({"receipt":"r".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)})),
-            effect_observed: true,
-        }),
-        reconciliation: Some(Reconciliation {
-            disposition: "effect_confirmed".into(),
-            evidence: Some(json!({"observation":"e".repeat((CAPTURE_LIMIT + 10) as usize)})),
-        }),
-        delivered_projection: Some(DeliveredProjection {
-            value: json!({"projection":"p".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)}),
-            capture_id: None,
-            truncated: false,
-        }),
-        delivery_attempts: vec![],
-        cancellation_observations: vec![],
-        deferred_owner: None,
-        facts: ActionFacts {
-            accepted: true,
-            committed: true,
-            saved: false,
-            externally_effected: true,
-            delivered: true,
-        },
-        payload_facts: vec![],
-        correlation: None,
-        outcome_sequence: None,
-    };
-    record.original_proposal.input =
-        json!({"request":"q".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)});
-    let mut proposed = record.clone();
-    proposed.record_version = 1;
-    proposed.updated_at_ms = 1;
-    proposed.status = ActionStatus::Proposed;
-    proposed.provider_outcome = None;
-    proposed.reconciliation = None;
-    proposed.delivered_projection = None;
-    proposed.facts = ActionFacts::default();
-    proposed.original_proposal.input =
-        json!({"request":"old".repeat((INLINE_PAYLOAD_LIMIT + 10) as usize)});
-    let host_dir = path.join("host");
-    fs::create_dir_all(&host_dir).unwrap();
-    let connection = rusqlite::Connection::open(host_dir.join("action-journal.sqlite3")).unwrap();
-    connection.execute_batch("CREATE TABLE action_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT NOT NULL, record_version INTEGER NOT NULL, status TEXT NOT NULL, record_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, UNIQUE(action_id, record_version));").unwrap();
-    connection.execute("INSERT INTO action_events(action_id,record_version,status,record_json,created_at_ms) VALUES(?1,?2,?3,?4,?5)", rusqlite::params![action_id.as_str(), 1i64, "Proposed", serde_json::to_string(&proposed).unwrap(), 1i64]).unwrap();
-    connection.execute("INSERT INTO action_events(action_id,record_version,status,record_json,created_at_ms) VALUES(?1,?2,?3,?4,?5)", rusqlite::params![action_id.as_str(), 2i64, "Delivered", serde_json::to_string(&record).unwrap(), 2i64]).unwrap();
-    drop(connection);
-    let store = SqliteActionStore::open(&path).unwrap();
-    let migrated = store.inspect(&action_id).unwrap().unwrap();
-    assert!(
-        migrated.facts.committed && migrated.facts.externally_effected && migrated.facts.delivered
-    );
-    assert_eq!(
-        migrated
-            .payload_facts
-            .iter()
-            .find(|fact| fact.field == "provider_output")
-            .unwrap()
-            .disposition,
-        "captured"
-    );
-    assert_eq!(
-        migrated
-            .payload_facts
-            .iter()
-            .find(|fact| fact.field == "provider_receipt")
-            .unwrap()
-            .disposition,
-        "captured"
-    );
-    assert_eq!(
-        migrated
-            .payload_facts
-            .iter()
-            .find(|fact| fact.field == "model_visible_capture")
-            .unwrap()
-            .disposition,
-        "captured"
-    );
-    assert_eq!(
-        migrated
-            .payload_facts
-            .iter()
-            .find(|fact| fact.field == "native_observation")
-            .unwrap()
-            .omission_reason
-            .as_deref(),
-        Some("omitted_over_capture_limit")
-    );
-    assert!(store.storage_bytes() <= ACTION_JOURNAL_LIMIT);
-    assert!(store.capture_bytes().unwrap() <= CAPTURE_TOTAL_LIMIT);
-    let history = store.history(&action_id).unwrap();
-    assert_eq!(history.len(), 2);
-    assert_eq!(history[0].status, ActionStatus::Proposed);
-    assert!(!history[0].facts.externally_effected);
-    assert!(history[0].provider_outcome.is_none());
-    let old_capture_sha = history[0].original_proposal.input["sha256"]
-        .as_str()
-        .unwrap();
-    assert!(
-        !path
-            .join("host/captures")
-            .join(format!("{old_capture_sha}.json"))
-            .exists(),
-        "migration GC removes capture bodies referenced only by compact history"
-    );
-    let current_capture = migrated
-        .payload_facts
-        .iter()
-        .find(|fact| fact.field == "request")
-        .unwrap()
-        .capture_id
-        .as_ref()
-        .unwrap();
-    assert!(
-        path.join("host/captures")
-            .join(format!(
-                "{}.json",
-                current_capture.as_str().trim_start_matches("capture:")
-            ))
-            .exists()
-    );
-    drop(store);
-    let reopened = SqliteActionStore::open(&path).unwrap();
-    assert_eq!(
-        reopened
-            .history(&action_id)
-            .unwrap()
-            .iter()
-            .map(|entry| entry.sequence)
-            .collect::<Vec<_>>(),
-        vec![1, 2]
-    );
-    fs::remove_dir_all(path).unwrap();
-}
-
-#[test]
-fn retired_captured_action_refuses_as_retired_terminal_not_unknown() {
-    let path = root("retired-capture");
+fn an_aged_captured_action_is_unknown_and_its_capture_goes_with_it() {
+    let path = root("aged-capture");
     let host = HostExecutor::open(
         &path,
         HostConfiguration {
@@ -2241,257 +2072,78 @@ fn retired_captured_action_refuses_as_retired_terminal_not_unknown() {
         Arc::new(Projector),
     )
     .unwrap();
-    let retired = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    let aged = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    let durable = host.inspect_ledger(&aged.action_id).unwrap().unwrap();
+    let capture = path
+        .join("host/captures")
+        .join(format!("{}.json", fact(&durable, "provider_output").sha256));
+    assert!(capture.exists());
     let connection = rusqlite::Connection::open(path.join("host/action-journal.sqlite3")).unwrap();
     connection
         .execute(
-            "UPDATE action_records SET terminal_at_ms=0 WHERE action_id=?1",
-            [retired.action_id.as_str()],
-        )
-        .unwrap();
-    drop(connection);
-    let _ = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
-    let error = host.retry_delivery(&retired.action_id).unwrap_err();
-    assert_eq!(error.code, "retired_terminal");
-    assert_eq!(
-        host.reconcile_uncertain(&retired.action_id)
-            .unwrap_err()
-            .code,
-        "retired_terminal"
-    );
-    assert_eq!(
-        host.inspect_ledger(&retired.action_id).unwrap_err().code,
-        "retired_terminal"
-    );
-    let compact = host
-        .inspect_retired_action(&retired.action_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(compact.facts, retired.facts);
-    assert!(compact.facts.externally_effected);
-    assert!(compact.expires_at_ms > compact.retired_at_ms);
-    let handle = host.handle();
-    drop(host);
-    let reopened_compact = handle
-        .inspect_retired_action(&retired.action_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(reopened_compact, compact);
-    let store = SqliteActionStore::open(&path).unwrap();
-    let tombstone = store.retired(&retired.action_id).unwrap().unwrap();
-    assert!(
-        tombstone
-            .payload_facts
-            .iter()
-            .all(|fact| fact.capture_id.is_none())
-    );
-    let expired_sha = tombstone
-        .payload_facts
-        .iter()
-        .find(|fact| fact.field == "provider_output")
-        .unwrap()
-        .sha256
-        .clone();
-    assert!(
-        !path
-            .join("host/captures")
-            .join(format!("{expired_sha}.json"))
-            .exists()
-    );
-    drop(store);
-    let reopened = SqliteActionStore::open(&path).unwrap();
-    assert!(reopened.retired(&retired.action_id).unwrap().is_some());
-    assert!(
-        tombstone
-            .payload_facts
-            .iter()
-            .any(|fact| fact.omission_reason.as_deref()
-                == Some("capture_expired_after_terminal_retirement"))
-    );
-    fs::remove_dir_all(path).unwrap();
-}
-
-#[test]
-fn legacy_host_events_move_idempotently_to_the_separate_journal_on_reopen() {
-    let path = root("legacy-host-events");
-    let host_dir = path.join("host");
-    fs::create_dir_all(&host_dir).unwrap();
-    let connection = rusqlite::Connection::open(host_dir.join("action-journal.sqlite3")).unwrap();
-    connection.execute_batch("CREATE TABLE action_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT NOT NULL, record_version INTEGER NOT NULL, status TEXT NOT NULL, record_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, UNIQUE(action_id, record_version)); CREATE TABLE host_events (sequence INTEGER PRIMARY KEY, event_json TEXT NOT NULL);").unwrap();
-    let event = HostEvent::Terminal {
-        sequence: 7,
-        name: "legacy_terminal".into(),
-    };
-    connection
-        .execute(
-            "INSERT INTO host_events(sequence,event_json) VALUES(?1,?2)",
-            rusqlite::params![7i64, serde_json::to_string(&event).unwrap()],
-        )
-        .unwrap();
-    drop(connection);
-    let store = SqliteActionStore::open(&path).unwrap();
-    assert_eq!(store.replay_host_events().unwrap(), vec![event.clone()]);
-    drop(store);
-    let reopened = SqliteActionStore::open(&path).unwrap();
-    assert_eq!(reopened.replay_host_events().unwrap(), vec![event]);
-    let legacy = rusqlite::Connection::open(path.join("host/action-journal.sqlite3")).unwrap();
-    let old_count: i64 = legacy
-        .query_row("SELECT COUNT(*) FROM host_events", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(old_count, 0);
-    fs::remove_dir_all(path).unwrap();
-}
-
-#[test]
-fn terminal_retirement_accepts_more_than_the_old_lifetime_limit() {
-    // The old host refused a new action once ACTION_RETENTION_LIMIT actions
-    // were retained. Retain exactly that many terminal actions (one real
-    // delivered action plus bulk copies of it, compact enough that the row
-    // ceiling, not the byte ceiling, governs), then invoke once more: it must
-    // deliver the action the old cap refused, and terminal retirement must
-    // bring the journal back within the row ceiling.
-    let path = root("sustained-terminal-retirement");
-    let calls = Arc::new(AtomicUsize::new(0));
-    let host = executor(&path, Arc::new(PassingAdmission), calls.clone());
-    let first = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
-    assert_eq!(first.status, ActionStatus::Delivered);
-    let store = SqliteActionStore::open(&path).unwrap();
-    let mut connection = rusqlite::Connection::open(store.path()).unwrap();
-    copy_terminal_action(
-        &mut connection,
-        first.action_id.as_str(),
-        ACTION_RETENTION_LIMIT - 1,
-    );
-    let records = |connection: &rusqlite::Connection| -> i64 {
-        connection
-            .query_row("SELECT COUNT(*) FROM action_records", [], |row| row.get(0))
-            .unwrap()
-    };
-    assert_eq!(records(&connection), ACTION_RETENTION_LIMIT as i64);
-
-    let beyond = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
-    assert_eq!(beyond.status, ActionStatus::Delivered);
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
-    let count = records(&connection);
-    assert!(
-        count <= ACTION_RETENTION_LIMIT as i64,
-        "terminal retirement must bring the journal back within the row ceiling: {count}"
-    );
-    let retired: i64 = connection
-        .query_row("SELECT COUNT(*) FROM action_tombstones", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert!(
-        retired > 0,
-        "sustained use must exercise terminal retirement"
-    );
-    assert!(store.storage_bytes() <= ACTION_JOURNAL_LIMIT);
-    fs::remove_dir_all(path).unwrap();
-}
-
-/// Adds `copies` terminal actions to the journal in one transaction, each a
-/// copy of `source`'s record and its latest journal event under a fresh action
-/// id and its own sequence, so a test can reach the retention limit without
-/// that many invokes.
-fn copy_terminal_action(connection: &mut rusqlite::Connection, source: &str, copies: u64) {
-    let tx = connection.transaction().unwrap();
-    let events: Vec<(i64, String, String, i64)> = {
-        let mut statement = tx
-            .prepare(
-                "SELECT record_version,status,record_json,created_at_ms FROM action_events WHERE action_id=?1 ORDER BY record_version DESC LIMIT 1",
-            )
-            .unwrap();
-        statement
-            .query_map([source], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    };
-    let (version, status, created, updated, terminal, record): (
-        i64,
-        String,
-        i64,
-        i64,
-        Option<i64>,
-        String,
-    ) = tx
-        .query_row(
-            "SELECT record_version,status,created_at_ms,updated_at_ms,terminal_at_ms,record_json FROM action_records WHERE action_id=?1",
-            [source],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
-            },
-        )
-        .unwrap();
-    let retarget = |json: &str, id: &str, sequence: i64| -> String {
-        if json == "{}" {
-            return json.to_owned();
-        }
-        let mut value: Value = serde_json::from_str(&json.replace(source, id)).unwrap();
-        value["sequence"] = json!(sequence);
-        value.to_string()
-    };
-    for _ in 0..copies {
-        let id = format!("action:{}", Uuid::new_v4().simple());
-        let mut sequence = 0;
-        for (event_version, event_status, json, at) in &events {
-            tx.execute(
-                "INSERT INTO action_events(action_id,record_version,status,record_json,created_at_ms) VALUES(?1,?2,?3,'{}',?4)",
-                rusqlite::params![id, event_version, event_status, at],
-            )
-            .unwrap();
-            sequence = tx.last_insert_rowid();
-            tx.execute(
-                "UPDATE action_events SET record_json=?1 WHERE sequence=?2",
-                rusqlite::params![retarget(json, &id, sequence), sequence],
-            )
-            .unwrap();
-        }
-        tx.execute(
-            "INSERT INTO action_records(action_id,record_version,sequence,status,created_at_ms,updated_at_ms,terminal_at_ms,record_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            "UPDATE actions SET updated_at_ms = ?2 WHERE action_id = ?1",
             rusqlite::params![
-                id,
-                version,
-                sequence,
-                status,
-                created,
-                updated,
-                terminal,
-                retarget(&record, &id, sequence)
+                aged.action_id.as_str(),
+                (now_ms() - ACTION_RETENTION_MS - 1) as i64
             ],
         )
         .unwrap();
-    }
-    tx.commit().unwrap();
+    drop(connection);
+    // The next new action retires it.
+    let _ = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
+    assert!(host.inspect_ledger(&aged.action_id).unwrap().is_none());
+    assert_eq!(
+        host.retry_delivery(&aged.action_id).unwrap_err().code,
+        "unknown_action"
+    );
+    assert_eq!(
+        host.reconcile_uncertain(&aged.action_id).unwrap_err().code,
+        "unknown_action"
+    );
+    assert!(!capture.exists(), "the aged record's capture is collected");
+    let stats = host.journal_stats();
+    // The oversized output fails its descriptor, so both records were left
+    // DeliveryPending: one clock retires them whether or not delivered.
+    assert_eq!(stats.evictions.age, 1);
+    assert_eq!(stats.evictions.delivery_pending, 1);
+    assert_eq!(stats.parked, 1);
+    fs::remove_dir_all(path).unwrap();
 }
 
+// cardo-agent v1 §3.5: the host-event journal is a ring of the newest events,
+// whatever their kind, and its sequence continues from the stored maximum.
 #[test]
-fn host_events_are_independently_retired_at_the_terminal_limit() {
-    let path = root("event-retention");
-    let mut store = SqliteActionStore::open(&path).unwrap();
-    for sequence in 1..=(ACTION_RETENTION_LIMIT + 1) {
-        store
-            .append_host_event(&HostEvent::Terminal {
+fn the_host_event_journal_keeps_the_newest_events_and_continues_its_sequence() {
+    let path = root("event-ring");
+    let mut store = SqliteActionStore::open(&path);
+    store.shrink_for_test(ACTION_JOURNAL_LIMIT, EVICTION_PASS_BYTES, 10);
+    for sequence in 1..=25 {
+        let event = if sequence % 2 == 0 {
+            HostEvent::Terminal {
                 sequence,
                 name: "done".into(),
-            })
-            .unwrap();
+            }
+        } else {
+            HostEvent::Action {
+                sequence,
+                action_id: ActionId::parse("action:ring").unwrap(),
+                status: ActionStatus::Running,
+            }
+        };
+        store.append_host_event(&event).unwrap();
     }
-    assert_eq!(
-        store.replay_host_events().unwrap().len(),
-        ACTION_RETENTION_LIMIT as usize
-    );
-    assert!(store.event_storage_bytes() <= EVENT_JOURNAL_LIMIT);
+    let kept: Vec<u64> = store
+        .replay_host_events()
+        .unwrap()
+        .iter()
+        .map(|event| match event {
+            HostEvent::Action { sequence, .. } | HostEvent::Terminal { sequence, .. } => *sequence,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(kept, (16..=25).collect::<Vec<_>>());
+    drop(store);
+    assert_eq!(SqliteActionStore::open(&path).next_event_sequence(), 26);
     fs::remove_dir_all(path).unwrap();
 }
 
@@ -2650,6 +2302,14 @@ fn fact<'a>(record: &'a ActionRecord, field: &str) -> &'a PayloadFact {
 /// Leaves one action durably at OutcomeKnown, as a crash would, and returns
 /// it after the next executor's reopen.
 fn reopened_after_known(name: &str, size: usize) -> (PathBuf, ActionRecord, ActionRecord) {
+    reopened_after_known_with(name, size, |_| {})
+}
+
+fn reopened_after_known_with(
+    name: &str,
+    size: usize,
+    before_reopen: impl FnOnce(&Path),
+) -> (PathBuf, ActionRecord, ActionRecord) {
     let path = root(name);
     let host = sized_executor(&path, size, Arc::new(DyingProjector));
     let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2657,6 +2317,7 @@ fn reopened_after_known(name: &str, size: usize) -> (PathBuf, ActionRecord, Acti
     }));
     assert!(died.is_err());
     drop(host);
+    before_reopen(&path);
     let host = sized_executor(&path, size, Arc::new(Projector));
     let known = host.unresolved().unwrap().pop().unwrap();
     assert_eq!(known.status, ActionStatus::OutcomeKnown);
@@ -2706,6 +2367,29 @@ fn reopen_gives_an_omitted_known_output_the_capture_omitted_projection() {
     let (path, known, reopened) =
         reopened_after_known("reopen-omitted", (CAPTURE_LIMIT + 1024) as usize);
     assert_eq!(fact(&known, "provider_output").disposition, "omitted");
+    assert_eq!(reopened.status, ActionStatus::DeliveryPending);
+    assert_eq!(
+        reopened.delivered_projection.unwrap().value["status"],
+        "effect_known_capture_omitted"
+    );
+    assert!(reopened.facts.externally_effected);
+    fs::remove_dir_all(path).unwrap();
+}
+
+// cardo-agent v1 §3.5: a known outcome whose capture is gone is projected as
+// omitted at reopen; recovery does not fail on it.
+#[test]
+fn reopen_projects_a_known_output_whose_capture_is_missing_as_omitted() {
+    let (path, known, reopened) = reopened_after_known_with(
+        "reopen-missing-capture",
+        (INLINE_PAYLOAD_LIMIT * 2) as usize,
+        |path| {
+            for entry in fs::read_dir(path.join("host/captures")).unwrap() {
+                fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+        },
+    );
+    assert_eq!(fact(&known, "provider_output").disposition, "captured");
     assert_eq!(reopened.status, ActionStatus::DeliveryPending);
     assert_eq!(
         reopened.delivered_projection.unwrap().value["status"],

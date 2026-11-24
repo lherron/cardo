@@ -8,13 +8,25 @@ use serde_json::Value;
 use std::fmt;
 
 pub const INLINE_PAYLOAD_LIMIT: u64 = 64 * 1024;
-pub const ACTION_RETENTION_LIMIT: u64 = 10_000;
-pub const ACTION_JOURNAL_LIMIT: u64 = 256 * 1024 * 1024;
+/// Where eviction starts (at 90% of it), not a bound on the file: in-flight
+/// records are never evicted and nothing is refused for space.
+pub const ACTION_JOURNAL_LIMIT: u64 = 1024 * 1024 * 1024;
+/// The same cap for a journal that fell back to memory.
+pub const MEMORY_JOURNAL_LIMIT: u64 = 64 * 1024 * 1024;
+/// What one eviction pass frees at most, in one transaction.
+pub const EVICTION_PASS_BYTES: u64 = 16 * 1024 * 1024;
+/// A parked record is evicted or aged only after this long unchanged.
+pub const PARKED_IDLE_MS: u64 = 60 * 60 * 1000;
+/// A finished or `DeliveryPending` record is retired this long after its
+/// last change.
+pub const ACTION_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// A correlation's `conversation`, `turn` and `call` are each at most this
+/// many bytes.
+pub const CORRELATION_PART_LIMIT: usize = 1024;
 pub const CAPTURE_LIMIT: u64 = 1024 * 1024;
 pub const CAPTURE_TOTAL_LIMIT: u64 = 384 * 1024 * 1024;
-pub const EVENT_JOURNAL_LIMIT: u64 = 64 * 1024 * 1024;
-pub const TERMINAL_TOMBSTONE_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-pub const TERMINAL_ACTION_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// The host-event journal keeps the newest this many events.
+pub const HOST_EVENT_RING: u64 = 50_000;
 pub const HOST_COMMAND_CAPACITY: usize = 64;
 pub const SUBSCRIBER_EVENT_CAPACITY: usize = 1024;
 pub const DELIVERY_RETRY_DELAYS_MS: [u64; 8] = [100, 200, 400, 800, 1600, 3200, 5000, 5000];
@@ -380,19 +392,94 @@ pub struct ActionRecord {
     pub outcome_sequence: Option<u64>,
 }
 
-/// The compact, inspectable fact retained after a terminal action's full
-/// record and captures have been retired.  It intentionally has no provider
-/// output or capture pointer: callers can tell a terminal fact existed and
-/// whether bytes expired without treating retired bytes as deliverable.
+/// One step of a record's own transition log (`ledger_history`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RetiredActionRecord {
-    pub action_id: ActionId,
+pub struct ActionTransition {
+    pub record_version: u64,
     pub status: ActionStatus,
-    pub facts: ActionFacts,
-    pub payload_facts: Vec<PayloadFact>,
-    pub retired_at_ms: u64,
-    pub expires_at_ms: u64,
+    pub sequence: u64,
+    pub at_ms: u64,
+}
+
+/// Where a journal keeps its records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalDurability {
+    File,
+    Memory,
+}
+
+/// A journal file set aside and replaced since the host started: at start
+/// (unopenable, or not the current format) or after a store error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreReplacement {
+    /// `action` or `host_event`.
+    pub journal: String,
+    pub reason: String,
+    pub at_ms: u64,
+    /// Where the old file now is; `None` when it could not be moved or the
+    /// store was already in memory.
+    pub set_aside: Option<String>,
+    pub durability: JournalDurability,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupUsage {
+    pub count: u64,
+    pub bytes: u64,
+}
+
+/// Records removed since start: by reason, and by the group they were in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvictionCounts {
+    pub age: u64,
+    pub pressure: u64,
+    pub finished: u64,
+    pub delivery_pending: u64,
+    pub deferred: u64,
+    pub outcome_uncertain: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallerJournalStats {
+    pub caller: String,
+    pub in_flight: GroupUsage,
+    pub parked: GroupUsage,
+    pub finished: GroupUsage,
+    pub actions_last_hour: u64,
+    pub evicted_under_pressure: u64,
+    pub last_pressure_eviction_at_ms: Option<u64>,
+    pub oldest_retained_at_ms: Option<u64>,
+}
+
+/// `HostExecutor::journal_stats` and `journal.stats` on the effect wire.
+/// Record groups: in flight (`Proposed`, `DispatchPrepared`, `Running`,
+/// `OutcomeKnown`), parked (`Deferred`, `DeliveryPending`,
+/// `OutcomeUncertain`), finished (`Refused`, `Delivered`). Bytes are the
+/// stored row's payload bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalStats {
+    pub durability: JournalDurability,
+    pub event_durability: JournalDurability,
+    pub replacements: Vec<StoreReplacement>,
+    pub cap_bytes: u64,
+    pub used_bytes: u64,
+    pub file_bytes: u64,
+    pub wal_bytes: u64,
+    pub in_flight: u64,
+    pub parked: u64,
+    pub finished: u64,
+    pub oldest_finished_age_ms: Option<u64>,
+    pub evictions: EvictionCounts,
+    pub recovery_failures: u64,
+    pub event_writes_dropped: u64,
+    pub callers: Vec<CallerJournalStats>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

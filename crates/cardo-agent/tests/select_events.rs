@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn select_events_preserves_pressure_gap_deadline_and_close() {
     let root = std::env::temp_dir().join(format!("cardo-select-{}", uuid::Uuid::new_v4()));
-    let mut journal = SqliteActionStore::open(&root).unwrap();
+    let mut journal = SqliteActionStore::open(&root);
     let mut bus = EventBus::default();
     let subscription = bus.subscribe();
     let (wake, wakes) = crossbeam_channel::bounded(1);

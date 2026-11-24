@@ -86,6 +86,14 @@ impl EventSubscription {
 }
 
 impl EventBus {
+    /// A bus whose next durable sequence continues the stored journal's.
+    pub(crate) fn starting_at(next_sequence: u64) -> Self {
+        Self {
+            next_sequence,
+            subscribers: Vec::new(),
+        }
+    }
+
     pub fn subscribe(&mut self) -> EventSubscription {
         let (sender, receiver) = crossbeam_channel::bounded(SUBSCRIBER_EVENT_CAPACITY);
         self.subscribers.push(Subscriber {
@@ -113,6 +121,8 @@ impl EventBus {
         );
     }
 
+    /// Records `event` in the host-event journal, then fans it out. A failed
+    /// journal write is counted there and never fails the publisher.
     pub fn publish_durable(
         &mut self,
         journal: &mut SqliteActionStore,

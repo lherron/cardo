@@ -19,7 +19,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -33,7 +33,6 @@ pub struct HostFoundationStatus {
     pub implementation: &'static str,
     pub command_capacity: usize,
     pub subscriber_capacity: usize,
-    pub action_capacity: u64,
 }
 
 pub fn foundation_status() -> HostFoundationStatus {
@@ -44,7 +43,6 @@ pub fn foundation_status() -> HostFoundationStatus {
         implementation: "host-capability-execution-v1",
         command_capacity: HOST_COMMAND_CAPACITY,
         subscriber_capacity: SUBSCRIBER_EVENT_CAPACITY,
-        action_capacity: ACTION_RETENTION_LIMIT,
     }
 }
 
@@ -89,37 +87,30 @@ impl ControlState {
     }
 }
 
+/// One workspace's journal, shared by every route and handle on it.
+pub(crate) type Journal = Arc<Mutex<SqliteActionStore>>;
+
+/// The journal lock. A panic while it was held leaves the store usable:
+/// every write is one transaction, so there is no half-applied state.
+pub(crate) fn lock_journal(journal: &Journal) -> MutexGuard<'_, SqliteActionStore> {
+    journal.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[derive(Clone)]
 pub struct HostHandle {
-    run_root: PathBuf,
+    journal: Journal,
     state: Arc<ControlState>,
 }
 
 impl HostHandle {
     pub fn inspect_action(&self, action_id: &ActionId) -> HostResult<Option<ActionRecord>> {
         self.state.accepted_controls.fetch_add(1, Ordering::Relaxed);
-        let journal = SqliteActionStore::open(&self.run_root)?;
-        if let Some(record) = journal.inspect(action_id)? {
-            return Ok(Some(record));
-        }
-        if let Some(retired) = journal.retired(action_id)? {
-            return Err(retired_terminal_error(action_id, retired.status));
-        }
-        Ok(None)
-    }
-
-    /// Read the compact durable fact for a terminal action that was retired.
-    pub fn inspect_retired_action(
-        &self,
-        action_id: &ActionId,
-    ) -> HostResult<Option<RetiredActionRecord>> {
-        self.state.accepted_controls.fetch_add(1, Ordering::Relaxed);
-        SqliteActionStore::open(&self.run_root)?.retired(action_id)
+        lock_journal(&self.journal).inspect(action_id)
     }
 
     pub fn inspect_pending(&self) -> HostResult<Vec<ActionRecord>> {
         self.state.accepted_controls.fetch_add(1, Ordering::Relaxed);
-        SqliteActionStore::open(&self.run_root)?.list_pending()
+        lock_journal(&self.journal).list_pending()
     }
 
     pub fn stop(&self) -> HostResult<()> {
@@ -208,7 +199,7 @@ pub struct HostExecutor {
     admission: Arc<dyn Admission>,
     provider: Arc<dyn CapabilityProvider>,
     projector: Arc<dyn ResultProjector>,
-    journal: Mutex<SqliteActionStore>,
+    journal: Journal,
     state: Arc<ControlState>,
     slot: Arc<configured_mcp::SlotGate>,
     events: Arc<Mutex<EventBus>>,
@@ -242,13 +233,12 @@ impl HostExecutor {
         provider: Box<dyn CapabilityProvider>,
         projector: Arc<dyn ResultProjector>,
     ) -> HostResult<Self> {
-        let journal = SqliteActionStore::open(&workspace.run_root)?;
         Ok(Self {
             catalog,
             admission,
             provider: provider.into(),
             projector,
-            journal: Mutex::new(journal),
+            journal: workspace.journal,
             state: workspace.state,
             slot: workspace.slot,
             events: workspace.events,
@@ -272,6 +262,7 @@ impl HostExecutor {
     pub fn workspace(&self) -> WorkspaceControl {
         WorkspaceControl {
             run_root: self.run_root(),
+            journal: self.journal.clone(),
             state: self.state.clone(),
             slot: self.slot.clone(),
             events: self.events.clone(),
@@ -280,14 +271,11 @@ impl HostExecutor {
 
     /// The run directory whose action journal this executor appends to.
     pub fn run_root(&self) -> PathBuf {
-        self.journal
-            .lock()
-            .expect("journal mutex")
-            .path()
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or(Path::new("."))
-            .to_path_buf()
+        self.journal().run_root()
+    }
+
+    fn journal(&self) -> MutexGuard<'_, SqliteActionStore> {
+        lock_journal(&self.journal)
     }
 
     /// A configured-MCP host on this executor's workspace: one set of fences,
@@ -305,57 +293,35 @@ impl HostExecutor {
     }
 
     pub fn handle(&self) -> HostHandle {
-        let run_root = self
-            .journal
-            .lock()
-            .expect("journal mutex")
-            .path()
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or(Path::new("."))
-            .to_path_buf();
         HostHandle {
-            run_root,
+            journal: self.journal.clone(),
             state: self.state.clone(),
         }
     }
 
     /// Read the latest journal entry for one action. The journal mutex
     /// serializes this with concurrent appends; it never blocks on a provider.
+    /// A retired action is unknown (`None`).
     pub fn inspect_ledger(&self, action_id: &ActionId) -> HostResult<Option<ActionRecord>> {
-        let journal = self.journal.lock().expect("journal mutex");
-        if let Some(record) = journal.inspect(action_id)? {
-            return Ok(Some(record));
-        }
-        if let Some(retired) = journal.retired(action_id)? {
-            return Err(retired_terminal_error(action_id, retired.status));
-        }
-        Ok(None)
+        self.journal().inspect(action_id)
     }
 
-    /// Read a compact retired-terminal record without making it live again.
-    pub fn inspect_retired_action(
-        &self,
-        action_id: &ActionId,
-    ) -> HostResult<Option<RetiredActionRecord>> {
-        self.journal
-            .lock()
-            .expect("journal mutex")
-            .retired(action_id)
-    }
-
-    /// Read one action's durable history, oldest first.
-    pub fn ledger_history(&self, action_id: &ActionId) -> HostResult<Vec<ActionRecord>> {
-        self.journal
-            .lock()
-            .expect("journal mutex")
-            .history(action_id)
+    /// One action's transition log, oldest first: version, status, sequence
+    /// and time of each step.
+    pub fn ledger_history(&self, action_id: &ActionId) -> HostResult<Vec<ActionTransition>> {
+        self.journal().history(action_id)
     }
 
     /// The journal's storage pragmas, for evidence that the installed surface
     /// keeps WAL journaling and full synchronous durability.
     pub fn ledger_pragmas(&self) -> HostResult<(String, u32)> {
-        self.journal.lock().expect("journal mutex").pragmas()
+        self.journal().pragmas()
+    }
+
+    /// Who is using the journal, whose records are being evicted, and
+    /// whether the store has been replaced (spec §3.6).
+    pub fn journal_stats(&self) -> JournalStats {
+        self.journal().stats()
     }
     /// The workspace's single host-event sequence. Every route publishes
     /// through this one bus, so durable sequences cannot collide in the shared
@@ -417,9 +383,7 @@ impl HostExecutor {
         delivery: DeliveryDirective,
     ) -> HostResult<ActionRecord> {
         let record = self
-            .journal
-            .lock()
-            .expect("journal mutex")
+            .journal()
             .inspect(action_id)?
             .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))?;
         if record.status != ActionStatus::Deferred
@@ -460,9 +424,7 @@ impl HostExecutor {
     where
         F: FnMut(&DeliveredProjection) -> HostResult<()>,
     {
-        let journal = self.journal.lock().expect("journal mutex");
-        let mut record = require_live(&journal, action_id)?;
-        drop(journal);
+        let mut record = require_live(&self.journal(), action_id)?;
         if record.status != ActionStatus::DeliveryPending {
             return Err(HostError::new(
                 "not_delivery_pending",
@@ -497,9 +459,7 @@ impl HostExecutor {
     }
 
     pub fn reconcile_uncertain(&self, action_id: &ActionId) -> HostResult<ActionRecord> {
-        let journal = self.journal.lock().expect("journal mutex");
-        let mut record = require_live(&journal, action_id)?;
-        drop(journal);
+        let mut record = require_live(&self.journal(), action_id)?;
         if record.status != ActionStatus::OutcomeUncertain {
             return Err(HostError::new(
                 "not_uncertain",
@@ -774,55 +734,93 @@ impl HostExecutor {
     /// its known effect and moves to `DeliveryPending` with its projection
     /// rebuilt from the original provider bytes (inline, or rehydrated from
     /// its capture). An omitted output gets the capture-omitted projection;
-    /// a storage marker is never projected as provider output. Returns every
-    /// non-terminal record afterwards.
+    /// a storage marker is never projected as provider output, and a missing
+    /// or corrupt capture is projected as omitted. Returns every non-terminal
+    /// record afterwards.
+    ///
+    /// Each record is recovered on its own. One that cannot be is left
+    /// parked with the reason and counted in `JournalStats::recovery_failures`;
+    /// the error is not returned.
     pub fn reopen(&self) -> HostResult<Vec<ActionRecord>> {
-        let pending = self.journal.lock().expect("journal mutex").reopen()?;
+        let pending = self.journal().reopen().unwrap_or_default();
         for record in pending
             .into_iter()
             .filter(|record| record.status == ActionStatus::OutcomeKnown)
         {
-            self.rebuild_known(record)?;
+            if !matches!(self.rebuild_known(record), Ok(true)) {
+                self.journal().note_recovery_failure();
+            }
         }
-        self.journal.lock().expect("journal mutex").list_pending()
+        Ok(self.journal().list_pending().unwrap_or_default())
     }
 
-    fn rebuild_known(&self, mut record: ActionRecord) -> HostResult<ActionRecord> {
+    /// Moves an `OutcomeKnown` record to `DeliveryPending` with its
+    /// projection rebuilt. `Ok(false)`: parked with a `delivery_failed`
+    /// projection naming why the catalog could not be read.
+    fn rebuild_known(&self, mut record: ActionRecord) -> HostResult<bool> {
         let original = self
-            .journal
-            .lock()
-            .expect("journal mutex")
-            .rehydrate_provider_output(&record)?;
-        let descriptor = self.catalog.get(&record.original_proposal.capability)?;
-        let projection = match (original, descriptor, record.provider_outcome.clone()) {
-            (Some(value), Some(descriptor), Some(outcome)) => {
-                let outcome = ProviderOutcome { value, ..outcome };
-                self.project_known(&record.original_proposal, &descriptor, outcome)
-                    .0
+            .journal()
+            .rehydrate_provider_output(&record)
+            .unwrap_or(None);
+        let failed = |code: &str, message: &str| DeliveredProjection {
+            value: json!({"status":"delivery_failed", "code":code, "message":message}),
+            capture_id: None,
+            truncated: false,
+        };
+        let (projection, rebuilt) = match self.catalog.get(&record.original_proposal.capability) {
+            Err(error) => (failed(&error.code, &error.message), false),
+            Ok(descriptor) => {
+                let projection = match (original, descriptor, record.provider_outcome.clone()) {
+                    (Some(value), Some(descriptor), Some(outcome)) => {
+                        let outcome = ProviderOutcome { value, ..outcome };
+                        self.project_known(&record.original_proposal, &descriptor, outcome)
+                            .0
+                    }
+                    (None, _, _) => capture_omitted_projection(),
+                    (Some(_), None, _) | (Some(_), _, None) => failed(
+                        "capability_missing",
+                        "the capability is no longer in the catalog",
+                    ),
+                };
+                (projection, true)
             }
-            (None, _, _) => capture_omitted_projection(),
-            (Some(_), None, _) | (Some(_), _, None) => DeliveredProjection {
-                value: json!({"status":"delivery_failed", "code":"capability_missing",
-                              "message":"the capability is no longer in the catalog"}),
-                capture_id: None,
-                truncated: false,
-            },
         };
         record.delivered_projection = Some(projection);
-        self.transition(record, ActionStatus::DeliveryPending)
+        self.transition(record, ActionStatus::DeliveryPending)?;
+        Ok(rebuilt)
     }
 
     /// Reopen, then reconcile each `OutcomeUncertain` record whose descriptor
     /// declares a reconciliation, once, before new proposals are served
     /// (spec §3.5). A record that does not confirm stays uncertain as
-    /// durable evidence. Returns every non-terminal record afterwards.
+    /// durable evidence; one whose reconciliation fails stays uncertain with
+    /// the failure as its reconciliation and is counted. Never returns an
+    /// error. Returns every non-terminal record afterwards.
     pub fn recover(&self) -> HostResult<Vec<ActionRecord>> {
         for record in self.reopen()? {
-            if record.status == ActionStatus::OutcomeUncertain && self.reconcilable(&record)? {
-                self.reconcile_uncertain(&record.action_id)?;
+            if record.status != ActionStatus::OutcomeUncertain {
+                continue;
+            }
+            let failure = match self.reconcilable(&record) {
+                Ok(false) => continue,
+                Ok(true) => match self.reconcile_uncertain(&record.action_id) {
+                    Ok(_) => continue,
+                    Err(error) => error,
+                },
+                Err(error) => error,
+            };
+            self.journal().note_recovery_failure();
+            if let Ok(Some(mut current)) = self.inspect_ledger(&record.action_id)
+                && current.status == ActionStatus::OutcomeUncertain
+            {
+                current.reconciliation = Some(Reconciliation {
+                    disposition: "recovery_failed".into(),
+                    evidence: Some(json!({"code": failure.code, "message": failure.message})),
+                });
+                let _ = self.transition(current, ActionStatus::OutcomeUncertain);
             }
         }
-        self.journal.lock().expect("journal mutex").list_pending()
+        Ok(self.journal().list_pending().unwrap_or_default())
     }
 
     /// Whether a record's descriptor declares a reconciliation other than
@@ -839,7 +837,7 @@ impl HostExecutor {
         &self,
         correlation: &Correlation,
     ) -> HostResult<Option<ActionRecord>> {
-        let journal = self.journal.lock().expect("journal mutex");
+        let journal = self.journal();
         match journal.lookup_correlation(correlation)? {
             Some(action_id) => journal.inspect(&action_id),
             None => Ok(None),
@@ -848,7 +846,7 @@ impl HostExecutor {
 
     /// Every non-terminal record: exactly the journal's pending list.
     pub fn unresolved(&self) -> HostResult<Vec<ActionRecord>> {
-        self.journal.lock().expect("journal mutex").list_pending()
+        self.journal().list_pending()
     }
 
     fn resolve_checks(
@@ -937,7 +935,7 @@ impl HostExecutor {
     fn persist(&self, record: ActionRecord) -> HostResult<ActionRecord> {
         // Lock order is journal-then-events everywhere; no path locks
         // events-then-journal, so concurrent pipelines cannot deadlock.
-        let mut journal = self.journal.lock().expect("journal mutex");
+        let mut journal = self.journal();
         let record = journal.append(record)?;
         let mut events = self.events.lock().expect("events mutex");
         let event = events.next_action_event(record.action_id.clone(), record.status);
@@ -1085,9 +1083,7 @@ impl HostControl for HostExecutor {
         expected_record_version: u64,
     ) -> HostResult<ActionRecord> {
         let record = self
-            .journal
-            .lock()
-            .expect("journal mutex")
+            .journal()
             .inspect(action_id)?
             .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))?;
         self.resume_deferred_with(
@@ -1613,23 +1609,9 @@ pub(crate) fn require_live(
     journal: &SqliteActionStore,
     action_id: &ActionId,
 ) -> HostResult<ActionRecord> {
-    if let Some(record) = journal.inspect(action_id)? {
-        return Ok(record);
-    }
-    if let Some(retired) = journal.retired(action_id)? {
-        return Err(retired_terminal_error(action_id, retired.status));
-    }
-    Err(HostError::new("unknown_action", action_id.as_str()))
-}
-
-pub(crate) fn retired_terminal_error(action_id: &ActionId, status: ActionStatus) -> HostError {
-    HostError::new(
-        "retired_terminal",
-        format!(
-            "{} is a retained terminal tombstone ({status:?}); no provider re-entry is permitted",
-            action_id.as_str(),
-        ),
-    )
+    journal
+        .inspect(action_id)?
+        .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))
 }
 
 pub(crate) fn fresh_action_id() -> HostResult<ActionId> {

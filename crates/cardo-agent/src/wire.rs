@@ -416,6 +416,10 @@ fn operation(hosts: &Hosts, op: &str, args: Value) -> HostResult<Value> {
             let _: NoArgs = parse(op, args)?;
             Ok(json!({"records": executor.unresolved()?}))
         }
+        "journal.stats" => {
+            let _: NoArgs = parse(op, args)?;
+            Ok(json!(executor.journal_stats()))
+        }
         _ => Err(HostError::new(
             "unknown_operation",
             format!("{op} is not an effect-wire operation"),
