@@ -52,7 +52,7 @@ cardo runs no agent. These crates govern the *effects* of agent tool calls.
 **Retention:**
 - The correlation row lives exactly as long as its action record. When `SqliteActionStore::retire` removes a terminal record, the same transaction deletes its correlation row.
 - Pending and uncertain records are never retired, so their correlations never retire either.
-- Correlation metadata is therefore bounded by the same limits as the records: 10,000 terminals / 7 days, inside the 128 MiB budget. There are no correlation tombstones.
+- Correlation metadata is therefore bounded by the same limits as the records: 10,000 terminals / 7 days, inside the 256 MiB action-journal budget. The budget counts the SQLite database, WAL and shared-memory file. Compaction vacuums first and then checkpoints with truncation before measuring storage again. There are no correlation tombstones.
 
 **Replay guarantee, bounded explicitly:**
 - A re-propose whose correlation resolves to a live record is answered from the record (§3.3).

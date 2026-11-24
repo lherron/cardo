@@ -9,7 +9,7 @@ use std::fmt;
 
 pub const INLINE_PAYLOAD_LIMIT: u64 = 64 * 1024;
 pub const ACTION_RETENTION_LIMIT: u64 = 10_000;
-pub const ACTION_JOURNAL_LIMIT: u64 = 128 * 1024 * 1024;
+pub const ACTION_JOURNAL_LIMIT: u64 = 256 * 1024 * 1024;
 pub const CAPTURE_LIMIT: u64 = 1024 * 1024;
 pub const CAPTURE_TOTAL_LIMIT: u64 = 384 * 1024 * 1024;
 pub const EVENT_JOURNAL_LIMIT: u64 = 64 * 1024 * 1024;

@@ -231,7 +231,7 @@ impl SqliteActionStore {
         if self.storage_bytes().saturating_add(required) > ACTION_JOURNAL_LIMIT {
             return Err(HostError::new(
                 "durable_capacity_exhausted",
-                "the 128 MiB action journal has no reclaimable terminal record; no effect was started",
+                "the 256 MiB action journal has no reclaimable terminal record; no effect was started",
             ));
         }
         Ok(())
@@ -304,7 +304,7 @@ impl SqliteActionStore {
     }
     fn vacuum_actions(&mut self) -> HostResult<()> {
         self.connection
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
             .map_err(sql_error)
     }
     fn reclaim_events(&mut self) -> HostResult<()> {
@@ -357,7 +357,7 @@ impl SqliteActionStore {
                     .map_err(sql_error)?;
             }
             self.event_connection
-                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
+                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
                 .map_err(sql_error)?
         }
     }
@@ -779,7 +779,7 @@ fn migrate_legacy(c: &Connection, dir: &Path) -> HostResult<()> {
     for (_, r) in latest {
         c.execute("INSERT INTO action_records(action_id,record_version,sequence,status,created_at_ms,updated_at_ms,terminal_at_ms,record_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![r.action_id.as_str(),r.record_version as i64,r.sequence as i64,status_name(r.status),r.created_at_ms as i64,r.updated_at_ms as i64,r.status.is_terminal().then_some(r.updated_at_ms as i64),serde_json::to_string(&r).map_err(json_error)?]).map_err(sql_error)?;
     }
-    c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
+    c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
         .map_err(sql_error)
 }
 
