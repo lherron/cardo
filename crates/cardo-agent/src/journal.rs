@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -374,6 +374,9 @@ struct Inner {
     evictions: EvictionCounts,
     /// Per caller: records evicted under pressure, and when last.
     pressure: BTreeMap<String, (u64, u64)>,
+    /// Per caller: new actions per minute over the last hour, counted at
+    /// their first append, so records evicted since still count.
+    recent: HashMap<String, VecDeque<(u64, u64)>>,
     recovery_failures: u64,
     event_writes_dropped: u64,
     /// The cap, pass size and ring length: the contract constants, smaller
@@ -420,6 +423,7 @@ impl SqliteActionStore {
                 replacements,
                 evictions: EvictionCounts::default(),
                 pressure: BTreeMap::new(),
+                recent: HashMap::new(),
                 recovery_failures: 0,
                 event_writes_dropped: 0,
                 file_cap: ACTION_JOURNAL_LIMIT,
@@ -879,6 +883,9 @@ impl Inner {
             )?;
         }
         tx.commit()?;
+        if previous.is_none() {
+            self.note_new_action(&caller, now);
+        }
         self.collect_captures(before.difference(&captured));
         Ok(r)
     }
@@ -979,6 +986,18 @@ impl Inner {
         Ok(())
     }
 
+    fn note_new_action(&mut self, caller: &str, now: u64) {
+        let minute = now / 60_000;
+        let buckets = self.recent.entry(caller.to_owned()).or_default();
+        match buckets.back_mut() {
+            Some((at, count)) if *at == minute => *count += 1,
+            _ => buckets.push_back((minute, 1)),
+        }
+        while buckets.front().is_some_and(|(at, _)| *at + 60 <= minute) {
+            buckets.pop_front();
+        }
+    }
+
     fn count(&mut self, victims: &[Victim], reason: Reason, now: u64) {
         for v in victims {
             match reason {
@@ -1059,12 +1078,30 @@ impl Inner {
             entry.last_pressure_eviction_at_ms = Some(*at);
         }
         let hour_ago = now.saturating_sub(60 * 60 * 1000) as i64;
+        let minute = now / 60_000;
+        for (caller, buckets) in &self.recent {
+            if buckets.iter().any(|(at, _)| *at + 60 > minute) {
+                callers
+                    .entry(caller.clone())
+                    .or_insert_with(|| empty_caller(caller.clone()));
+            }
+        }
         for (caller, entry) in callers.iter_mut() {
-            entry.actions_last_hour = c.query_row(
+            // Retained records survive a restart; the in-memory count also
+            // covers records evicted since.
+            let retained = c.query_row(
                 "SELECT COUNT(*) FROM actions WHERE caller = ?1 AND created_at_ms > ?2",
                 params![caller, hour_ago],
                 |r| r.get::<_, i64>(0),
             )? as u64;
+            let counted: u64 = self.recent.get(caller).map_or(0, |buckets| {
+                buckets
+                    .iter()
+                    .filter(|(at, _)| *at + 60 > minute)
+                    .map(|(_, count)| count)
+                    .sum()
+            });
+            entry.actions_last_hour = retained.max(counted);
             entry.oldest_retained_at_ms = c
                 .query_row(
                     "SELECT MIN(created_at_ms) FROM actions WHERE caller = ?1",
@@ -1731,6 +1768,7 @@ mod tests {
             .unwrap();
         assert_eq!(big.evicted_under_pressure as usize, evicted);
         assert!(big.last_pressure_eviction_at_ms.is_some());
+        assert_eq!(big.actions_last_hour, 47, "evicted records still count");
 
         // An unbounded pass takes everything evictable from everyone, in
         // turn, and still nothing in flight or parked within the hour.
