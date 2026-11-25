@@ -1,13 +1,14 @@
 use super::*;
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+mod fixture;
 
 #[derive(Default)]
 struct Adapter {
     changes: Vec<AdapterChange>,
 }
-impl DispatchAdapter for Adapter {
+impl fixture::FixtureAdapter for Adapter {
     fn apply_shutdown_policy(
         &mut self,
         _: CommandId,
@@ -34,14 +35,6 @@ impl DispatchAdapter for Adapter {
             shutdown_persistence: None,
         })
     }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
-    }
     fn complete_work(
         &mut self,
         completion: WorkCompletion,
@@ -54,25 +47,6 @@ impl DispatchAdapter for Adapter {
             changes: vec![],
             shutdown_persistence: None,
         })
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
-        })
-    }
-    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
-        Ok(vec![])
     }
 }
 struct Executor;
@@ -175,7 +149,7 @@ fn change() -> AdapterChange {
 }
 #[derive(Default)]
 struct ScriptAdapter;
-impl DispatchAdapter for ScriptAdapter {
+impl fixture::FixtureAdapter for ScriptAdapter {
     fn apply_shutdown_policy(
         &mut self,
         _: CommandId,
@@ -230,45 +204,6 @@ impl DispatchAdapter for ScriptAdapter {
             },
             shutdown_persistence: None,
         })
-    }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
-    }
-    fn complete_work(
-        &mut self,
-        completion: WorkCompletion,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: completion.result.unwrap_or(json!(null)),
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
-        })
-    }
-    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
-        Ok(vec![])
     }
 }
 struct HoldExecutor;
@@ -920,59 +855,7 @@ fn terminal_tombstone_window_evicts_oldest_and_dropped_subscriber_never_blocks()
     ));
 }
 struct PollingAdapter(bool);
-impl DispatchAdapter for PollingAdapter {
-    fn apply_shutdown_policy(
-        &mut self,
-        _: CommandId,
-        _: ShutdownPolicy,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: json!(null),
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn dispatch(
-        &mut self,
-        _: CommandId,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: command.arguments,
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
-    }
-    fn complete_work(
-        &mut self,
-        completion: WorkCompletion,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: completion.result.unwrap_or(json!(null)),
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
+impl fixture::FixtureAdapter for PollingAdapter {
     fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
         if self.0 {
             Ok(AdapterPollReport { changes: vec![] })
@@ -989,16 +872,6 @@ impl DispatchAdapter for PollingAdapter {
                 }],
             })
         }
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
-        })
-    }
-    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
-        Ok(vec![])
     }
 }
 #[test]
@@ -1029,7 +902,7 @@ struct PolicyAdapter {
     final_calls: Arc<AtomicUsize>,
     result: Result<AdapterDisposition, DispatchFailure>,
 }
-impl DispatchAdapter for PolicyAdapter {
+impl fixture::FixtureAdapter for PolicyAdapter {
     fn apply_shutdown_policy(
         &mut self,
         id: CommandId,
@@ -1043,55 +916,6 @@ impl DispatchAdapter for PolicyAdapter {
                 changes: vec![change()],
                 shutdown_persistence: Some(ShutdownPersistence::NotSaved),
             })
-    }
-    fn dispatch(
-        &mut self,
-        _: CommandId,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: command.arguments,
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
-    }
-    fn complete_work(
-        &mut self,
-        completion: WorkCompletion,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: completion.result.unwrap_or(json!(null)),
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
-        })
     }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
         self.final_calls.fetch_add(1, Ordering::SeqCst);
@@ -1204,7 +1028,7 @@ fn policy_failure_preserves_live_owner_without_final_shutdown() {
     ));
 }
 struct PendingPolicyAdapter(Arc<AtomicUsize>);
-impl DispatchAdapter for PendingPolicyAdapter {
+impl fixture::FixtureAdapter for PendingPolicyAdapter {
     fn apply_shutdown_policy(
         &mut self,
         id: CommandId,
@@ -1223,27 +1047,6 @@ impl DispatchAdapter for PendingPolicyAdapter {
             shutdown_persistence: None,
         })
     }
-    fn dispatch(
-        &mut self,
-        _: CommandId,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: command.arguments,
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
-    }
     fn complete_work(
         &mut self,
         _: WorkCompletion,
@@ -1255,25 +1058,6 @@ impl DispatchAdapter for PendingPolicyAdapter {
             changes: vec![change()],
             shutdown_persistence: None,
         })
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
-        })
-    }
-    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
-        Ok(vec![])
     }
 }
 #[test]
@@ -1421,7 +1205,7 @@ struct SuccessPendingAdapter {
     policy_calls: Arc<AtomicUsize>,
     final_calls: Arc<AtomicUsize>,
 }
-impl DispatchAdapter for SuccessPendingAdapter {
+impl fixture::FixtureAdapter for SuccessPendingAdapter {
     fn apply_shutdown_policy(
         &mut self,
         id: CommandId,
@@ -1468,14 +1252,6 @@ impl DispatchAdapter for SuccessPendingAdapter {
             })
         }
     }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
-    }
     fn complete_work(
         &mut self,
         completion: WorkCompletion,
@@ -1486,22 +1262,6 @@ impl DispatchAdapter for SuccessPendingAdapter {
             }),
             changes: vec![change()],
             shutdown_persistence: Some(ShutdownPersistence::NotSaved),
-        })
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
         })
     }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
@@ -1652,7 +1412,7 @@ struct SimplePendingAdapter {
     policy_calls: Arc<AtomicUsize>,
     final_calls: Arc<AtomicUsize>,
 }
-impl DispatchAdapter for SimplePendingAdapter {
+impl fixture::FixtureAdapter for SimplePendingAdapter {
     fn apply_shutdown_policy(
         &mut self,
         id: CommandId,
@@ -1672,27 +1432,6 @@ impl DispatchAdapter for SimplePendingAdapter {
             shutdown_persistence: None,
         })
     }
-    fn dispatch(
-        &mut self,
-        _: CommandId,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: command.arguments,
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
-    }
     fn complete_work(
         &mut self,
         completion: WorkCompletion,
@@ -1703,22 +1442,6 @@ impl DispatchAdapter for SimplePendingAdapter {
             }),
             changes: vec![change()],
             shutdown_persistence: None,
-        })
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
         })
     }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
@@ -1791,7 +1514,7 @@ struct AmbiguousCompleteAdapter {
     final_calls: Arc<AtomicUsize>,
     mode: &'static str,
 }
-impl DispatchAdapter for AmbiguousCompleteAdapter {
+impl fixture::FixtureAdapter for AmbiguousCompleteAdapter {
     fn apply_shutdown_policy(
         &mut self,
         id: CommandId,
@@ -1809,27 +1532,6 @@ impl DispatchAdapter for AmbiguousCompleteAdapter {
             changes: vec![change()],
             shutdown_persistence: None,
         })
-    }
-    fn dispatch(
-        &mut self,
-        _: CommandId,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: command.arguments,
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
     }
     fn complete_work(
         &mut self,
@@ -1850,22 +1552,6 @@ impl DispatchAdapter for AmbiguousCompleteAdapter {
                 shutdown_persistence: None,
             })
         }
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
-        })
     }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
         self.final_calls.fetch_add(1, Ordering::SeqCst);
@@ -2071,7 +1757,7 @@ struct AttestingAdapter {
     attestation: Option<ShutdownPersistence>,
     final_calls: Arc<AtomicUsize>,
 }
-impl DispatchAdapter for AttestingAdapter {
+impl fixture::FixtureAdapter for AttestingAdapter {
     fn apply_shutdown_policy(
         &mut self,
         _: CommandId,
@@ -2083,55 +1769,6 @@ impl DispatchAdapter for AttestingAdapter {
             }),
             changes: vec![change()],
             shutdown_persistence: self.attestation.clone(),
-        })
-    }
-    fn dispatch(
-        &mut self,
-        _: CommandId,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: command.arguments,
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
-    }
-    fn complete_work(
-        &mut self,
-        completion: WorkCompletion,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: completion.result.unwrap_or(json!(null)),
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
         })
     }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
@@ -2299,7 +1936,7 @@ fn pending_terminal_saved_attestation_sets_saved_flag() {
 struct PendingSavedAdapter {
     final_calls: Arc<AtomicUsize>,
 }
-impl DispatchAdapter for PendingSavedAdapter {
+impl fixture::FixtureAdapter for PendingSavedAdapter {
     fn apply_shutdown_policy(
         &mut self,
         id: CommandId,
@@ -2317,27 +1954,6 @@ impl DispatchAdapter for PendingSavedAdapter {
             shutdown_persistence: None,
         })
     }
-    fn dispatch(
-        &mut self,
-        _: CommandId,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: command.arguments,
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
-    }
     fn complete_work(
         &mut self,
         completion: WorkCompletion,
@@ -2351,22 +1967,6 @@ impl DispatchAdapter for PendingSavedAdapter {
                 destination: "workspace.cardo.json".into(),
                 revision: 9,
             }),
-        })
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
         })
     }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
@@ -2424,20 +2024,7 @@ fn dropped_subscription_registry_removal_allows_later_work() {
     assert!(!changes.is_empty(), "re-subscription must receive changes");
 }
 struct OrdinaryCauseAdapter;
-impl DispatchAdapter for OrdinaryCauseAdapter {
-    fn apply_shutdown_policy(
-        &mut self,
-        _: CommandId,
-        _: ShutdownPolicy,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: json!(null),
-            }),
-            changes: vec![],
-            shutdown_persistence: None,
-        })
-    }
+impl fixture::FixtureAdapter for OrdinaryCauseAdapter {
     fn dispatch(
         &mut self,
         id: CommandId,
@@ -2465,14 +2052,6 @@ impl DispatchAdapter for OrdinaryCauseAdapter {
             })
         }
     }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
-    }
     fn complete_work(
         &mut self,
         completion: WorkCompletion,
@@ -2484,25 +2063,6 @@ impl DispatchAdapter for OrdinaryCauseAdapter {
             changes: vec![change()],
             shutdown_persistence: None,
         })
-    }
-    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Ok(AdapterCancelReport {
-            disposition: AdapterCancelDisposition::Suppressed,
-            changes: vec![],
-        })
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Ok(AdapterSnapshot {
-            graphs: BTreeMap::new(),
-            registry_generation: 0,
-            jobs: vec![],
-        })
-    }
-    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
-        Ok(vec![])
     }
 }
 #[test]
@@ -2596,13 +2156,13 @@ struct GatedAdapter {
     entered: Sender<()>,
     gate: Receiver<()>,
 }
-impl DispatchAdapter for GatedAdapter {
+impl fixture::FixtureAdapter for GatedAdapter {
     fn apply_shutdown_policy(
         &mut self,
         id: CommandId,
         policy: ShutdownPolicy,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Adapter::default().apply_shutdown_policy(id, policy)
+        DispatchAdapter::apply_shutdown_policy(&mut Adapter::default(), id, policy)
     }
     fn dispatch(
         &mut self,
@@ -2611,33 +2171,13 @@ impl DispatchAdapter for GatedAdapter {
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
         let _ = self.entered.send(());
         let _ = self.gate.recv();
-        Adapter::default().dispatch(id, command)
-    }
-    fn dispatch_guarded(
-        &mut self,
-        id: CommandId,
-        _: TargetFence,
-        command: KernelCommand,
-    ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        self.dispatch(id, command)
+        DispatchAdapter::dispatch(&mut Adapter::default(), id, command)
     }
     fn complete_work(
         &mut self,
         completion: WorkCompletion,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
-        Adapter::default().complete_work(completion)
-    }
-    fn cancel_work(&mut self, work: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
-        Adapter::default().cancel_work(work)
-    }
-    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
-        Ok(AdapterPollReport { changes: vec![] })
-    }
-    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
-        Adapter::default().snapshot()
-    }
-    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
-        Ok(vec![])
+        DispatchAdapter::complete_work(&mut Adapter::default(), completion)
     }
 }
 #[test]
