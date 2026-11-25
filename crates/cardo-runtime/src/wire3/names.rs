@@ -142,45 +142,18 @@ fn invalid(code: &str, path: &str, rule: &str, message: &str, fix: &str) -> Refu
 }
 
 /// Missing operation admission is distinct from missing type/guide lookup.
-pub(super) fn admit_operation(name: &str, catalog: &Value) -> Result<(), Refusal> {
-    let operations: Vec<&Value> = catalog["operations"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .collect();
-    if operations
-        .iter()
-        .any(|op| op["name"].as_str().map(op_out).as_deref() == Some(name))
-    {
-        return Ok(());
-    }
-    if catalog["__pending_programs"]
-        .as_array()
-        .is_some_and(|pending| pending.iter().any(|op| op == name))
-    {
-        return Err(super::program_unavailable());
-    }
-    let successor = operations.iter().find(|op| {
-        op["replaces"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|old| old.as_str() == Some(name))
-    });
+pub(super) fn unknown_operation(name: &str, successor: Option<&str>) -> Refusal {
     let fix = match successor {
-        Some(op) => format!(
-            "call {} instead; it replaces {name}",
-            op["name"].as_str().unwrap_or("")
-        ),
+        Some(op) => format!("call {op} instead; it replaces {name}"),
         None => "call an operation listed in registry.discover".into(),
     };
-    Err(invalid(
+    invalid(
         "unknown_operation",
         "operation",
         "unknown_operation",
         &format!("no operation {name:?} is declared"),
         &fix,
-    ))
+    )
 }
 
 /// A protocol 3 request in the owner's names: the operation, then its

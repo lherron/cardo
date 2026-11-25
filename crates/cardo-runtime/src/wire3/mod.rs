@@ -62,6 +62,7 @@ pub struct Owners {
     /// The discoveries this wire has answered, per owner and retirement
     /// epoch, by generation: what `registry.discover {since}` diffs against.
     seen: Mutex<BTreeMap<(Option<String>, u64), BTreeMap<u64, Value>>>,
+    admission: Mutex<BTreeMap<String, Arc<Mutex<Option<AdmissionVersion>>>>>,
     next: AtomicU64,
 }
 
@@ -166,6 +167,7 @@ impl Owners {
             retired: Mutex::default(),
             retirements: Mutex::default(),
             seen: Mutex::default(),
+            admission: Mutex::default(),
             next: AtomicU64::new(1),
         }
     }
@@ -179,6 +181,7 @@ impl Owners {
     pub(crate) fn retire(&self, name: &str) {
         lock(&self.retired).insert(name.into());
         *lock(&self.retirements).entry(name.into()).or_default() += 1;
+        lock(&self.admission).remove(name);
     }
 
     fn epoch(&self, name: &str) -> u64 {
@@ -260,6 +263,63 @@ impl Owners {
             Kind::Routed { operations, .. } => operations.iter().any(|d| d.name == op),
             Kind::One(_) => false,
         }
+    }
+
+    fn admission(
+        &self,
+        name: &str,
+        endpoint: &Endpoint,
+        op: Option<&str>,
+    ) -> Result<Arc<AdmissionIndex>, Refusal> {
+        let slot = lock(&self.admission)
+            .entry(name.into())
+            .or_default()
+            .clone();
+        let mut slot = lock(&slot);
+        let client = &endpoint.client;
+        let incarnation = client.host_incarnation();
+        // Read the registry on the same owner loop that serves discovery.
+        // Adapters without an inspectable registry keep the discovery path.
+        let generation = client
+            .inspect_registry()
+            .ok()
+            .flatten()
+            .map(|registry| registry.generation());
+        if let Some(cached) = slot.as_ref()
+            && cached.incarnation == incarnation
+            && Some(cached.generation) == generation
+        {
+            if let Some(op) = op
+                && !cached.index.wire.contains_key(op)
+                && cached.index.has_pending_programs
+            {
+                // A host can change its pending programs outside the registry
+                // transaction. Read the current refusal on this cold path.
+                let catalog = self.catalog(endpoint)?;
+                if catalog["generation"].as_u64() == generation {
+                    return Err(cached.index.missing(op, &catalog));
+                }
+                let index = Arc::new(AdmissionIndex::new(&catalog));
+                index.admit(Some(op), &catalog)?;
+                return Ok(index);
+            }
+            cached.index.admit(op, &Value::Null)?;
+            return Ok(cached.index.clone());
+        }
+
+        let catalog = self.catalog(endpoint)?;
+        let index = Arc::new(AdmissionIndex::new(&catalog));
+        if let Some(generation) = generation
+            && catalog["generation"].as_u64() == Some(generation)
+        {
+            *slot = Some(AdmissionVersion {
+                incarnation,
+                generation,
+                index: index.clone(),
+            });
+        }
+        index.admit(op, &catalog)?;
+        Ok(index)
     }
 
     /// The owner's discovery with the router's host operations merged in,
@@ -383,6 +443,85 @@ impl Owners {
         if let Kind::Routed { router, .. } = &self.kind {
             router.host_answered(conn, op);
         }
+    }
+}
+
+struct AdmissionVersion {
+    incarnation: u64,
+    generation: u64,
+    index: Arc<AdmissionIndex>,
+}
+
+#[derive(Default)]
+struct OwnerRoute {
+    writes: bool,
+    fenced_write: bool,
+    graph_read: bool,
+}
+
+struct AdmissionIndex {
+    wire: BTreeMap<String, bool>,
+    owner: BTreeMap<String, OwnerRoute>,
+    successors: BTreeMap<String, String>,
+    has_pending_programs: bool,
+}
+
+impl AdmissionIndex {
+    fn new(catalog: &Value) -> Self {
+        let mut index = Self {
+            wire: BTreeMap::new(),
+            owner: BTreeMap::new(),
+            successors: BTreeMap::new(),
+            has_pending_programs: catalog["__pending_programs"].is_array(),
+        };
+        for entry in catalog["operations"].as_array().into_iter().flatten() {
+            let name = entry["name"].as_str().unwrap_or("");
+            let from_provider = entry["provider"] != "cardo";
+            if entry["name"].is_string() {
+                let target_input = index
+                    .wire
+                    .entry(names::op_out(name).into_owned())
+                    .or_default();
+                *target_input |= from_provider && entry["input"]["fields"].get("target").is_some();
+                let route = index.owner.entry(name.to_owned()).or_default();
+                let writes = entry["effect"] == "write";
+                route.writes |= writes;
+                route.fenced_write |= writes && entry["fences"] != "none";
+                route.graph_read |=
+                    from_provider && entry["effect"] == "read" && entry["fences_on"] == "document";
+            }
+            for replaced in entry["replaces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                index
+                    .successors
+                    .entry(replaced.to_owned())
+                    .or_insert_with(|| name.to_owned());
+            }
+        }
+        index
+    }
+
+    fn admit(&self, op: Option<&str>, catalog: &Value) -> Result<(), Refusal> {
+        if let Some(op) = op
+            && !self.wire.contains_key(op)
+        {
+            return Err(self.missing(op, catalog));
+        }
+        Ok(())
+    }
+
+    fn missing(&self, op: &str, catalog: &Value) -> Refusal {
+        if catalog["__pending_programs"]
+            .as_array()
+            .is_some_and(|pending| pending.iter().any(|entry| entry == op))
+        {
+            return program_unavailable();
+        }
+        names::unknown_operation(op, self.successors.get(op).map(String::as_str))
     }
 }
 
@@ -773,8 +912,8 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         }
         // Check the operation name at admission, independently of arguments
         // or later type/guide lookup refusals. Protocol 2 keeps its old code.
-        let catalog = match owners.catalog(&endpoint) {
-            Ok(catalog) => catalog,
+        let admission = match owners.admission(&name, &endpoint, Some(&op)) {
+            Ok(admission) => admission,
             Err(failure) => {
                 if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
                     break;
@@ -782,22 +921,8 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 continue;
             }
         };
-        if let Err(failure) = names::admit_operation(&op, &catalog) {
-            if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
-                break;
-            }
-            continue;
-        }
         // Only a non-base declaration can own args.target as operation input.
-        let target_input = catalog["operations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|entry| {
-                names::op_out(entry["name"].as_str().unwrap_or("")) == op
-                    && entry["provider"] != "cardo"
-                    && entry["input"]["fields"].get("target").is_some()
-            });
+        let target_input = admission.wire[&op];
         if !target_input && request.target.is_some() && request.args.get("target").is_some() {
             let answer = transport::error(
                 request.id,
@@ -824,15 +949,8 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 continue;
             }
         };
-        if target_input
-            && request.target.is_none()
-            && catalog["operations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|entry| {
-                    entry["name"] == op2 && entry["effect"] == "write" && entry["fences"] != "none"
-                })
+        let route = admission.owner.get(&op2);
+        if target_input && request.target.is_none() && route.is_some_and(|route| route.fenced_write)
         {
             let mut answer = transport::error(
                 request.id,
@@ -866,11 +984,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 .clone()
                 .map(|map| Arc::new(move |op: &str, _: Option<&str>| map(op)) as Current),
         };
-        let writes = catalog["operations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|entry| entry["name"] == op2 && entry["effect"] == "write")
+        let writes = route.is_some_and(|route| route.writes)
             || matches!(op2.as_str(), "document.undo" | "document.redo");
         if op2 == "resync" {
             let answer = names::reply_out(
@@ -885,22 +999,13 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         // Discovery authorizes the trusted in-process current route for graph
         // reads. The shared wire fence parser still rejects a client-sent
         // "current" and honours any explicit fence before calling this hook.
-        let read_graph =
-            if (target_input || args.get("target").is_none()) && args["document_id"].is_string() {
-                catalog["operations"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|entry| {
-                        entry["name"] == op2
-                            && entry["provider"] != "cardo"
-                            && entry["effect"] == "read"
-                            && entry["fences_on"] == "document"
-                    })
-                    .and_then(|_| args["document_id"].as_str().map(str::to_owned))
-            } else {
-                None
-            };
+        let read_graph = if (target_input || args.get("target").is_none())
+            && route.is_some_and(|route| route.graph_read)
+        {
+            request_graph.clone()
+        } else {
+            None
+        };
         let current = |name: &str| {
             read_graph.clone().or_else(|| {
                 current_map
@@ -1028,8 +1133,10 @@ fn host(
     };
     let result = endpoint
         .as_ref()
-        .map_or(Ok(Value::Null), |(_, endpoint)| owners.catalog(endpoint))
-        .and_then(|_| {
+        .map_or(Ok(()), |(name, endpoint)| {
+            owners.admission(name, endpoint, None).map(|_| ())
+        })
+        .and_then(|()| {
             router.host_op_for_owner(
                 conn,
                 endpoint.as_ref().map(|(name, _)| name.as_str()),
