@@ -953,41 +953,8 @@ impl<D: Rules> Graph<D> {
         }
         candidate.sync_keys(context)?;
         candidate.validate_incremental(context)?;
-        let changes = candidate.changes();
-        self.check_rebuildable(
-            candidate.nodes(),
-            changes.created.iter().chain(&changes.changed),
-            context,
-        )?;
-        self.validate_nodes(candidate.nodes(), candidate.changes(), context, true)?;
-        let changes = candidate.changes();
-        let prepared_checks = if matches!(check_mode, CheckMode::Ordinary) {
-            self.rules.checks(candidate.nodes(), changes, context)
-        } else {
-            Vec::new()
-        };
-        let extension_checks = changes
-            .created
-            .iter()
-            .chain(&changes.changed)
-            .filter(|id| {
-                candidate.get(id).is_some_and(|node| {
-                    context
-                        .registry()
-                        .node_type(&node.type_name, node.schema_version)
-                        .is_some_and(|entry| {
-                            entry.declaration.validate
-                                && (!matches!(check_mode, CheckMode::Migration)
-                                    || !context
-                                        .registry()
-                                        .checks()
-                                        .get(&node.type_name)
-                                        .is_some_and(|c| c.provider == node.provider))
-                        })
-                })
-            })
-            .cloned()
-            .collect();
+        let (prepared_checks, extension_checks) =
+            self.check_candidate(&candidate, context, check_mode)?;
         Ok(Stage {
             graph_id: self.graph_id().into(),
             session: self.session.clone(),
@@ -1129,6 +1096,34 @@ impl<D: Rules> Graph<D> {
             edits,
             core,
         } = batch;
+        let (prepared_checks, extension_checks) =
+            self.check_candidate(&candidate, context, check_mode)?;
+        Ok(Stage {
+            graph_id: self.graph_id().into(),
+            session: self.session.clone(),
+            base_revision: candidate.base_revision(),
+            generation,
+            candidate,
+            edits,
+            core,
+            target,
+            origin,
+            fence,
+            extension_checks,
+            prepared_checks,
+            checked_prepared: Vec::new(),
+            check_mode,
+            rebased: false,
+            batched: true,
+        })
+    }
+
+    fn check_candidate(
+        &self,
+        candidate: &Candidate,
+        context: &Context,
+        check_mode: CheckMode,
+    ) -> Result<(Vec<PreparedCheck>, BTreeSet<String>), Refusal> {
         let changes = candidate.changes();
         self.check_rebuildable(
             candidate.nodes(),
@@ -1164,24 +1159,7 @@ impl<D: Rules> Graph<D> {
             })
             .cloned()
             .collect();
-        Ok(Stage {
-            graph_id: self.graph_id().into(),
-            session: self.session.clone(),
-            base_revision: candidate.base_revision(),
-            generation,
-            candidate,
-            edits,
-            core,
-            target,
-            origin,
-            fence,
-            extension_checks,
-            prepared_checks,
-            checked_prepared: Vec::new(),
-            check_mode,
-            rebased: false,
-            batched: true,
-        })
+        Ok((prepared_checks, extension_checks))
     }
 
     /// A rebuildable graph admits only observation types and the ingest
