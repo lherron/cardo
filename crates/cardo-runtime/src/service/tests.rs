@@ -2285,3 +2285,200 @@ fn a_full_owner_queue_refuses_subscribe_and_resume_as_capacity_not_stopped() {
     waiting.join().unwrap().unwrap();
     assert!(client.subscribe().is_ok());
 }
+
+/// Answers by operation: `read` and `read.keyed` succeed unfenced,
+/// `read.fenced` with a fence, `read.refused` refuses, `write` succeeds.
+/// Every `read*` is advertised as a read; `read.keyed` is keyed on `key`.
+#[derive(Default)]
+struct Classified {
+    dispatched: Arc<AtomicUsize>,
+}
+impl DispatchAdapter for Classified {
+    fn reads(&mut self, command: &KernelCommand) -> bool {
+        command.operation.starts_with("read")
+    }
+    fn idempotency(&self, command: &KernelCommand) -> Option<IdempotencyKey> {
+        (command.operation == "read.keyed").then(|| IdempotencyKey {
+            scope: command.operation.clone(),
+            key: command.arguments["key"].as_str().expect("key").into(),
+            horizon: std::time::Duration::from_secs(60),
+        })
+    }
+    fn apply_shutdown_policy(
+        &mut self,
+        _: CommandId,
+        _: ShutdownPolicy,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        Ok(AdapterDispatchReport {
+            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
+                value: json!(null),
+            }),
+            changes: vec![],
+            shutdown_persistence: Some(ShutdownPersistence::NotSaved),
+        })
+    }
+    fn dispatch(
+        &mut self,
+        _: CommandId,
+        command: KernelCommand,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        self.dispatched.fetch_add(1, Ordering::SeqCst);
+        let value = command.arguments;
+        let outcome = match command.operation.as_str() {
+            "read.refused" => return Err(dispatch_failure("refused_read", "the read refuses")),
+            "read.fenced" => CommandOutcome::Read {
+                value,
+                fence: cardo_core::WholeGraphFence {
+                    graph_id: "g".into(),
+                    session: "s".into(),
+                    revision: 7,
+                },
+            },
+            _ => CommandOutcome::Succeeded { value },
+        };
+        Ok(AdapterDispatchReport {
+            disposition: AdapterDisposition::Complete(outcome),
+            changes: vec![],
+            shutdown_persistence: None,
+        })
+    }
+    fn dispatch_guarded(
+        &mut self,
+        id: CommandId,
+        _: TargetFence,
+        command: KernelCommand,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        self.dispatch(id, command)
+    }
+    fn complete_work(
+        &mut self,
+        _: WorkCompletion,
+    ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        unreachable!("no pending work")
+    }
+    fn cancel_work(&mut self, _: WorkId) -> Result<AdapterCancelReport, DispatchFailure> {
+        unreachable!("no pending work")
+    }
+    fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
+        Ok(AdapterPollReport { changes: vec![] })
+    }
+    fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+        Ok(AdapterSnapshot {
+            graphs: Default::default(),
+            registry_generation: 0,
+            jobs: vec![],
+        })
+    }
+    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        Ok(vec![])
+    }
+}
+
+#[test]
+fn a_successful_read_settles_with_its_status_and_no_result() {
+    let adapter = Classified::default();
+    let dispatched = adapter.dispatched.clone();
+    let owner = RuntimeOwner::start(
+        adapter,
+        Arc::new(HoldExecutor),
+        Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
+        RuntimeConfig {
+            command_capacity: 4,
+            subscription_capacity: 64,
+            subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
+            terminal_tombstone_capacity: NonZeroUsize::new(8).unwrap(),
+            control_poll_millis: 1,
+            ring_events: 64,
+            ring_bytes: usize::MAX,
+        },
+    );
+    let client = owner.client(ClientRole::External);
+    let live = client.subscribe().unwrap();
+    let request = |operation: &str, arguments: Value| {
+        client
+            .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                arguments,
+                operation: operation.into(),
+                provider_directory: None,
+                connection: None,
+                caller: None,
+                persistence: None,
+                cause: None,
+            })))
+            .unwrap()
+            .reply
+            .recv()
+            .unwrap()
+    };
+    // Each settlement as the in-process subscriber sees it, checked against
+    // the replayed ring line, which must be the same bytes as the live one.
+    let settled = |reply: &CorrelatedReply| {
+        let Observation::Change(change) = live.receiver.try_recv().unwrap().observation else {
+            panic!("settlement is queued before the reply");
+        };
+        assert_eq!(change.cause, Some(reply.command_id));
+        let (lines, _) = replayed(client.resume(reply.admitted_seq, None).unwrap());
+        let [line] = &lines[..] else {
+            panic!("one settlement")
+        };
+        assert_eq!(
+            line.line.as_ref(),
+            json!({"event": event_body(&change).unwrap()}).to_string()
+        );
+        change.change.detail.clone().expect("settlement detail")
+    };
+    let result = json!({"rows": [1, 2, 3]});
+
+    let read = request("read", result.clone());
+    assert_eq!(
+        read.outcome,
+        RequestOutcome::Command(CommandOutcome::Succeeded {
+            value: result.clone()
+        })
+    );
+    assert_eq!(settled(&read), json!({"Command": {"Succeeded": {}}}));
+
+    let fenced = request("read.fenced", result.clone());
+    assert!(
+        matches!(&fenced.outcome, RequestOutcome::Command(CommandOutcome::Read { value, .. }) if *value == result)
+    );
+    assert_eq!(
+        settled(&fenced),
+        json!({"Command": {"Read": {"fence": {"document_id": "g", "session": "s", "revision": 7}}}})
+    );
+
+    // A null result is omitted too, not left as null.
+    let null = request("read", Value::Null);
+    assert_eq!(settled(&null), json!({"Command": {"Succeeded": {}}}));
+
+    let write = request("write", result.clone());
+    assert_eq!(
+        settled(&write),
+        json!({"Command": {"Succeeded": {"value": result}}})
+    );
+
+    let refused = request("read.refused", json!({}));
+    assert_eq!(
+        settled(&refused),
+        json!({"Command": {"Refused": {"failure": {
+            "code": "refused_read", "message": "the read refuses", "details": {}}}}})
+    );
+
+    // A same-key retry answers the stored result without dispatching and
+    // settles as the read it was admitted as.
+    let keyed = json!({"key": "k-1", "rows": [4]});
+    let first = request("read.keyed", keyed.clone());
+    assert_eq!(settled(&first), json!({"Command": {"Succeeded": {}}}));
+    let before = dispatched.load(Ordering::SeqCst);
+    let retry = request("read.keyed", keyed.clone());
+    assert_eq!(
+        dispatched.load(Ordering::SeqCst),
+        before,
+        "the retry is a replay"
+    );
+    assert_eq!(
+        retry.outcome,
+        RequestOutcome::Command(CommandOutcome::Succeeded { value: keyed })
+    );
+    assert_eq!(settled(&retry), json!({"Command": {"Succeeded": {}}}));
+}

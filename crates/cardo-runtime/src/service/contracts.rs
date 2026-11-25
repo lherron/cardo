@@ -453,15 +453,23 @@ pub(super) fn serialize_event(body: &Value) -> Option<String> {
 /// Use the same serde field order and event shape as `event_body`. Move the
 /// outcome's JSON payload through that envelope and back into the reply;
 /// only a live subscriber needs its own copy of the settlement detail.
+/// A successful command admitted as a `read` settles with its status and no
+/// result: the detail omits `value` and keeps a read's fence (wire v3 §11).
 pub(super) fn serialize_settlement(
     change: &mut ServiceChange,
     outcome: &mut RequestOutcome,
+    read: bool,
     live: bool,
 ) -> Option<String> {
     let mut body = event_body(change)?;
+    let omit = read
+        && matches!(
+            outcome,
+            RequestOutcome::Command(CommandOutcome::Succeeded { .. } | CommandOutcome::Read { .. })
+        );
     let payload = settlement_payload(outcome).map(|(path, value)| (path, value.take()));
     let detail = serde_json::to_value(&*outcome);
-    let destination = settlement_payload(outcome).map(|(_, value)| value);
+    let mut destination = settlement_payload(outcome).map(|(_, value)| value);
     body["detail"] = match detail {
         Ok(detail) => detail,
         Err(_) => {
@@ -471,12 +479,27 @@ pub(super) fn serialize_settlement(
             return None;
         }
     };
-    let payload_slot = payload.map(|(path, value)| {
-        *body["detail"]
-            .pointer_mut(path)
-            .expect("settlement payload field") = value;
-        path
-    });
+    let payload_slot = match payload {
+        Some((path, value)) if omit => {
+            let (member, field) = path.rsplit_once('/').expect("settlement payload path");
+            body["detail"]
+                .pointer_mut(member)
+                .and_then(Value::as_object_mut)
+                .expect("settlement outcome member")
+                .remove(field);
+            if let Some(destination) = destination.take() {
+                *destination = value;
+            }
+            None
+        }
+        Some((path, value)) => {
+            *body["detail"]
+                .pointer_mut(path)
+                .expect("settlement payload field") = value;
+            Some(path)
+        }
+        None => None,
+    };
     let line = serialize_event(&body);
     if live {
         change.change.detail = Some(body["detail"].clone());
@@ -633,6 +656,24 @@ pub trait DispatchAdapter: Send + 'static {
     /// previews can answer without adding anything to the event stream.
     fn emits_settlement(&self, _command: &KernelCommand) -> bool {
         true
+    }
+
+    /// Whether the effect this adapter advertises for the command's
+    /// operation is `read`. The owner asks once, at admission, and keeps the
+    /// answer until the command settles: a successful read's settlement
+    /// omits its `value` (wire v3 §11). The default reads the registry only.
+    fn reads(&mut self, command: &KernelCommand) -> bool {
+        self.inspect_registry()
+            .ok()
+            .flatten()
+            .is_some_and(|registry| {
+                registry
+                    .operations()
+                    .get(&command.operation)
+                    .is_some_and(|entry| {
+                        entry.declaration.effect == cardo_core::registry::OperationEffect::Read
+                    })
+            })
     }
 
     /// Whether this admitted command may answer after later wire requests.

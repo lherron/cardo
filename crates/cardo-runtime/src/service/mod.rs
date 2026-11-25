@@ -1119,16 +1119,22 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             Request::Cancel(_) => LiveKind::Cancel,
             Request::ActorReset | Request::Shutdown(_) => LiveKind::Lifecycle,
         };
+        let (emits_settlement, read) = match request {
+            Request::Command(
+                CommandRequest::Guarded { command, .. } | CommandRequest::Unguarded(command),
+            ) => (
+                self.adapter.emits_settlement(command),
+                // Pinned before the key claim and kept until the command
+                // settles, so a keyed replay and work that settles after
+                // the registry moved keep the effect they were admitted with.
+                self.adapter.reads(command),
+            ),
+            _ => (true, false),
+        };
         self.live.insert(
             command_id,
             LiveCommand {
-                emits_settlement: match request {
-                    Request::Command(
-                        CommandRequest::Guarded { command, .. }
-                        | CommandRequest::Unguarded(command),
-                    ) => self.adapter.emits_settlement(command),
-                    _ => true,
-                },
+                emits_settlement,
                 client,
                 admitted,
                 reply: reply_tx,
@@ -1139,7 +1145,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 key: None,
                 receipt: None,
                 store_writes: Default::default(),
-                read: false,
+                read,
             },
         );
         self.active_clients
@@ -1199,25 +1205,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         if !self.claim(id, &request) {
             return;
         }
-        let command = match &request {
-            CommandRequest::Unguarded(command) | CommandRequest::Guarded { command, .. } => command,
-        };
-        if let Some(live) = self.live.get_mut(&id) {
-            // Pin the declared effect to this dispatch, including work that
-            // settles asynchronously after the registry has moved.
-            live.read = self
-                .adapter
-                .inspect_registry()
-                .ok()
-                .flatten()
-                .is_some_and(|registry| {
-                    registry
-                        .operations()
-                        .get(&command.operation)
-                        .is_some_and(|entry| {
-                            entry.declaration.effect == cardo_core::registry::OperationEffect::Read
-                        })
-                });
+        if let Some(live) = self.live.get(&id) {
             cardo_store::managed::enter_call(&live.store_writes);
         }
         let result = match request {
@@ -1956,6 +1944,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         &mut self,
         cause: CommandId,
         graph: Option<String>,
+        read: bool,
         outcome: &mut RequestOutcome,
     ) {
         crate::perf::span("owner.capture", || {
@@ -1973,7 +1962,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 },
             };
             let Some(line) =
-                serialize_settlement(&mut captured, outcome, !self.subscribers.is_empty())
+                serialize_settlement(&mut captured, outcome, read, !self.subscribers.is_empty())
             else {
                 return;
             };
@@ -2049,7 +2038,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 .expect("active clients lock")
                 .remove(&id);
             if live.emits_settlement {
-                self.capture_settlement(id, live.graph, &mut outcome);
+                self.capture_settlement(id, live.graph, live.read, &mut outcome);
             }
             let terminal = self.next_seq();
             let is_command = matches!(outcome, RequestOutcome::Command(_));

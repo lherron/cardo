@@ -1393,6 +1393,22 @@ fn entry<T: Serialize>(provider: &str, declaration: &T, extra: Value) -> Value {
     value
 }
 
+/// The effect discovery advertises for the built-in `name`, by its kernel
+/// (`document.*`) or wire (`graph.*`) name; None for any other name.
+pub(super) fn built_in_effect(name: &str) -> Option<OperationEffect> {
+    static EFFECTS: std::sync::LazyLock<std::collections::HashMap<&'static str, OperationEffect>> =
+        std::sync::LazyLock::new(|| {
+            built_ins()
+                .into_iter()
+                .map(|built_in| (built_in.name, built_in.effect))
+                .collect()
+        });
+    match name.strip_prefix("graph.") {
+        Some(verb) => EFFECTS.get(format!("document.{verb}").as_str()).copied(),
+        None => EFFECTS.get(name).copied(),
+    }
+}
+
 /// All reserved built-in names, including optional capabilities.
 pub(crate) fn built_in_names() -> Vec<String> {
     built_ins()

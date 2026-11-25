@@ -2488,6 +2488,17 @@ where
     fn emits_settlement(&self, command: &KernelCommand) -> bool {
         !(command.operation == batch::OPERATION && command.arguments["dry_run"] == true)
     }
+    /// The effect discovery advertises: the registry's declaration, else
+    /// the built-in's (`ingest.status` and the other base reads).
+    fn reads(&mut self, command: &KernelCommand) -> bool {
+        self.registry
+            .snapshot()
+            .operations()
+            .get(&command.operation)
+            .map(|entry| entry.declaration.effect)
+            .or_else(|| discovery::built_in_effect(&command.operation))
+            == Some(cardo_core::registry::OperationEffect::Read)
+    }
     fn holds(&self, command: &KernelCommand) -> bool {
         self.registry
             .snapshot()

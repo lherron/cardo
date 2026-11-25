@@ -106,6 +106,10 @@ impl DispatchAdapter for Wrapper {
         self.inner.inspect_registry()
     }
 
+    fn reads(&mut self, command: &KernelCommand) -> bool {
+        command.operation == "proof.modules" || self.inner.reads(command)
+    }
+
     fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
         self.inner.poll_changes()
     }
