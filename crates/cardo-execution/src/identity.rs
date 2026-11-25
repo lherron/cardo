@@ -123,19 +123,27 @@ impl IdentityMap {
                     v[vocabulary.identity_kind_key] = json!(vocabulary.identity_kind_label);
                     v[vocabulary.member_key] = json!(id.member);
                 }
-                self.project_structural(&v)
+                self.walk(&mut v, &mut BTreeSet::new(), false, vocabulary);
+                v
             })
             .collect()
     }
 
     pub fn project_public(&self, value: &Value) -> Value {
+        self.project_public_owned(value.clone())
+    }
+
+    /// [`project_public`](Self::project_public) for a value the caller owns:
+    /// the projection is made in place, so the result is neither copied nor
+    /// dropped. A domain projecting the result it just composed uses this.
+    pub fn project_public_owned(&self, mut value: Value) -> Value {
         let Some(vocabulary) = &self.vocabulary else {
-            return value.clone();
+            return value;
         };
         let mut used = BTreeSet::new();
-        let mut out = self.walk(value, &mut used, true, vocabulary);
+        self.walk(&mut value, &mut used, true, vocabulary);
         if !used.is_empty()
-            && let Some(map) = out.as_object_mut()
+            && let Some(map) = value.as_object_mut()
         {
             map.insert(
                 vocabulary.identities_key.into(),
@@ -149,81 +157,111 @@ impl IdentityMap {
                 ),
             );
         }
-        out
+        value
     }
 
     pub fn project_structural(&self, value: &Value) -> Value {
-        let Some(vocabulary) = &self.vocabulary else {
-            return value.clone();
-        };
-        let mut used = BTreeSet::new();
-        self.walk(value, &mut used, false, vocabulary)
+        let mut value = value.clone();
+        if let Some(vocabulary) = &self.vocabulary {
+            self.walk(&mut value, &mut BTreeSet::new(), false, vocabulary);
+        }
+        value
     }
 
+    /// Project `value` in place. Objects keep their entries where they are
+    /// unless a key itself names a private identity; then the object is
+    /// rebuilt in its own order, so colliding keys resolve as an insert
+    /// sequence would.
     fn walk(
         &self,
-        value: &Value,
+        value: &mut Value,
         used: &mut BTreeSet<String>,
         scrub_substrings: bool,
         vocabulary: &ProjectionVocabulary,
-    ) -> Value {
+    ) {
         match value {
-            Value::String(s) => Value::String(self.replace_string(s, used, scrub_substrings)),
-            Value::Array(a) => Value::Array(
-                a.iter()
-                    .map(|v| self.walk(v, used, scrub_substrings, vocabulary))
-                    .collect(),
-            ),
+            Value::String(s) => {
+                if let Some(replaced) = self.replace_string(s, used, scrub_substrings) {
+                    *s = replaced;
+                }
+            }
+            Value::Array(a) => {
+                for v in a {
+                    self.walk(v, used, scrub_substrings, vocabulary);
+                }
+            }
             Value::Object(m) => {
-                let direct = vocabulary.direct_keys.iter().find_map(|key| {
-                    m.get(*key)
-                        .and_then(Value::as_str)
-                        .and_then(|id| self.entries.get(id))
-                });
-                let reader = m
-                    .get(vocabulary.reader_key)
-                    .and_then(Value::as_str)
-                    .and_then(|id| self.entries.get(id));
-                let producer = m
-                    .get(vocabulary.producer_key)
-                    .and_then(Value::as_str)
-                    .and_then(|id| self.entries.get(id));
-                let mut out = Map::new();
-                for (k, v) in m {
-                    let nk = self.replace_string(k, used, scrub_substrings);
-                    out.insert(
-                        nk,
-                        if !scrub_substrings && k == "payload" {
-                            v.clone()
-                        } else {
-                            self.walk(v, used, scrub_substrings, vocabulary)
-                        },
-                    );
+                let direct = vocabulary
+                    .direct_keys
+                    .iter()
+                    .find_map(|key| self.entry_at(m, key));
+                let reader = self.entry_at(m, vocabulary.reader_key);
+                let producer = self.entry_at(m, vocabulary.producer_key);
+                let walks = |k: &str| scrub_substrings || k != "payload";
+                if m.keys().any(|k| self.names_private(k, scrub_substrings)) {
+                    for (k, mut v) in std::mem::take(m) {
+                        let nk = self
+                            .replace_string(&k, used, scrub_substrings)
+                            .unwrap_or_else(|| k.clone());
+                        if walks(&k) {
+                            self.walk(&mut v, used, scrub_substrings, vocabulary);
+                        }
+                        m.insert(nk, v);
+                    }
+                } else {
+                    for (k, v) in m.iter_mut() {
+                        if walks(k) {
+                            self.walk(v, used, scrub_substrings, vocabulary);
+                        }
+                    }
                 }
                 if let Some(id) = direct {
-                    out.insert(vocabulary.transport_key.into(), json!(id.transport_id));
-                    out.insert(
+                    m.insert(vocabulary.transport_key.into(), json!(id.transport_id));
+                    m.insert(
                         vocabulary.identity_kind_key.into(),
                         json!(vocabulary.identity_kind_label),
                     );
-                    out.insert(vocabulary.member_key.into(), json!(id.member));
+                    m.insert(vocabulary.member_key.into(), json!(id.member));
                     used.insert(id.evaluation_id.clone());
                 }
                 if let Some(id) = reader {
-                    out.insert(vocabulary.reader_ref_key.into(), json!(id.member));
+                    m.insert(vocabulary.reader_ref_key.into(), json!(id.member));
                     used.insert(id.evaluation_id.clone());
                 }
                 if let Some(id) = producer {
-                    out.insert(vocabulary.producer_ref_key.into(), json!(id.member));
+                    m.insert(vocabulary.producer_ref_key.into(), json!(id.member));
                     used.insert(id.evaluation_id.clone());
                 }
-                Value::Object(out)
             }
-            _ => value.clone(),
+            _ => {}
         }
     }
 
-    fn replace_string(&self, s: &str, used: &mut BTreeSet<String>, substrings: bool) -> String {
+    /// The entry a string field of `m` names exactly.
+    fn entry_at(&self, m: &Map<String, Value>, key: &str) -> Option<&PublicIdentity> {
+        m.get(key)
+            .and_then(Value::as_str)
+            .and_then(|id| self.entries.get(id))
+    }
+
+    fn names_private(&self, s: &str, substrings: bool) -> bool {
+        if substrings {
+            self.entries
+                .keys()
+                .any(|private| s.contains(private.as_str()))
+        } else {
+            self.entries.contains_key(s)
+        }
+    }
+
+    /// `s` with each private identity replaced by its transport identity,
+    /// or `None` when it names none.
+    fn replace_string(
+        &self,
+        s: &str,
+        used: &mut BTreeSet<String>,
+        substrings: bool,
+    ) -> Option<String> {
         let mut matches: Vec<_> = self
             .entries
             .iter()
@@ -235,14 +273,13 @@ impl IdentityMap {
                 }
             })
             .collect();
-        matches.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(b.0)));
         if matches.is_empty() {
-            return s.into();
+            return None;
         }
-        let original = s.to_string();
+        matches.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(b.0)));
         let mut points: Vec<(usize, usize, &PublicIdentity)> = Vec::new();
         for (private, id) in matches {
-            for (start, _) in original.match_indices(private) {
+            for (start, _) in s.match_indices(private.as_str()) {
                 if !points
                     .iter()
                     .any(|(a, b, _)| start < *b && start + private.len() > *a)
@@ -255,13 +292,13 @@ impl IdentityMap {
         let mut out = String::new();
         let mut at = 0;
         for (start, end, id) in points {
-            out.push_str(&original[at..start]);
+            out.push_str(&s[at..start]);
             out.push_str(&id.transport_id);
             at = end;
             used.insert(id.evaluation_id.clone());
         }
-        out.push_str(&original[at..]);
-        out
+        out.push_str(&s[at..]);
+        Some(out)
     }
 }
 
@@ -333,6 +370,31 @@ mod tests {
         assert_eq!(
             projected["test_member_identities"],
             json!([{"transport_id": "test-symbol-v1-0", "member_ref": {"instance_id": "i-41"}}]),
+        );
+    }
+
+    /// Substrings in keys and values, a renamed key colliding with an
+    /// existing one, an unscrubbed structural payload and nested readers:
+    /// the bytes pinned here are what the copying projection produced.
+    #[test]
+    fn owned_projection_is_the_borrowed_projection() {
+        let map = test_vocabulary::map();
+        let value = json!({
+            "object_id": "private-41",
+            "label": "from private-41, not private-4",
+            "private-41": {"read_by": "private-41", "payload": "private-41"},
+            "test-symbol-v1-0": "kept over the renamed key",
+            "in private-41": {"read_by": "private-41", "payload": "private-41"},
+            "rows": [{"producer_object_id": "private-41", "kind": "result"}, "private-41", 7, null],
+        });
+        let public = r#"{"identity_kind":"test_member","in test-symbol-v1-0":{"payload":"test-symbol-v1-0","read_by":"test-symbol-v1-0","read_by_ref":{"instance_id":"i-41"}},"label":"from test-symbol-v1-0, not private-4","member_ref":{"instance_id":"i-41"},"object_id":"test-symbol-v1-0","rows":[{"kind":"result","producer_object_id":"test-symbol-v1-0","producer_ref":{"instance_id":"i-41"}},"test-symbol-v1-0",7,null],"test-symbol-v1-0":"kept over the renamed key","test_member_identities":[{"member_ref":{"instance_id":"i-41"},"transport_id":"test-symbol-v1-0"}],"transport_id":"test-symbol-v1-0"}"#;
+        let structural = r#"{"identity_kind":"test_member","in private-41":{"payload":"private-41","read_by":"test-symbol-v1-0","read_by_ref":{"instance_id":"i-41"}},"label":"from private-41, not private-4","member_ref":{"instance_id":"i-41"},"object_id":"test-symbol-v1-0","rows":[{"kind":"result","producer_object_id":"test-symbol-v1-0","producer_ref":{"instance_id":"i-41"}},"test-symbol-v1-0",7,null],"test-symbol-v1-0":"kept over the renamed key","transport_id":"test-symbol-v1-0"}"#;
+        assert_eq!(map.project_public_owned(value.clone()).to_string(), public);
+        assert_eq!(map.project_public(&value).to_string(), public);
+        assert_eq!(map.project_structural(&value).to_string(), structural);
+        assert_eq!(
+            json!(map.project_snapshot(std::slice::from_ref(&value))).to_string(),
+            format!("[{structural}]")
         );
     }
 
