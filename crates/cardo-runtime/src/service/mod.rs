@@ -1869,13 +1869,16 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         let Some(body) = event_body(change) else {
             return usize::MAX;
         };
-        let graph = body
-            .get("document_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let Some(line) = serialize_event(&body) else {
+            return usize::MAX;
+        };
+        let graph = body.get("document_id").and_then(Value::as_str);
+        self.retain_line(change, graph, line)
+    }
+    fn retain_line(&mut self, change: &ServiceChange, graph: Option<&str>, line: String) -> usize {
         let line = RingLine {
             cursor: change.seq,
-            line: json!({ "event": body }).to_string().into(),
+            line: line.into(),
         };
         let bytes = line.line.len();
         let Some(id) = graph else {
@@ -1884,18 +1887,18 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         };
         if change.change.kind == ChangeKind::GraphOpened {
             let floor = self.retired_through;
-            self.lanes.entry(id.clone()).or_insert_with(|| Lane {
+            self.lanes.entry(id.to_owned()).or_insert_with(|| Lane {
                 floor,
                 ..Lane::default()
             });
         }
-        let Some(lane) = self.lanes.get_mut(&id) else {
+        let Some(lane) = self.lanes.get_mut(id) else {
             self.kernel_lane.push(line, &self.config);
             return bytes;
         };
         lane.push(line, &self.config);
         if change.change.kind == ChangeKind::GraphClosed {
-            self.lanes.remove(&id);
+            self.lanes.remove(id);
             self.retired_through = change.seq;
         }
         bytes
@@ -1940,17 +1943,51 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         {
             live.receipt = change.detail.clone();
         }
-        let captured = Arc::new(ServiceChange {
+        let captured = ServiceChange {
             seq: self.next_seq(),
             cause,
             host_incarnation: self.incarnation,
             change,
-        });
+        };
         let bytes = self.retain(&captured);
+        self.fanout(captured, bytes);
+    }
+    fn capture_settlement(
+        &mut self,
+        cause: CommandId,
+        graph: Option<String>,
+        outcome: &mut RequestOutcome,
+    ) {
+        crate::perf::span("owner.capture", || {
+            let mut captured = ServiceChange {
+                seq: self.seq.saturating_add(1),
+                cause: Some(cause),
+                host_incarnation: self.incarnation,
+                change: AdapterChange {
+                    kind: ChangeKind::ResultSettled,
+                    graph: None,
+                    registry_generation: None,
+                    job: None,
+                    detail: Some(Value::Null),
+                    graph_id: graph,
+                },
+            };
+            let Some(line) =
+                serialize_settlement(&mut captured, outcome, !self.subscribers.is_empty())
+            else {
+                return;
+            };
+            self.seq = captured.seq;
+            let bytes = self.retain_line(&captured, captured.change.graph_id.as_deref(), line);
+            self.fanout(captured, bytes);
+        });
+    }
+    fn fanout(&mut self, captured: ServiceChange, bytes: usize) {
         // An overflowed subscriber is dropped at once: its receiver
         // drains what was queued, then reports one Lagged and ends.
         let fanout = crate::perf::Timer::start();
         let subscribers = self.subscribers.len();
+        let captured = Arc::new(captured);
         self.subscribers.retain(|_, subscriber| {
             let Some(permit) = subscriber.bytes.acquire_weight(bytes) else {
                 let _ = subscriber
@@ -2011,20 +2048,8 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 .lock()
                 .expect("active clients lock")
                 .remove(&id);
-            if live.emits_settlement
-                && let Ok(detail) = serde_json::to_value(&outcome)
-            {
-                self.capture(
-                    AdapterChange {
-                        kind: ChangeKind::ResultSettled,
-                        graph: None,
-                        registry_generation: None,
-                        job: None,
-                        detail: Some(detail),
-                        graph_id: live.graph.clone(),
-                    },
-                    Some(id),
-                );
+            if live.emits_settlement {
+                self.capture_settlement(id, live.graph, &mut outcome);
             }
             let terminal = self.next_seq();
             let is_command = matches!(outcome, RequestOutcome::Command(_));

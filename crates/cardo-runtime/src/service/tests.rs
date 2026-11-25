@@ -661,6 +661,62 @@ fn only_an_open_creates_a_lane_and_a_close_retires_it() {
     assert_eq!(replayed(client.resume(c, only(&["A"])).unwrap()).0.len(), 3);
 }
 #[test]
+fn a_settlement_replays_the_live_bytes_and_precedes_its_reply() {
+    let owner = ringed(64, usize::MAX);
+    let client = owner.client(ClientRole::External);
+    let payload: Value = serde_json::from_str(
+        r#"{"nested":{"float":1.25e-6,"list":[-0.0,9007199254740993,null,{"message":"quote: \""}]}}"#,
+    )
+    .unwrap();
+    let request = || {
+        client
+            .request(Request::Command(CommandRequest::Unguarded(KernelCommand {
+                arguments: payload.clone(),
+                operation: "test".into(),
+                provider_directory: None,
+                connection: None,
+                caller: None,
+                persistence: None,
+                cause: None,
+            })))
+            .unwrap()
+            .reply
+            .recv()
+            .unwrap()
+    };
+
+    // Retain the first settlement before any live subscriber exists.
+    let first = request();
+    let (lines, live) = replayed(client.resume(first.admitted_seq, None).unwrap());
+    let [line] = &lines[..] else {
+        panic!("one settlement")
+    };
+    assert!(first.admitted_seq < line.cursor && line.cursor < first.terminal_seq);
+    assert_eq!(
+        serde_json::from_str::<Value>(&line.line).unwrap()["event"]["detail"],
+        serde_json::to_value(&first.outcome).unwrap()
+    );
+
+    let second = request();
+    let Observation::Change(change) = live.receiver.try_recv().unwrap().observation else {
+        panic!("settlement must already be queued when the reply is received");
+    };
+    assert_eq!(change.cause, Some(second.command_id));
+    assert!(second.admitted_seq < change.seq && change.seq < second.terminal_seq);
+    assert_eq!(
+        change.change.detail,
+        serde_json::to_value(&second.outcome).ok()
+    );
+    let (replayed, _) = replayed(client.resume(second.admitted_seq, None).unwrap());
+    assert_eq!(replayed.len(), 1);
+    assert_eq!(replayed[0].cursor, change.seq);
+    assert_eq!(
+        replayed[0].line.as_ref(),
+        json!({"event": event_body(&change).unwrap()}).to_string()
+    );
+}
+
+#[test]
 fn a_resume_replays_then_goes_live_with_no_gap() {
     let owner = ringed(64, usize::MAX);
     let client = owner.client(ClientRole::External);

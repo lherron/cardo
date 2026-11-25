@@ -442,6 +442,85 @@ pub fn event_body(change: &ServiceChange) -> Option<Value> {
     Some(body)
 }
 
+pub(super) fn serialize_event(body: &Value) -> Option<String> {
+    #[derive(Serialize)]
+    struct Event<'a> {
+        event: &'a Value,
+    }
+    serde_json::to_string(&Event { event: body }).ok()
+}
+
+/// Use the same serde field order and event shape as `event_body`. Move the
+/// outcome's JSON payload through that envelope and back into the reply;
+/// only a live subscriber needs its own copy of the settlement detail.
+pub(super) fn serialize_settlement(
+    change: &mut ServiceChange,
+    outcome: &mut RequestOutcome,
+    live: bool,
+) -> Option<String> {
+    let mut body = event_body(change)?;
+    let payload = settlement_payload(outcome).map(|(path, value)| (path, value.take()));
+    let detail = serde_json::to_value(&*outcome);
+    let destination = settlement_payload(outcome).map(|(_, value)| value);
+    body["detail"] = match detail {
+        Ok(detail) => detail,
+        Err(_) => {
+            if let Some(((_, value), destination)) = payload.zip(destination) {
+                *destination = value;
+            }
+            return None;
+        }
+    };
+    let payload_slot = payload.map(|(path, value)| {
+        *body["detail"]
+            .pointer_mut(path)
+            .expect("settlement payload field") = value;
+        path
+    });
+    let line = serialize_event(&body);
+    if live {
+        change.change.detail = Some(body["detail"].clone());
+    }
+    if let Some((path, destination)) = payload_slot.zip(destination) {
+        *destination = body["detail"]
+            .pointer_mut(path)
+            .expect("settlement payload field")
+            .take();
+    }
+    line
+}
+
+fn settlement_payload(outcome: &mut RequestOutcome) -> Option<(&'static str, &mut Value)> {
+    Some(match outcome {
+        RequestOutcome::Command(CommandOutcome::Succeeded { value }) => {
+            ("/Command/Succeeded/value", value)
+        }
+        RequestOutcome::Command(CommandOutcome::Read { value, .. }) => {
+            ("/Command/Read/value", value)
+        }
+        RequestOutcome::Command(CommandOutcome::Refused { failure }) => {
+            ("/Command/Refused/failure/details", &mut failure.details)
+        }
+        RequestOutcome::Command(CommandOutcome::Uncertain { failure }) => {
+            ("/Command/Uncertain/failure/details", &mut failure.details)
+        }
+        RequestOutcome::Command(CommandOutcome::Unavailable { failure }) => {
+            ("/Command/Unavailable/failure/details", &mut failure.details)
+        }
+        RequestOutcome::Lifecycle(LifecycleOutcome::Refused { failure }) => {
+            ("/Lifecycle/Refused/failure/details", &mut failure.details)
+        }
+        RequestOutcome::Lifecycle(LifecycleOutcome::Uncertain { failure }) => {
+            ("/Lifecycle/Uncertain/failure/details", &mut failure.details)
+        }
+        RequestOutcome::Lifecycle(LifecycleOutcome::Unavailable { failure }) => (
+            "/Lifecycle/Unavailable/failure/details",
+            &mut failure.details,
+        ),
+        _ => return None,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdapterSnapshot {
     #[serde(rename = "documents")]
