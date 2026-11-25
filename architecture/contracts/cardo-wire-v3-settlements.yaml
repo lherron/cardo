@@ -1,0 +1,51 @@
+id: cardo.wire-v3-settlements
+kind: contract
+status: active
+owner: cardo
+title: Successful read settlements omit the result
+decision: APPROVE
+decided_by: daedalus
+decided_at: 2026-11-25
+task: T-14644
+task_slug: read-settlement-no-result
+
+approved_source:
+  draft: r2
+  task_specification_etag: 4
+  submission: EN-61826
+  authority: C-39898
+  repository_revision_reviewed: 540009328f71bbfeb970a90720a25eb4149e4dc8
+  contract: docs/cardo-wire-v3.md
+  normative_sections: "11, as revised by T-14644 r2"
+
+boundaries:
+  - >-
+    For a command that emits result.settled, admission pins its advertised
+    operation effect through the serving adapter, including built-in and
+    provider declarations. Classification precedes the key claim and applies
+    to successful replays of done keyed reads as well as executed reads.
+  - >-
+    Successful read detail omits value. Command.Read retains its fence and
+    Command.Succeeded carries an empty object. Failed reads retain their
+    whole failure detail. Successful writes and unclassified commands keep
+    their value. Caller replies and stored keyed outcomes remain complete.
+  - >-
+    Capture precedes the reply. The live, replayed and in-process settlement
+    details agree. Event routing, cursor ordering and ring retention rules
+    continue to apply. The wire contract remains at protocol 3.11.
+
+limitations:
+  - >-
+    A client repeats a read to recover a lost result. A declaration that
+    changes effect between admission and settlement is outside the guarantee:
+    the already admitted command keeps its original classification.
+
+law_disposition: >-
+  Creates the protocol-3 settlement payload contract. Preserves the
+  additive-minor and durable-key boundaries in cardo.lattice-v1 and the
+  ring-lane boundary in cardo.wire-v2-ring-lanes.
+
+verification:
+  method: Reviewed the submitted specification and the owner, discovery and wire source.
+  gates_run: []
+  implementation_grade: Pending implementation and the submitted acceptance evidence.
