@@ -144,6 +144,10 @@ class _Transport:
         self.read_fd, self.write_fd = read_fd, write_fd
         self.waits = waits
         self.buffer = bytearray()
+        # How much of the buffer is known to hold no newline, so a large line
+        # arriving in many reads is scanned once rather than from the start
+        # after every read. Reads only append to the buffer.
+        self.scanned = 0
         self.closer = closer
         self.closed = False
 
@@ -193,11 +197,13 @@ class _Transport:
 
     def take_line(self):
         """A whole buffered line, or None."""
-        end = self.buffer.find(b"\n")
+        end = self.buffer.find(b"\n", self.scanned)
         if end < 0:
+            self.scanned = len(self.buffer)
             return None
         line = bytes(self.buffer[:end])
         del self.buffer[:end + 1]
+        self.scanned = 0
         return line
 
     def fill(self):
