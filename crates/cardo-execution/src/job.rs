@@ -189,6 +189,23 @@ impl Job {
     }
 }
 
+/// The length of `value`'s compact JSON encoding, the same bytes
+/// `to_string()` writes, counted without building the string.
+pub(crate) fn encoded_len(value: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_or(0, |()| count.0)
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct RetainedBytes {
     pub result: usize,

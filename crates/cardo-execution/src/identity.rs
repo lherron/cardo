@@ -14,6 +14,8 @@
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::job::encoded_len;
+
 /// One private identity's public projection.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PublicIdentity {
@@ -300,12 +302,6 @@ impl IdentityMap {
         out.push_str(&s[at..]);
         Some(out)
     }
-}
-
-fn encoded_len(value: &Value) -> usize {
-    serde_json::to_string(value)
-        .map(|text| text.len())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

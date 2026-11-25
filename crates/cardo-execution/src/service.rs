@@ -31,7 +31,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::error::{ExecutionError, codes};
-use crate::job::{ExecutionBinding, Job, JobState, Jobs};
+use crate::job::{ExecutionBinding, Job, JobState, Jobs, encoded_len};
 use crate::worker::{BackendStart, WorkerBackend, kill};
 
 /// Product implementation boundary. The execution layer does not persist,
@@ -932,7 +932,7 @@ fn executor<D: ExecutionDomain>(
                 } else {
                     outcome
                         .as_ref()
-                        .map_or(0, |output| output.result.to_string().len())
+                        .map_or(0, |output| encoded_len(&output.result))
                 };
                 // A cancelled or obsolete job's result is discarded by the
                 // owner. Drop it here, so an owner that does not poll again
@@ -1145,6 +1145,25 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn payload_bytes_are_the_length_of_the_encoded_result() {
+        let tricky = json!({
+            "text": "Grüße — ✓ 名前 \u{1F600} \"quoted\" \\ \n\t\u{7}",
+            "big": u64::MAX, "neg": i64::MIN, "float": 1.0e300, "tiny": 5e-324,
+            "nested": [{"k": [1.5, -0.0, 12_345_678_901_234_567_890u64]}, null, true],
+        });
+        let mut service = start_service(None, tricky);
+        let receipt = submit_simple(&mut service, 1);
+        assert_eq!(
+            wait_until_terminal(&mut service, &receipt.job_id),
+            JobState::Succeeded
+        );
+        let jobs = service.jobs();
+        let job = jobs.get(&receipt.job_id).expect("present");
+        let result = job.result(false).expect("current result");
+        assert_eq!(job.payload_bytes, result.to_string().len());
     }
 
     #[test]
