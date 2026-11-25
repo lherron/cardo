@@ -49,6 +49,10 @@ Modes (the class each one breaks):
   replay       eats the ring: answers every events.subscribe that carries
                after with a lag refusal and never forwards it; subscribes
                without after are forwarded
+  read_settlement_value
+               gives every successful result.settled event that has no
+               value a value of null, as a host that settles a read with its
+               result would (wire v3 §11)
   durable      eats the ledger: answers every events.subscribe that names a
                ledger source (a source other than kernel) and carries after
                with a lag refusal and never forwards it (wire v2 §3.7)
@@ -359,6 +363,18 @@ def uncaused(line):
     return json.dumps(parsed) + "\n"
 
 
+def valued(line):
+    """--mode read_settlement_value: a successful settlement with a value."""
+    event = json.loads(line).get("event", {})
+    outcome = (event.get("detail") or {}).get("Command") if event.get("kind") == "result.settled" else None
+    member = next((outcome[k] for k in ("Succeeded", "Read") if isinstance(outcome, dict)
+                   and isinstance(outcome.get(k), dict)), None)
+    if member is None or "value" in member:
+        return line
+    member["value"] = None
+    return json.dumps({"event": event}) + "\n"
+
+
 def subscribed(client, reader, upstream, first, mode):
     """A subscribed connection: pump both ways, dropping the mode's lines."""
     def events():
@@ -367,6 +383,8 @@ def subscribed(client, reader, upstream, first, mode):
                 continue
             if mode == "cause":
                 line = uncaused(line)
+            if mode == "read_settlement_value":
+                line = valued(line)
             try:
                 client.sendall(line.encode())
             except OSError:
@@ -463,7 +481,7 @@ def serve_client(client, args):
             line = ownerless(line)
         if (args.mode in ("ingest", "replay", "query", "restart", "durable", "subscriptions", "cause",
                           "no_resync", "skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span", "routing", "unowned_detach",
-                          "owners")
+                          "owners", "read_settlement_value")
                 and '"events.subscribe"' in line
                 or args.mode == "query" and '"query.subscribe"' in line):
             subscribed(client, reader, upstream, line, args.mode)
@@ -485,7 +503,7 @@ def main():
         "snapshot_pages", "more_means_caught_up", "no_span", "routing", "unowned_detach",
         "owners", "undescribed", "example", "narrow", "card_budget", "derived_eager", "derived_session",
         "derived_reload", "hot_replace", "embed_status", "batch_partial", "batch_blind", "batch_readonly",
-        "migration_generation", "migration_partial", "migration_history"])
+        "migration_generation", "migration_partial", "migration_history", "read_settlement_value"])
     parser.add_argument("--write-op", required=True)
     parser.add_argument("--protocol", type=int, choices=[3], default=3)
     args = parser.parse_args()

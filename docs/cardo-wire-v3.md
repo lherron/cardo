@@ -473,6 +473,8 @@ The reply is `{"id", "ok": true, "result": {"cursor", "host_incarnation"[, "repl
 - **Overflow** of a live subscriber: the stream emits the events already queued, then `{"event": {"kind": "lag", "after": <last delivered cursor>}}`, and closes. `events.subscribe {after}` with that cursor resumes without a resync when the gap is on the ring.
 - A close makes older cursors lag: a resume whose cursor predates the newest close refuses `lag` unless it names only graphs whose lanes predate the close.
 
+**Settlements** (T-14644, 2026-11-25). A `result.settled` event's `detail` is the command's outcome. A command is a read when the effect discovery advertises for its operation is `read`, cardo's built-ins (such as `ingest.status`) included; the owner decides this when it admits the command and keeps it until the command settles. A successful read's `detail` omits `value`: `{"Command": {"Read": {"fence": {…}}}}` for a fenced read and `{"Command": {"Succeeded": {}}}` for an unfenced one, and a same-key replay of a completed keyed read settles the same way. A read that is refused, cancelled, uncertain or unavailable keeps its whole `failure`. A write keeps its `value`, and so does a command whose operation discovery does not advertise. The reply to the caller still carries the result, and the settlement is still captured before the reply. A read's result is not recoverable from the event stream: a client that lost the reply repeats the read.
+
 **`resync`** takes no arguments (`invalid_argument` otherwise) and answers `{cursor, host_incarnation, graphs}` from one owner snapshot. `graphs` is keyed by graph name; each available entry is `graph.inspect`'s result `{graph, session, revision, fence, registry_generation, nodes}` plus `bootstrapping` where the graph has the flag and the optional `persistence` and `history` (§6.1); an unavailable entry has the identity and revision fields and `error: {code, message, details}` in place of `nodes`, and `graph.inspect` refuses that graph with the same error. To recover without a cursor on the ring: subscribe, resync, then discard stream events at or before the resync cursor.
 
 **`graph.inspect {graph}`** is the readback: `{graph, session, revision, fence, registry_generation, nodes}`, plus `persistence` (§8.1.1) and, since 3.7, `history` (§6.1) where the owner supplies them; it takes exactly `graph` (`invalid_input` otherwise) and refuses `graph_unknown` for a graph that is not open.
@@ -483,8 +485,9 @@ The reply is `{"id", "ok": true, "result": {"cursor", "host_incarnation"[, "repl
 3. `{after: newest + 1_000_000}` refuses `lag` with `after/oldest/newest`, and the same connection then accepts `events.subscribe {}`.
 4. `ring` in discovery equals the bound the kernel was composed with, `per: graph`. Eviction and lane isolation are `cardo-runtime` unit tests at a small bound.
 5. A reader that stops reading past `subscription_capacity` ends with `lag` carrying `after`, and `events.subscribe {after}` resumes with no missing receipt.
+6. A successful write's `result.settled` carries `value`; a successful `ingest.status` on the same graph settles with no `value`.
 
-Break: `--mode replay` answers every subscribe carrying `after` with a plausible `lag` (checks 1, 2, 5 red).
+Break: `--mode replay` answers every subscribe carrying `after` with a plausible `lag` (checks 1, 2, 5 red). `--mode read_settlement_value` gives every successful settlement without a `value` a `value` of null (check 6 red).
 
 ## 12. The restart is visible (class `restart`)
 

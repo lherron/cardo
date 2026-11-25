@@ -1129,6 +1129,9 @@ def _evidence(directory, stem):
 # --- shared steps ------------------------------------------------------------------
 
 
+DOCUMENTS = itertools.count(1)
+
+
 class Run:
     def __init__(self, wire, profile, workdir, socket_path=None, artifact_dir=None, break_mode=None,
                  report=None, host="graded"):
@@ -1163,7 +1166,8 @@ class Run:
 
     def doc(self, stem):
         self.count += 1
-        return self.p.open(self.wire, f"{self.p.name}-{stem}-{os.getpid()}-{self.count}")
+        # Numbered across Runs: a class's red legs share a host and a process.
+        return self.p.open(self.wire, f"{self.p.name}-{stem}-{os.getpid()}-{next(DOCUMENTS)}")
 
     def state(self, doc):
         return self.p.inspect(self.wire, doc)
@@ -1975,6 +1979,31 @@ def replay(run):
     check(revisions == expected, "the stalled stream plus the resume hold every receipt once, with no resync",
           {"commits": commits, "got": len(revisions), "missing": sorted(set(expected) - set(revisions))[:5],
            "duplicated": len(revisions) - len(set(revisions))})
+    # 6. A successful read settles with its status and no result; a write keeps its value.
+    doc["revision"] = run.state(doc)[1]
+    _settlement_values(run, doc)
+
+
+def _settlement_values(run, doc):
+    """wire v3 §11: a successful read's result.settled omits value; a write's carries it."""
+    settled = Stream(run.socket_path, {V.GS: [doc["id"]], "kinds": ["result.settled"]})
+    try:
+        def success(nth, claim):
+            event = wait_for(lambda: len(settled.of("result.settled")) >= nth and settled.of("result.settled")[nth - 1][1],
+                             10, claim, lambda: settled.events[-3:])
+            outcome = (event.get("detail") or {}).get("Command") or {}
+            member = outcome.get("Succeeded", outcome.get("Read"))
+            check(isinstance(member, dict), f"{claim} as a success", event)
+            return member, event
+        run.commit(doc, "settled-write")
+        member, event = success(1, "the write settles")
+        check("value" in member, "a successful write's settlement carries its value", event)
+        read = run.wire.ok("ingest.status", {V.G: doc["id"]})
+        check("bindings" in read["result"], "the read's reply carries its result", read)
+        member, event = success(2, "ingest.status, a read, settles")
+        check("value" not in member, "a successful read's settlement carries no value", event)
+    finally:
+        settled.close()
 
 
 # --- restart, wire v2 §3.5 (K1–K4) ------------------------------------------------
@@ -4687,6 +4716,8 @@ SOCKET_CLASSES.extend([rebuild_live, bootstrapping])
 RED_CLASSES.extend(["rebuild_live", "bootstrapping"])
 # A red class with several breaks: (mode, the class assertion it must fail on).
 RED_LEGS = {
+    "replay": [("replay", ""),
+               ("read_settlement_value", "a successful read's settlement carries no value")],
     "discovery": [("discovery", ""),
                   ("discovery_errors", "every observed refusal code is declared in discovery")],
     "rebuild_live": [("skip_sweep", "F2 main leg"), ("no_resync", "F2 deleted-unread leg"),
