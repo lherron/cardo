@@ -1,6 +1,8 @@
 //! Neutral job records and payload retention (lattice v1 §9.5).
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, OnceLock};
 
 use crate::error::ExecutionError;
 use cardo_core::WholeGraphFence;
@@ -94,7 +96,7 @@ pub struct Job {
     pub job_id: String,
     pub binding: ExecutionBinding,
     pub state: JobState,
-    pub result: Option<std::sync::Arc<Value>>,
+    pub result: Option<Arc<Value>>,
     /// Immutable opaque resource witness, released with the payload.
     pub resources: Value,
     pub payload_bytes: usize,
@@ -104,7 +106,7 @@ pub struct Job {
     pub late_result: Option<Value>,
     pub worker_reclaimed: bool,
     pub cancel_requested: bool,
-    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
     pub queued_at_ns: u128,
     pub started_at_ns: Option<u128>,
     pub finished_at_ns: Option<u128>,
@@ -133,7 +135,9 @@ impl Job {
         if self.is_released() {
             return;
         }
-        self.result = None;
+        if let Some(result) = self.result.take() {
+            free_off_owner(result);
+        }
         self.resources = Value::Null;
         self.payload_bytes = 0;
         self.inspection_retained = false;
@@ -158,7 +162,7 @@ impl Job {
         self.state == JobState::Succeeded && current.matches(&self.binding)
     }
     /// The single result authority used by wire and owner-thread handlers.
-    pub fn result(&self, allow_stale: bool) -> Result<std::sync::Arc<Value>, ExecutionError> {
+    pub fn result(&self, allow_stale: bool) -> Result<Arc<Value>, ExecutionError> {
         if (self.state == JobState::Succeeded || (allow_stale && self.inspection_retained))
             && let Some(result) = &self.result
         {
@@ -186,6 +190,31 @@ impl Job {
             result: self.payload_bytes,
             account: self.status().to_string().len(),
         }
+    }
+}
+
+/// Released results waiting for the release thread. Past this many, the
+/// releasing thread frees the result itself, so a burst of releases holds at
+/// most this many results plus the one being freed.
+const RELEASE_BACKLOG: usize = 4;
+
+/// Free a released result on the one long-lived release thread, so the
+/// owner thread does not pay for dropping a large payload while it
+/// schedules the next job. Frees it here when the thread cannot be started
+/// or is behind.
+fn free_off_owner(result: Arc<Value>) {
+    static RELEASES: OnceLock<Option<SyncSender<Arc<Value>>>> = OnceLock::new();
+    let releases = RELEASES.get_or_init(|| {
+        let (tx, rx) = sync_channel::<Arc<Value>>(RELEASE_BACKLOG);
+        std::thread::Builder::new()
+            .name("cardo-release".into())
+            .spawn(move || rx.into_iter().for_each(drop))
+            .ok()
+            .map(|_| tx)
+    });
+    if let Some(tx) = releases {
+        // Refused when full: the error owns the result and frees it here.
+        let _ = tx.try_send(result);
     }
 }
 
@@ -305,5 +334,91 @@ impl Jobs {
             .filter(|job| job.state == JobState::Queued && job.job_id != id)
             .map(|job| job.job_id.clone())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn finished(result: Value) -> Job {
+        Job {
+            job_id: "job-1".into(),
+            binding: ExecutionBinding {
+                fence: WholeGraphFence {
+                    graph_id: "doc".into(),
+                    session: "session".into(),
+                    revision: 1,
+                },
+                registry_generation: 1,
+                provider_id: "provider".into(),
+                provider_generation: 1,
+                context_id: "context".into(),
+                applicability: BTreeMap::new(),
+                context: Value::Null,
+            },
+            state: JobState::Succeeded,
+            result: Some(Arc::new(result)),
+            resources: json!({"witness": 1}),
+            payload_bytes: 10,
+            diagnostics: Vec::new(),
+            domain_diagnostics: Value::Null,
+            invalidation: None,
+            late_result: None,
+            worker_reclaimed: false,
+            cancel_requested: false,
+            cancel: Arc::default(),
+            queued_at_ns: 0,
+            started_at_ns: None,
+            finished_at_ns: None,
+            sequence: 1,
+            executor_retired: true,
+            release_pending: None,
+            released: None,
+            inspection_retained: true,
+        }
+    }
+
+    /// A burst of releases, each far faster than freeing its payload, keeps
+    /// at most the backlog alive, and every payload is freed soon after.
+    #[test]
+    fn released_results_are_freed_promptly_without_piling_up() {
+        let jobs: Vec<Job> = (0..16)
+            .map(|i| {
+                finished(json!(
+                    (0..50_000).map(|n| format!("{i}-{n}")).collect::<Vec<_>>()
+                ))
+            })
+            .collect();
+        let freed: Vec<_> = jobs
+            .iter()
+            .map(|job| Arc::downgrade(job.result.as_ref().expect("result")))
+            .collect();
+        let mut most_alive = 0;
+        for (n, mut job) in jobs.into_iter().enumerate() {
+            job.release("evaluation_superseded", 5, Some("job-2"));
+            assert!(job.result.is_none() && job.resources.is_null());
+            assert_eq!((job.payload_bytes, job.inspection_retained), (0, false));
+            assert_eq!(
+                job.released,
+                Some(json!({"reason": "evaluation_superseded", "at_ns": 5,
+                    "superseded_by": "job-2", "fields": RELEASABLE_FIELDS}))
+            );
+            let alive = freed[..=n].iter().filter(|w| w.strong_count() > 0).count();
+            most_alive = most_alive.max(alive);
+        }
+        assert!(
+            most_alive <= RELEASE_BACKLOG + 1,
+            "{most_alive} released results alive at once"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while freed.iter().any(|w| w.strong_count() > 0) {
+            assert!(
+                Instant::now() < deadline,
+                "a released result was never freed"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
