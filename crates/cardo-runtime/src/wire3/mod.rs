@@ -847,13 +847,13 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 continue;
             }
         };
-        let send = |log: &mut RequestLog, reply: &Value, op: Option<&str>| {
-            send(log, &with_generation(reply.clone(), &endpoint.client), op)
+        let send = |log: &mut RequestLog, reply: Value, op: Option<&str>| {
+            send(log, &with_generation(reply, &endpoint.client), op)
         };
         if op == "registry.discover" {
             first = false;
             let answer = discover(owners, &name, &endpoint, &request);
-            if send(&mut log, &answer, Some(&op)).is_err() {
+            if send(&mut log, answer, Some(&op)).is_err() {
                 break;
             }
             continue;
@@ -863,7 +863,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 Ok((op2, args)) => request.owner_line(&op2, args),
                 Err(failure) => {
                     first = false;
-                    if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+                    if send(&mut log, refused(request.id, failure), Some(&op)).is_err() {
                         break;
                     }
                     continue;
@@ -884,7 +884,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 Subscribe::Refused(answer) => {
                     first = transport::reusable(&answer);
                     let answer = names::reply_out(&op, answer);
-                    if send(&mut log, &answer, Some(&op)).is_err() {
+                    if send(&mut log, answer, Some(&op)).is_err() {
                         break;
                     }
                     continue;
@@ -905,7 +905,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         if op == "graph.batch"
             && let Some(failure) = host_call(owners, &request.args)
         {
-            if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+            if send(&mut log, refused(request.id, failure), Some(&op)).is_err() {
                 break;
             }
             continue;
@@ -915,7 +915,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         let admission = match owners.admission(&name, &endpoint, Some(&op)) {
             Ok(admission) => admission,
             Err(failure) => {
-                if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+                if send(&mut log, refused(request.id, failure), Some(&op)).is_err() {
                     break;
                 }
                 continue;
@@ -929,7 +929,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 "invalid_argument",
                 "give the fence once, at the top level or in args.target",
             );
-            if send(&mut log, &answer, Some(&op)).is_err() {
+            if send(&mut log, answer, Some(&op)).is_err() {
                 break;
             }
             continue;
@@ -943,7 +943,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
         let (op2, args) = match names::request_in(&op, request.args, target_input) {
             Ok(translated) => translated,
             Err(failure) => {
-                if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+                if send(&mut log, refused(request.id, failure), Some(&op)).is_err() {
                     break;
                 }
                 continue;
@@ -961,7 +961,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             answer["error"]["details"]["violations"][0]["fix"] = json!(
                 "read the graph, then put its fence in the request’s top-level target.fence; args.target is operation input"
             );
-            if send(&mut log, &answer, Some(&op)).is_err() {
+            if send(&mut log, answer, Some(&op)).is_err() {
                 break;
             }
             continue;
@@ -971,7 +971,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
             && let Some(target) = &mut envelope_target
             && let Err(failure) = names::fence_in(target)
         {
-            if send(&mut log, &refused(request.id, failure), Some(&op)).is_err() {
+            if send(&mut log, refused(request.id, failure), Some(&op)).is_err() {
                 break;
             }
             continue;
@@ -991,7 +991,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 &op2,
                 transport::resync_jobs(&endpoint.client, request.id, &args),
             );
-            if send(&mut log, &answer, Some(&op)).is_err() {
+            if send(&mut log, answer, Some(&op)).is_err() {
                 break;
             }
             continue;
@@ -1060,7 +1060,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
                 "read the graph, then put its fence in the request’s top-level target.fence; args.target is operation input"
             );
         }
-        if send(&mut log, &answer, Some(&op)).is_err() {
+        if send(&mut log, answer, Some(&op)).is_err() {
             break;
         }
     }

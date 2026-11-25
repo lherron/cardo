@@ -1152,11 +1152,17 @@ fn command_answer(
             json!({"id": id, "ok": true, "result": value, "fence": fence})
         }
         RequestOutcome::Command(CommandOutcome::Succeeded { value }) => {
-            let mut line = json!({"id": id, "ok": true, "result": value});
+            // Move the result from the owner into the envelope. The socket
+            // writer serializes the complete frame after wire translation.
+            let mut line = Map::from_iter([
+                ("id".into(), id),
+                ("ok".into(), Value::Bool(true)),
+                ("result".into(), value),
+            ]);
             if let Some(receipt) = receipt {
-                line["receipt"] = receipt;
+                line.insert("receipt".into(), receipt);
             }
-            line
+            Value::Object(line)
         }
         RequestOutcome::Command(
             CommandOutcome::Refused { failure }
