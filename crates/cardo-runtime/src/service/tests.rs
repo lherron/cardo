@@ -2283,7 +2283,16 @@ fn a_full_owner_queue_refuses_subscribe_and_resume_as_capacity_not_stopped() {
     open.send(()).unwrap();
     held.reply.recv().unwrap();
     waiting.join().unwrap().unwrap();
-    assert!(client.subscribe().is_ok());
+    // The waiting subscription was just dropped, and its drop puts an
+    // Unsubscribe in the one-slot queue. This subscribe may therefore meet a
+    // full queue once more; it must never meet a stopped owner.
+    loop {
+        match client.subscribe() {
+            Ok(_) => break,
+            Err(refusal) => assert_eq!(refusal.code, "command_capacity", "{refusal:?}"),
+        }
+        std::thread::yield_now();
+    }
 }
 
 /// Answers by operation: `read` and `read.keyed` succeed unfenced,
