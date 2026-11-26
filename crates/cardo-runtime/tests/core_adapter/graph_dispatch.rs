@@ -1,0 +1,443 @@
+use super::*;
+
+#[test]
+fn two_graphs_bindings_process_worker_timeout_and_events() {
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
+        |wire| {
+            if wire == json!([]) {
+                Ok(Vec::<CoreEdit>::new())
+            } else {
+                Err(Refusal::invalid(
+                    "edits_invalid",
+                    "expected empty edit batch",
+                ))
+            }
+        },
+        Duration::from_millis(50),
+    )
+    .with_format(Format::new("demo", 1));
+    adapter
+        .bind(OperationBinding {
+            name: "demo.native".into(),
+            provider: "demo".into(),
+            declaration: (),
+            handler: Box::new(|doc, _, _| {
+                Ok(OperationResult::write(
+                    json!({"before": doc.revision()}),
+                    vec![],
+                ))
+            }),
+        })
+        .expect("binding");
+    adapter
+        .bind(OperationBinding {
+            name: "demo.refuse".into(),
+            provider: "demo".into(),
+            declaration: (),
+            handler: Box::new(|_, _, _| {
+                Err(Refusal::invalid("handler_refused", "requested refusal"))
+            }),
+        })
+        .expect("refusal binding");
+    adapter
+        .bind(OperationBinding {
+            name: "demo.create".into(),
+            provider: "demo".into(),
+            declaration: (),
+            handler: Box::new(|_, _, args| {
+                let reject = args["reject"].as_bool().unwrap_or(false);
+                let node = Node::new(
+                    if reject {
+                        "node-rejected"
+                    } else {
+                        "node-accepted"
+                    },
+                    "demo.node",
+                    1,
+                    "demo",
+                    json!({"reject": reject}),
+                );
+                Ok(OperationResult::write(
+                    json!({}),
+                    vec![CoreEdit::Create(node)],
+                ))
+            }),
+        })
+        .expect("create binding");
+    let worker_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for provider in ["demo", "crash", "cancel"] {
+        adapter.worker(provider, test_worker(&worker_dir));
+    }
+    let owner = start_adapter(adapter, 32, 2);
+    let client = owner.client(ClientRole::Tui);
+    let mut provider = ProviderDeclarations::new("demo", "1");
+    provider.node_types.push(NodeTypeDeclaration {
+        metadata: None,
+        description: String::new(),
+        hints: Default::default(),
+        edits: Default::default(),
+        attachable: None,
+        name: "demo.node".into(),
+        schema_version: 1,
+        family: None,
+        payload: object(&[("reject", Schema::Boolean(BooleanSchema::default()))]),
+        capabilities: vec![],
+        ports: BTreeMap::new(),
+        parents: BTreeMap::new(),
+        root: true,
+        validate: true,
+        natural_key: Vec::new(),
+        observation: false,
+        live_until: None,
+    });
+    provider.operations = vec![
+        command_declaration(
+            "demo.native",
+            object(&[]),
+            object(&[("before", Schema::Integer(Default::default()))]),
+        ),
+        command_declaration(
+            "demo.extension",
+            object(&[
+                ("pause", Schema::Boolean(BooleanSchema::default())),
+                ("stale", Schema::Boolean(BooleanSchema::default())),
+            ]),
+            object(&[]),
+        ),
+        command_declaration("demo.refuse", object(&[]), object(&[])),
+        command_declaration(
+            "demo.create",
+            object(&[("reject", Schema::Boolean(BooleanSchema::default()))]),
+            object(&[]),
+        ),
+    ];
+    value(call(&client, "registry.enable", provider.to_json()));
+    let mut crash = ProviderDeclarations::new("crash", "1");
+    crash
+        .operations
+        .push(command_declaration("demo.crash", object(&[]), object(&[])));
+    value(call(&client, "registry.enable", crash.to_json()));
+    let mut cancel_provider = ProviderDeclarations::new("cancel", "1");
+    cancel_provider.operations.push(command_declaration(
+        "demo.cancel",
+        object(&[
+            ("pause", Schema::Boolean(BooleanSchema::default())),
+            ("marker", Schema::String(Default::default())),
+        ]),
+        object(&[]),
+    ));
+    let generation =
+        value(call(&client, "registry.enable", cancel_provider.to_json()))["generation"]
+            .as_u64()
+            .unwrap();
+    let discovered = value(call(&client, "registry.discover", json!({})));
+    assert_eq!(discovered["wire"], 2);
+    let declared = discovered["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|operation| operation["provider"] != "cardo")
+        .count();
+    assert_eq!(declared, 6);
+    let first = value(call(
+        &client,
+        "document.open",
+        json!({"document_id":"one", "durability":{"mode":"explicit_save"}}),
+    ));
+    let second = value(call(
+        &client,
+        "document.open",
+        json!({"document_id":"two", "durability":{"mode":"explicit_save"}}),
+    ));
+    assert_ne!(first["session"], second["session"]);
+    let mut subscription = client.subscribe().expect("subscribe");
+    assert_eq!(subscription.initial().graphs.len(), 2);
+    assert_eq!(
+        value(call(
+            &client,
+            "demo.native",
+            json!({"document_id":"one", "target":"current"})
+        )),
+        json!({"before":0})
+    );
+    assert_eq!(
+        value(call(
+            &client,
+            "demo.native",
+            json!({"document_id":"two", "target":"current"})
+        )),
+        json!({"before":0})
+    );
+    let stale = TargetFence {
+        graph_id: Some("one".into()),
+        session_token: first["session"].as_str().map(str::to_owned),
+        expected_revision: Some(0),
+        host_incarnation: subscription.initial().host_incarnation,
+        reads: None,
+    };
+    assert_eq!(
+        refusal_code(call_request(
+            &client,
+            Request::Command(CommandRequest::Guarded {
+                fence: stale.clone(),
+                command: KernelCommand {
+                    provider_directory: None,
+                    connection: None,
+                    caller: None,
+                    operation: "demo.native".into(),
+                    arguments: json!({}),
+                    persistence: None,
+                    cause: None,
+                }
+            })
+        )),
+        "stale_revision"
+    );
+    assert_eq!(
+        refusal_code(call_request(
+            &client,
+            Request::Command(CommandRequest::Guarded {
+                fence: stale,
+                command: KernelCommand {
+                    provider_directory: None,
+                    connection: None,
+                    caller: None,
+                    operation: "demo.native".into(),
+                    arguments: json!({"document_id":"two"}),
+                    persistence: None,
+                    cause: None,
+                }
+            })
+        )),
+        "cross_document_batch"
+    );
+    assert_eq!(
+        refusal_code(call(
+            &client,
+            "demo.native",
+            json!({"document_id":"absent", "target":"current"})
+        )),
+        "document_unknown"
+    );
+    assert_eq!(
+        refusal_code(call(
+            &client,
+            "demo.native",
+            json!({"document_id":"one", "target":"current", "extra":1})
+        )),
+        "input_schema"
+    );
+    assert_eq!(
+        refusal_code(call(
+            &client,
+            "demo.refuse",
+            json!({"document_id":"one", "target":"current"})
+        )),
+        "handler_refused"
+    );
+    assert_eq!(
+        refusal_code(call(
+            &client,
+            "demo.extension",
+            json!({"document_id":"one", "target":"current", "stale":true})
+        )),
+        "registry_generation_moved"
+    );
+    assert_eq!(
+        refusal_code(call(
+            &client,
+            "demo.crash",
+            json!({"document_id":"two", "target":"current"})
+        )),
+        "runtime_transport_failed"
+    );
+    let marker =
+        std::env::temp_dir().join(format!("cardo-runtime-cancel-{}.txt", uuid::Uuid::new_v4()));
+    let pending = client
+        .request(command(
+            "demo.cancel",
+            json!({"document_id":"two", "target":"current", "pause":true, "marker":marker}),
+        ))
+        .expect("cancel target admitted");
+    for _ in 0..100 {
+        if marker.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(marker.exists(), "worker call started");
+    let cancel = client.cancel(pending.command_id).expect("cancel admitted");
+    match pending
+        .reply
+        .recv()
+        .expect("cancelled command reply")
+        .outcome
+    {
+        RequestOutcome::Command(CommandOutcome::Refused { failure }) => {
+            assert_eq!(failure.code, "cancelled")
+        }
+        other => panic!("expected clean cancellation: {other:?}"),
+    }
+    assert!(matches!(
+        cancel.reply.recv().expect("cancel reply").outcome,
+        RequestOutcome::Cancel(CancelOutcome::Suppressed { .. })
+    ));
+    std::fs::remove_file(&marker).expect("remove cancel marker");
+    let result = value(call(
+        &client,
+        "demo.extension",
+        json!({"document_id":"one", "target":"current"}),
+    ));
+    assert_eq!(result, json!({}));
+    assert_eq!(
+        refusal_code(call(
+            &client,
+            "demo.create",
+            json!({"document_id":"one", "target":"current", "reject":true})
+        )),
+        "extension_validation_refused"
+    );
+    value(call(
+        &client,
+        "demo.create",
+        json!({"document_id":"one", "target":"current", "reject":false}),
+    ));
+    let before_timeout = client.snapshot().unwrap().graphs["two"].revision;
+    assert_eq!(
+        refusal_code(call(
+            &client,
+            "demo.extension",
+            json!({"document_id":"two", "target":"current", "pause":true})
+        )),
+        "resource_currentness_unavailable"
+    );
+    let snapshot = client.snapshot().unwrap();
+    assert_eq!(snapshot.graphs["one"].revision, 3);
+    assert_eq!(snapshot.graphs["two"].revision, before_timeout);
+    assert_eq!(snapshot.registry_generation, generation);
+    let path =
+        std::env::temp_dir().join(format!("cardo-runtime-test-{}.json", uuid::Uuid::new_v4()));
+    value(call(
+        &client,
+        "document.save",
+        json!({"document_id":"one", "path":path}),
+    ));
+    value(call(
+        &client,
+        "document.close",
+        json!({"document_id":"one"}),
+    ));
+    assert_eq!(
+        refusal_code(call(
+            &client,
+            "demo.native",
+            json!({"document_id":"one", "target":"current"})
+        )),
+        "document_unknown"
+    );
+    let reopened = value(call(
+        &client,
+        "document.open",
+        json!({"document_id":"one", "source":path, "durability":{"mode":"explicit_save"}}),
+    ));
+    assert_eq!(reopened["revision"], json!(3));
+    assert_ne!(reopened["session"], first["session"]);
+    std::fs::remove_file(&path).expect("remove explicit save");
+    let commit_path = std::env::temp_dir().join(format!(
+        "cardo-runtime-commit-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    value(call(
+        &client,
+        "document.open",
+        json!({"document_id":"durable", "durability":{"mode":"per_commit", "path":commit_path}}),
+    ));
+    value(call(
+        &client,
+        "demo.native",
+        json!({"document_id":"durable", "target":"current"}),
+    ));
+    assert!(commit_path.exists());
+    std::fs::remove_file(&commit_path).expect("remove per-commit save");
+    let mut saw_receipt = false;
+    for _ in 0..20 {
+        match subscription.recv().expect("event") {
+            Observation::Change(change) if change.change.kind == ChangeKind::Receipt => {
+                saw_receipt = true;
+                break;
+            }
+            Observation::Lagged { .. } => {
+                assert_eq!(subscription.resync().unwrap().graphs.len(), 3);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_receipt || subscription.resync().unwrap().graphs.len() == 3);
+    let mut ordered = client.subscribe().expect("ordered subscription");
+    value(call(
+        &client,
+        "demo.native",
+        json!({"document_id":"two", "target":"current"}),
+    ));
+    let receipt_event = ordered.recv().expect("receipt event");
+    let settled_event = ordered.recv().expect("settled event");
+    match (receipt_event, settled_event) {
+        (Observation::Change(receipt), Observation::Change(settled)) => {
+            assert_eq!(receipt.change.kind, ChangeKind::Receipt);
+            assert_eq!(settled.change.kind, ChangeKind::ResultSettled);
+            assert!(receipt.seq < settled.seq);
+            assert_eq!(ordered.cursor(), settled.seq);
+        }
+        _ => panic!("receipt and settled result must be ordered"),
+    }
+    println!(
+        "two docs: one rev {}, two rev {}; worker timeout refused; explicit and per-commit saves passed; event cursor {}",
+        snapshot.graphs["one"].revision, snapshot.graphs["two"].revision, snapshot.cursor
+    );
+    drop(subscription);
+    owner.join().expect("owner joins");
+}
+
+/// A graph whose save path is spelled through a symlinked root, under a
+/// directory its open creates, saves to its own backing without refusing
+/// its own lock (wire v3 §8.1.2: one normalized identity, no self-conflict).
+#[test]
+fn explicit_save_under_aliased_root_saves_to_own_backing() {
+    let real = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("cardo-alias-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&real).unwrap();
+    let alias = real.with_extension("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let path = alias.join("owners/a/world.doms.json");
+    let adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
+        |_| Ok(Vec::<CoreEdit>::new()),
+        Duration::from_secs(2),
+    )
+    .with_format(Format::new("alias", 1));
+    let owner = start_adapter(adapter, 8, 8);
+    let client = owner.client(ClientRole::Tui);
+    value(call(
+        &client,
+        "document.open",
+        json!({"document_id":"world",
+        "durability":{"mode":"explicit_save", "path":path}}),
+    ));
+    value(call(
+        &client,
+        "document.save",
+        json!({"document_id":"world"}),
+    ));
+    assert!(real.join("owners/a/world.doms.json").is_file());
+    value(call(
+        &client,
+        "document.save",
+        json!({"document_id":"world", "path":path}),
+    ));
+    let _ = std::fs::remove_file(&alias);
+    let _ = std::fs::remove_dir_all(&real);
+}
