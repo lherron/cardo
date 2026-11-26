@@ -52,7 +52,10 @@ amendments:
     decided_at: 2026-11-11
     task: T-13344
     submission: EN-51490
-    source: ../praesidium-kernel/docs/proposals/kernel-modules.md
+    source: >-
+      Praesidium-kernel's archived module proposal, section 3.1, at the
+      revision below. For the current consumer guide, see praesidium-kernel's
+      `docs/modules.md`, “Write and install a module.”
     source_revision: c39436c
     normative_sections: "3.1 (kernel-modules r2, producer-owned replacement from EN-51484)"
     scope: >-
@@ -448,7 +451,7 @@ as_built_review:
         evidence:
           - EN-51484
           - EN-51490
-          - ../praesidium-kernel/docs/proposals/kernel-modules.md:51
+          - Praesidium-kernel's archived module proposal, section 3.1, at the submitted consumer revision.
           - crates/cardo-execution/src/supervisor.rs:77
           - crates/cardo-execution/src/supervisor.rs:173
           - crates/cardo-execution/src/supervisor.rs:217
