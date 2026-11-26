@@ -541,7 +541,7 @@ Install the operator with `just install-cli`. Use `cardo help` for the base card
 
 - **Every command names its mount.** There is no current kernel, no `cardo use`, and no environment variable that selects one. `cardo <mount> <verb> …`.
 - **The full address is `<mount>[@<owner>][/<graph>]`** (§5.4). `@<owner>` is required when the kernel has several owners and no default; `/<graph>` is required when the addressed owner serves more than one graph.
-- **Output is one JSON object on stdout**, the wire's result, with `--text` for a table. Exit codes: 0 ok, 1 refused (the refusal on stdout), 2 usage, 3 a wait, watch or run ended on its time bound, 4 a script run by `cardo run` raised (§5.7), 7 outcome unknown (the reply to a write was lost; read back before repeating), 75 no such live mount.
+- **Output is one JSON object on stdout**, the wire's result, with `--text` for a table. `--json` is accepted anywhere and changes nothing, because JSON is already the default. Exit codes: 0 ok, 1 refused (the refusal on stdout), 2 usage, 3 a wait, watch or run ended on its time bound, 4 a script run by `cardo run` raised (§5.7), 7 outcome unknown (the reply to a write was lost; read back before repeating), 75 no such live mount.
 - **A fence comes from a read.** Every read prints a `fence` token. A write takes `--fence TOKEN`; the token carries the mount, graph, session and either the revision or the reads. A token from another mount or graph is refused `fence_mismatch` by the CLI before anything is sent. There is no flag that means "whatever is current".
 - **The CLI holds no kernel code.** Every kernel-specific word it prints comes from that kernel's discovery at that moment.
 

@@ -131,7 +131,7 @@ fn main() -> ExitCode {
         for word in &argv[..verb] {
             match word.strip_prefix("--root=") {
                 Some(dir) => rest.extend(["--root".to_string(), dir.to_string()]),
-                None if word != "--text" => rest.push(word.clone()),
+                None if word != "--text" && word != "--json" => rest.push(word.clone()),
                 None => {}
             }
         }
@@ -148,13 +148,13 @@ fn main() -> ExitCode {
 }
 
 /// How many leading words are global flags (`--root DIR`, `--root=DIR`,
-/// `--text`): the index of the first word that is not one.
+/// `--text`, `--json`): the index of the first word that is not one.
 fn leading_globals(argv: &[String]) -> usize {
     let mut at = 0;
     while let Some(word) = argv.get(at) {
         at += match word.as_str() {
             "--root" => 2,
-            "--text" => 1,
+            "--text" | "--json" => 1,
             word if word.starts_with("--root=") => 1,
             _ => break,
         };
@@ -191,6 +191,9 @@ fn globals(argv: impl IntoIterator<Item = String>) -> Result<(Globals, Vec<Strin
                 options.root = Some(PathBuf::from(dir));
             }
             "--text" => options.text = true,
+            // JSON is the default output, so `--json` asks for what it already
+            // gets. Agents reach for it first; accept it and carry on.
+            "--json" => {}
             "start" if rest.len() == 1 => {
                 rest.push(word);
                 rest.extend(words);
