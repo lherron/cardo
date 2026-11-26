@@ -110,7 +110,7 @@ pub struct Limits {
     pub terminal_tombstones: usize,
     /// The owner's idle safety poll.
     pub poll_millis: u64,
-    /// The event ring (wire v2 §3.1): lines kept and their bytes.
+    /// The event ring (`docs/cardo-wire-v3.md` §11): lines kept and their bytes.
     pub ring_events: usize,
     pub ring_bytes: usize,
     /// The bound on one blocking extension-worker call.

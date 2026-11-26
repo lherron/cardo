@@ -139,7 +139,7 @@ struct Batch {
     cursor: Value,
     edits: Vec<Value>,
     more: bool,
-    /// Why, as the provider says (wire v2 §12): carried on the receipt and
+    /// Why, as the provider says (`docs/cardo-wire-v3.md` §18): carried on the receipt and
     /// on ingest.settled.
     #[serde(default)]
     cause: Option<Value>,

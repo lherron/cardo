@@ -39,7 +39,7 @@ pub enum CloseReason {
     Forced,
 }
 
-/// The default event ring bound (wire v2 §3.1).
+/// The default event ring bound (`docs/cardo-wire-v3.md` §11).
 pub const DEFAULT_RING_EVENTS: usize = 4096;
 pub const DEFAULT_RING_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum serialized payload bytes queued by one live subscriber.
@@ -54,7 +54,7 @@ pub struct RuntimeConfig {
     pub subscription_bytes: usize,
     pub terminal_tombstone_capacity: NonZeroUsize,
     pub control_poll_millis: u64,
-    /// The event ring bound (wire v2 §3.1): the most event lines kept,
+    /// The event ring bound (`docs/cardo-wire-v3.md` §11): the most event lines kept,
     /// and the most serialised bytes across them.
     pub ring_events: usize,
     pub ring_bytes: usize,
@@ -139,7 +139,7 @@ pub struct KernelCommand {
     pub operation: String,
     pub arguments: Value,
     pub persistence: Option<PersistenceIntent>,
-    /// Why, in the product's words (wire v2 §12): an opaque JSON object
+    /// Why, in the product's words (`docs/cardo-wire-v3.md` §18): an opaque JSON object
     /// every receipt the command produces carries.
     #[serde(default)]
     pub cause: Option<Value>,
@@ -262,7 +262,7 @@ pub struct CorrelatedReply {
 }
 
 pub struct SubmissionReceipt {
-    /// Captured from the current declaration at admission (wire v2 §17).
+    /// Captured from the current declaration at admission (`docs/cardo-wire-v3.md` §28).
     pub holds: bool,
     pub command_id: CommandId,
     pub reply: ReplyWaiter,
@@ -387,7 +387,7 @@ pub struct AdapterChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<Value>,
     /// The graph a change without a readback concerns: a
-    /// `result.settled`'s command's graph (wire v2 §3.6 L1).
+    /// `result.settled`'s command's graph (`docs/cardo-wire-v3.md` §11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(rename = "document_id")]
     pub graph_id: Option<String>,
@@ -399,7 +399,7 @@ pub struct ServiceChange {
     pub host_incarnation: u64,
     pub change: AdapterChange,
 }
-/// A change's wire event body (wire v1 §9): the dotted kind, `cursor`,
+/// A change's wire event body (`docs/cardo-wire-v3.md` §11): the dotted kind, `cursor`,
 /// `cause`, `host_incarnation` and the `document_id` it concerns. `None`
 /// when the change does not serialise.
 pub fn event_body(change: &ServiceChange) -> Option<Value> {
@@ -691,7 +691,7 @@ pub trait DispatchAdapter: Send + 'static {
         None
     }
     /// The key `command` carries when its operation declares idempotency
-    /// (wire v2 §10, I3); the owner claims it before dispatch.
+    /// (`docs/cardo-wire-v3.md` §16); the owner claims it before dispatch.
     fn idempotency(&self, _command: &KernelCommand) -> Option<IdempotencyKey> {
         None
     }

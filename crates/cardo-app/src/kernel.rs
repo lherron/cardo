@@ -103,7 +103,7 @@ impl<R: Rules> From<crate::Long> for Handler<R> {
     }
 }
 
-/// How a graph is kept on disk (wire v2 §2).
+/// How a graph is kept on disk (`docs/cardo-wire-v3.md` §8).
 #[derive(Clone, Debug)]
 pub enum Durability {
     /// Every commit is written before it is acknowledged.
@@ -530,7 +530,7 @@ where
         self.owners = Some(Box::new(move |control| Box::new(router(control))));
     }
 
-    /// Rust ledger sources (wire v2 §3.7), declared in discovery and served.
+    /// Rust ledger sources (`docs/cardo-wire-v3.md` §13), declared in discovery and served.
     pub fn ledger_sources(&mut self, sources: LedgerSources) {
         self.ledger_sources = sources;
     }
@@ -630,7 +630,7 @@ pub struct Setup {
     pub socket: Option<PathBuf>,
 }
 
-/// Retires a routed owner after the wire is bound (wire v2 §15).
+/// Retires a routed owner after the wire is bound (`docs/cardo-wire-v3.md` §3).
 #[derive(Clone)]
 pub struct OwnerControl {
     handle: Arc<OnceLock<RoutedHandle>>,

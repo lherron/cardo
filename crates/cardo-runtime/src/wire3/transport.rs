@@ -704,7 +704,7 @@ pub(crate) fn subscribe_request(client: &KernelClient, line: &str) -> Result<Sub
             return Err(error(id, "invalid_argument", "incarnation requires after"));
         }
         // A cursor from another process is never admissible, whatever this
-        // process's ring holds (wire v2 §3.5).
+        // process's ring holds (`docs/cardo-wire-v3.md` §12).
         (Some(after), Some(incarnation)) if incarnation != current_incarnation => {
             return Err(json!({"id": id, "ok": false, "error": {
                 "code": "lag",
@@ -718,7 +718,7 @@ pub(crate) fn subscribe_request(client: &KernelClient, line: &str) -> Result<Sub
         }
         _ => {}
     }
-    // A resume consults only the lanes these graphs name (wire v2 §3.6).
+    // A resume consults only the lanes these graphs name (`docs/cardo-wire-v3.md` §11).
     let lanes = graphs.clone();
     let admits = move |event: &Value| {
         let graph_id = event.get("document_id").and_then(Value::as_str);
@@ -1210,7 +1210,7 @@ fn fence(
              node_scoped {{document_id, session, reads}}: {error}"
         ))
     })?;
-    // Constant for the owner's life (wire v2 §3.5). Reading it from the
+    // Constant for the owner's life (`docs/cardo-wire-v3.md` §12). Reading it from the
     // client costs nothing; a snapshot here was a Full readback of every
     // graph on each fenced write (T-12539 measurement).
     let host_incarnation = client.host_incarnation();

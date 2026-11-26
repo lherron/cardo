@@ -84,7 +84,7 @@ impl<H: ExternalHandler + 'static> ExternalEffects<H> {
         Instant::now() + core.spec.effect_timeout
     }
 
-    /// A perform in the cause scope of the row it is for (wire v2 §12), or
+    /// A perform in the cause scope of the row it is for (`docs/cardo-wire-v3.md` §18), or
     /// in none when the intent has no origin.
     fn perform(&mut self, core: &Core, intent: &H::Intent, origin: Option<&Origin>) -> Evidence {
         let deadline = Self::deadline(core);

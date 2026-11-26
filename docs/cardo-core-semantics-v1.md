@@ -17,7 +17,7 @@ cardo is a kernel and kernel modules (`decisions.md`, first entry). This spec de
 - adoption gates and a performance budget plan
 
 Specified elsewhere:
-- the wire contract and its conformance suite (`cardo-wire-v1.md` (retired with protocol 2; kept at the `protocol-2` tag), `cardo-wire-v2.md` (retired with protocol 2; kept at the `protocol-2` tag))
+- the wire contract and its conformance suite (`docs/cardo-wire-v3.md` §0)
 - ingest (`cardo-ingest-v1.md`), durable subscriptions (`cardo-subscriptions-v1.md`) and projections (`cardo-projections-v1.md`)
 - the agent effect layer (`cardo-agent-v1.md`)
 - how each product adopts cardo, which is that product's own work
@@ -228,13 +228,13 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 - `validate`: whether its program declares a `validate`, so each created or changed node of the type queues a program check (§4.2 step 7);
 - an optional **natural key** (§2.11);
 - `observation` (§2.9), and for an observation an optional `live_until` attribute (projections v1 §4);
-- `edits`: whether the kernel's generic `node.*` operations may change it (wire v2 §7);
-- `attachable`: whether `resource.attach` answers for it (wire v2 §18);
-- a description and advisory presentation hints (wire v2 §1.1).
+- `edits`: whether the kernel's generic `node.*` operations may change it (`docs/cardo-wire-v3.md` §14);
+- `attachable`: whether `resource.attach` answers for it (`docs/cardo-wire-v3.md` §29);
+- a description and advisory presentation hints (`docs/cardo-wire-v3.md` §4).
 
 **A hierarchy declaration** gives: its name; ordered or not; and its sort key, which is either the authored order key or a key the kernel declares.
 
-**Excluded from v1:** inheritance and subtyping (capabilities cover the need), computed or derived fields, and cross-field rules (they stay in program `validate`). Queries over a graph are a wire operation (`document.query`, wire v2 §2), not part of the content model.
+**Excluded from v1:** inheritance and subtyping (capabilities cover the need), computed or derived fields, and cross-field rules (they stay in program `validate`). Queries over a graph are a wire operation (`graph.query`, `docs/cardo-wire-v3.md` §10), not part of the content model.
 
 **Unchanged:** schemas describe payloads, domain attributes, edit wire shapes and operation inputs and outputs. Nothing declares a schema for a whole graph; the graph model provides its structure.
 
@@ -270,7 +270,7 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
   - The whole-graph fence stays the default. Program operations, undo and redo take only a whole-graph fence and refuse a node-scoped one `invalid_argument`; Rust-bound operations and the `node.*` operations accept it.
   - Rules `validate` still runs on the whole candidate, so cross-node rules hold regardless of how narrow the fence is.
   - The receipt records which fence form was used.
-- **Wire form.** A write names a `Target`: `"current"`, or `{"fence": {"kind": …}}` where the kind is `whole_document` (`document_id`, `session`, `revision`) or `node_scoped` (`document_id`, `session`, `reads`; wire v1 §3.1). Unknown keys and kinds are refused. Sessions are minted from wall-clock nanoseconds, process id and a process counter, so a session held from before a restart or a load never matches.
+- **Wire form.** For graph writes, the wire accepts a `whole_graph` fence with `graph`, `session` and `revision`, or a `node_scoped` fence with `graph`, `session` and `reads` (`docs/cardo-wire-v3.md` §5). Unknown keys and kinds are refused. A session held from before a restart or a load never matches.
 - The host incarnation is not part of the fence; it belongs to cardo-runtime.
 - The session is a fence, not a credential.
 - **Fence on writes (RULED C-24854, A3 #5):**
@@ -344,7 +344,7 @@ Rule of thumb: a rule the schema can express is declared, not coded. A rule abou
 ### 6.1 Handlers
 
 An operation is a declaration plus exactly one handler.
-- The declaration gives: name, description, input schema and output schema, plus what changes how the operation is run: its kind (command or ingest), effect (read or write), how it is addressed (`fences`: by graph, or by mount with no graph fence), and optional idempotency, held-answer and ingest fields (wire v2 §1.1, §10, §17; ingest v1 §3.1).
+- The declaration gives: name, description, input schema and output schema, plus what changes how the operation is run: its kind (command or ingest), effect (read or write), how it is addressed (`fences`: by graph, or by mount with no graph fence), and optional idempotency, held-answer and ingest fields (`docs/cardo-wire-v3.md` §4, §16 and §28; ingest v1 §3.1).
 - The handler runs on the owner, after the fence check where the operation takes one, with access to the graph and the kernel services. There is no per-operation capability scoping; handlers are trusted code (C-24856).
 - Discovery and agent tool surfaces are generated from these declarations.
 
@@ -368,7 +368,7 @@ Rust providers register operations by binding a Rust handler.
 
 ### 7.1 Ownership
 
-- One owner thread in cardo-runtime owns every graph open on that owner. A process may run several owners, each on its own thread, behind one socket (wire v2 §15).
+- One owner thread in cardo-runtime owns every graph open on that owner. A process may run several owners, each on its own thread, behind one socket (`docs/cardo-wire-v3.md` §2).
 - `Graph` is plain synchronous data with no locks and no async.
 - Commands arrive as messages.
 - Graphs must be `Send`, not `Sync`.

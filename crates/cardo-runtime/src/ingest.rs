@@ -82,7 +82,7 @@ pub enum Settled {
     /// Edits and the cursor committed.
     Committed {
         receipt_id: String,
-        /// The receipt's cause (wire v2 §12).
+        /// The receipt's cause (`docs/cardo-wire-v3.md` §18).
         cause: Option<Value>,
         edits: usize,
         quarantined: usize,

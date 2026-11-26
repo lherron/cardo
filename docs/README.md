@@ -15,45 +15,32 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 | [cardo-core-semantics-v1.md](cardo-core-semantics-v1.md) | spec | `crates/cardo-core/**` | `crates/cardo-core/tests/**` |
 | [cardo-wire-v3.md](cardo-wire-v3.md) | spec | `crates/cardo-runtime/src/wire3/**`, `crates/cardo-runtime/src/query.rs`, `crates/cardo-runtime/src/ledger.rs`, `crates/cardo-runtime/src/core_adapter/discovery.rs`, `crates/cardo-proof/src/serve.rs`, `crates/cardo-ui/**` | `conformance/wire_suite.py`, `conformance/break_proxy.py`, `conformance/long_suite.py` |
 | [cardo-ingest-v1.md](cardo-ingest-v1.md) | spec | `crates/cardo-runtime/src/ingest.rs`, `crates/cardo-runtime/src/core_adapter/ingest.rs`, `crates/cardo-execution/src/source.rs` | `conformance/wire_suite.py` |
-| [cardo-store-v1.md](cardo-store-v1.md) | spec | `cardo-store`, `cardo-app` | managed-store acceptance |
+| [cardo-store-v1.md](cardo-store-v1.md) | spec | `crates/cardo-store/src/**`, `crates/cardo-app/src/**` | `conformance/store_suite.py`, `conformance/ledger_suite.py`, `crates/cardo-store/tests/migrate.rs`, `crates/cardo-store/tests/timers.rs` |
 | [cardo-subscriptions-v1.md](cardo-subscriptions-v1.md) | spec | `crates/cardo-store/src/**` | `crates/cardo-store/tests/**` |
 | [cardo-projections-v1.md](cardo-projections-v1.md) | spec | `crates/cardo-runtime/src/ingest/**`, `crates/cardo-store/src/foreign.rs` | `conformance/wire_suite.py`, `crates/cardo-store/tests/foreign.rs` |
 | [cardo-programs-v1.md](cardo-programs-v1.md) | spec | `crates/cardo-execution/src/program.rs`, `crates/cardo-execution/src/supervisor.rs`, `crates/cardo-execution/src/interpreter.rs`, `crates/cardo-execution/python/cardo/**` | `conformance/program_suite.py` |
 | [cardo-agent-v1.md](cardo-agent-v1.md) | spec | `crates/cardo-agent/**`, `crates/cardo-agent-contracts/**` | `conformance/agent_effect_suite.py` |
-| [cardo-ecosystem-contract-v1.md](cardo-ecosystem-contract-v1.md) | spec | `crates/cardo-runtime/src/wire3/`, `crates/ui-domain/**` | `conformance/wire_suite.py`, `conformance/praesidium_live.py` |
+| [cardo-ecosystem-contract-v1.md](cardo-ecosystem-contract-v1.md) | spec | `crates/cardo-runtime/src/wire3/**`, `crates/ui-domain/**` | `conformance/wire_suite.py`, `conformance/praesidium_live.py` |
 | [cardo-lattice-v1.md](cardo-lattice-v1.md) | spec | `crates/cardo-runtime/src/wire3/**`, `crates/cardo-app/**` | `conformance/wire_suite.py`, `conformance/long_suite.py` |
-
-- `cardo-core-semantics-v1.md`: Graphs, the Registry, fences, stage and commit, the write lane, history, receipts, durability.
-- `cardo-wire-v3.md`: Protocol 3, the whole wire in the graph vocabulary with owners named per request; §0 indexes every class.
-- `cardo-ingest-v1.md`: Ingest operations, bindings, runs, wakes, sources, the scheduler, quarantine.
-- `cardo-subscriptions-v1.md`: `cardo-store`: ledger sources, cursors, idempotency, cursored subscriptions, retention.
-- `cardo-projections-v1.md`: Rebuildable graphs fed from a product store.
-- `cardo-programs-v1.md`: Hosting Python programs and the `cardo` Python package.
-- `cardo-agent-v1.md`: The effect authority for agent tool calls.
-- `cardo-ecosystem-contract-v1.md`: Vocabulary shared by kernels and hosts, and who the kernels and the host are.
-- `cardo-lattice-v1.md`: The kernel and module design: kernels extend cardo, modules load live, the one `cardo` CLI, discovery as the help, the reload contract, code mode, the protocol version.
 
 ## Guide and decisions
 
 | Document | Kind | Code | Grader |
 |---|---|---|---|
-| [cardo-app-guide.md](cardo-app-guide.md) | guide | `crates/cardo-app/**`, `crates/cardo-runtime-tokio/**` | T-13538 `accept.py` |
-| [cardo-code-mode.md](cardo-code-mode.md) | guide | `crates/cardo-cli/src/run.rs`, `cardo.live`, `cardo.batch`, `cardo.run` | T-13547 `accept.py`; `conformance/code_mode_suite.py` |
+| [cardo-app-guide.md](cardo-app-guide.md) | guide | `crates/cardo-app/**`, `crates/cardo-runtime-tokio/**` | `conformance/embed_suite.py`, `crates/cardo-app/tests/app.rs` |
+| [cardo-code-mode.md](cardo-code-mode.md) | guide | `crates/cardo-cli/src/run.rs`, `crates/cardo-execution/python/cardo/**` | `conformance/code_mode_suite.py` |
 | [decisions.md](decisions.md) | decisions | | |
-
-- `cardo-app-guide.md`: how to write a cardo kernel: its `main`, each opening, a service, the record and standard operations, testing, and dropping down to the parts; the product's SQLite, handlers, subscriptions, async, the one-SQLite rule (§8), ledger sources (§9) and projections (§10). How-to with code; the specs own the rules. It replaces the embedding guide.
-- `decisions.md`: Lance's rulings that the code cannot express.
 
 ## Diagrams
 
-[`../diagrams/README.md`](../diagrams/README.md) says what each shows and what it does not draw.
-
 | Document | Kind | Code | Grader |
 |---|---|---|---|
+| [Diagram maintenance](../diagrams/README.md) | guide | | |
 | [cardo-components](../diagrams/cardo-components.arris.json) | diagram | | |
 | [cardo-core-fence](../diagrams/cardo-core-fence.arris.json) | diagram | | |
 | [cardo-arris-extend](../diagrams/cardo-arris-extend.arris.json) | diagram | | |
 | [ecosystem-contract](../diagrams/ecosystem-contract.arris.json) | diagram | | |
+| [Architecture diagram board](../diagrams/cardo.arris-board.json) | diagram | | |
 
 ## Approval records
 
@@ -69,6 +56,7 @@ Daedalus's approval records. Each names the contract it approves, pins the commi
 | [cardo-subscriptions-v1.yaml](../architecture/contracts/cardo-subscriptions-v1.yaml) | record | | |
 | [cardo-upsert-keyed-targets-v1.yaml](../architecture/contracts/cardo-upsert-keyed-targets-v1.yaml) | record | | |
 | [cardo-ui-binding-owner-v1.yaml](../architecture/contracts/cardo-ui-binding-owner-v1.yaml) | record | | |
+| [cardo-wire-shared-profiles-v1.yaml](../architecture/contracts/cardo-wire-shared-profiles-v1.yaml) | record | | |
 | [cardo-wire-v2-as-built-amendments.yaml](../architecture/contracts/cardo-wire-v2-as-built-amendments.yaml) | record | | |
 | [cardo-wire-v2-cause.yaml](../architecture/contracts/cardo-wire-v2-cause.yaml) | record | | |
 | [cardo-wire-v2-held-answers.yaml](../architecture/contracts/cardo-wire-v2-held-answers.yaml) | record | | |
@@ -78,3 +66,4 @@ Daedalus's approval records. Each names the contract it approves, pins the commi
 | [cardo-wire-v2-perf-snapshot.yaml](../architecture/contracts/cardo-wire-v2-perf-snapshot.yaml) | record | | |
 | [cardo-wire-v2-ring-lanes.yaml](../architecture/contracts/cardo-wire-v2-ring-lanes.yaml) | record | | |
 | [cardo-wire-v2-thin-receipts.yaml](../architecture/contracts/cardo-wire-v2-thin-receipts.yaml) | record | | |
+| [cardo-wire-v3-settlements.yaml](../architecture/contracts/cardo-wire-v3-settlements.yaml) | record | | |

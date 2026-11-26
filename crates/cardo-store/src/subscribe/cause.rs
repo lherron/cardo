@@ -1,4 +1,4 @@
-//! A receipt's cause (docs/cardo-wire-v2.md §12): the ledger form, and the
+//! A receipt's cause (`docs/cardo-wire-v3.md` §18): the ledger form, and the
 //! scope the external driver sets around each perform so a kernel call made
 //! there names the row being performed without passing it (D2.5).
 

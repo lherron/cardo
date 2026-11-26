@@ -162,7 +162,7 @@ pub trait DbHandler: Send {
     /// One outcome per row, for a prefix of `rows`, in order. A shorter
     /// vector is an early return: the cursor stops at the last handled row.
     /// `incarnation` is the batch's, so a row the handler writes can carry
-    /// its row's ledger-form [`cause`] (wire v2 §12).
+    /// its row's ledger-form [`cause`] (`docs/cardo-wire-v3.md` §18).
     fn handle(
         &mut self,
         tx: &Transaction<'_>,
@@ -208,7 +208,7 @@ pub trait ExternalHandler: Send {
     ) -> Result<Intend<Self::Intent>, HandlerError>;
     /// Outside any transaction, bounded by `deadline`. It runs in its row's
     /// cause scope ([`current_cause`]), so a kernel command it sends on this
-    /// thread carries the row as its cause (wire v2 §12).
+    /// thread carries the row as its cause (`docs/cardo-wire-v3.md` §18).
     fn perform(&mut self, intent: &Self::Intent, deadline: Instant) -> Evidence;
     /// For an intent found in flight on replay, or by the reconciler.
     fn evidence(&mut self, intent: &Self::Intent, deadline: Instant) -> Evidence;

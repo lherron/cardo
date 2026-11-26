@@ -13,7 +13,7 @@
 //! reference host (`agent_serve.rs`, cardo-agent v1 §3.6). `--ledger PATH`
 //! also serves an S2 ledger as a ledger source, which `cardo-proof ledger
 //! --ledger PATH append N | delete SEQ | prune SEQ` writes (`ledger.rs`,
-//! wire v2 §3.7). It also projects the seat model in that file through an
+//! `docs/cardo-wire-v3.md` §13). It also projects the seat model in that file through an
 //! in-process `LedgerIngest` worker, which `cardo-proof seats --ledger PATH
 //! put | runtime | runtime-first | remove | bulk …` writes (`seats.rs`,
 //! projections v1 §9).
@@ -238,7 +238,7 @@ fn nvext_declarations() -> ProviderDeclarations {
         replaces: Vec::new(),
         long: false,
         timeout: None,
-        // The idempotency class (wire v2 §10) keys calls by `request_id`.
+        // The idempotency class (`docs/cardo-wire-v3.md` §16) keys calls by `request_id`.
         idempotency: Some(IdempotencyDeclaration::new("request_id")),
         reports_catch_up: false,
         holds: false,

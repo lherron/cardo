@@ -18,8 +18,8 @@ Modes (the class each one breaks):
                whose last hot change was refused reads as reloaded, one
                generation further (design §3.6's hot break mode)
   envelope     answers an unparseable line with id "0" instead of null
-  discovery    drops the write operation from discovery and, on a wire v2
-               discovery object, empties node_types
+  discovery    drops the write operation from discovery and empties node_types
+               in the discovery object
   fence        answers a stale-fence refusal as a success
   revision     reports a commit one revision further than it landed
   atomicity    commits the first edit of a batch the host refused
@@ -55,11 +55,11 @@ Modes (the class each one breaks):
                result would (wire v3 §11)
   durable      eats the ledger: answers every events.subscribe that names a
                ledger source (a source other than kernel) and carries after
-               with a lag refusal and never forwards it (wire v2 §3.7)
+               with a lag refusal and never forwards it (`docs/cardo-wire-v3.md` §13)
   restart      forgets the incarnation: strips incarnation from every
                events.subscribe before forwarding it, so a resume naming a
                previous process's incarnation reaches the host as a bare
-               {after} (the cardo-ui restart bug, wire v2 §3.5 K3)
+               {after} (the cardo-ui restart bug, `docs/cardo-wire-v3.md` §12, check 3)
   node_verbs   answers every edit_refused refusal as {ok: true, result: {}}
                (a refused verb changed nothing, so the lie is the answer)
   resources    drops the window suffix from every resource.attach
@@ -68,7 +68,7 @@ Modes (the class each one breaks):
   idempotency  forgets the key: learns each operation's idempotency field
                from the registry.discover replies it forwards, and strips that
                field from every later request for the operation, so a resend
-               reaches the host as a fresh call (wire v2 §10)
+               reaches the host as a fresh call (`docs/cardo-wire-v3.md` §16)
   subscriptions
                knows only running drivers: drops every dormant entry from a
                subscriptions.status reply, and every fence a dormant
@@ -80,7 +80,7 @@ Modes (the class each one breaks):
                host breaks: the proxy forwards unchanged, and the class serves
                its host's redproof build with the break named in
                CARDO_RUNTIME_BREAK and CARDO_PROOF_BREAK (projections v1 §8;
-               no_span: wire v2 §14)
+               no_span: `docs/cardo-wire-v3.md` §27)
   routing      swallows routed.retire, leaving the selected owner alive
   unowned_detach
                refuses session.shutdown owner_required on an unselected routed
@@ -90,9 +90,9 @@ Modes (the class each one breaks):
   owners       protocol 3's per-request owner, forgotten: strips the
                top-level owner from every request, so each lands on the
                default owner (or refuses owner_required where there is none)
-  cause        a kernel without D2: strips cause from every request envelope,
+  cause        a kernel without cause propagation: strips cause from every request envelope,
                reply receipt and receipt result, and from every receipt and
-               ingest.settled event's detail (wire v2 §12)
+               ingest.settled event's detail (`docs/cardo-wire-v3.md` §18)
   undescribed  answers an activation_refused that carries an
                undescribed_argument violation as {generation: 1}, as a kernel
                that enables a provider with undescribed input fields would

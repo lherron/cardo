@@ -1,4 +1,4 @@
-//! The reference host's ledger source (wire v2 §3.7): an S2 ledger named
+//! The reference host's ledger source (`docs/cardo-wire-v3.md` §13): an S2 ledger named
 //! `proof` in its own SQLite file. `cardo-proof serve --ledger PATH` serves it
 //! as a ledger source, and `cardo-proof ledger --ledger PATH …` is the
 //! product writing to it from another process, which is how the `durable`
@@ -13,7 +13,7 @@
 //! consumer. `proof.cause` is an external-mode consumer that, for each
 //! `proof.cause` row (`cardo-proof ledger cause DOC`), creates `cause-<seq>`
 //! in the graph the row names through the kernel, from `perform`, and
-//! passes no cause: S3's scope supplies it (wire v2 §12).
+//! passes no cause: S3's scope supplies it (`docs/cardo-wire-v3.md` §18).
 
 use cardo_runtime::ledger::LedgerSources;
 use cardo_runtime::service::{CommandOutcome, KernelClient};

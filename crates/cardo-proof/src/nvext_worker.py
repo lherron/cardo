@@ -2,7 +2,7 @@
 
 `nvext.stamp` reads its snapshot and proposes one node recording how many
 records it saw. With `pause` it outlives the runtime's call timeout. The
-idempotency class (wire v2 §10) uses three more inputs: `marker`, a path the
+idempotency class (`docs/cardo-wire-v3.md` §16) uses three more inputs: `marker`, a path the
 worker writes as the call starts; `hold_ms`, how long it then holds the call;
 and `tally`, which stamps a new node `<id>-<n>` on each landing.
 """

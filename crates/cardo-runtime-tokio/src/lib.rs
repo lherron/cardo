@@ -101,7 +101,7 @@ impl AsyncKernelClient {
         Ok(SubscriptionStream::new(subscription, self.clone()))
     }
 
-    /// Resumes after `after` (wire v2 §3.2): a `Stream` of the retained ring
+    /// Resumes after `after` (`docs/cardo-wire-v3.md` §11): a `Stream` of the retained ring
     /// lines and then live observations, or `Lagged` when the ring no longer
     /// holds every line after `after`. `documents` limits the lanes consulted
     /// (§3.6), as [`KernelClient::resume`](cardo_runtime::service::KernelClient::resume).

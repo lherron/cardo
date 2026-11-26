@@ -64,7 +64,7 @@ A writer that writes by natural key never learns ids. `upsert` therefore lets it
 - **Idempotence.** The identical-replace check compares the resolved values and links, so replaying an upsert whose targets resolve to the same ids changes nothing.
 - **Not supported:** forward targets within a batch; keyed placement in `authored`-sorted hierarchies; targets in any edit kind but `upsert`; id stability across rebuilds or any record of which key an id came from. A stored reference is an id: when its target is later replaced, the normal reference rules apply, not the key. Ids are minted per graph and per build.
 - Discovery declares `hierarchies` on the `upsert` edit kind and `unknown_target` in the error vocabulary. Node-type discovery still describes stored values, which are ids. Ingest passes `hierarchies` and targets through unchanged and still stamps `source` (§3.2).
-- **cardo-proof's seat model** adopts it: a `proofseat.runtime` upsert names its seat as its `proofseat.lineage` parent and as its `seat_ref` domain reference (`on_delete: cascade`). (`seat` itself is the seat type's key field, so the reference can't share that name in the family's domain.) A removed seat appends one ledger row, and its runtimes leave with it through the cascade. The `keyed_*` classes grade this end to end (wire v2 §13). The graph links every node in every registered hierarchy, so once `proofseat.lineage` is declared, nonvisual-domain's `put` and `create` root a new node in each registered hierarchy (`Node::rooted`), as `upsert` always has.
+- **cardo-proof's seat model** adopts it: a `proofseat.runtime` upsert names its seat as its `proofseat.lineage` parent and as its `seat_ref` domain reference (`on_delete: cascade`). (`seat` itself is the seat type's key field, so the reference can't share that name in the family's domain.) A removed seat appends one ledger row, and its runtimes leave with it through the cascade. The `keyed_*` classes grade this end to end (`docs/cardo-wire-v3.md` §23–§26). The graph links every node in every registered hierarchy, so once `proofseat.lineage` is declared, nonvisual-domain's `put` and `create` root a new node in each registered hierarchy (`Node::rooted`), as `upsert` always has.
 
 ### 2.2 Rebuildable graphs and durability `none` (semantics §2.12 and §8.1)
 
@@ -95,7 +95,7 @@ and returns:
 {"cursor": <json, never null>, "edits": [<upsert | remove_by_key>], "more": <bool>}
 ```
 
-Optional additions, owned elsewhere: a `cause` on the answer (wire v2 §12); the `catch_up` input and the `caught_up` and `catch_up_target` answers of an operation that declares `reports_catch_up`, and the `resync: {page}` input with its `{edits, next}` answer (wire v2 §13 for the shapes; `cardo-projections-v1.md` §2.1, §4 and §5 for resync passes, live sets and catch-up). An answer of any other shape is a run error (`worker_result_invalid`).
+Optional additions, owned elsewhere: a `cause` on the answer (`docs/cardo-wire-v3.md` §18); the `catch_up` input and the `caught_up` and `catch_up_target` answers of an operation that declares `reports_catch_up`, and the `resync: {page}` input with its `{edits, next}` answer (the operations and events in §3.1 and §7.1 and the grading contract in `docs/cardo-wire-v3.md` §19–§22; `cardo-projections-v1.md` §2.1, §4 and §5 for resync passes, live sets and catch-up). An answer of any other shape is a run error (`worker_result_invalid`).
 
 - **The cursor contract:** a stored cursor never covers source state that has not been emitted yet. Replaying from it may re-deliver some changes that were already emitted, which is harmless because the edits are idempotent. Every rule below follows from this, and it is why a lost wake costs latency and not data.
 - `cursor: null` means **bootstrap**, the "list" of list-and-watch, so a rebuild never replays history from the beginning. The provider:
@@ -205,22 +205,22 @@ A **source** is a long-lived watcher process, declared by the provider on its in
   - `last_reset_reason`: `config_changed` for an attach's reset, else the provider's `reason`, or `provider` when it gave none;
   - `source {state: "none" | "running" | "restarting", restarts, pid?, backoff_ms?, error?}`. `pid` is present only while running;
   - `cursor_bytes`: the byte length of the committed cursor's compact UTF-8 JSON, computed when status is requested. It is `null` when no cursor node is committed, and 4 for a committed JSON `null` cursor.
-- `last_run.duration_ms` is monotonic elapsed wall time from run start through settlement, including queue waits. `last_run.cpu_ms` sums measured worker-call and owner-commit CPU, with `null` when unavailable; it excludes external worker processes and unmeasured owner scheduling work. Milliseconds may be fractional. The per-feed spans and slow-run warnings are in wire v2 §14.
-- Wire v2 §13 lists the rest of the entry: `caught_up`, `catch_up_target`, `live_until_next_ms`, `resync`, and §3.3's `quarantine` and `quarantined`.
+- `last_run.duration_ms` is monotonic elapsed wall time from run start through settlement, including queue waits. `last_run.cpu_ms` sums measured worker-call and owner-commit CPU, with `null` when unavailable; it excludes external worker processes and unmeasured owner scheduling work. Milliseconds may be fractional. The per-feed spans and slow-run warnings are in `docs/cardo-wire-v3.md` §27.
+- Projection status adds `caught_up`, `catch_up_target`, `live_until_next_ms` and `resync` (`cardo-projections-v1.md` §2.1, §4 and §5). See §3.3 for `quarantine` and `quarantined`.
 - Every settled run publishes `ingest.settled {document_id, binding, result, receipt_id?, edits, cursor_changed, quarantined?, cause?, error?}` in order on the runtime event stream (semantics §7.3), after the run's receipt.
   - `result` is `committed`, `unchanged`, `reset`, `discarded` or `error`. Partial success (§3.3) is `committed`.
   - `receipt_id` is present for `committed`, and for a `reset` that committed.
   - `edits` counts only committed provider and sweep edits, excluding the cursor put.
   - `cursor_changed` is true for a commit that moved the cursor and for every `reset`.
   - `quarantined`, present only when non-zero, counts nodes quarantined or re-refused by this run; it does not count untouched prior entries.
-  - `cause` is wire v2 §12's, from the ingest answer.
+  - `cause` comes from the ingest answer (`docs/cardo-wire-v3.md` §18).
   - `error` is `{code, message}` for `error`, and `{code: "discarded", message}` for `discarded`.
 - A source restart or stdio protocol violation publishes `ingest.source {document_id, binding, state, restarts, pid, backoff_ms, error, violation}`; `pid` and `error` are `null` when there is none.
 - In process these are `ChangeKind::IngestSettled` and `ChangeKind::IngestSource`, with the body under `detail`.
 
 ### 7.1 Event subscription over cardo-wire
 
-A reader outside the kernel process follows ingest without polling through `events.subscribe`. The wire owns its shape: wire v1 §9 for the stream, its filters and overflow, and wire v2 §3 for replay from a cursor and recovery. Ingest adds two event kinds to it, `ingest.settled` and `ingest.source`, whose bodies are §7's.
+A reader outside the kernel process follows ingest without polling through `events.subscribe`. The wire owns its shape: `docs/cardo-wire-v3.md` §11 for the stream, its filters, overflow and cursor replay, and §12 for restart recovery. Ingest adds two event kinds to it, `ingest.settled` and `ingest.source`, whose bodies are §7's.
 
 ## 8. Near-realtime latency (measured, no target)
 
@@ -278,7 +278,7 @@ None of these is built.
 
 ## 12. Reference provider and conformance
 
-- **Reference provider:** `cardo-proof serve` enables `nvingest` (`crates/cardo-proof/src/nvingest_worker.py`, `nvingest_source.py`): a toy source over a local append-only file, with its cursor as a byte offset, a source that watches the file, and one observation type with a natural key. Wire v1 §9.1 has its config and line format.
+- **Reference provider:** `cardo-proof serve` enables `nvingest` (`crates/cardo-proof/src/nvingest_worker.py`, `nvingest_source.py`): a toy source over a local append-only file, with its cursor as a byte offset, a source that watches the file, and one observation type with a natural key. `crates/cardo-proof/src/nvingest_worker.py` and `crates/cardo-proof/src/nvingest_source.py` define the reference fixture's config and line format.
 - **Conformance:** the class `ingest` in `conformance/wire_suite.py` covers:
   - attach bootstraps, including a split bootstrap (`limit` 1) with a source append during the listing, and no fact is lost;
   - re-attaching with a changed config removes the old cursor and every node that feed wrote, then bootstraps; re-attaching with the same config resumes;

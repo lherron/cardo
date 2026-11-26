@@ -4,7 +4,7 @@ Rulings that the code cannot express. Each entry says who ruled and when.
 
 **Cardo is a kernel and kernel modules.** Ruled by Lance, 2026-11-20. A product builds a kernel on cardo (the arris kernel, the signal kernel, the praesidium kernel), and kernel modules load into a kernel to give it types, operations, handlers, checks, rules, guides and programs. A directory is an implementation detail: it is where a module's files live, never a term of the taxonomy. "Directory as the unit of growth" (lattice r9, 2026-11-15) diverged from the original design and is withdrawn. The module is the unit of growth.
 
-The words, as approved with proposal r3 on 2026-11-20 (`~/praesidium/var/wrkq-artifacts/T-14130/proposal.md` §2, chosen with a blind test of three fresh seats):
+The words, as approved with proposal r3 on 2026-11-20 (T-14130's proposal, under “Vocabulary,” chosen with a blind test of three fresh seats):
 
 - **kernel**: what a product builds on cardo and an operator addresses (the arris kernel, the signal kernel, the praesidium kernel). It replaces "app". A running copy is an **instance**.
 - **module**: the unit that loads, reloads and unloads live, defined by its lifecycle and not by a role. It replaces "directory". Its manifest is `module.json`. An **own module** ships with one product's kernel (`.own_dir`). A module may also be served alone as a kernel of its own name.
@@ -42,9 +42,9 @@ Identifiers keep their names: `app.json`, `.dir`, `.own_dir`, `kernel.status.dir
 | Item | State |
 |---|---|
 | Standard owner composition: a refusing work executor, an idle lifecycle participant, the `send` helper, the single-instance lock, the ready line, signal shutdown, ordered teardown with a watchdog | Built: the `cardo-app` crate, which runs it for every kernel (`App::run`) and exposes it in `cardo_app::parts` and `cardo_app::process` for a product that drops down. How to use it: `cardo-app-guide.md` §3 |
-| One socket, several owners, routed per connection | Built: `wire::bind_routed`, wire v2 §15 |
+| One socket, several owners | Protocol 3 names the owner on each request (`docs/cardo-wire-v3.md` §2). |
 | A supervisor contract (lease, ready line, backoff, restart cap) with a Rust reference | Not built. Each product's supervisor is its own |
-| Product conformance profiles out of cardo: the suite loads a profile from a path, and each product owns its profile and fake in its own repo. cardo keeps `CardoProfile` and `UiProfile` | Not built. `conformance/wire_suite.py` still carries the Foundry, aspd and Arris profiles, and `conformance/aspd_fake.py` |
+| Product conformance profiles | Each product owns its profiles and fixtures. Cardo keeps the reference profiles (`docs/cardo-wire-v3.md` §0). |
 | Fetching cardo on release nodes without ssh access to a private repo | Not built |
 
 ## 5. Decisions
@@ -54,9 +54,12 @@ Identifiers keep their names: `app.json`, `.dir`, `.own_dir`, `kernel.status.dir
 1. **Platform-as-process: no.** §0.1 stands.
 2. **A product's kernel lives in the product's process.**
 3. **The embedding kit is the platform work worth funding** (§4).
-4. **One collective cardo rev.** *Replaced from protocol 3 (Lance, 2026-11-15; contract `cardo.lattice-v1` §10): kernels are separate processes, so the wire protocol version is the contract between them, products pin a tagged cardo release, and each product's conformance profile moves to its own repo. Until a product moves to protocol 3 the text below still binds it.* Every product pins the same cardo rev, and within a product every cardo crate names that one rev. The rev moves as a campaign across the products, per wire phase or when a cardo fix bites a consumer, not by calendar (ruled 2026-10-30). Each product's `Cargo.toml` is the record of what it pins. The campaign that next moves the rev also moves the product profiles out of cardo (§4, row 4), each product adopting its profile in the same change as its bump.
+
+### 5.4 Product pins
+
+**RULED (Lance, 2026-11-15):** kernels meet at the wire, so products pin Cardo releases independently when they serve protocol 3. Within each product, all Cardo crates share a revision because their types are shared. This supersedes the fleet-wide pin that let products migrate together before protocol 3. The versioning contract is `cardo-lattice-v1.md` §10.
 
 ## 6. Explicitly not recommended
 
 - *Amended (Lance, 2026-11-15; contract `cardo.lattice-v1` §2): this entry applies only to a product with in-process state. An app with none is served from a directory by the generic kernel.* A cardo "application host" binary that loads product domains as plugins or dylibs. A game engine's in-process library and a GUI's window cannot run in it, and a daemon would have to ship its state to it.
-- A type-erased multi-domain `RuntimeOwner`. Several owners per process is already expressible (wire v2 §15).
+- A type-erased multi-domain `RuntimeOwner`. Several owners per process is already expressible (`docs/cardo-wire-v3.md` §2).

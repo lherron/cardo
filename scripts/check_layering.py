@@ -9,10 +9,10 @@ import sys
 ALLOWED = {
     "cardo-core": {"im", "regex", "rpds", "serde", "serde_json"},
     "cardo-execution": {"cardo-core", "serde_json"},
-    # cardo-store for the LedgerSource trait a ledger source implements (wire v2
-    # §3.7); the runtime opens no database and links no SQLite of its own.
+    # cardo-store for the LedgerSource trait a ledger source implements
+    # (`docs/cardo-wire-v3.md` §13); the runtime opens no database and links no SQLite of its own.
     # libc for the process readings perf.snapshot serves (getrusage,
-    # task_threads/thread_info; wire v2 §14).
+    # task_threads/thread_info; `docs/cardo-wire-v3.md` §27).
     "cardo-runtime": {
         "cardo-core", "cardo-execution", "cardo-store", "crossbeam-channel", "libc", "serde", "serde_json",
         "uuid",

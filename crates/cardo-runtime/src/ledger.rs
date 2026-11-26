@@ -1,4 +1,4 @@
-//! Ledger sources on the wire (`docs/cardo-wire-v2.md` §3.7, S7).
+//! Ledger sources on the wire (`docs/cardo-wire-v3.md` §13).
 //!
 //! A product registers S1 [`LedgerSource`]s when it composes the kernel.
 //! Discovery declares each one (`durability: ledger`) beside the kernel's own

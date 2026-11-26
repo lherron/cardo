@@ -447,10 +447,10 @@ class Profile:
     # `args.target`, refused invalid_target; a profile whose fence rides as
     # flat arguments names the code its unknown keys draw instead.
     QUERY_FENCE_REFUSAL = "invalid_target"
-    # The restart class (wire v2 §3.5) starts and restarts its own host from
+    # The restart class (`docs/cardo-wire-v3.md` §12) starts and restarts its own host from
     # target/debug/<host_binary>; a target the suite cannot start grades N/A.
     host_binary = None
-    # The durable class (wire v2 §3.7) serves its host with `--ledger PATH`
+    # The durable class (`docs/cardo-wire-v3.md` §13) serves its host with `--ledger PATH`
     # and writes that ledger with `<host_binary> ledger`; False grades N/A.
     serves_ledger = False
     # The suite holds target/debug/<host_binary>-redproof (the justfile's
@@ -514,12 +514,12 @@ class CardoProfile(Profile):
     # Existing product profiles inherit this legacy grade capability marker.
     WIRE = 2
     format = "nonvisual"
-    # A read operation the target declares beside the write op (wire v2 §1.2).
+    # A read operation the target declares beside the write op (`docs/cardo-wire-v3.md` §4).
     read_op = "nonvisual.inspect"
     # Every edit kind the write op accepts.
     edit_kinds = ["nonvisual.put", "nonvisual.remove", "nonvisual.create", "upsert", "remove_by_key"]
     stale_codes = ["stale_revision", "stale_session", "stale_read"]
-    # The event ring bound cardo-proof is composed with (wire v2 §3.1), per
+    # The event ring bound cardo-proof is composed with (`docs/cardo-wire-v3.md` §11), per
     # document lane (§3.6).
     RING = {"events": 4096, "bytes": 33554432, "per": "document", "class": "live"}
     # The wire revision of a created document; the persisted file carries
@@ -653,7 +653,7 @@ class CardoProfile(Profile):
     def provider_declared(self, wire):
         return any(name == "nvext.stamp" for name, _ in self.discovered(wire))
 
-    # idempotency (wire v2 §10): the keyed worker op, its served declaration,
+    # idempotency (`docs/cardo-wire-v3.md` §16): the keyed worker op, its served declaration,
     # and whether discovery carries the `idempotency` key on every operation.
     idempotent_op = "nvext.stamp"
     IDEMPOTENCY = {"field": "request_id", "horizon_s": 3600}
@@ -697,7 +697,7 @@ class CardoProfile(Profile):
         the offending node id and rule; None where the domain has none."""
         return None
 
-    # node_verbs (wire v2 §7): a generic type, the dotted payload paths a
+    # node_verbs (`docs/cardo-wire-v3.md` §14): a generic type, the dotted payload paths a
     # patch sets and unsets, and a domain_only type.
     verb_type = "metric"
     verb_paths = ("value.n", "value.name")
@@ -721,7 +721,7 @@ class CardoProfile(Profile):
         where the domain has no such rule."""
         return None
 
-    # resources (wire v2 §18): cardo-proof's attachable probe type, whose node
+    # resources (`docs/cardo-wire-v3.md` §29): cardo-proof's attachable probe type, whose node
     # names a window on a tmux server the suite starts.
     attach_type = "wiresuite.terminal"
     # Whether the suite can start, respawn and end the terminal an attachable
@@ -964,7 +964,7 @@ aspd_projection = None
 
 
 class UiProfile(CardoProfile):
-    """cardo-ui (wire v2 §4): the cardo wire with the `ui` domain. Scratch
+    """cardo-ui (`docs/cardo-wire-v3.md` §31): the cardo wire with the `ui` domain. Scratch
     documents carry window roots; the served document `ui` is the fixture."""
 
     name = "cardo-ui"
@@ -1014,7 +1014,7 @@ class UiProfile(CardoProfile):
         return {"kind": "ui.create", "id": node_id, "type": node_type, "payload": payload}
 
     def law_batch(self):
-        """A workspace without a main slot (wire v2 §4.2)."""
+        """A workspace without a main slot (`docs/cardo-wire-v3.md` §31)."""
         edits = [self.create_edit("pl-w", "window", {"title": "pl"}),
                  dict(self.create_edit("pl-ws", "workspace", {"name": "pl", "archived": False}),
                       parent="pl-w", order="a")]
@@ -1091,8 +1091,8 @@ class UiProfile(CardoProfile):
         return wire.ok("registry.enable", self.declarations)["result"]["generation"]
 
     def provider_declarations(self, wire):
-        """The `ui` provider's declarations, rebuilt from the wire v2
-        discovery projection, so re-enabling restores what was disabled."""
+        """The `ui` provider's declarations, rebuilt from the discovery projection
+        (`docs/cardo-wire-v3.md` §4), so re-enabling restores what was disabled."""
         result = wire.ok(self.discover_op)["result"]
         mine = lambda key: [entry for entry in result[key] if entry["provider"] == self.PROVIDER]
         strip = lambda entry, *keys: {k: v for k, v in entry.items() if k not in ("provider",) + keys}
@@ -1291,7 +1291,7 @@ NONE, READ, WRITE = "none", "read", "write"
 
 
 def built_ins():
-    """Built-in -> (fences_on, effect), wire v2 §1.1, in the graded protocol's names."""
+    """Built-in -> (fences_on, effect), `docs/cardo-wire-v3.md` §4, in the graded protocol's names."""
     return {
         V.op("document.open"): (V.DOC, WRITE), V.op("document.close"): (V.DOC, WRITE),
         V.op("document.save"): (V.DOC, WRITE), V.op("document.inspect"): (V.DOC, READ),
@@ -1608,15 +1608,15 @@ def generation(run):
 
 CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generation]
 # The classes that grade a client's fenced writes: N/A on a kernel whose
-# discovery declares no client write op (wire v2 §0 ruling).
+# discovery declares no client write op (`docs/cardo-wire-v3.md` §0).
 CLIENT_WRITE_CLASSES = ["fence", "revision", "atomicity", "persistence", "refusal_detail"]
 GRAPH_CLASSES = {"fence", "revision", "atomicity", "persistence", "query", "replay", "restart",
                  "durable", "subscriptions", "cause", "node_verbs", "refusal_detail", "resources",
                  "idempotency", "ingest", "ingest_ledger", "rebuild_live", "bootstrapping",
                  "keyed_one_batch", "keyed_unknown_target", "keyed_cascade", "keyed_relink", "perf", "batch",
                  "routing", "owners", "held_answers"}
-# The wire v2 classes the red leg proves red behind break_proxy.py --mode
-# <class> (wire v2 §0).
+# The wire classes the red leg proves red behind break_proxy.py --mode
+# <class> (`docs/cardo-wire-v3.md` §0).
 RED_CLASSES = ["envelope", "fence", "revision", "atomicity", "persistence", "generation",
                "discovery", "query", "replay", "restart", "durable", "node_verbs", "refusal_detail", "resources",
                "idempotency", "subscriptions"]
@@ -1663,7 +1663,7 @@ def _by_id(run, rows, expected, claim):
 
 
 def client_write_ops(run):
-    """The kernel's client write ops (wire v2 §0 ruling): command ops of a
+    """The kernel's client write ops (`docs/cardo-wire-v3.md` §0): command ops of a
     provider other than cardo (whose built-ins undo, redo and ids.provision
     are the kernel's, not a client write surface) with effect write and
     fences_on document."""
@@ -1779,7 +1779,7 @@ def query(run):
           "stale_page carries the native current read fence", stale)
 
     # 3. A row's revision is a node read predicate. A fenced read needs a
-    # client write op; a kernel without one (wire v2 §0 ruling) has no write
+    # client write op; a kernel without one (`docs/cardo-wire-v3.md` §0) has no write
     # to present it on.
     rows = wire.ok(V.op("document.query"), {V.G: doc["id"]})["result"]["rows"]
     actual = {p.logical(row): row["id"] for row in rows}
@@ -1873,7 +1873,7 @@ def query(run):
         stream.close()
 
 
-# --- replay, wire v2 §3 -----------------------------------------------------------
+# --- replay, `docs/cardo-wire-v3.md` §11 -----------------------------------------------------------
 
 
 def _receipts(stream, count, claim):
@@ -1889,7 +1889,7 @@ def _resume(path, doc, after):
 
 
 def replay(run):
-    """wire v2 §3.3: events.subscribe {after} replays from the bounded ring."""
+    """`docs/cardo-wire-v3.md` §11: events.subscribe {after} replays from the bounded ring."""
     path = run.socket_path
     doc = run.doc("replay")
     filtered = {V.GS: [doc["id"]], "kinds": ["receipt"]}
@@ -2006,7 +2006,7 @@ def _settlement_values(run, doc):
         settled.close()
 
 
-# --- restart, wire v2 §3.5 (K1–K4) ------------------------------------------------
+# --- restart, `docs/cardo-wire-v3.md` §12 ------------------------------------------------
 
 
 # The classes that start their own host: N/A where the profile names none.
@@ -2071,7 +2071,7 @@ def _incarnation_leg(run, path, at_least=0):
 
 
 def restart(run):
-    """wire v2 §3.5: a restarted kernel mints a new host_incarnation, and a
+    """`docs/cardo-wire-v3.md` §12: a restarted kernel mints a new host_incarnation, and a
     resume naming the old one is refused lag although its cursor lies on the
     new process's ring."""
     binary = os.path.join(REPO, "target", "debug", run.p.host_binary)
@@ -2123,7 +2123,7 @@ def restart(run):
         shutil.rmtree(work, ignore_errors=True)
 
 
-# --- durable, wire v2 §3.7 (F5) ---------------------------------------------------
+# --- durable, `docs/cardo-wire-v3.md` §13 ---------------------------------------------------
 
 # The classes that serve their own host with a ledger source.
 DURABLE_CLASSES = ["durable", "subscriptions"]
@@ -2154,7 +2154,7 @@ def _rows(path, args, claim, timeout=30):
 
 
 def durable(run):
-    """wire v2 §3.7 (F5): a ledger source replays past the ring and across a
+    """`docs/cardo-wire-v3.md` §13: a ledger source replays past the ring and across a
     restart from the ledger's own {incarnation, seq} cursor; the kernel's
     ring source still refuses lag."""
     binary = os.path.join(REPO, "target", "debug", run.p.host_binary)
@@ -2440,7 +2440,7 @@ def subscriptions(run):
 
 
 
-# --- cause, wire v2 §12 (D2) ------------------------------------------------------------
+# --- cause, `docs/cardo-wire-v3.md` §18 ------------------------------------------------------------
 
 # The external-mode consumer `cardo-proof serve --ledger PATH --subscriptions`
 # runs for D2: for each proof.cause row it creates `cause-<seq>` in the
@@ -2482,7 +2482,7 @@ def _receipt_event(stream, claim, match):
 
 
 def cause(run):
-    """wire v2 §12 (D2): a cause the product supplies, or S3 fills in for a
+    """`docs/cardo-wire-v3.md` §18: a cause the product supplies, or S3 fills in for a
     cursored handler, is carried on the receipt and on ingest.settled, and a
     ledger-form cause reads back to the ledger row it names."""
     binary = os.path.join(REPO, "target", "debug", run.p.host_binary)
@@ -2587,7 +2587,7 @@ def cause(run):
 DURABLE_CLASSES.append("cause")
 RED_CLASSES.append("cause")
 
-# --- node_verbs, wire v2 §7 -----------------------------------------------------------
+# --- node_verbs, `docs/cardo-wire-v3.md` §14 -----------------------------------------------------------
 
 VERBS = ["node.link", "node.patch", "node.remove", "node.set", "node.unlink"]
 
@@ -2773,11 +2773,11 @@ def node_verbs(run):
         wire.ok("registry.disable", {"provider": PROBE["provider"]})
 
 
-# The wire v2 classes graded only where discovery declares a generic type.
+# The wire classes graded only where discovery declares a generic type.
 GENERIC_CLASSES = ["node_verbs"]
 
 
-# --- refusal_detail, wire v2 §8 ------------------------------------------------------
+# --- refusal_detail, `docs/cardo-wire-v3.md` §15 ------------------------------------------------------
 
 
 def _violations(error, claim):
@@ -2917,7 +2917,7 @@ def refusal_detail(run):
         earlier(run)
 
 
-# --- resources, wire v2 §18 (docs/cardo-wire-v2.md) ------------------------------------
+# --- resources, `docs/cardo-wire-v3.md` §29 ------------------------------------
 
 ATTACH_CLASSES = ["resources"]
 ATTACH_KEYS = {"transport", "revision", "descriptor", "handshake"}
@@ -3105,7 +3105,7 @@ def resources(run):
 
 
 
-# --- idempotency, wire v2 §10 (F6) ---------------------------------------------------
+# --- idempotency, `docs/cardo-wire-v3.md` §16 ---------------------------------------------------
 
 IDEMPOTENCY_CLASSES = ["idempotency"]
 
@@ -3137,7 +3137,7 @@ def _held(run, op, args):
 
 
 def idempotency(run):
-    """Wire v2 §10 on every declared keyed operation, through the profile's
+    """Grade `docs/cardo-wire-v3.md` §16 on every declared keyed operation, through the profile's
     keyed cases (cardo.wire-shared-profiles-v1). The reference case keeps
     its predicates; a product case's rows are observed, never stipulated."""
     p = run.p
@@ -4988,7 +4988,7 @@ DURABLE_CLASSES.extend(f.__name__ for f in KEYED_CLASSES)
 SOCKET_CLASSES.extend(KEYED_CLASSES)
 
 
-# --- perf (wire v2 §14) ------------------------------------------------------------
+# --- perf (`docs/cardo-wire-v3.md` §27) ------------------------------------------------------------
 
 PERF_INSPECTS = 5
 # The classes whose red proof serves the target's own redproof build, so they
@@ -5043,7 +5043,7 @@ def _perf_leg(run, path):
 
 
 def perf(run):
-    """wire v2 §14: a kernel's perf.snapshot counts every promised span
+    """`docs/cardo-wire-v3.md` §27: a kernel's perf.snapshot counts every promised span
     process-wide (a fresh connection reads what the others did), never
     resets, and is discovered as a read with no document."""
     p = run.p
@@ -5114,7 +5114,7 @@ def break_proxy(listen, upstream, mode, write_op):
     return None
 
 
-# --- owner routing (wire v2 §15) ---------------------------------------------------
+# --- owner routing (`docs/cardo-wire-v3.md` §2) ---------------------------------------------------
 
 
 def routing(run):
@@ -6109,7 +6109,7 @@ def _grade(args, profile, workdir, report, explicit, checks):
     try:
         has_graph = graph_available(Run(wire, profile, workdir))
         profile.setup(wire)
-        # Derived from discovery, never declared by a profile (wire v2 §0).
+        # Derived from discovery, never declared by a profile (`docs/cardo-wire-v3.md` §0).
         writes = client_write_ops(Run(wire, profile, workdir)) if profile.WIRE == 2 else [profile.write_op]
         generic = generic_types(Run(wire, profile, workdir)) if profile.WIRE == 2 else []
         attachable = attachable_types(Run(wire, profile, workdir)) if profile.WIRE == 2 else []

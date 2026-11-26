@@ -1,7 +1,7 @@
-//! The kernel's own profile, served as `perf.snapshot` (docs/cardo-wire-v2.md
-//! §14). One meter per process, always on: every span is cumulative since
-//! the process started and nothing resets it, so several readers can each
-//! window it by diffing two snapshots.
+//! The kernel's own profile, served as `perf.snapshot`
+//! (`docs/cardo-wire-v3.md` §27). One meter per process, always on: every
+//! span is cumulative since the process started, so each reader can define
+//! a window by diffing two snapshots.
 
 use crate::clock::now_ms;
 use crate::redproof::broken;

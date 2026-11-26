@@ -272,7 +272,7 @@ fn is_false(value: &bool) -> bool {
 
 /// One refused field, named by its full path (`node_id.field.sub[2]`), or one
 /// refused declaration, named by its declaration path. `fix` is advisory
-/// (wire v2 §8.1): `{"expected": ...}` or `{"use": ...}` where it is known.
+/// (`docs/cardo-wire-v3.md` §15): `{"expected": ...}` or `{"use": ...}` where it is known.
 #[derive(Clone, Eq, PartialEq)]
 pub struct Violation {
     pub path: String,
@@ -628,7 +628,7 @@ impl Schema {
     }
 
     /// The advisory fix for a value this schema refused: the declaration
-    /// it expected (wire v2 §8.1).
+    /// it expected (`docs/cardo-wire-v3.md` §15).
     fn expected(&self) -> Value {
         json!({"expected": self})
     }

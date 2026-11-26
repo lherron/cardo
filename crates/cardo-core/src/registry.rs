@@ -135,17 +135,17 @@ pub struct NodeTypeDeclaration {
     pub live_until: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// Advisory presentation hints (wire v2 §1.1). Nothing in the kernel
+    /// Advisory presentation hints (`docs/cardo-wire-v3.md` §4). Nothing in the kernel
     /// reads them; activation only checks the fields they name.
     #[serde(default, skip_serializing_if = "NodeTypeHints::is_empty")]
     pub hints: NodeTypeHints,
-    /// Which edits may change a node of this type (wire v2 §1.1): `generic`
-    /// admits the kernel's `node.*` verbs (wire v2 §7), which still commit
+    /// Which edits may change a node of this type (`docs/cardo-wire-v3.md` §4): `generic`
+    /// admits the kernel's `node.*` verbs (`docs/cardo-wire-v3.md` §14), which still commit
     /// through the rules' `validate`. Observation and `cardo.*` types may
     /// not declare it.
     #[serde(default, skip_serializing_if = "NodeEdits::is_domain_only")]
     pub edits: NodeEdits,
-    /// A node of this type can be attached to (wire v2 §18): the
+    /// A node of this type can be attached to (`docs/cardo-wire-v3.md` §29): the
     /// kernel answers `resource.attach` for it with a descriptor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachable: Option<Attachable>,
@@ -294,7 +294,7 @@ pub struct OperationDeclaration {
     pub long: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
-    /// The wire may answer this command after later requests (wire v2 §17).
+    /// The wire may answer this command after later requests (`docs/cardo-wire-v3.md` §28).
     #[serde(default)]
     pub holds: bool,
     pub name: String,
@@ -311,7 +311,7 @@ pub struct OperationDeclaration {
     /// Optional long-lived wake process for an ingest operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<SourceDeclaration>,
-    /// Whether the operation only reads (wire v2 §1.1). Defaults to `write`,
+    /// Whether the operation only reads (`docs/cardo-wire-v3.md` §4). Defaults to `write`,
     /// the conservative answer for a tool generator.
     #[serde(default, skip_serializing_if = "OperationEffect::is_write")]
     pub effect: OperationEffect,
@@ -320,7 +320,7 @@ pub struct OperationDeclaration {
     pub fences: OperationFences,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// The argument whose value keys a call for dedupe (wire v2 §10).
+    /// The argument whose value keys a call for dedupe (`docs/cardo-wire-v3.md` §16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency: Option<IdempotencyDeclaration>,
     /// An ingest operation whose every result carries `caught_up: bool`
@@ -339,7 +339,7 @@ pub struct OperationDeclaration {
 }
 
 /// `field` names a top-level string input field; a settled key is kept for
-/// `horizon_s` seconds (wire v2 §10, I1).
+/// `horizon_s` seconds (`docs/cardo-wire-v3.md` §16).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdempotencyDeclaration {
@@ -1335,7 +1335,7 @@ fn object_field<'a>(schema: &'a Schema, field: &str) -> Option<&'a Schema> {
 }
 
 /// An idempotent operation keys calls by a top-level string input field;
-/// ingest runs are not client calls (wire v2 §10, I1).
+/// ingest runs are not client calls (`docs/cardo-wire-v3.md` §16).
 fn check_idempotency(name: &str, operation: &OperationDeclaration, out: &mut Vec<Violation>) {
     let Some(idempotency) = &operation.idempotency else {
         return;

@@ -1,6 +1,5 @@
-//! S6 on the wire (docs/cardo-subscriptions-v1.md §7, an additive wire v2
-//! amendment): discovery's `subscriptions` and the read-only built-in
-//! `subscriptions.status`. Both project a [`SubscriptionRegistry`] report,
+//! S6 on the wire (`docs/cardo-wire-v3.md` §17): discovery's
+//! `subscriptions` and the read-only built-in `subscriptions.status`. Both project a [`SubscriptionRegistry`] report,
 //! which reads only memory: the registry's own threads read the product's
 //! databases, and the owner thread never does.
 

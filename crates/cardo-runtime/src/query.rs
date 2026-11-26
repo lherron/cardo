@@ -1,5 +1,5 @@
 //! Filter, projection, order and paging for the wire's `document.query` and
-//! `query.subscribe` (`docs/cardo-wire-v2.md` §2). Both verbs read an owner
+//! `query.subscribe` (`docs/cardo-wire-v3.md` §10). Both verbs read an owner
 //! snapshot's node list; this module turns a node list into rows.
 //!
 //! A path is dotted: `domain.<attr>` reads the node's domain attributes and

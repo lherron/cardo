@@ -1,4 +1,4 @@
-//! The generic edit verbs (wire v2 §7): `node.set`, `node.patch`,
+//! The generic edit verbs (`docs/cardo-wire-v3.md` §14): `node.set`, `node.patch`,
 //! `node.link`, `node.unlink` and `node.remove` on any type declared
 //! `edits: generic`. Each becomes core edits staged on the candidate, so the
 //! owning domain's `validate` judges it like any other edit.

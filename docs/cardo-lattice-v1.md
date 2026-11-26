@@ -1,6 +1,6 @@
 # cardo lattice v1: kernels extend cardo, one CLI, discovery as the help
 
-Status: canonical design, complete. Every gate of §12 passed and every product in §11 is on protocol 3; protocol 2 was retired at `151f93f` (2026-11-19). The current protocol is 3.10 (§10); products pin `lattice-v1.1` or `lattice-v1.2`. The wire contract is `cardo-wire-v3.md`; the Rust and module authoring paths are in `cardo-app-guide.md`.
+Status: canonical design, complete. Every gate of §12 passed and every product in §11 is on protocol 3; protocol 2 was retired at `151f93f` (2026-11-19). See §10 for protocol versioning and product pins. The wire contract is `cardo-wire-v3.md`; the Rust and module authoring paths are in `cardo-app-guide.md`.
 
 Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
 
@@ -70,7 +70,7 @@ Each is a gate in §12. Nothing else in this spec is gated.
 | **program** | A module's long-running process that its kernel supervises. It may serve handlers, validate, ingest, or run its own loop. A program that implements operations is that module's provider, running as a process. | "worker", "extension", "source" as separate ideas |
 | **feed** | A declared link from a source to a graph through an ingest operation. The source may be another kernel (§7.1). | "ingest binding" |
 | **address** | `{mount, owner?, graph, id}` held in a field another graph declares with the `address` schema kind (§7.1). | "binding" in the ecosystem contract |
-| **owner** | One thread inside a kernel that owns a set of graphs. A kernel has one or several (wire v2 §15). Graph names are unique within an owner, not within a kernel. | unchanged |
+| **owner** | One thread inside a kernel that owns a set of graphs. A kernel has one or several (`docs/cardo-wire-v3.md` §2). Graph names are unique within an owner, not within a kernel. | unchanged |
 | **mount** | The name an operator addresses: `<kernel>` for a kernel's only instance, `<kernel>:<instance>` otherwise. It is bound to a live kernel socket, in the operator's CLI or in a viewer. | unchanged |
 | **viewer** | A process that mounts kernels and draws them for a person. Loggia is one. | "host" |
 | **opening**, **service** | An opening is a named place a kernel or module puts its own code or declarations (§9.2). A service is the opening for a product's own threads. | "embedding" |
@@ -311,7 +311,7 @@ As built (T-13566): the hot and warm levels are cardo-app's for every module a k
 |---|---|---|---|
 | **Hot** | Declarations (types, interface files, `implements`), Python handlers, guides and `data/` in a loaded module | Fresh program process, one `registry.reload` | Same pid and incarnation; `generation` rises; stages at the old generation refuse `registry_generation_moved` |
 | **Warm** | A long-running program's file | The kernel stops that program and starts it again (programs v1 §2) | Its operations answer `program_unavailable` until it is back; everything else is untouched |
-| **Cold** | Rust: rules, Rust handlers, the kernel itself | The process restarts (`cardo <mount> restart`, §5.2) | A new `incarnation`; fences answer `stale_session`; subscriptions end and are taken again (wire v2 §3.5) |
+| **Cold** | Rust: rules, Rust handlers, the kernel itself | The process restarts (`cardo <mount> restart`, §5.2) | A new `incarnation`; fences answer `stale_session`; subscriptions end and are taken again (`docs/cardo-wire-v3.md` §12) |
 
 Rules that hold at every level:
 
@@ -564,7 +564,7 @@ This table lists the public command surface, including the explicitly deferred r
 | `cardo <m> undo`, `redo` | With a fence |
 | `cardo <m> watch TYPE [--where …] --for SECONDS` | Diffs as JSON lines, ending after the bound with a cursor to resume from |
 | `cardo <m> wait TYPE [--where …] --until EXPR --timeout SECONDS` | Block until a row of that type matches. `EXPR` is `field=value[,value]`, `gone`, or `any`. It reads current state first, so a condition already true answers at once, then follows `query.subscribe`. Exit 0 with the matching row and a fence; exit 3 on timeout. It sees the state at the moment of each call and every change while it is waiting. It does not see a condition that became true and false again between two calls, and makes no claim to: `wait` is for a state that holds, and a caller that must see every event follows a ledger (next row). No new wire operation. |
-| `cardo <m> follow SOURCE [--filter …] [--after CURSOR] --for SECONDS` | The rows of a ledger source (wire v2 §3.7) as JSON lines, ending with the durable cursor to resume from. Resuming from that cursor skips and repeats nothing. For a kernel that declares no ledger source it refuses `source_unknown`. |
+| `cardo <m> follow SOURCE [--filter …] [--after CURSOR] --for SECONDS` | The rows of a ledger source (`docs/cardo-wire-v3.md` §13) as JSON lines, ending with the durable cursor to resume from. Resuming from that cursor skips and repeats nothing. For a kernel that declares no ledger source it refuses `source_unknown`. |
 | `cardo <m> diff --since RECEIPT\|REVISION` | What changed, from the ring or the kernel's ledger |
 | `cardo <m> status` | Generation, last change at each reload level, the modules loaded, programs, feeds, bootstrapping; for a mount that is not live, its record's state and failure |
 | `cardo <m> reload` | Force the hot and warm reload paths (§3.6) |
@@ -594,7 +594,7 @@ Nothing it must keep. Operations are reached as generated subcommands, and start
 
 ### 5.4 Owners are named on every request
 
-Wire v2 §15 selects an owner per connection with `owner.select`, and the selection ends with the connection. A CLI command is one connection, so a selection made by one command is gone before the next, and two owners may each serve a graph of the same name. Protocol 3 therefore replaces the per-connection selection with a per-request one:
+Protocol 2 selected an owner per connection with `owner.select`. A CLI command is one connection, so a selection made by one command is gone before the next, and two owners may each serve a graph of the same name. Protocol 3 therefore replaces the per-connection selection with a per-request one:
 
 - **The request envelope gains an optional top-level `owner`**, beside `id`, `op`, `args`, `cause`, `client` and `caller`. The wire routes that request to that owner. A subscribe carries it once, and the stream stays with that owner.
 - **`owner.select` is removed.** No connection holds a selection, so nothing is lost on disconnect and a long-lived client and a one-shot client address an owner the same way. `owner.list` stays and is answered by the wire.
@@ -687,7 +687,7 @@ print(done.value)                                  # results exist after the blo
 - A wire client still never sends raw edits on a type that only operations write. A dry run answers what calls would do; it does not turn a client into the author of edits.
 - **A prefix cache, as an optimisation only.** Plain replay runs 1 + 2 + … + n handler calls for a block of n, which is visible when a call is slow (Arris measured its layout at 0.4 s and its declare at 2 s). The kernel may keep the candidate of a connection's last dry run, keyed by the fence and the exact list of calls it was built from. A dry run or a commit on that connection whose list begins with that exact list resumes from the kept candidate and runs only the calls after it; anything else replays from the committed graph. There is one entry per connection. The kernel drops it whenever it likes, and always when anything changes what a fresh candidate of that graph would be: a commit, undo or redo, a close, a registry reload, `ids.provision` on that graph, and any write that is not a dry run, whether or not it commits, since a write that refuses may already have reserved ids (as built: the graph's kept candidates are dropped before such a command can reach the allocator) (provisioning reserves ids without moving the revision, so a kept candidate could hold an id a fresh one would no longer mint).
 - A dry run keeps its candidate only after all stage checks pass, including provider checks (§3.15). A refusal keeps nothing. The cache saves handler calls, never check results: a resumed request finishes a new stage over the whole candidate and reruns the type and host-prepared checks for its created and changed nodes.
-- **The deadline counts the whole list**. The kept candidate carries the time its calls took to run. A request that resumes from it starts its deadline with that time already spent, so the bound applies to the list and not to the new calls alone: a list whose calls have taken longer than `batch_seconds_max` in total refuses `batch_timeout` on a hit, as it would on a replay or as a queued batch. What the cache saves is the author's waiting, not the bound.
+- **The deadline counts the whole list.** The kept candidate carries the time its calls took to run. A request that resumes from it starts its deadline with that time already spent, so the bound applies to the list and not to the new calls alone: a list whose calls have taken longer than `batch_seconds_max` in total refuses `batch_timeout` on a hit, as it would on a replay or as a queued batch. What the cache saves is the author's waiting, not the bound.
 - **`batch_timeout` is not a repeatable outcome, with the cache or without it.** The deadline is wall time. The same list sent twice to a kernel with no cache can finish in 28 seconds once and pass 30 the next time, because the machine was busier; nothing in this design makes a handler's duration deterministic and nothing will. So a list near its deadline may succeed when it resumes from a kept candidate and refuse when it replays, or the reverse, exactly as two plain replays may differ. A client treats `batch_timeout` as it does for any batch: the block is too long for one request.
 - With those rules a hit and a replay that both finish give the same answer: the same `results`, `changed` and refusals other than `batch_timeout`. Conformance grades that by running one sequence with the cache and again with it disabled, with calls far inside the deadline.
 - **What a dry run does not promise.** Its answer is true of the graph at that moment. An id that cardo itself mints for a natural-key upsert can differ at the commit if ids were provisioned on that graph in between; the fence does not cover provisioning. A client whose later call names a node an earlier call created passes that id in as an argument (provisioned, or derived from the candidate by the handler's own rule, as Arris does) rather than reading one cardo minted in a dry run.
@@ -722,7 +722,7 @@ Not offered: the API written out as stub files, and a tool definition for code m
 
 ### 6.2 One refusal shape
 
-A refusal is `{code, message, details: {violations: [{path, rule, message, fix}]}}`, as wire v2 §8 has it, with two changes:
+A refusal is `{code, message, details: {violations: [{path, rule, message, fix}]}}`, as specified in `docs/cardo-wire-v3.md` §15:
 
 - `fix` is a required string for every violation a provider raises: one sentence that says what to send instead. cardo's own refusals all gain one. A provider violation with no `fix` is a `provider_contract_violation` in the kernel's log and is answered with `fix: ""`.
 - A product code is a code in discovery's `errors`, declared by its provider. A provider may not put structured data in `message`.
@@ -829,7 +829,7 @@ These are what made Arris's surface its own. A kernel that does any of them fail
 - Put structured data in a refusal's `message`.
 - Require a client library to be operable. A client library may exist for convenience; `cardo <m> op` must reach everything.
 
-The one existing exception, an owner's own `graph.inspect` (wire v2 §1, "owner dialect"), is removed.
+Protocol 3 reserves `graph.inspect` for the standard graph readback (`docs/cardo-wire-v3.md` §11).
 
 ## 9. Kernels extend cardo: `cardo-app`
 
@@ -1038,18 +1038,8 @@ There is no request-log hook. The runtime's structured `rpc.request` line has `l
 
 **Amended (Lance agreed 2026-11-15):** the one-collective-rev ruling (`docs/decisions.md` §5.4) is replaced. Kernels are separate processes, so the wire is the contract between them, and library revs float.
 
-- Discovery and the registry record carry `protocol: {major, minor}`. The current implementation is 3.10; the original baseline is 3.0.
-- 3.0 froze at `protocol-3.0` (`c363992`). Subsequent additive wire changes are minors; existing tags never move.
-- **3.1:** optional module/provider and type `metadata`, provider `checks: [{name}]`, module support for type `validate` with named checks, and `check_missing` (§3.13–§3.15). Own-module naming and prepared checks are the corresponding Rust/loader openings; they introduce no separate request member. Full discovery carries metadata; the card points to it.
-- **3.2:** optional top-level request `target`; declared non-base `args.target` remains an operation input (§5.8). CLI and Python clients use the top-level fence on 3.2+ and legacy placement for older kernels. Maintained derived resources and owner composition add Rust APIs without another wire minor (§9.2.2, §9.5.1).
-- **3.3:** optional `graph.open.initial`, a complete native document admitted by the restore path (§9.1.1).
-- **3.4:** optional map-schema `nullable_values`, including Python annotation inference and JSON Schema projection (§3.3.1).
-- **3.5:** per-graph explicit-save persistence facts, save destination locks, optional `graph.save copy`, guarded `graph.close` and same-id `graph.open replace` (wire v3 §8.1).
-- **3.6:** optional existing whole-graph outer fence binds save/save-as/copy to observed state at owner execution; unfenced behavior and P2 fenced refusal remain unchanged (wire v3 §8.2).
-- **3.7:** optional same-state `history: {undo_depth, redo_depth}` on `graph.inspect`, each `resync` graph, native graph readbacks and module graph snapshots (Python `graph.history`, `None` when unavailable); retained counts under the existing history policy, no ownership or reservation, undo/redo admission unchanged (wire v3 §6.1). Module author: `graph.history` in any graph handler. Users: every attached editor before its first receipt; Arris folds, direction/lane choice and measured fix/search first.
-- **3.8:** optional operation `errors: [{code, description}]`, and the refusal codes of interfaces and command bindings: `operation_unimplemented`, `command_template_invalid`, `command_var_unknown`, `command_executable_relative`, `command_graph_operation`, `definition_mismatch`, `command_output_invalid`, `command_failed` (§3.5.1). Module author: operations defined as data in `interfaces/*.json` and implemented by an executable through `implements`, changed on a running kernel. Users: signal-pipeline's own modules (its T-14127); any portable module whose implementation is an executable.
-- **3.9:** optional request `credential` and the refusal `credential_unknown` ([wire v3 §1.2](cardo-wire-v3.md#12-module-credentials)). Module processes can call their kernel's socket with the manifest identity assigned to that start.
-- **3.10:** optional `modules` and `modules_failed` in `kernel.status`, and `modules` in the registry record it returns. The rows have the shape of `dirs` and `dirs_failed`, but the split differs: a module whose last hot edit was refused while its previous version still serves stays under `modules`, with its serving state and `refused_edit: {code, message, violations, at}`, and `modules_failed` lists only refused modules that serve nothing. `dirs` and `dirs_failed` keep their split and stay until protocol 4 (§3.8, §4). No request member changes. Module author: status names the unit a module. Users: every client that reads `kernel.status`.
+- Discovery and the registry record carry `protocol: {major, minor}`. The supported minor and its additions are listed in `cardo-wire-v3.md`.
+- The baseline is `protocol-3.0` (`c363992`). Existing tags never move.
 - A minor version adds: operations, optional fields, error codes. A client ignores what it does not know. A major version changes or removes.
 - A minor request states what a module author gets and who else uses it (§0, ruled 2026-11-17). The next schema-nullability request gets one rule for every schema node, not a fourth spelling.
 - The CLI and `cardo.mount` refuse a kernel whose major differs, with one line: which side is older and the command that moves it.
@@ -1069,7 +1059,7 @@ Each is that product's own spec and task, owned by its Mable seat. This spec fix
 - **seraxis: splits.** `seraxis-kernel serve` extends. Its Unity plugin has no `main`, so it embeds through the parts.
 - **HRC: embeds.** Its kernel is a side surface on a daemon that must keep serving when the kernel fails to start.
 - **raspd (agent-spaces): embeds.** An observation surface inside the aspd daemon, off its request path.
-- **Loggia: a viewer, and open.** It finds kernels from the registry of §4 as well as from its config. Its control-socket commands become unfenced operations on a mount of its own, replacing the separate control socket of the ecosystem contract §3.3. Loggia is Swift, so it cannot be an `App`; how it serves that mount is Loggia's spec, and nothing in this campaign depends on it.
+- **Loggia: a viewer, and open.** It finds kernels from the registry of §4 as well as from its config. Its control-socket commands become unfenced operations on a mount of its own, replacing the former separate control socket (see `cardo-ecosystem-contract-v1.md` §4). Loggia is Swift, so it cannot be an `App`; how it serves that mount is Loggia's spec, and nothing in this campaign depends on it.
 
 ## 12. Gates
 
@@ -1135,8 +1125,8 @@ Known gaps this version does not close, named so that nothing is built around th
 |---|---|---|
 | `docs/decisions.md` §6: no application host | Applies only to products with in-process state | Lance, 2026-11-15 |
 | `docs/decisions.md` §5.4: one collective cardo rev | Replaced by the protocol version and tagged releases (§10) | Lance, 2026-11-15 |
-| Ecosystem contract §3.3: host verbs are not graph operations | Loggia's become unfenced operations on its mount | Lance, 2026-11-15 |
-| Wire v2 §1: an owner may serve its own `document.inspect` | Removed (§8) | proposed here |
+| Original ecosystem contract: host operations used a separate control socket | Loggia's become unfenced operations on its mount | Lance, 2026-11-15 |
+| Protocol 2: an owner may serve its own `document.inspect` | Removed (§8) | proposed here |
 | Contract `cardo.wire-v2-owner-routing`: an owner is selected per connection with `owner.select` | In protocol 3 the owner is named on each request and `owner.select` is removed (§5.4). Protocol 2 kernels are unchanged. | proposed here |
 | `docs/decisions.md`: cardo is a library each product embeds | A kernel extends cardo: cardo owns the lifecycle and the product fills openings, in its own binary and process (§9) | Lance, 2026-11-15 |
 | Embedding guide §4: cardo never opens a product's database for writing | cardo opens the one database a product asks it to manage (§9.3) | Lance, 2026-11-15 |

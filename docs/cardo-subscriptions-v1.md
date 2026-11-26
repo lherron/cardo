@@ -15,7 +15,7 @@ A consumer that must see every event in a product's ledger, across lags, reloads
 - the store primitives these need: consumer cursors with a retention fence (C3), idempotency keys (C4) and retention helpers (C7);
 - the shape a provider subscription will have (S9, §8).
 
-Ledger-backed ingest and projections are `cardo-projections-v1.md`. Wire replay from a ledger source is `cardo-wire-v2.md` §3.7 (retired with protocol 2; kept at the `protocol-2` tag). What is not built is listed in §12.
+Ledger-backed ingest and projections are `cardo-projections-v1.md`. Wire replay from a ledger source is `docs/cardo-wire-v3.md` §13. What is not built is listed in §12.
 
 ## 1. Placement
 
@@ -25,7 +25,7 @@ Ledger-backed ingest and projections are `cardo-projections-v1.md`. Wire replay 
 | `cardo-runtime` | S4: the class named in doc comments. S6: the registry projected into discovery, and the `subscriptions.status` built-in |
 | `cardo-runtime-tokio` | `AsyncCursoredHandle`: an awaitable stop and status on the S3 handle; nothing else |
 
-`cardo-store` has no dependency on the kernel. A product can use C3, C4, S2 and S3 without running a kernel. `cardo-runtime` depends on `cardo-store` for S6's wire surface, for ledger-backed ingest (`cardo-projections-v1.md` §2) and for ledger sources on the wire (`cardo-wire-v2.md` §3.7 (retired with protocol 2; kept at the `protocol-2` tag)). Every primitive here works on a `rusqlite::Connection` or `Transaction` that the product supplies, and none opens a database.
+`cardo-store` has no dependency on the kernel. A product can use C3, C4, S2 and S3 without running a kernel. `cardo-runtime` depends on `cardo-store` for S6's wire surface, for ledger-backed ingest (`cardo-projections-v1.md` §2) and for ledger sources on the wire (`docs/cardo-wire-v3.md` §13). Every primitive here works on a `rusqlite::Connection` or `Transaction` that the product supplies, and none opens a database.
 
 **Schema.** `cardo_store::schema()` returns a `Migrations` set (component `cardo-store`). Its migrations create the tables of §2.4, §3 and §4, after the one for cardo-store's timers. A product runs it with its own runner, in its own file, beside its own component. A product may hold the set back while an older binary still shares the file; until a call's migration is applied, C3, C4 and S2 calls refuse `schema_behind`.
 
@@ -294,7 +294,7 @@ A reset is never silent:
 
 ```rust
 pub trait DbHandler: Send {
-    fn handle(&mut self, tx: &Transaction, rows: &[LedgerRow], incarnation: &str) -> Result<Vec<Outcome>, HandlerError>; // incarnation: the batch's, wire v2 §12
+    fn handle(&mut self, tx: &Transaction, rows: &[LedgerRow], incarnation: &str) -> Result<Vec<Outcome>, HandlerError>; // incarnation: the batch's, `docs/cardo-wire-v3.md` §18
     fn reset(&mut self, tx: &Transaction, reset: &Reset) -> Result<(), HandlerError>;
 }
 pub enum Outcome { Advance, Skip, Uncertain { reason: String } }
@@ -389,7 +389,7 @@ S2's prune (§2.4) uses `delete_chunked` and `fenced_bound`. It does not vacuum.
 
 **S4.** `KernelClient::subscribe` and `resume`, and the wire's `events.subscribe`, are the **live** class: a bounded queue that ends with one `Lagged` on overflow. `cardo_store::SubscriptionClass { Live, Cursored }` is the shared name, and the doc comment on `cardo_runtime`'s `Subscription` states the class and its loss rule. Discovery's ring entry carries `"class": "live"`.
 
-**S6.** `SubscriptionRegistry` (in `cardo-store`, `Clone`, shared) holds one entry per running cursored subscription. `subscribe_db` and `subscribe_external` add the entry when they are given a registry. `CoreAdapter::subscriptions(registry)` makes the runtime list the subscriptions in discovery and answer the read-only built-in `subscriptions.status {consumer?}`. The discovery keys and the status result are in `cardo-wire-v2.md` §11 (retired with protocol 2; kept at the `protocol-2` tag).
+**S6.** `SubscriptionRegistry` (in `cardo-store`, `Clone`, shared) holds one entry per running cursored subscription. `subscribe_db` and `subscribe_external` add the entry when they are given a registry. `CoreAdapter::subscriptions(registry)` makes the runtime list the subscriptions in discovery and answer the read-only built-in `subscriptions.status {consumer?}`. The discovery keys and the status result are in `docs/cardo-wire-v3.md` §17.
 
 A running entry is the driver's own `SubscriptionStatus`. Its `state` is one of:
 - `catching_up`: from start, and again after a reset, until the cursor reaches the `head()` sampled then (`catch_up_target`);

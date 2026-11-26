@@ -104,7 +104,7 @@ pub enum Refusal {
         violations: Vec<Violation>,
     },
     /// A rules or graph-data rule refused the candidate. `violations` locate it
-    /// where the rule knows where (wire v2 §8.1); empty when it does not.
+    /// where the rule knows where (`docs/cardo-wire-v3.md` §15); empty when it does not.
     /// `details` is the product's evidence (`Refusal::with_details`), answered
     /// beside the generated violations (lattice A.r23).
     InvalidCandidate {

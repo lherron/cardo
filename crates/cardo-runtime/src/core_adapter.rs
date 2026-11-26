@@ -231,11 +231,11 @@ where
     /// Ingest commits the lane was handed to; the next poll commits each
     /// and releases its lane.
     ingest_holding: Vec<(String, ingest::RunResult)>,
-    /// The event ring bound the runtime was composed with (wire v2 §3.1).
+    /// The event ring bound the runtime was composed with (`docs/cardo-wire-v3.md` §11).
     ring: discovery::RingBound,
-    /// The ledger sources discovery declares (wire v2 §3.7).
+    /// The ledger sources discovery declares (`docs/cardo-wire-v3.md` §13).
     ledger_sources: crate::ledger::LedgerSources,
-    /// `resource.attach` answers, by attachable node type (wire v2 §18).
+    /// `resource.attach` answers, by attachable node type (`docs/cardo-wire-v3.md` §29).
     attachers: BTreeMap<String, resources::Attacher>,
     /// The cursored subscriptions discovery lists and
     /// `subscriptions.status` reports (subscriptions spec §7).
@@ -515,7 +515,7 @@ where
             .map_err(|duplicate| failure("duplicate_operation", &duplicate.0))
     }
     /// Compose the `resource.attach` answer for nodes of `type_name`, a type
-    /// some provider declares `attachable` (wire v2 §18).
+    /// some provider declares `attachable` (`docs/cardo-wire-v3.md` §29).
     pub fn attacher(
         &mut self,
         type_name: impl Into<String>,
@@ -724,7 +724,7 @@ where
     pub fn source_worker(&mut self, provider: impl Into<String>, config: WorkerConfiguration) {
         self.source_workers.insert(provider.into(), config);
     }
-    /// Declares `sources` in discovery (wire v2 §3.7). Hand the same value
+    /// Declares `sources` in discovery (`docs/cardo-wire-v3.md` §13). Hand the same value
     /// to the wire server, which serves them.
     pub fn ledger_sources(&mut self, sources: crate::ledger::LedgerSources) {
         self.ledger_sources = sources;
@@ -851,7 +851,7 @@ where
     pub fn subscriptions(&mut self, registry: cardo_store::subscribe::SubscriptionRegistry) {
         self.subscriptions = Some(registry);
     }
-    /// `registry.discover`'s result (wire v2 §1.1), with `sources` (§3.7),
+    /// `registry.discover`'s result (`docs/cardo-wire-v3.md` §4 and §13), with `sources`,
     /// and `subscriptions` when a registry is composed (subscriptions §7).
     pub fn discovery(&self) -> Value {
         let mut discovery = discovery::project_with(
@@ -868,7 +868,7 @@ where
     /// The same declarations supply agent tool names and input schemas, in
     /// the `{name, provider, input, output}` shape the agent crates read.
     /// The generic `node.*` verbs are included, so generated tools can write
-    /// any `edits: generic` type (wire v2 §7.3).
+    /// any `edits: generic` type (`docs/cardo-wire-v3.md` §14).
     pub fn agent_tools(&self) -> Value {
         let mut tools = discovery::tools(node_verbs::VERBS);
         tools.extend(
@@ -2323,7 +2323,7 @@ where
                         doc.redo(&target, "runtime", &context)
                     }
                     .map_err(refused)?;
-                    // The undo command's own cause (wire v2 §12 D2.3).
+                    // The undo command's own cause (`docs/cardo-wire-v3.md` §18).
                     receipt.cause = cause;
                     changes.push(Self::change(
                         ChangeKind::Receipt,
@@ -3010,7 +3010,7 @@ where
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         // A snapshot's readback also names the declared node types and
         // hierarchies, which `document.query` checks `type` against and
-        // reports `links` for (wire v2 §2.1). Change readbacks omit them.
+        // reports `links` for (`docs/cardo-wire-v3.md` §10). Change readbacks omit them.
         let registry = self.registry.snapshot();
         let node_types: Vec<_> = registry.node_types().keys().collect();
         let hierarchies: Vec<_> = registry.hierarchies().keys().collect();
@@ -3128,7 +3128,7 @@ fn argument_refused(path: &str, message: &str, fix: &str) -> DispatchFailure {
 
 /// Arguments that fail an operation's input schema: the message as v1 had
 /// it, and each violation at its path in the request's args, which the
-/// schema was checked under `prefix` (wire v2 §8.1).
+/// schema was checked under `prefix` (`docs/cardo-wire-v3.md` §15).
 pub(crate) fn input_refused(violations: &[Violation], prefix: &str) -> DispatchFailure {
     let listed = violations.iter().map(|v| {
         let path = match v.path.strip_prefix(prefix) {
@@ -3159,7 +3159,7 @@ fn rebase_guarded<D: Rules>(
 }
 
 /// A core refusal on the wire: its code and message as before, and its
-/// violations in `details.violations` (wire v2 §8.1). A rule raised with a
+/// violations in `details.violations` (`docs/cardo-wire-v3.md` §15). A rule raised with a
 /// bare string is one violation at path "". An invalid candidate's evidence
 /// (`Refusal::with_details`) is the rest of `details` (lattice A.r23).
 pub fn refused(error: Refusal) -> DispatchFailure {

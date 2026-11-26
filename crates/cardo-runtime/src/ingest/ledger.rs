@@ -254,7 +254,7 @@ impl<S: LedgerSource, P: Projector> LedgerIngest<S, P> {
                         ),
                     ));
                 }
-                // The newest row the commit applies (wire v2 §12).
+                // The newest row the commit applies (`docs/cardo-wire-v3.md` §18).
                 let newest =
                     Cursor::new(through.incarnation.clone(), rows[applied.handled - 1].seq);
                 let cause = cause(self.source.source(), &newest);

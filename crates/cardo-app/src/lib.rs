@@ -382,7 +382,7 @@ where
         self
     }
 
-    /// The `resource.attach` answer for an attachable type (wire v2 §18).
+    /// The `resource.attach` answer for an attachable type (`docs/cardo-wire-v3.md` §29).
     pub fn attacher(
         mut self,
         type_name: &str,
@@ -440,7 +440,7 @@ where
         self
     }
 
-    /// Rust ledger sources (wire v2 §3.7), declared and served.
+    /// Rust ledger sources (`docs/cardo-wire-v3.md` §13), declared and served.
     pub fn ledger_sources(mut self, sources: LedgerSources) -> Self {
         self.openings.ledger_sources(sources);
         self

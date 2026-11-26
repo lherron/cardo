@@ -1,4 +1,4 @@
-//! `registry.discover` (wire v2 §1.1): one object projecting the whole
+//! `registry.discover` (`docs/cardo-wire-v3.md` §4): one object projecting the whole
 //! registry snapshot, the runtime's built-in operations and the ring bound.
 
 use cardo_core::{
@@ -1370,7 +1370,7 @@ pub(super) fn tools(names: &[&str]) -> Vec<Value> {
         .collect()
 }
 
-/// The event ring bound discovery reports (wire v2 §3.1), per lane (§3.6).
+/// The event ring bound discovery reports (`docs/cardo-wire-v3.md` §11), per lane.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct RingBound {
     pub events: usize,
@@ -1441,7 +1441,7 @@ pub(super) fn guides(snapshot: &RegistrySnapshot) -> Value {
         .collect()
 }
 
-/// The built-in a kernel gains with its first attachable type (wire v2 §18).
+/// The built-in a kernel gains with its first attachable type (`docs/cardo-wire-v3.md` §29).
 pub(super) const RESOURCE_ATTACH: &str = "resource.attach";
 
 /// Whether any node type in `snapshot` declares `attachable`.

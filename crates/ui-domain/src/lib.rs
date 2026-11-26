@@ -1,4 +1,4 @@
-//! The `ui` domain (wire v2 §4): the UI graph a generic host such as
+//! The `ui` domain (`docs/cardo-wire-v3.md` §31): the UI graph a generic host such as
 //! loggia renders. Seven node types under one ordered `tree` hierarchy, the
 //! `ui.apply_batch` edit kinds, and the pane law as a whole-graph rule.
 //!
@@ -188,7 +188,7 @@ impl Rules for UiRules {
                 children.entry(parent).or_default().push(node);
             }
         }
-        // The violation names the offending node and the law (wire v2 §8.1).
+        // The violation names the offending node and the law (`docs/cardo-wire-v3.md` §15).
         let law = |rule: &'static str, node: &str, message: String, fix: String| {
             let violation =
                 Violation::new(node, rule, message.clone()).with_fix(Value::String(fix));
@@ -486,7 +486,7 @@ fn array(items: Schema) -> Schema {
 
 /// One node type's declaration: its payload, the parents it admits in
 /// `tree` (none means a root), its description and its title/summary hints.
-/// Every type is `edits: domain_only` but `leaf` and `mount` (wire v2 §7.1):
+/// Every type is `edits: domain_only` but `leaf` and `mount` (`docs/cardo-wire-v3.md` §14):
 /// the pane law owns the structure, and `ui.*` edit kinds stay its door.
 fn node_type(
     name: &str,

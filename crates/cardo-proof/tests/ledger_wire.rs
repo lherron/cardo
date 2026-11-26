@@ -1,4 +1,4 @@
-//! Ledger sources on the wire (wire v2 §3.7), over S2 with its hub: what
+//! Ledger sources on the wire (`docs/cardo-wire-v3.md` §13), over S2 with its hub: what
 //! the `durable` wire class can't drive from outside the host. It lives
 //! here, not in cardo-runtime, because the runtime links no SQLite.
 

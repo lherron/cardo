@@ -198,7 +198,7 @@ fn empty_object() -> Value {
 
 /// Decode a wire batch `[edit, ...]` with `decode`, which checks one edit
 /// against its schema with the subject it is given (`edits[1]`). Schema
-/// violations are collected across edits in order (wire v2 §8.2); any other
+/// violations are collected across edits in order (`docs/cardo-wire-v3.md` §15); any other
 /// refusal stops the batch at that edit.
 pub fn decode_batch<E>(
     wire: Value,
@@ -354,7 +354,7 @@ pub enum HistoryPolicy {
 pub struct Origin {
     pub operation: String,
     pub client_role: String,
-    /// Why, in the product's words (wire v2 §12): an opaque JSON object the
+    /// Why, in the product's words (`docs/cardo-wire-v3.md` §18): an opaque JSON object the
     /// receipt carries verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Value>,
@@ -423,7 +423,7 @@ pub struct Receipt {
     /// and commit re-applied the batch to live state (spec §4.2).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rebased: bool,
-    /// The command's cause (wire v2 §12), when it had one.
+    /// The command's cause (`docs/cardo-wire-v3.md` §18), when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Value>,
 }

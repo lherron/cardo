@@ -39,7 +39,7 @@ pub const PROVIDER: &str = "nonvisual";
 
 /// Closed record families, one node type each.
 pub const RECORD_FAMILIES: &[&str] = &["metric", "ledger", "signal", "memo"];
-/// The families declared `edits: generic` (wire v2 §7.1), so one kernel
+/// The families declared `edits: generic` (`docs/cardo-wire-v3.md` §14), so one kernel
 /// answers both a generic verb's commit and its `edit_refused`.
 pub const GENERIC: &[&str] = &["metric", "ledger"];
 

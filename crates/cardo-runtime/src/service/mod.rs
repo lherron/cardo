@@ -189,7 +189,7 @@ pub struct KernelClient {
     incarnation: u64,
 }
 impl KernelClient {
-    /// This process's `host_incarnation` (wire v2 §3.5): minted once at
+    /// This process's `host_incarnation` (`docs/cardo-wire-v3.md` §12): minted once at
     /// [`RuntimeOwner::start`], constant for the owner's life.
     pub fn host_incarnation(&self) -> u64 {
         self.incarnation
@@ -216,7 +216,7 @@ impl KernelClient {
                     .is_some_and(|interrupt| interrupt(cancel.target_command_id));
         }
         // An S3 perform's row is the cause of a command sent without one
-        // (wire v2 §12 D2.5).
+        // (`docs/cardo-wire-v3.md` §18).
         if let Request::Command(
             CommandRequest::Unguarded(command) | CommandRequest::Guarded { command, .. },
         ) = &mut request
@@ -269,7 +269,7 @@ impl KernelClient {
     /// bounded, so a resume can answer `Lagged`, and the subscription it
     /// returns has [`Subscription`]'s loss rule.
     ///
-    /// Resumes after `after` (wire v2 §3.2): the ring's lines with a
+    /// Resumes after `after` (`docs/cardo-wire-v3.md` §11): the ring's lines with a
     /// greater cursor plus a live subscription, or `Lagged` when the ring
     /// no longer holds every line after `after` (or `after` is ahead of
     /// the newest seq). With `documents`, only the kernel lane and those
@@ -427,7 +427,7 @@ pub(crate) fn fatal_on_panic<T>(thread: &str, body: impl FnOnce() -> T) -> T {
 }
 
 /// A `host_incarnation` that differs from every earlier process of the
-/// same kernel (wire v2 §3.5): wall-clock microseconds at start, below
+/// same kernel (`docs/cardo-wire-v3.md` §12): wall-clock microseconds at start, below
 /// 2^53 so a client reading JSON numbers as doubles holds it exactly.
 fn mint_incarnation() -> u64 {
     std::time::SystemTime::now()
@@ -514,7 +514,7 @@ impl RuntimeOwner {
     ) -> Result<SubmissionReceipt, AdmissionRefusal> {
         self.client.request(Request::Shutdown(request))
     }
-    /// The ids of the ring's graph lanes, sorted (wire v2 §3.6).
+    /// The ids of the ring's graph lanes, sorted (`docs/cardo-wire-v3.md` §11).
     #[cfg(test)]
     pub(crate) fn test_lanes(&self) -> Vec<String> {
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -682,7 +682,7 @@ enum OwnerMessage {
         response: Sender<Vec<String>>,
     },
 }
-/// One ring lane (wire v2 §3.6): its lines oldest first, bounded by
+/// One ring lane (`docs/cardo-wire-v3.md` §11): its lines oldest first, bounded by
 /// `config.ring_events` and `config.ring_bytes`, and its floor, the
 /// cursor of the newest line it evicted. Every line after the floor is
 /// retained.
@@ -716,9 +716,9 @@ struct LiveCommand {
     pending: Option<WorkId>,
     kind: LiveKind,
     /// The graph the command addressed, which its settlement carries
-    /// (wire v2 §3.6 L1).
+    /// (`docs/cardo-wire-v3.md` §11).
     graph: Option<String>,
-    /// The idempotency key the command holds (wire v2 §10).
+    /// The idempotency key the command holds (`docs/cardo-wire-v3.md` §16).
     key: Option<IdempotencyKey>,
     receipt: Option<Value>,
     store_writes: cardo_store::managed::CallWrites,
@@ -775,14 +775,14 @@ struct OwnerLoop<A: DispatchAdapter> {
     tombstones: VecDeque<Tombstone>,
     subscribers: HashMap<Uuid, Subscriber>,
     seq: ServiceSeq,
-    /// The ring (wire v2 §3.6): lines with no open graph's lane.
+    /// The ring (`docs/cardo-wire-v3.md` §11): lines with no open graph's lane.
     kernel_lane: Lane,
     /// One lane per open graph, from its `document.opened` line to
     /// its `document.closed` line.
     lanes: HashMap<String, Lane>,
     /// The cursor of the newest retired lane's last line (0: none yet).
     retired_through: ServiceSeq,
-    /// Idempotency keys for this incarnation (wire v2 §10, I4).
+    /// Idempotency keys for this incarnation (`docs/cardo-wire-v3.md` §16).
     keys: Keys,
     incarnation: u64,
     availability: Availability,
@@ -1258,7 +1258,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         }
     }
     /// Claims the command's idempotency key ahead of every other check
-    /// (wire v2 §10, I3). False when the claim answered the command.
+    /// (`docs/cardo-wire-v3.md` §16). False when the claim answered the command.
     fn claim(&mut self, id: CommandId, request: &CommandRequest) -> bool {
         let command = match request {
             CommandRequest::Unguarded(command) | CommandRequest::Guarded { command, .. } => command,
@@ -1806,7 +1806,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     /// so the first live change is the first seq after the newest. It
     /// consults the kernel lane and the lanes `documents` names (every
     /// lane without it); a named id with no lane, or no filter, also
-    /// consults `retired_through` (wire v2 §3.6 L3).
+    /// consults `retired_through` (`docs/cardo-wire-v3.md` §11).
     fn resume(
         &mut self,
         after: ServiceSeq,
@@ -1852,7 +1852,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         Ok(Ok((lines, self.subscribe_prepared()?)))
     }
     /// Files the change's line in its graph's lane, or the kernel
-    /// lane when that graph has none (wire v2 §3.6 L1, L2).
+    /// lane when that graph has none (`docs/cardo-wire-v3.md` §11).
     fn retain(&mut self, change: &ServiceChange) -> usize {
         let Some(body) = event_body(change) else {
             return usize::MAX;
