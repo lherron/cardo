@@ -1,4 +1,4 @@
-# cardo lattice v1: kernels extend cardo, one CLI, discovery as the help
+# cardo lattice v1: kernel composition, runtime discovery and developer tools
 
 Status: canonical design, complete. Every gate of §12 passed and every product in §11 is on protocol 3; protocol 2 was retired at `151f93f` (2026-11-19). See §10 for protocol versioning and product pins. The wire contract is `cardo-wire-v3.md`; the Rust and module authoring paths are in `cardo-app-guide.md`.
 
@@ -10,7 +10,9 @@ Rulings by Lance are marked **RULED** with the date. Everything else is this spe
 
 1. **Agent-native.** An agent learns and operates any cardo kernel from the kernel's own runtime discovery, without reading product source.
 2. **Easily mounted.** Standing up a new kernel does not require a Rust crate.
-3. **Shared base.** A second mount adds only that kernel's own types and operations to what an operator must hold.
+3. **Shared base.** Kernels share base declarations at the wire. Each mount adds its own types and operations.
+
+**RULED (Lance, 2026-11-26, `docs/decisions.md`):** each product owns its command line. The `cardo` binary is a developer tool for live kernels, module authoring and conformance. Product operators use the product’s CLI.
 
 **RULED (Lance, 2026-11-17, after the 3.0 to 3.4 audit, T-13682):** a spec that adds an opening, an API or a wire member states, before review, two things:
 
@@ -33,7 +35,7 @@ Baseline before this campaign, measured on 2026-11-15 (historical):
 
 This spec changes core semantics in one place, named in §15: a registry reload may carry rewrites of stored nodes, applied in the same step (§3.9). Fences, stage and commit, the write lane, history, receipts and persistence otherwise stay as `cardo-core-semantics-v1.md` states them, under the new names of §1.
 
-### 0.1 The six product claims
+### 0.1 The product claims
 
 Each is a gate in §12. Nothing else in this spec is gated.
 
@@ -41,8 +43,7 @@ Each is a gate in §12. Nothing else in this spec is gated.
 2. **Growth.** Something starts as one handler in a module loaded into a running kernel, gains a type, changes that type, gains a program, and moves to another kernel, with its graphs intact and its operations' names unchanged throughout.
 3. An agent makes a change of several operations to a kernel in one script and one step: one commit, and only what the script prints comes back.
 4. **Joining.** One kernel follows another through declarations alone: a feed from the other's ledger and a reference to the other's nodes, both visible from the CLI and neither needing product code.
-5. An operator drives Arris end to end (create, edit, undo, deliver) through the `cardo` CLI alone.
-6. An agent that has never seen cardo stands up a new kernel from a module, with no Rust and no build, and then operates a second, unfamiliar kernel with only that kernel's card added to its context.
+6. An agent that has never seen cardo stands up a new kernel from a module, with no Rust and no build, and then operates a second, unfamiliar kernel over the wire using that kernel’s card and declarations.
 
 ## 1. Vocabulary
 
@@ -71,7 +72,7 @@ Each is a gate in §12. Nothing else in this spec is gated.
 | **feed** | A declared link from a source to a graph through an ingest operation. The source may be another kernel (§7.1). | "ingest binding" |
 | **address** | `{mount, owner?, graph, id}` held in a field another graph declares with the `address` schema kind (§7.1). | "binding" in the ecosystem contract |
 | **owner** | One thread inside a kernel that owns a set of graphs. A kernel has one or several (`docs/cardo-wire-v3.md` §2). Graph names are unique within an owner, not within a kernel. | unchanged |
-| **mount** | The name an operator addresses: `<kernel>` for a kernel's only instance, `<kernel>:<instance>` otherwise. It is bound to a live kernel socket, in the operator's CLI or in a viewer. | unchanged |
+| **mount** | The name an operator addresses: `<kernel>` for a kernel's only instance, `<kernel>:<instance>` otherwise. It is bound to a live kernel socket, in a CLI or in a viewer. | unchanged |
 | **viewer** | A process that mounts kernels and draws them for a person. Loggia is one. | "host" |
 | **opening**, **service** | An opening is a named place a kernel or module puts its own code or declarations (§9.2). A service is the opening for a product's own threads. | "embedding" |
 | **card** | The compact description of one kernel that an operator loads (§6.3). | — |
@@ -94,7 +95,7 @@ On the wire, every `document.*` operation becomes `graph.*`, `document_id` becom
 - **One instance is one kernel process**, with one socket and one single-instance lock. Instances crash, restart, reload and change cardo version independently. A declared module (§3) served alone is one instance unless it is started with `--instance`.
 - **One kernel serves many graphs.** A module served alone defines a kernel, not one graph.
 - **Python runs in children.** Each program is a child the kernel spawns, supervises and kills on a missed deadline (`cardo-programs-v1.md`). A program can never corrupt kernel state: it proposes, and the kernel commits.
-- **The `cardo` CLI is a short-lived client.** It reads the kernel registry (§4), connects to one socket and exits. No process sits between an operator and a kernel.
+- **The `cardo` CLI is a short-lived developer client.** It reads the kernel registry (§4), connects directly to the kernel socket and exits.
 - **A kernel with Rust runs in its own binary and process.** A product with in-process state (Arris's window, HRC's daemon, a game engine) builds a binary whose `main` is `cardo_app::App…run()` (§9). cardo runs its lifecycle; its own code runs in the openings, in the same process. An operator cannot tell it from a kernel with no Rust.
 
 **RULED (2026-10-29), kept:** cardo is not a platform process. Nothing in this spec routes, brokers or proxies requests.
@@ -137,7 +138,7 @@ my-module/
 
 A module's directory is source only. Everything a running instance writes (saved graphs, environments, logs) is under the root, in `state/<kernel>/` and its siblings (§9.1), so a module can be checked in, copied and served by several instances.
 
-`name` is the module's name. Every operation and type the module declares is named `<name>.<thing>`; a declaration under another prefix refuses the load, except in a kernel's own module, which may also use the kernel's name (§3.13). Served alone, `name` is also the kernel's name and the mount name of its only instance; loaded into another kernel, it is that kernel's provider `<name>` (§3.8). It may not be one of the CLI's top-level commands or base verbs (§5.2), since it is the first word of a mount when served alone and of a generated subcommand when loaded (§5.5); such a name refuses the start or the load `name_reserved`. Graph names are not prefixed, and two modules in one kernel may not list the same one (§3.8), so `cardo new` names a module's first graph after the module and not `main`. `cardo new DIR` creates a new module directory with `module.json`, one generic item type, a `finish` handler with an example, and a `<name>-start` guide. Existing directories and invalid or reserved names refuse before any source is overwritten. `cardo new --help` explains checking, serving and operating the result. A graph listed here is opened at start and restored from the instance's state directory when its file exists. A kernel may also open graphs at run time with `graph.open`.
+`name` is the module's name. Every operation and type the module declares is named `<name>.<thing>`; a declaration under another prefix refuses the load, except in a kernel's own module, which may also use the kernel's name (§3.13). Served alone, `name` is also the kernel's name and the mount name of its only instance; loaded into another kernel, it is that kernel's provider `<name>` (§3.8). A reserved name (§5.2) refuses the start or load with `name_reserved`. Graph names are not prefixed, and two modules in one kernel may not list the same one (§3.8), so `cardo new` names a module's first graph after the module and not `main`. `cardo new DIR` creates a new module directory with `module.json`, one generic item type, a `finish` handler with an example, and a `<name>-start` guide. Existing directories and invalid or reserved names refuse before any source is overwritten. `cardo new --help` explains checking, serving and operating the result. A graph listed here is opened at start and restored from the instance's state directory when its file exists. A kernel may also open graphs at run time with `graph.open`.
 
 ### 3.2 What `cardo serve DIR` composes
 
@@ -185,7 +186,7 @@ def archive(graph: Graph, older_than_days: int = 30) -> dict:
 
 As built (T-13653): a module's proposal contains either core edits (`set`, `patch`, `link`, `unlink`, `remove`, `upsert`, `remove_by_key`) or the host kernel’s own edits, never both. Core proposals retain `stage_core`; host proposals pass their entire ordered list once to the decoder supplied to `App::rules`, then use ordinary staging under the same recorded-read fence, origin and checks. Any loaded module may propose host edits; the decoder and rules judge them. Mixed proposals refuse `edit_rejected`; a kernel without an `App::rules` decoder retains its unknown-kind refusal. Queued batches and dry runs use the same distinction and keep the existing prefix-cache rules. Protocol remains 3.1.
 
-Signature nullability is independent of requiredness: `X | None` and `Optional[X]` publish X’s schema and list the field in input `nullable`; only a parameter default makes it optional. Explicit null reaches Python as `None`; omission uses the Python default, including a non-JSON sentinel (which is not published as a schema default). Existing nullable annotations now accept explicit null where they previously refused `input_schema`. Generated commands accept repeatable `--null NAME` for nullable fields and mark them in help; JSON `op`, discovery, check, client preflight and batches use the same declaration.
+Signature nullability is independent of requiredness: `X | None` and `Optional[X]` publish X’s schema and list the field in input `nullable`; only a parameter default makes it optional. Explicit null reaches Python as `None`; omission uses the Python default, including a non-JSON sentinel (which is not published as a schema default). Existing nullable annotations now accept explicit null where they previously refused `input_schema`. In the CLI’s JSON arguments, supply a field with value `null` for explicit null. Discovery, `op`, check, client preflight and batches use the same declaration.
 
 The decorator also accepts keyword-only `inputs=None` and `output=None`.
 `inputs` maps ordinary signature parameter names to complete cardo Schema
@@ -254,7 +255,7 @@ workflows/transcription/
 
 Every operation an interface file defines is implemented in the same module, by a command binding or by a Python handler, or the load refuses `operation_unimplemented`. One implemented by both refuses `duplicate_operation`, as does one defined twice across a kernel's modules.
 
-**Naming.** A portable module defines only the interface of its own name. A kernel's own module (§3.13) may define any interface that is not reserved, and several own modules may share one interface. The same rule names an own module's Python handlers, types and checks. Reserved, refused `name_reserved`: `cardo`, the first name part of every operation the base provider or the kernel host serves (`kernel`, `call`, `graph`, `node`, `registry` and the rest, computed from their declarations), and every name in `cardo_app::RESERVED_NAMES`. A generated mount command whose leading word is reserved also refuses with `name_reserved` at load and in `cardo check`. A product's own Rust built-ins do not reserve their interface: `sp.project` stays in signal-pipeline's Rust while its modules define other `sp.*` operations.
+**Naming.** A portable module defines only the interface of its own name. A kernel's own module (§3.13) may define any interface that is not reserved, and several own modules may share one interface. The same rule names an own module's Python handlers, types and checks. Reserved, refused `name_reserved`: `cardo`, the first name part of every operation the base provider or the kernel host serves (`kernel`, `call`, `graph`, `node`, `registry` and the rest, computed from their declarations), and every name in `cardo_app::RESERVED_NAMES`. An interface whose operation name maps to a reserved leading word under the mount-name shortening rule also refuses with `name_reserved` at load and in `cardo check`. The rule checks the first dot-separated segment, or the second if the first equals the mount name and a second exists. It treats underscores as hyphens. A product's own Rust built-ins do not reserve their interface: `sp.project` stays in signal-pipeline's Rust while its modules define other `sp.*` operations.
 
 **Command bindings.** `module.json`'s optional `implements` maps an operation this module defines to its implementation. The one kind is `command`:
 
@@ -370,7 +371,7 @@ For a portable module, the layout of §3.1 is the same whether a module is serve
 - **What it may touch.** A module's types may be used in its own graphs and in the kernel's. Its handlers run as the kernel's other Python handlers do. A name that collides with one the kernel already has refuses the load; a graph name the kernel already serves refuses the load.
 - **In a Rust kernel.** `.module(path)` (earlier `.dir(path)`) loads one module at startup, and the kernel accepts `load` at run time. Routed kernels currently admit only modules without graphs, programs or feeds (§13.1).
 - **Moving.** A module that has outgrown its kernel is unloaded there and loaded into another kernel, or served alone with `cardo serve DIR`. Its graphs are moved with `cardo graphs move <from-mount>[@<owner>]/<graph> <to-mount>[@<owner>]`, which copies the saved file while neither kernel has the graph open and refuses otherwise. Neither mount need be live: the paths follow from the names (§9.1), so a graph can be moved to a kernel that has not been started yet. The order is unload, move, load. A graph moves whole, and that includes the checkpoint of any feed that writes into it: a feed's checkpoint is a node in its destination graph, committed with the content it produced (ingest v1 §5), so the feed resumes at the new kernel where it stopped. What stays in the old instance's store is what was never in a graph: a ledger's rows and stored idempotency outcomes (§3.11, §13). A feed in another kernel that read the module's ledger keeps its own checkpoint in its own graph; the ledger declared at the new mount is a new, empty ledger, so that feed is declared again against the new mount and reads it from the start. Its operations keep their wire names, so scripts, handlers and feeds that call them keep working against the new mount. Nodes of its types that were written into the old kernel's own graphs stay there and become unavailable content after the unload.
-- **What changes on a move.** The mount. An address that names the old mount no longer resolves and is reported by `check-addresses` (§7.1). The generated subcommand may be one word shorter or longer, by the rule of §5.5; the raw form `op NAME` is the same.
+- **What changes on a move.** The mount. An address that names the old mount no longer resolves and is reported by `check-addresses` (§7.1). The operation name passed to `op NAME` stays the same.
 - **Gaining Rust.** A module served alone becomes a kernel with Rust by adding a binary whose `main` names it in `.module()` (earlier `.dir()`). Nothing in the module changes.
 
 ### 3.9 Changing a type
@@ -535,7 +536,7 @@ Every kernel keeps one record. It writes the record as its first act after takin
 
 ## 5. The `cardo` CLI
 
-Install the operator with `just install-cli`. Use `cardo help` for the base card, `cardo <mount> --help` for generated commands, and `cardo <mount> help` for the kernel's guides.
+Install the developer CLI with `just install-cli`. Use `cardo help` for the base card, `cardo <mount> --help` for operation invocations, and `cardo <mount> help` for the kernel’s guides.
 
 ### 5.1 Rules
 
@@ -547,7 +548,7 @@ Install the operator with `just install-cli`. Use `cardo help` for the base card
 
 ### 5.2 Verbs
 
-This table lists the public command surface, including the explicitly deferred rows. `cardo install-python` is the installer command for the interpreter pin (programs v1 §3). A top-level command (one with no mount) is a reserved name: no module or kernel may be named it (§3.1). A verb that follows a mount is a base verb: no generated subcommand may take its name (§5.5).
+This table lists the public command surface, including the explicitly deferred rows. `cardo install-python` is the installer command for the interpreter pin (programs v1 §3). A top-level command (one with no mount) is a reserved name: no module or kernel may be named it (§3.1). Verbs that follow a mount are also reserved names (§3.1).
 
 | Verb | Does |
 |---|---|
@@ -558,7 +559,6 @@ This table lists the public command surface, including the explicitly deferred r
 | `cardo <m> query TYPE [--where …] [--fields …]` | `graph.query`; prints rows and a fence |
 | `cardo <m> get ID` | One node and a node-scoped fence |
 | `cardo <m> op NAME [ARGS-JSON] [--fence T]` | Any declared operation, in the raw form |
-| `cardo <m> <operation words> [--flag value …]` | Any declared operation, as a generated subcommand (§5.5) |
 | `cardo <m> batch FILE --fence T` | Several operations as one commit (§5.7) |
 | `cardo <m> set`, `patch`, `link`, `unlink`, `remove` | The generic node verbs |
 | `cardo <m> undo`, `redo` | With a fence |
@@ -590,7 +590,7 @@ Deferred, not in this campaign (§13): `cardo <m> tools` and `cardo tools --code
 
 ### 5.3 What a product CLI keeps
 
-Nothing it must keep. Operations are reached as generated subcommands, and starting the product's process is `cardo <kernel> start` (§5.5). A product may keep a binary name as an alias.
+A product owns its command line. For the common live-kernel operations (list, card, describe, status, stop and call), a Rust CLI links `cardo-client`. A CLI in another language may run the `cardo` binary and read its JSON and exit status. The app guide (§2.1) describes both paths.
 
 ### 5.4 Owners are named on every request
 
@@ -606,17 +606,13 @@ Protocol 2 selected an owner per connection with `owner.select`. A CLI command i
 
 This supersedes the selection half of contract `cardo.wire-v2-owner-routing` for protocol 3 (§15). Its routing rules, that an owner's graphs and discovery are its own and that owners are isolated, are unchanged.
 
-### 5.5 A kernel extends the CLI through its declarations
+### 5.5 Calling declared operations
 
-The CLI holds no kernel code, and a kernel still gets a CLI surface of its own. Everything below is generated from what the kernel declares; nothing is installed into `cardo`.
+- **Every operation is reachable.** Use `cardo <mount> op NAME 'ARGS-JSON'`. Read the declaration and examples with `cardo <mount> describe NAME`. For `file_in` and `file_out` values the caller passes or receives the path on the kernel’s filesystem.
+- **Composites are operations.** The kernel serves a composite as one operation, so every client can call it.
+- **Help is the kernel’s.** `cardo <mount> help [TOPIC]` prints the kernel’s guides (§6.1), and `cardo help search` searches them.
 
-- **Every operation is a subcommand.** `cardo <mount> <operation> [--flag value …]`: the operation name with dots as spaces (`scenario.add_node` is `cardo arris:roadmap scenario add-node`). A first segment equal to the kernel's name is dropped (`notes.archive` is `cardo notes archive`), unless what remains would begin with a base verb of §5.2, in which case the full name is kept (`notes.status` is `cardo notes notes status`). The rule depends only on the operation's own name, so adding an operation never renames another's command. Flags are the top-level fields of the input schema, typed from it: a boolean is a switch, an array repeats, an object or map takes JSON. `--help` on any level prints the description, the flags with their descriptions, and the declared examples in this form. `cardo <mount> op NAME JSON` stays as the raw form.
-- **Files in and out.** Two schema kinds, `file_in` (in an input schema) and `file_out` (in an output schema). The value is a path on the kernel's filesystem, which on one node is the operator's own: the CLI sends `{"path": <absolute>}` for a `file_in`, and for a `file_out` copies or moves the returned file to `--out`. This is what lets `import-svg IN.svg` and `render --out page.png` be operations. Sending a file's content over the wire is for a kernel on another node, which is a known gap (§13.1).
-- **Composites are operations.** A command that does several things (Arris's deliver: save, reopen, render, compare) is one operation the kernel serves, so every client gets it. The CLI never runs a kernel's recipe.
-- **Starting a kernel is a cardo command.** A kernel's install writes one record, `<root>/state/cardo/apps/<kernel>.json`: `{app, binary, start: {args, instance_from}, description}`. `cardo <kernel> start [ARGS]` runs that binary with the standard arguments and waits for its registry record to say `serving`; `cardo apps` lists installed kernels beside live ones. Set `start.instance_from` to `first_arg_stem` for file-addressed kernels with matching launchers (`crates/cardo-app/src/args.rs#instance_from_path`). An explicit instance overrides the derived name. A declared module may have a record too, with `cardo` as its binary and `serve DIR` as its arguments; it is then started and restarted like any other. One run by hand with `cardo serve DIR` is in the foreground and refuses `restart` (§5.2). So `cardo arris start diagram.arris.json --gui` replaces `arris serve diagram.arris.json --gui`, and a product needs no CLI of its own. A product may still ship a binary name that is a thin alias for `cardo <kernel> …`.
-- **Help is the kernel's.** `cardo <mount> help [TOPIC]` prints the kernel's guides (§6.1), and `cardo help search` already covers them.
-
-Not offered: code a kernel ships that runs inside the `cardo` process, and per-kernel output formatting beyond `--text`'s table. A kernel that wants a richer client writes one; it is a convenience, and §8 still requires that everything be reachable without it.
+- **Starting a kernel is a cardo command.** A kernel's install writes one record, `<root>/state/cardo/apps/<kernel>.json`: `{app, binary, start: {args, instance_from}, description}`. `cardo <kernel> start [ARGS]` runs that binary with the standard arguments and waits for its registry record to say `serving`; `cardo apps` lists installed kernels beside live ones. Set `start.instance_from` to `first_arg_stem` for file-addressed kernels with matching launchers (`crates/cardo-app/src/args.rs#instance_from_path`). An explicit instance overrides the derived name. A declared module may have a record too, with `cardo` as its binary and `serve DIR` as its arguments; it is then started and restarted like any other. One run by hand with `cardo serve DIR` is in the foreground and refuses `restart` (§5.2).
 
 ### 5.6 Python as an operator path
 
@@ -707,7 +703,7 @@ Not offered: the API written out as stub files, and a tool definition for code m
 - **Every other operation is unchanged.** `target` inside `args` keeps working for every operation that does not declare an input of that name, so a 3.0 or 3.1 client is unaffected.
 - **In a batch**, a call carries no fence of its own: the batch carries it (§5.7). A call's `args` may hold `target` when its operation is a kernel's and declares that input, and it is the input. For any other operation the present refusal stands.
 - **In process** (a service's or a Long's `KernelClient`, T-13694), the batch rule is the same: whether `args.target` is a call's input depends only on the operation's declaration, never on the caller's route or on the batch cache. A direct in-process call to an operation that declares `target` sends its fence as a guarded request (`CommandRequest::Guarded` with a `TargetFence`, taken from the fence a read answers) and keeps `args.target` as the input. The unguarded `target: "current"` placement is not available for such an operation, and a guarded read is checked against its fence: on `stale_revision` read again and resend with the new fence.
-- **cardo's clients.** The CLI and `cardo.mount` put the fence at the top level when the kernel's record says protocol 3.2 or later, and inside `args` for an older kernel. One case is refused by the client against an older kernel, with one line saying the kernel is older than 3.2: a call to a kernel's operation that declares an input named `target`. On the CLI the input is the generated flag (`--target publish`) and the fence is `--fence`, as now.
+- **cardo's clients.** The CLI and `cardo.mount` put the fence at the top level when the kernel's record says protocol 3.2 or later, and inside `args` for an older kernel. One case is refused by the client against an older kernel, with one line saying the kernel is older than 3.2: a call to a kernel's operation that declares an input named `target`. On the CLI pass the input in the JSON arguments (`'{"target":"publish"}'`) and the fence with `--fence`.
 - **`graph` is not part of this.** It stays inside `args`. A Python handler's `graph` parameter is the graph it is given, so a module cannot declare such an input, and no product has asked for one.
 
 ## 6. Discovery as the help
@@ -767,8 +763,9 @@ Offline authoring help renders schema field declarations in JSON vocabulary and
 omits internal documentation citations. Each generated diagnostic remedy is
 paired with its check's message; Refusal is presented as its signature and an
 example. Mounted help starts its text with the card/describe path, renders the
-kernel's own types and operations in full, and puts generated base verbs in a
-compact final block. Examples for graph-fenced operations include `--fence TOKEN`.
+kernel’s own types and lists all its operations, and puts the supported mounted base verbs in a
+compact final block. Each operation shows `cardo <mount> op NAME '<args-json>'`.
+Declared examples use their JSON arguments. Graph-fenced invocations include `--fence TOKEN`.
 JSON stdout remains one structured object with `read_first` first, followed by
 `commands`, `types` and a compact `base_verbs` block; `commands` remains a list.
 `--text` renders the instruction first, followed by those declarations. Scaffold help
@@ -1069,8 +1066,7 @@ One per claim of §0.1. Each is a script in the artifact directory of the task t
 2. **Growth.** Against the running reference kernel, in order: a module with one handler is loaded and its operation answers; it gains a type and a node of it is written; the type gains a required field under a raised `schema_version` with a migration, and the node is rewritten in one commit; it gains a `requirements.txt` and, after unload, install and load, a handler that imports the package answers; it gains a program whose operation answers; it is unloaded and loaded into a second reference kernel with its graph moved. Passes when the first kernel's pid never changes, every node written is readable at the end, and each operation's wire name is the same before and after the move. Falsified twice: the same type change with the version kept, and with the version raised and no migration, must each be refused with the node intact, and a file with an unannotated parameter must leave the old generation serving.
 3. **One script, one step.** One `cardo run` script against the reference kernel adds two nodes and calls an operation that reads both, in one batch. Passes when the graph moved by exactly one revision with one receipt, one `undo` removes all of it, and what came back is only what the script printed. Falsified by the same script with a second call that refuses: the revision must not move.
 4. **Joining.** Two reference kernels, where B declares a feed from A's ledger and an address field into A. A commit in A appears in B; B is killed and restarted in the middle of a run of commits and has skipped and repeated none; `cardo map` shows the feed edge and the address field; `check-addresses` on B counts its addresses to A; `resolve` follows an address from B to A's node, and to a node under a named owner of the routed reference kernel. Falsified by removing that node in A: `check-addresses` must report it `dangling`.
-5. **Arris through cardo.** Create, three edits, undo, deliver, using only `cardo arris:<stem> …`; then, on a board with two frames and no default, an edit to each frame by `@<owner>`, each in its own CLI invocation, and a command with no owner refused `owner_required`. Runs after Arris's conversion. The owner half also runs against cardo's routed reference kernel when the CLI lands, where two owners each hold a graph of the same name.
-6. **A fresh agent.** An agent with only `cardo help` is asked to build a small tracker kernel from a module and file three records, and is then given a second, unfamiliar kernel and a task there. Passes when it does both, with no `cargo` invocation in its transcript and with the tokens it reads for the second kernel within that kernel's card budget plus one `describe`. Falsified by removing the base card.
+6. **A fresh agent.** An agent with only `cardo help` is asked to build a small tracker kernel from a module and file three records, and is then given a second, unfamiliar kernel and a task to perform over the wire using the kernel’s card and declarations. Passes when it does both, with no `cargo` invocation in its transcript and with the tokens it reads for the second kernel within that kernel’s card budget plus one operation declaration. Falsified by removing the base card.
 
 Latency is recorded in each result and never gated.
 
@@ -1138,3 +1134,4 @@ Known gaps this version does not close, named so that nothing is built around th
 | cardo-agent v1: the effect authority for agent tool calls | Not an opening. New kernels do effects as idempotent unfenced operations (§3.12); the crates stay for Arris and Foundry until their conversions | proposed here, r12 |
 | Ecosystem contract: an address is ordinary payload | It is a declared schema kind that discovery lists; its value is still not checked against the other kernel at commit (§7.1) | built, T-13560 |
 | Ingest v1 §5, §9: sources are a product's programs | cardo ships one source of its own, another kernel's ledger or query (§7.1) | built, T-13560 |
+| `docs/decisions.md`: products own their command lines | `cardo` is a developer tool. Product CLIs and calls to declared operations follow §5.3 and §5.5. | Lance, 2026-11-26 |

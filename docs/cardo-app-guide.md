@@ -70,7 +70,8 @@ Copy `nonvisual-domain`'s shape for a new kernel crate: declarations, rules and 
 
 ### 2.1 Live-kernel operations in a product CLI
 
-Pin `cardo-client` at the same revision as the product's other cardo crates.
+Each product owns its CLI. For shared live-kernel operations, pin `cardo-client`
+at the same revision as the product’s other cardo crates.
 It depends on `cardo-app` and is intended for products that already embed a
 kernel. A product CLI can give these functions its own command names and
 choose how to present the returned values and failures.
@@ -363,7 +364,7 @@ GraphHandler::new("notes.rename", "notes", |view, context, args| {
 - **A panic does not end the process.** A panic in a handler, or in `impl Rules` while it applies or validates the candidate (including the re-run when commit rebases a node-scoped stage onto a graph that moved), is caught at the boundary (`crates/cardo-runtime/src/guard.rs`): the call refuses `handler_panicked` with `details: {panic: {payload, location}, effect}`, no candidate is committed, the panic is logged as `handler.panicked`, and `kernel.health` counts it. A declared-write handler panic or output-schema failure reports `effect: "unknown"` and keeps its idempotency key uncertain, including when no managed write was recorded; the same key cannot invoke again. An ordinary returned refusal without tracked effects still releases the key. Other candidate-rule panics retain existing managed-effect accounting. An id taken through `provision` before the panic is a gap and is never handed out again. Undo and redo restore history and run no product rules, so pressing undo cannot reach a rules panic. A panic in commit code after the rules passed, and a rules panic during an ingest run's staging, still end the process (§3.1).
 - **A graph handler runs on the owner thread.** Every command, on every graph, waits behind it. Keep it short, and never call its own kernel's owner from it: a `KernelClient` request from inside one waits on itself.
 
-The CLI and `cardo.mount` select fence placement from the kernel record: top-level `target` for protocol 3.2 or later, `args.target` for older kernels. Against a kernel older than 3.2 they refuse a kernel's own operation declaring a `target` input with one line explaining the version requirement; built-ins remain callable. Use `cardo <mount> <operation> --target VALUE --fence TOKEN`, or `cardo <mount> op NAME '{"target":"VALUE"}' --fence TOKEN`. In Python, `client.call(NAME, {"target": "VALUE", "fence": read.fence})` keeps the input and fence separate, including in queued and live batches. Each batch call carries only its operation inputs.
+The CLI and `cardo.mount` select fence placement from the kernel record: top-level `target` for protocol 3.2 or later, `args.target` for older kernels. Against a kernel older than 3.2 they refuse a kernel's own operation declaring a `target` input with one line explaining the version requirement; built-ins remain callable. Use `cardo <mount> op NAME '{"target":"VALUE"}' --fence TOKEN`. In Python, `client.call(NAME, {"target": "VALUE", "fence": read.fence})` keeps the input and fence separate, including in queued and live batches. Each batch call carries only its operation inputs.
 
 ### 5.2 Unfenced handlers
 

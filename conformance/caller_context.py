@@ -192,8 +192,6 @@ def run(binary,root,mode=None,stock=False,parts=False,cli=None):
             check(described.returncode==0,'CLI describe succeeds',described.stdout+described.stderr)
             check(not {'ctx','caller'} & set(json.loads(described.stdout)['operation']['input']['fields']),
                   'CLI describe hides context',described.stdout)
-            p=subprocess.run([str(cli),'--root',str(root),'caller-fixture','who','short','--help'],capture_output=True,text=True)
-            check(p.returncode==0 and '--ctx' not in p.stdout and '--caller' not in p.stdout,'generated CLI help hides context',p.stdout+p.stderr)
         print('PASS caller context '+('stock' if stock else 'parts' if parts else 'App'),flush=True)
     finally:host.stop()
 

@@ -1,4 +1,4 @@
-//! `cardo`: one binary that operates any protocol 3 kernel (design
+//! `cardo`: developer tools for any protocol 3 kernel (design
 //! `docs/cardo-lattice-v1.md` §5).
 //!
 //! Every command names its mount: `cardo <mount>[@<owner>][/<graph>] <verb>
@@ -14,11 +14,11 @@ mod author;
 mod batch;
 mod deps;
 mod dirs;
-mod generated;
 mod graphs;
 mod help;
 mod joints;
 mod life;
+mod mounted_help;
 mod new;
 mod out;
 mod read;
@@ -53,7 +53,6 @@ reads (each prints a fence token):
   card [MODULE]                      the kernel card by module (owners when ambiguous), or one module's
   describe NAME                      one operation or type in full
   help [TOPIC]                       kernel guides
-  <operation words> [--flag value]    live generated commands; --help at every level
   query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]] [--limit N] [--after NEXT]
   get ID                             one node and a node-scoped fence
   resolve ID FIELD                   follow a declared address to its node
@@ -162,7 +161,7 @@ fn leading_globals(argv: &[String]) -> usize {
     at.min(argv.len())
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Globals {
     root: Option<PathBuf>,
     text: bool,
@@ -215,22 +214,6 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         && !matches!(flag.as_str(), "--help" | "-h" | "--version")
     {
         return Err(Fail::Usage(format!("unknown global flag {flag}")));
-    }
-    if let Some(mount) = argv.get(leading)
-        && !mount.starts_with('-')
-        && !RESERVED_NAMES.contains(&mount.as_str())
-    {
-        let tail = &argv[leading + 1..];
-        let before_verb = leading_globals(tail);
-        if let Some(verb) = tail.get(before_verb)
-            && !generated::is_base_verb(verb)
-        {
-            let (options, _) =
-                globals(argv[..leading].iter().chain(&tail[..before_verb]).cloned())?;
-            let address = Address::parse(mount)?;
-            check_mount(&address)?;
-            return generated::run(&options, &address, &tail[before_verb..]);
-        }
     }
     let (options, argv) = globals(argv)?;
     let root = options.root();
@@ -307,8 +290,8 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         "unload" => dirs::unload,
         "calls" => dirs::calls,
         "cancel" => dirs::cancel,
-        "--help" | "-h" => generated::overview,
-        word if generated::is_base_verb(word) => {
+        "--help" | "-h" => mounted_help::overview,
+        word if is_reserved_mount_verb(word) => {
             return Err(Fail::Usage(format!(
                 "`cardo <mount> {word}` is not built in this cardo yet"
             )));
@@ -338,4 +321,22 @@ fn check_mount(addr: &Address) -> Result<(), Fail> {
         )));
     }
     Ok(())
+}
+
+/// Top-level-only commands do not occupy a verb under an addressed mount.
+fn is_reserved_mount_verb(word: &str) -> bool {
+    RESERVED_NAMES.contains(&word)
+        && !matches!(
+            word,
+            "ls" | "graphs"
+                | "map"
+                | "apps"
+                | "new"
+                | "serve"
+                | "check"
+                | "deps"
+                | "run"
+                | "python"
+                | "stubs"
+        )
 }

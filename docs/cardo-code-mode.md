@@ -1,8 +1,9 @@
 # Code mode
 
-`cardo run task.py` runs Python in the operator's shell using cardo's pinned
+`cardo run task.py` runs Python in your shell using cardo's pinned
 interpreter and package. It reaches live kernels through the same discovered
-operations, fences and refusals as the CLI. It sends no code to a kernel.
+operations, fences and refusals as the developer CLI. For a single call from
+the shell, use `cardo <mount> op NAME 'ARGS-JSON'`. It sends no code to a kernel.
 Omit the file, or use `-`, to read a script from stdin.
 
 ```python

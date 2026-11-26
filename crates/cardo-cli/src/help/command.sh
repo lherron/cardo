@@ -18,5 +18,5 @@ JSON
 cardo check shout
 cp -R shout "$MODS"/
 until cardo "$K" status | grep -q '"shout.say"'; do sleep 1; done
-cardo "$K" shout say --word hey
+cardo "$K" op shout.say '{"word":"hey"}'
 # → {"result":{"said":"hey!"}}

@@ -52,7 +52,7 @@ fn modules() -> String {
         "Load, reload, unload".into(),
         "  A kernel started with --modules-dir DIR (cardo serve KERNEL_DIR --modules-dir DIR) loads every subdirectory of DIR that has a module.json, within about two seconds. Copy a module in to load it; edit any of its files to reload it (the kernel waits until the files stop changing); remove it to unload it. The kernel's pid does not change, and its generation rises by one.".into(),
         "  cardo <kernel> load DIR loads a module from anywhere and remembers it across restarts; cardo <kernel> unload NAME unloads it; cardo <kernel> reload checks every loaded module again.".into(),
-        "  Call an operation with its generated command, cardo <kernel> <module> <operation> --<field> VALUE, or with cardo <kernel> op <module>.<operation> '{\"<field>\": VALUE}'. cardo <kernel> describe <module>.<operation> shows its arguments and examples.".into(),
+        "  Call an operation with cardo <kernel> op <module>.<operation> '{\"<field>\": VALUE}'. cardo <kernel> describe <module>.<operation> shows its arguments and examples.".into(),
         "  cardo check DIR checks a module offline, as a load does. Run it before you copy a module in. It prints which cardo checked it. --app NAME checks it as kernel NAME's own module, which may define interfaces other than its own name; a module you copy into a modules directory needs no --app.".into(),
         "  An edit that is refused changes nothing: the previous version keeps serving, and status shows the refusal as refused_edit.".into(),
         "".into(),

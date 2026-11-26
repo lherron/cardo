@@ -17,5 +17,5 @@ PY
 cardo check words
 cp -R words "$MODS"/
 until cardo "$K" status | grep -q '"words.count"'; do sleep 1; done
-cardo "$K" words count --text 'one two three'
+cardo "$K" op words.count '{"text":"one two three"}'
 # → {"result":{"words":3}}

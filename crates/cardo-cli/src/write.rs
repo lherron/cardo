@@ -80,45 +80,17 @@ fn graph_write(
 /// fence when the arguments name none; an operation addressed to no
 /// graph is sent as written.
 pub fn op(s: &mut Session, words: &[String]) -> Result<(), Fail> {
-    let words = Words::parse("op", words, &["--fence", "--out"], &[])?;
+    let words = Words::parse("op", words, &["--fence"], &[])?;
     let (name, args) = match words.positional.as_slice() {
         [name] => (name.clone(), Map::new()),
         [name, json] => (name.clone(), args::object("ARGS", json)?),
         _ => return Err(Fail::Usage("op takes NAME [ARGS-JSON | -]".into())),
     };
-    invoke(s, &name, args, words.one("--fence")?, words.one("--out")?)
-}
-
-/// Shared raw and generated operation dispatch, using the current declaration.
-pub fn invoke(
-    s: &mut Session,
-    name: &str,
-    args: Map<String, Value>,
-    token: Option<&str>,
-    output: Option<&str>,
-) -> Result<(), Fail> {
-    let prepared = cardo_client::cli::prepare_call(s, name, &args, token.is_some())?;
-    if output.is_some() && !crate::generated::has_file(prepared.output()) {
-        return Err(Fail::Usage(
-            "--out requires an operation with one file_out result".into(),
-        ));
-    }
+    let token = words.one("--fence")?;
+    let prepared = cardo_client::cli::prepare_call(s, &name, &args, token.is_some())?;
     let fence = token.map(Fence::decode).transpose()?;
-    let schema = output.map(|_| prepared.output().clone());
-    let cardo_client::CallResult { owner, mut reply } =
+    let cardo_client::CallResult { owner, reply } =
         cardo_client::cli::execute_call(s, args, fence.as_ref(), prepared)?;
-    if let Some((path, schema)) = output.zip(schema) {
-        let original = reply.result.clone();
-        if let Err(mut fail) = crate::generated::save_file(&schema, &mut reply.result, path) {
-            if let Fail::Refused(error) = &mut fail {
-                error["details"]["result"] = original;
-                if let Some(receipt) = &reply.receipt {
-                    error["details"]["receipt"] = receipt.clone();
-                }
-            }
-            return Err(fail);
-        }
-    }
     print_write(s, owner.as_deref(), reply);
     Ok(())
 }

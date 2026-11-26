@@ -231,7 +231,7 @@ pub fn reload(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail>
                     addr.mount
                 ),
                 &format!(
-                    "a change to its Rust is cold: `cardo {} restart`",
+                    "a change to its Rust is cold: stop it with `cardo {} stop` and start it again the way it was started.",
                     addr.mount
                 ),
             )))
