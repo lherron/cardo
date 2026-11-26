@@ -1,0 +1,534 @@
+//! Runtime handles, queued requests, and consuming a live subscription.
+
+use super::*;
+
+pub struct ReplyWaiter {
+    pub(super) receiver: Receiver<CorrelatedReply>,
+}
+impl ReplyWaiter {
+    pub(crate) fn into_receiver(self) -> Receiver<CorrelatedReply> {
+        self.receiver
+    }
+    pub fn recv(self) -> Result<CorrelatedReply, crossbeam_channel::RecvError> {
+        self.receiver.recv()
+    }
+}
+
+/// A bounded change stream of the **live** class
+/// (`cardo_store::SubscriptionClass::Live`, docs/cardo-subscriptions-v1.md
+/// §7). Its loss rule: on overflow the owner drops the subscriber; the
+/// queued changes still arrive, then exactly one `Lagged`, then the
+/// subscription ends. Recover by subscribing again, which returns a
+/// snapshot and cursor atomically. Nothing durable backs it: a consumer
+/// that must see every event uses a cursored subscription
+/// (`cardo_store::subscribe`) instead.
+pub struct Subscription {
+    initial: ServiceSnapshot,
+    cursor: ServiceSeq,
+    pub(super) receiver: Receiver<QueuedObservation>,
+    lag: LagSlot,
+    lag_reported: bool,
+    client: KernelClient,
+    id: Uuid,
+}
+impl Subscription {
+    #[cfg(test)]
+    pub(crate) fn try_recv_now(&mut self) -> Option<Observation> {
+        let observation = match self.receiver.try_recv() {
+            Ok(queued) => queued.observation,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => return self.lagged(),
+            Err(crossbeam_channel::TryRecvError::Empty) => return None,
+        };
+        self.note(&observation);
+        Some(observation)
+    }
+    pub fn initial(&self) -> &ServiceSnapshot {
+        &self.initial
+    }
+    pub fn cursor(&self) -> ServiceSeq {
+        self.cursor
+    }
+    /// The bounded queue for a caller's crossbeam select.
+    ///
+    /// Pass every receive result (including disconnection) to
+    /// [`Self::complete_recv`] to update the cursor and report the final lag.
+    /// Borrow this receiver rather than cloning it: a clone can retain queued
+    /// byte permits after the subscription is dropped, and competing readers
+    /// split the stream. Do not retain received envelopes without completing
+    /// them; their byte permits remain reserved until completion or drop.
+    ///
+    /// ```no_run
+    /// # use cardo_runtime::service::{Subscription, Observation};
+    /// # use crossbeam_channel::Receiver;
+    /// # use std::time::Instant;
+    /// fn wait(mut subscription: Subscription, wake: Receiver<()>, deadline: Instant) {
+    ///     let deadline = crossbeam_channel::at(deadline);
+    ///     loop {
+    ///         let received = crossbeam_channel::select! {
+    ///             recv(subscription.receiver()) -> received => received,
+    ///             recv(wake) -> _ => break,
+    ///             recv(deadline) -> _ => break,
+    ///         };
+    ///         match subscription.complete_recv(received) {
+    ///             Some(Observation::Change(_change)) => { /* observe change */ }
+    ///             Some(Observation::Lagged { .. }) => break, // subscribe again
+    ///             Some(Observation::Closed { .. }) | None => break,
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn receiver(&self) -> &Receiver<QueuedObservation> {
+        &self.receiver
+    }
+    /// Completes a receive from [`Self::receiver`]. Queued changes arrive
+    /// before exactly one `Lagged`; subsequent disconnections return `None`.
+    /// Normal owner closure preserves the queued `Closed` observation.
+    pub fn complete_recv(
+        &mut self,
+        received: Result<QueuedObservation, crossbeam_channel::RecvError>,
+    ) -> Option<Observation> {
+        let Ok(queued) = received else {
+            return self.lagged();
+        };
+        let observation = queued.observation;
+        self.note(&observation);
+        Some(observation)
+    }
+    pub fn recv(&mut self) -> Option<Observation> {
+        let received = self.receiver.recv();
+        self.complete_recv(received)
+    }
+    pub fn recv_timeout(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<Observation, crossbeam_channel::RecvTimeoutError> {
+        let received = match self.receiver.recv_timeout(timeout) {
+            Ok(queued) => Ok(queued),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                Err(crossbeam_channel::RecvError)
+            }
+            Err(timeout) => return Err(timeout),
+        };
+        self.complete_recv(received)
+            .ok_or(crossbeam_channel::RecvTimeoutError::Disconnected)
+    }
+    /// A plain snapshot of the current graphs and cursor. It does not
+    /// re-arm a lagged subscription: that one has ended, and the caller
+    /// subscribes again.
+    pub fn resync(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
+        let snapshot = self.client.snapshot()?;
+        self.cursor = snapshot.cursor;
+        Ok(snapshot)
+    }
+    /// The one `Lagged` a drained, overflowed subscription reports.
+    fn lagged(&mut self) -> Option<Observation> {
+        let &(after, newest) = self.lag.get()?;
+        if std::mem::replace(&mut self.lag_reported, true) {
+            return None;
+        }
+        Some(Observation::Lagged { after, newest })
+    }
+    fn note(&mut self, observation: &Observation) {
+        if let Observation::Change(change) = observation {
+            self.cursor = change.seq;
+        }
+    }
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let _ = self
+            .client
+            .sender
+            .try_send(OwnerMessage::Unsubscribe { id: self.id });
+    }
+}
+#[derive(Clone)]
+pub struct KernelClient {
+    pub(super) sender: Sender<OwnerMessage>,
+    client_id: ClientId,
+    role: ClientRole,
+    pub(super) capacity: Arc<Capacity>,
+    interrupt: Option<Arc<dyn Fn(CommandId) -> bool + Send + Sync>>,
+    active_clients: Arc<Mutex<HashMap<CommandId, ClientId>>>,
+    incarnation: u64,
+}
+impl KernelClient {
+    /// This process's `host_incarnation` (`docs/cardo-wire-v3.md` §12): minted once at
+    /// [`RuntimeOwner::start`], constant for the owner's life.
+    pub fn host_incarnation(&self) -> u64 {
+        self.incarnation
+    }
+    pub fn request(&self, mut request: Request) -> Result<SubmissionReceipt, AdmissionRefusal> {
+        let permit = self.capacity.acquire().ok_or_else(|| {
+            refusal(
+                "command_capacity",
+                "all command admission slots are occupied",
+            )
+        })?;
+        if let Request::Cancel(cancel) = &mut request {
+            let owns_target = self.role == ClientRole::Owner
+                || self
+                    .active_clients
+                    .lock()
+                    .expect("active clients lock")
+                    .get(&cancel.target_command_id)
+                    == Some(&self.client_id);
+            cancel.preempted = owns_target
+                && self
+                    .interrupt
+                    .as_ref()
+                    .is_some_and(|interrupt| interrupt(cancel.target_command_id));
+        }
+        // An S3 perform's row is the cause of a command sent without one
+        // (`docs/cardo-wire-v3.md` §18).
+        if let Request::Command(
+            CommandRequest::Unguarded(command) | CommandRequest::Guarded { command, .. },
+        ) = &mut request
+            && command.cause.is_none()
+        {
+            command.cause = cardo_store::subscribe::current_cause();
+        }
+        let (response, received) = crossbeam_channel::bounded(1);
+        match self.sender.try_send(OwnerMessage::Request {
+            client: self.client_id,
+            role: self.role,
+            request,
+            permit,
+            response,
+        }) {
+            Ok(()) => received
+                .recv()
+                .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?,
+            Err(TrySendError::Full(OwnerMessage::Request { permit, .. }))
+            | Err(TrySendError::Disconnected(OwnerMessage::Request { permit, .. })) => {
+                drop(permit);
+                Err(refusal(
+                    "command_capacity",
+                    "runtime owner admission queue is full or closed",
+                ))
+            }
+            Err(_) => Err(refusal("owner_unavailable", "runtime owner stopped")),
+        }
+    }
+    pub fn cancel(
+        &self,
+        target_command_id: CommandId,
+    ) -> Result<SubmissionReceipt, AdmissionRefusal> {
+        self.request(Request::Cancel(CancelRequest::new(target_command_id)))
+    }
+    /// A live-class subscription: the snapshot, its cursor and a bounded
+    /// change queue, taken atomically. It may lag and end; see
+    /// [`Subscription`] for the loss rule.
+    pub fn subscribe(&self) -> Result<Subscription, AdmissionRefusal> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .try_send(OwnerMessage::Subscribe { response })
+            .map_err(queue_refusal)?;
+        let parts = received
+            .recv()
+            .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))??;
+        Ok(self.subscription(parts))
+    }
+    /// Live class, like [`subscribe`](Self::subscribe): the ring is
+    /// bounded, so a resume can answer `Lagged`, and the subscription it
+    /// returns has [`Subscription`]'s loss rule.
+    ///
+    /// Resumes after `after` (`docs/cardo-wire-v3.md` §11): the ring's lines with a
+    /// greater cursor plus a live subscription, or `Lagged` when the ring
+    /// no longer holds every line after `after` (or `after` is ahead of
+    /// the newest seq). With `documents`, only the kernel lane and those
+    /// graphs' lanes are consulted (§3.6), so another graph's
+    /// traffic cannot make it lag; the lines are the consulted lanes'
+    /// and the caller still filters them by graph.
+    pub fn resume(
+        &self,
+        after: ServiceSeq,
+        graphs: Option<BTreeSet<String>>,
+    ) -> Result<Resumed, AdmissionRefusal> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .try_send(OwnerMessage::Resume {
+                after,
+                graphs,
+                response,
+            })
+            .map_err(queue_refusal)?;
+        Ok(
+            match received
+                .recv()
+                .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))??
+            {
+                Ok((lines, parts)) => Resumed::Replay {
+                    lines,
+                    subscription: self.subscription(parts),
+                },
+                Err((oldest, newest)) => Resumed::Lagged {
+                    after,
+                    oldest,
+                    newest,
+                },
+            },
+        )
+    }
+    fn subscription(&self, (initial, cursor, receiver, lag, id): SubscribeParts) -> Subscription {
+        Subscription {
+            initial,
+            cursor,
+            receiver,
+            lag,
+            lag_reported: false,
+            client: self.clone(),
+            id,
+        }
+    }
+    /// The adapter's catalogue without admitting a command or emitting a
+    /// settlement. None means the adapter uses the wire's legacy fallback.
+    pub fn inspect_discovery(&self) -> Result<Option<serde_json::Value>, DispatchFailure> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .send(OwnerMessage::Discovery { response })
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
+        received
+            .recv()
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
+    }
+    /// Capture the adapter's immutable current registry at this inspection's
+    /// position in the owner loop. No command admission or settlement occurs.
+    pub fn abort_registry(&self) {
+        let (response, _) = crossbeam_channel::bounded(1);
+        let _ = self.sender.try_send(OwnerMessage::RegistryPhase {
+            phase: RegistryPhase::Abort,
+            response,
+        });
+    }
+    pub fn registry_phase(&self, phase: RegistryPhase) -> Result<(), DispatchFailure> {
+        let (response, reply) = crossbeam_channel::bounded(1);
+        let deadline = if let RegistryPhase::Prepare(update) = &phase {
+            Some((update.deadline, update.abandoned.clone()))
+        } else {
+            None
+        };
+        self.sender
+            .send(OwnerMessage::RegistryPhase { phase, response })
+            .map_err(|_| dispatch_failure("owner_unavailable", "owner stopped"))?;
+        if let Some((deadline, abandoned)) = deadline {
+            match reply.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(result) => result,
+                Err(_) => {
+                    abandoned.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Err(dispatch_failure(
+                        "invalid_input",
+                        "owner registry preflight deadline elapsed",
+                    ))
+                }
+            }
+        } else {
+            reply.recv().map_err(|_| {
+                dispatch_failure("owner_unavailable", "owner stopped during activation")
+            })?
+        }
+    }
+
+    pub fn inspect_registry(
+        &self,
+    ) -> Result<Option<Arc<cardo_core::RegistrySnapshot>>, DispatchFailure> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .send(OwnerMessage::Registry { response })
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
+        received
+            .recv()
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
+    }
+    pub(crate) fn snapshot_for_graph(
+        &self,
+        graph: Option<&str>,
+    ) -> Result<ServiceSnapshot, DispatchFailure> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .send(OwnerMessage::Snapshot {
+                response,
+                observation: graph.map(|graph| Some(graph.into())),
+            })
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
+        received
+            .recv()
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
+    }
+    pub fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .send(OwnerMessage::Snapshot {
+                response,
+                observation: Some(None),
+            })
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
+        received
+            .recv()
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
+    }
+}
+
+/// A `host_incarnation` that differs from every earlier process of the
+/// same kernel (`docs/cardo-wire-v3.md` §12): wall-clock microseconds at start, below
+/// 2^53 so a client reading JSON numbers as doubles holds it exactly.
+fn mint_incarnation() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |since| since.as_micros() as u64)
+}
+
+pub struct RuntimeOwner {
+    client: KernelClient,
+    join: Mutex<Option<JoinHandle<Result<ShutdownReport, OwnerFailure>>>>,
+}
+impl RuntimeOwner {
+    pub fn start<A: DispatchAdapter>(
+        adapter: A,
+        executor: Arc<dyn WorkExecutor>,
+        lifecycle: Box<dyn LifecycleParticipant>,
+        config: RuntimeConfig,
+    ) -> Self {
+        Self::start_with_keys(adapter, executor, lifecycle, config, Keys::default())
+    }
+    /// Starts an owner sharing the app's durable key table.
+    pub fn start_with_keys<A: DispatchAdapter>(
+        mut adapter: A,
+        executor: Arc<dyn WorkExecutor>,
+        lifecycle: Box<dyn LifecycleParticipant>,
+        config: RuntimeConfig,
+        keys: Keys,
+    ) -> Self {
+        adapter.configure(&config);
+        let interrupt = adapter.interrupt_handle();
+        let active_clients = Arc::new(Mutex::new(HashMap::new()));
+        let capacity = Arc::new(Capacity::new(config.command_capacity));
+        let (sender, receiver) = crossbeam_channel::bounded(config.command_capacity.max(1));
+        let incarnation = mint_incarnation();
+        let owner_client = KernelClient {
+            sender: sender.clone(),
+            client_id: Uuid::new_v4(),
+            role: ClientRole::Owner,
+            capacity: capacity.clone(),
+            interrupt: interrupt.clone(),
+            active_clients: active_clients.clone(),
+            incarnation,
+        };
+        let join = thread::Builder::new()
+            .name("cardo-owner".into())
+            .spawn(move || {
+                fatal_on_panic("the runtime owner", || {
+                    let mut owner = OwnerLoop::new(
+                        adapter,
+                        executor,
+                        lifecycle,
+                        config,
+                        receiver,
+                        active_clients,
+                        incarnation,
+                    );
+                    owner.keys = keys;
+                    owner.run()
+                })
+            })
+            .expect("spawn the runtime owner thread");
+        Self {
+            client: owner_client,
+            join: Mutex::new(Some(join)),
+        }
+    }
+    pub fn client(&self, role: ClientRole) -> KernelClient {
+        KernelClient {
+            sender: self.client.sender.clone(),
+            client_id: Uuid::new_v4(),
+            role,
+            capacity: self.client.capacity.clone(),
+            interrupt: self.client.interrupt.clone(),
+            active_clients: self.client.active_clients.clone(),
+            incarnation: self.client.incarnation,
+        }
+    }
+    pub fn request_actor_reset(&self) -> Result<SubmissionReceipt, AdmissionRefusal> {
+        self.client.request(Request::ActorReset)
+    }
+    pub fn request_shutdown(
+        &self,
+        request: ShutdownRequest,
+    ) -> Result<SubmissionReceipt, AdmissionRefusal> {
+        self.client.request(Request::Shutdown(request))
+    }
+    /// The ids of the ring's graph lanes, sorted (`docs/cardo-wire-v3.md` §11).
+    #[cfg(test)]
+    pub(crate) fn test_lanes(&self) -> Vec<String> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let _ = self
+            .client
+            .sender
+            .send(OwnerMessage::TestLanes { response: tx });
+        rx.recv().unwrap_or_default()
+    }
+    #[cfg(test)]
+    pub(crate) fn test_subscriber_count(&self) -> usize {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let _ = self
+            .client
+            .sender
+            .send(OwnerMessage::TestSubscriberCount { response: tx });
+        rx.recv().unwrap_or(usize::MAX)
+    }
+    pub fn join(self) -> Result<ShutdownReport, OwnerFailure> {
+        let RuntimeOwner { client, join } = self;
+        if let Some(handle) = join.into_inner().map_err(|_| OwnerFailure {
+            message: "join ownership poisoned".into(),
+        })? {
+            // Deliberate shutdown terminalizes before joining; a dropped
+            // caller never becomes an owner-loss shortcut. The admission
+            // wait below is bounded by thread completion: a Discard that
+            // queues behind an already-exiting owner is answered by the
+            // exit drain when it wins the race, and once the thread is
+            // observably finished any still unanswered admission is
+            // orphaned for good, so stop waiting and join the report
+            // instead of parking the admission ack forever.
+            if let Some(permit) = client.capacity.acquire() {
+                let (response, received) = crossbeam_channel::bounded(1);
+                if client
+                    .sender
+                    .try_send(OwnerMessage::Request {
+                        client: client.client_id,
+                        role: client.role,
+                        request: Request::Shutdown(ShutdownRequest {
+                            policy: ShutdownPolicy::Discard,
+                        }),
+                        permit,
+                        response,
+                    })
+                    .is_ok()
+                {
+                    loop {
+                        match received.recv_timeout(Duration::from_millis(5)) {
+                            Ok(Ok(receipt)) => {
+                                let _ = receipt.reply.recv();
+                                break;
+                            }
+                            Ok(Err(_)) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                                break;
+                            }
+                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                                if handle.is_finished() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            handle.join().map_err(|_| OwnerFailure {
+                message: "runtime owner panicked".into(),
+            })?
+        } else {
+            Err(OwnerFailure {
+                message: "runtime owner already joined".into(),
+            })
+        }
+    }
+}
