@@ -8,7 +8,6 @@
 //! moment. Which words are commands and base verbs is
 //! `cardo_app::RESERVED_NAMES`, the one list no app may take as its name.
 
-mod apps;
 mod args;
 mod author;
 mod batch;
@@ -38,9 +37,7 @@ const USAGE: &str = "\
 cardo --version                       the lattice tag, protocol and commit of this cardo
 cardo [--root DIR] [--text] help [TOPIC | search WORDS]   add a module to a kernel: cardo --text help modules
 cardo [--root DIR] [--text] ls [--all]
-cardo [--root DIR] [--text] apps
 cardo [--root DIR] [--text] map
-cardo [--root DIR] <kernel>[:instance] start [ARGS]
 cardo run [SCRIPT|-] [--timeout S] [--max-output BYTES]  run Python once
 cardo new DIR                         scaffold a declared module (new --help)
 cardo serve DIR [--modules-dir PATH] [--root DIR] [--instance NAME] [--socket PATH]
@@ -74,7 +71,7 @@ streams:
   follow SOURCE [--filter JSON] [--after CURSOR|start] --for SECONDS
   diff --since RECEIPT|REVISION
 the kernel:
-  status | reload | stop [--timeout S] | restart [--timeout S]
+  status | reload | stop [--timeout S]
   calls | cancel CALL                 running long calls and cancellation
   load DIR | unload NAME              a module of types, handlers and programs
   log [--lines N] [--for SECONDS] | perf | conform
@@ -193,11 +190,6 @@ fn globals(argv: impl IntoIterator<Item = String>) -> Result<(Globals, Vec<Strin
             // JSON is the default output, so `--json` asks for what it already
             // gets. Agents reach for it first; accept it and carry on.
             "--json" => {}
-            "start" if rest.len() == 1 => {
-                rest.push(word);
-                rest.extend(words);
-                break;
-            }
             _ => match word.strip_prefix("--root=") {
                 Some(dir) => options.root = Some(PathBuf::from(dir)),
                 None => rest.push(word),
@@ -233,7 +225,6 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
         }
         "ls" => return read::ls(&root, rest),
         "map" => return joints::map(&root, rest),
-        "apps" => return apps::list(&root, rest),
         "deps" => return deps::install(&root, rest),
         "graphs" => return graphs::run(&root, rest),
         "check" => return deps::check(&root, rest),
@@ -254,10 +245,8 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
     };
     // Verbs that read the registry record themselves.
     match verb.as_str() {
-        "start" => return apps::start(&root, &addr, words),
         "status" => return read::status(&root, &addr, words),
         "stop" => return life::stop(&root, &addr, words),
-        "restart" => return life::restart(&root, &addr, words),
         "reload" => return life::reload(&root, &addr, words),
         "log" => return life::log(&root, &addr, words),
         "conform" => return life::conform(&root, &addr, words),

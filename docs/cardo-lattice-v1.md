@@ -312,12 +312,12 @@ As built (T-13566): the hot and warm levels are cardo-app's for every module a k
 |---|---|---|---|
 | **Hot** | Declarations (types, interface files, `implements`), Python handlers, guides and `data/` in a loaded module | Fresh program process, one `registry.reload` | Same pid and incarnation; `generation` rises; stages at the old generation refuse `registry_generation_moved` |
 | **Warm** | A long-running program's file | The kernel stops that program and starts it again (programs v1 §2) | Its operations answer `program_unavailable` until it is back; everything else is untouched |
-| **Cold** | Rust: rules, Rust handlers, the kernel itself | The process restarts (`cardo <mount> restart`, §5.2) | A new `incarnation`; fences answer `stale_session`; subscriptions end and are taken again (`docs/cardo-wire-v3.md` §12) |
+| **Cold** | Rust: rules, Rust handlers, the kernel itself | The process is stopped and its launcher starts it again | A new `incarnation`; fences answer `stale_session`; subscriptions end and are taken again (`docs/cardo-wire-v3.md` §12) |
 
 Rules that hold at every level:
 
 - **A failed change leaves the old thing serving.** A load that fails keeps the running generation; a program that fails to start keeps its operations declared and unavailable; a kernel that fails to start is not live, and its registry record says why (below).
-- **One trigger and one report.** The kernel watches what it loaded, and `cardo <mount> reload` forces the hot and warm paths. A cold change is `cardo <mount> restart`. `cardo <mount> status` answers, for the last change at each level: when, the outcome, and a fix line per violation. Each change also emits one event (`registry.reloaded`, `program.restarted`, or the new incarnation's `kernel.started`) on the kernel's event stream, with the generation or incarnation it produced.
+- **One trigger and one report.** The kernel watches what it loaded, and `cardo <mount> reload` forces the hot and warm paths. A cold change takes effect after stopping the kernel with `cardo <mount> stop` or through its supervisor, then starting it again through its original launcher. `cardo <mount> status` answers, for the last change at each level: when, the outcome, and a fix line per violation. Each change also emits one event (`registry.reloaded`, `program.restarted`, or the new incarnation's `kernel.started`) on the kernel's event stream, with the generation or incarnation it produced.
 - **A cold failure is reported from the registry record, because there is no kernel to ask.** Only the holder of the single-instance lock ever writes the record. The builder takes the lock first; a start that does not get it writes nothing, says so on stderr and exits 75, so a duplicate start cannot disturb a serving kernel's record. With the lock held, the builder writes the record before anything else, with `state: "starting"`, and rewrites it as `"serving"` at the ready line or as `"failed"` with `failure: {at, code, message, fix, log}` when start refuses. A record whose pid is gone while still `"starting"` is a start that died without reporting; `log` names where its stderr went. `cardo <mount> status` on a mount that is not live reads the record, prints that state and failure, and exits 75. No event is emitted for a failed cold start, since no stream exists. Liveness is unchanged: a record is live only when its pid holds the lock (§4), so a `"starting"` or `"failed"` record never routes a request.
 - **Saved state is touched by a reload only through a declared migration** (§3.9), in one commit per graph that is in the graph's history. No other reload writes a node. At a cold start nothing new is refused: a node at a `schema_version` the kernel does not declare is unavailable content (semantics §8.2), and `status` counts such nodes per type.
 - **Every kernel gets this from `run`.** Python loaded through `.module(dir)` (earlier `.dir(dir)`) follows the contract with no product code. Python a product starts some other way (its own worker configuration) does not, and moving it under `.module(dir)` is part of that product's conversion.
@@ -529,7 +529,7 @@ Every kernel keeps one record. It writes the record as its first act after takin
 
 - `name` is the mount, and is unique on a node. A second kernel with a live record's name refuses to start, exit 75, as the single-instance lock does today. A kernel that runs several instances names each (`arris:<stem>`, `foundry:<project>`); the part before the colon is the kernel.
 - `dirs` lists the modules loaded, and the kernel rewrites the record when one is loaded or unloaded. `kernel.status` shows the record with the same list also as `modules` (wire 3.10). `cardo deps install` reads it to refuse an install under a live kernel (§3.7).
-- The record also carries `start: {by, argv, cwd}`, where `by` is `start` or `foreground`, so that `cardo <mount> restart` knows how the kernel was started (§5.2).
+- The record also carries launch metadata as `start: {by, argv, cwd}`, where `by` is `start` or `foreground`.
 - A record is live when its pid holds the lock beside its socket. A reader checks that and ignores a stale record; the next start replaces it.
 - `cardo-app` writes and keeps the record, so every kernel gets it without code of its own. Arris's private serve registry is retired by its conversion (§11).
 - The registry is per node. Reaching another node's kernels is the transport's job (ssh, HRC federation), as the ecosystem contract already says.
@@ -575,11 +575,8 @@ This table lists the public command surface, including the explicitly deferred r
 | `cardo <m> resolve ID FIELD` | Follow an address field to the node it names, on whatever mount holds it (§7.1) |
 | `cardo <m> check-addresses [TYPE]` | Where the kernel's addresses point, by destination mount, and each that does not resolve, as `dangling` or `unreachable` (§7.1) |
 | `cardo <m> stop` | Ask the kernel to shut down in order (§9.1) and wait until its lock is released. Sends the built-in `kernel.stop`. |
-| `cardo <m> restart` | Stop, then start again from the record's `start` (§4). A kernel started by `cardo <kernel> start` is run again with the same arguments; any other refuses `restart_unsupported`, with the fix line to stop it and let whatever started it start it again. Waits for `serving`, and prints the failure and its fix line if the record reads `failed`. |
 | `cardo <m> help [TOPIC]` | The kernel's guides (§6.1) |
 | `cardo <m> log [--for SECONDS]`, `perf` | The kernel's log lines and `perf.snapshot` |
-| `cardo apps` | Installed kernels beside live ones (§5.5) |
-| `cardo <kernel> start [ARGS]` | Run an installed kernel's binary and wait for `serving` (§5.5) |
 | `cardo new DIR`, `cardo serve DIR` | Scaffold, serve |
 | `cardo check DIR [--app NAME]` | Validate a module with no kernel running: its manifest (`module.json` or `app.json`), types, and every Python file loaded in a scratch process on the module's interpreter and current environment. Prints one refusal line per violation and exits 1, including `dependencies_not_installed` when `requirements.txt` differs from the installed environment. `--app NAME` applies own-module prefix/provider admission (§3.13). |
 | `cardo deps install DIR` | Build the module's virtual environment from `requirements.txt` (§3.7) |
@@ -611,8 +608,6 @@ This supersedes the selection half of contract `cardo.wire-v2-owner-routing` for
 - **Every operation is reachable.** Use `cardo <mount> op NAME 'ARGS-JSON'`. Read the declaration and examples with `cardo <mount> describe NAME`. For `file_in` and `file_out` values the caller passes or receives the path on the kernel’s filesystem.
 - **Composites are operations.** The kernel serves a composite as one operation, so every client can call it.
 - **Help is the kernel’s.** `cardo <mount> help [TOPIC]` prints the kernel’s guides (§6.1), and `cardo help search` searches them.
-
-- **Starting a kernel is a cardo command.** A kernel's install writes one record, `<root>/state/cardo/apps/<kernel>.json`: `{app, binary, start: {args, instance_from}, description}`. `cardo <kernel> start [ARGS]` runs that binary with the standard arguments and waits for its registry record to say `serving`; `cardo apps` lists installed kernels beside live ones. Set `start.instance_from` to `first_arg_stem` for file-addressed kernels with matching launchers (`crates/cardo-app/src/args.rs#instance_from_path`). An explicit instance overrides the derived name. A declared module may have a record too, with `cardo` as its binary and `serve DIR` as its arguments; it is then started and restarted like any other. One run by hand with `cardo serve DIR` is in the foreground and refuses `restart` (§5.2).
 
 ### 5.6 Python as an operator path
 
@@ -859,7 +854,7 @@ Free to every kernel, with no product code:
 | Area | Provided |
 |---|---|
 | Process | lock, ready line, signals, ordered shutdown, watchdog, panic policy, exit codes |
-| Being found | registry record with start state, protocol version, instance naming (`<kernel>:<instance>`), `stop` and `restart` |
+| Being found | registry record with start state, protocol version, instance naming (`<kernel>:<instance>`), `stop` |
 | Being operated | the protocol 3 wire, per-request owners, discovery, the card, guides |
 | Changing live | the reload contract (§3.6) and its status |
 | Being observed | log location and format, `rpc.request` lines, `perf.snapshot`, `status`, a `health` operation that reports each service, program and feed |

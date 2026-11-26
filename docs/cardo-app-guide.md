@@ -204,7 +204,7 @@ impl cardo_app::Service for Watcher {
 
 ### 3.6 Standard arguments and paths
 
-`--socket PATH`, `--root DIR` and `--instance NAME` are the standard arguments. `--started-by start` is passed only by `cardo <kernel> start` and lands in the record's `start.by`. Every path comes from one root, `~/praesidium/var` unless `--root` names another (`cardo_app::Paths`):
+`--socket PATH`, `--root DIR` and `--instance NAME` are the standard arguments. The product launcher starts its kernel process. For a standalone module, use `cardo serve DIR`. Every path comes from one root, `~/praesidium/var` unless `--root` names another (`cardo_app::Paths`):
 
 | Path | What |
 |---|---|

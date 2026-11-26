@@ -1,4 +1,4 @@
-//! A kernel's lifecycle from the CLI: `stop`, `restart`, `reload`, `log`
+//! A kernel's lifecycle from the CLI: `stop`, `reload`, `log`
 //! and `conform` (design `cardo-lattice-v1.md` §3.6, §4, §5.2).
 
 use crate::args::Words;
@@ -6,16 +6,13 @@ use crate::out::{self, Fail, refusal};
 use crate::registry;
 use cardo_client::Address;
 use cardo_client::cli::Session;
-use cardo_client::cli::{log_path, paths, stop_kernel};
+use cardo_client::cli::{log_path, paths};
 use serde_json::{Value, json};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
-
-const POLL: Duration = Duration::from_millis(100);
 
 /// `cardo <m> stop [--timeout SECONDS]`: sends the built-in `kernel.stop`
 /// and waits until the kernel's lock is released (30 s by default).
@@ -25,174 +22,6 @@ pub fn stop(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
     let timeout = Duration::from_secs_f64(words.seconds_or("--timeout", 30.0)?);
     out::print(&json!(cardo_client::stop(root, addr, timeout)?));
     Ok(())
-}
-
-/// `cardo <m> restart [--timeout SECONDS]`: stops the kernel, then starts it
-/// again from its record's `start` (§4). A kernel `cardo <app> start` ran
-/// (`by: start`) is run again with the same argv in the same directory; any
-/// other refuses `restart_unsupported` before anything is stopped. It waits
-/// for the new record to read `serving`, and refuses with the record's
-/// failure and fix line when it reads `failed` (60 s by default).
-pub fn restart(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
-    let words = Words::parse("restart", words, &["--timeout"], &[])?;
-    words.exactly("restart", &[])?;
-    let deadline = Instant::now() + Duration::from_secs_f64(words.seconds_or("--timeout", 60.0)?);
-    let Some(entry) = registry::read(root, &addr.mount) else {
-        return Err(registry::not_live(&addr.mount, None).into());
-    };
-    let start = &entry.raw["start"];
-    let argv: Vec<String> = start["argv"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|word| word.as_str().map(str::to_string))
-        .collect();
-    if start["by"] != "start" || argv.is_empty() {
-        let by = start["by"].as_str().unwrap_or("foreground");
-        let message = format!(
-            "{} was started by {by}, not by `cardo {} start`, so cardo cannot start it again",
-            addr.mount,
-            addr.app()
-        );
-        return Err(Fail::Refused(refusal(
-            "restart_unsupported",
-            "mount",
-            &message,
-            &format!(
-                "stop it with `cardo {} stop` and let whatever started it ({}) start it again",
-                addr.mount,
-                if argv.is_empty() {
-                    "its launcher".to_string()
-                } else {
-                    argv.join(" ")
-                }
-            ),
-        )));
-    }
-    let previous = json!({"pid": entry.pid, "incarnation": entry.raw["incarnation"],
-        "started_at": entry.raw["started_at"]});
-    if entry.live {
-        stop_kernel(root, addr, deadline)?;
-    }
-    let cwd = start["cwd"].as_str().map(PathBuf::from);
-    // The child's own stdout and stderr, not JSON lines: logging L2 exempts a
-    // `.raw.` file in the app's log directory.
-    let start_log = log_path(root, &entry).with_extension("start.raw.log");
-    launch(
-        root,
-        addr,
-        Launch {
-            argv: &argv,
-            cwd: cwd.as_deref(),
-            deadline,
-            previous,
-            log: &start_log,
-            restart: true,
-        },
-    )
-}
-
-/// Starts a recorded argv and waits on its registry state. Shared by start/restart.
-pub(crate) struct Launch<'a> {
-    pub argv: &'a [String],
-    pub cwd: Option<&'a Path>,
-    pub deadline: Instant,
-    pub previous: Value,
-    pub log: &'a Path,
-    pub restart: bool,
-}
-
-pub(crate) fn launch(root: &Path, addr: &Address, launch: Launch<'_>) -> Result<(), Fail> {
-    let Launch {
-        argv,
-        cwd,
-        deadline,
-        previous,
-        log: start_log,
-        restart,
-    } = launch;
-    if let Some(dir) = start_log.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let output = OpenOptions::new().create(true).append(true).open(start_log);
-    let (stdout, stderr) = match output.and_then(|f| Ok((f.try_clone()?, f))) {
-        Ok((a, b)) => (Stdio::from(a), Stdio::from(b)),
-        Err(_) => (Stdio::null(), Stdio::null()),
-    };
-    let mut command = Command::new(&argv[0]);
-    command
-        .args(&argv[1..])
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr)
-        .process_group(0);
-    if let Some(cwd) = &cwd {
-        command.current_dir(cwd);
-    }
-    let mut child = command.spawn().map_err(|error| {
-        Fail::Refused(refusal(
-            "start_failed",
-            "start.argv",
-            &format!("could not run {}: {error}", argv.join(" ")),
-            "check that the recorded binary still exists, or start the kernel by hand",
-        ))
-    })?;
-    let pid = child.id();
-    loop {
-        if let Some(record) = registry::read(root, &addr.mount)
-            && (record.pid == pid || record.raw["started_at"] != previous["started_at"])
-        {
-            match record.state.as_str() {
-                "serving" if record.live => {
-                    out::print(
-                        &json!({"mount": addr.mount, "restarted": restart, "started": true, "pid": record.pid,
-                        "incarnation": record.raw["incarnation"], "state": "serving",
-                        "previous": previous}),
-                    );
-                    return Ok(());
-                }
-                "failed" => {
-                    let failure = &record.raw["failure"];
-                    let message = format!(
-                        "{} did not start: {}",
-                        addr.mount,
-                        failure["message"]
-                            .as_str()
-                            .unwrap_or("its record reads failed")
-                    );
-                    return Err(Fail::Refused(
-                        json!({"code": failure["code"], "message": message,
-                        "details": {"failure": failure, "violations": [{"path": "mount",
-                            "rule": failure["code"], "message": message, "fix": failure["fix"]}]}}),
-                    ));
-                }
-                _ => {}
-            }
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            let tail = tail_lines(start_log, 5).join(" | ");
-            return Err(Fail::Refused(refusal(
-                "start_failed",
-                "mount",
-                &format!(
-                    "{} exited ({status}) before its record read serving: {tail}",
-                    argv.join(" ")
-                ),
-                &format!(
-                    "read {} and fix what it names, then start the kernel again",
-                    start_log.display()
-                ),
-            )));
-        }
-        if Instant::now() >= deadline {
-            return Err(Fail::Timeout(
-                json!({"mount": addr.mount, "restarted": false, "pid": pid,
-                "reason": "the new kernel's record did not read serving within the time bound",
-                "start_log": start_log}),
-            ));
-        }
-        std::thread::sleep(POLL);
-    }
 }
 
 fn tail_lines(path: &Path, n: usize) -> Vec<String> {
