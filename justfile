@@ -10,6 +10,14 @@ rbuild := `command -v rbuild || echo scripts/rbuild-local.sh`
 mac_debug := "target/aarch64-apple-darwin/debug"
 mac_release := "target/aarch64-apple-darwin/release"
 
+# List available recipes.
+default:
+    just --list
+
+# Run the repository verification gate.
+verify: check
+
+# Check architecture boundaries, formatting, lints, tests, and dependencies.
 check:
     python3 scripts/check_layering.py
     python3 scripts/check_graph_adoption.py
@@ -26,11 +34,15 @@ check:
 # cardo-ui, the UI kernel Loggia starts from ~/.cargo/bin. A running
 # cardo-ui keeps its old binary until `cardo cardo-ui kernel stop`, after
 # which Loggia's supervisor restarts it on the new one.
+
+# Install the CLI, proof driver, and UI reference host.
 install: install-cli install-proof install-ui
 
 # Install the cardo CLI (docs/cardo-lattice-v1.md §5): `cardo <mount> <verb> …`
 # over any protocol 3 kernel, with the wire suite beside it for `conform`,
 # and `cardo serve DIR`'s pinned interpreter (T-13541).
+
+# Install the CLI, Python interpreter environment, and wire conformance suite.
 install-cli prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
     # `cardo --version` names the lattice tag; rbuild's build host has the
     # commit but not the tags, so the tag goes with the tree (build.rs).
@@ -50,6 +62,8 @@ install-cli prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
 # A node's Mable seat runs it when cardo's pin moves for the products (`just
 # node-update ~/.local` to install elsewhere; arguments are positional); nothing
 # triggers it automatically. Refuses a dirty tree and a main that has diverged.
+
+# Fast-forward this node to origin/main and reinstall the CLI.
 node-update prefix=(env_var('HOME') / ".cargo"):
     #!/usr/bin/env bash
     set -euo pipefail
@@ -85,6 +99,8 @@ install-ui prefix=(env_var('HOME') / ".cargo"):
 # and conformance/gate.py runs them all at once, each wire leg on its own
 # served hosts (a cardo leg spreads its classes over several); each leg's
 # output prints whole when it ends, and the run ends with every leg's time.
+
+# Run the reference hosts' protocol and agent effect conformance suites.
 conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -112,6 +128,8 @@ conformance-live:
 # guard tests green with the `redproof` feature built in, then each break
 # against its test: the test must fail on its own class assertion, not on
 # setup. Leaves one <break>.red.log each in `red_logs`.
+
+# Run the store guards and prove each injected failure trips its assertion.
 redproof-store red_logs="var/cardo-store-red":
     #!/usr/bin/env bash
     set -euo pipefail
