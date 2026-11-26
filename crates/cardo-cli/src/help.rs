@@ -1,9 +1,9 @@
 //! Generated cards and local, generation-aware discovery search (§6.3).
-use crate::address::Address;
 use crate::args::Words;
 use crate::out::{self, Fail};
 use crate::registry;
-use crate::session::Session;
+use cardo_client::Address;
+use cardo_client::cli::Session;
 use cardo_runtime::wire3::card;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -44,32 +44,7 @@ pub fn card(s: &mut Session, words: &[String]) -> Result<(), Fail> {
             None
         }
     };
-    // An unqualified multi-owner card enumerates destinations, even when
-    // the kernel declares a default owner (§5.4).
-    if s.addr.owner.is_none() && module.is_none() {
-        let listed = s.read("owner.list", json!({}), None)?.result;
-        if listed["owners"].as_array().is_some_and(|o| o.len() > 1) {
-            let rows: Vec<Value> = listed["owners"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|owner| {
-                    let mut row = owner.clone();
-                    row["address"] = json!(s.at(owner["name"].as_str()));
-                    row
-                })
-                .collect();
-            out::print(&json!({"mount": s.addr.mount, "owners": rows}));
-            return Ok(());
-        }
-    }
-    let owner = s.addr.owner.clone();
-    let args = match &module {
-        Some(module) => json!({"card": true, "module": module}),
-        None => json!({"card": true}),
-    };
-    let result = s.read("registry.discover", args, owner.as_deref())?.result;
-    out::print(&result);
+    out::print(&cardo_client::cli::session_card(s, module.as_deref())?.into_json());
     Ok(())
 }
 

@@ -92,11 +92,23 @@ name = "cardo-cli"
 version = "0.1.0"
 dependencies = [
  "cardo-app",
+ "cardo-client",
  "cardo-core",
  "cardo-execution",
  "cardo-runtime",
- "libc",
  "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cardo-client"
+version = "0.1.0"
+dependencies = [
+ "cardo-app",
+ "cardo-core",
+ "cardo-runtime",
+ "libc",
  "serde",
  "serde_json",
 ]

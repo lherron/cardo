@@ -1,10 +1,9 @@
 //! Live declarations and node data at the joints between apps (§7.1).
 use crate::{
-    address::Address,
     out::{self, Fail, refusal},
     registry,
-    session::Session,
 };
+use cardo_client::{Address, cli::Session};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
@@ -247,7 +246,7 @@ pub fn map(root: &Path, words: &[String]) -> Result<(), Fail> {
         let mut s = match opened {
             Ok(s) => s,
             Err(error) => {
-                mounts.push(json!({"mount":entry.mount,"error":error_value(&error)}));
+                mounts.push(json!({"mount":entry.mount,"error":error_value(&error.into())}));
                 continue;
             }
         };

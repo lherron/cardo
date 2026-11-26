@@ -16,7 +16,7 @@ cardo-core = { path = "../cardo-core" }
 cardo-app = { path = "../cardo-app" }
 cardo-runtime = { path = "../cardo-runtime" }
 cardo-execution = { path = "../cardo-execution" }
-libc = "0.2"
+cardo-client = { path = "../cardo-client" }
 serde_json.workspace = true
 serde.workspace = true
 rusqlite.workspace = true

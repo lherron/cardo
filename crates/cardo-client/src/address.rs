@@ -1,6 +1,6 @@
 //! `<mount>[@<owner>][/<graph>]` (design `cardo-lattice-v1.md` §5.1, §5.4).
 
-use crate::out::Fail;
+use crate::failure::Failure as Fail;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address {

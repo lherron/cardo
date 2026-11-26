@@ -2,13 +2,12 @@
 
 use crate::{
     Globals,
-    address::Address,
     args::Words,
     globals,
     out::{self, Fail},
-    session::Session,
     write,
 };
+use cardo_client::{Address, cli::Session};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
@@ -58,10 +57,10 @@ pub fn run(options: &Globals, address: &Address, words: &[String]) -> Result<(),
             // Confirm its meaning against that catalogue before invoking anything.
             let suffix = words.iter().skip_while(|word| !word.starts_with('-'));
             let Ok((fallback, _)) = globals(suffix.cloned()) else {
-                return Err(error);
+                return Err(error.into());
             };
             if fallback.root.is_none() || fallback.root() == root {
-                return Err(error);
+                return Err(error.into());
             }
             let mut session = Session::open(&fallback.root(), address)?;
             resolved(&mut session, options, words, true)

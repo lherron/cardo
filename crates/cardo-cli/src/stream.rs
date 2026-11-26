@@ -6,9 +6,9 @@
 use crate::args::{self, Words};
 use crate::out::{self, Fail, refusal};
 use crate::registry;
-use crate::session::Session;
-use crate::token::Cursor;
+use crate::token::{self, Cursor};
 use crate::wire::{self, Conn};
+use cardo_client::cli::Session;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -76,7 +76,7 @@ fn subscribe_raw(
 fn with_token(s: &Session, owner: Option<&str>, mut body: Value) -> Value {
     if body["fence"].is_object() {
         let at = body["fence"].clone();
-        body["fence"] = json!(s.token(owner, &at));
+        body["fence"] = json!(token::for_reply(s, owner, &at));
         body["at"] = at;
     }
     body
@@ -319,7 +319,7 @@ pub fn wait(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let mut reads = 0u64;
     let answer = |row: Value, fence: &Value| -> Value {
         json!({"matched": true, "until": until_text, "row": row,
-            "fence": s.token(owner.as_deref(), fence), "at": fence})
+            "fence": token::for_reply(s, owner.as_deref(), fence), "at": fence})
     };
     loop {
         if Instant::now() >= end {
@@ -377,7 +377,7 @@ pub fn wait(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     }
     Err(Fail::Timeout(
         json!({"matched": false, "until": until_text, "timeout_s": timeout,
-        "rows": rows.len(), "reads": reads, "fence": s.token(owner.as_deref(), &fence), "at": fence}),
+        "rows": rows.len(), "reads": reads, "fence": token::for_reply(s, owner.as_deref(), &fence), "at": fence}),
     ))
 }
 
@@ -622,7 +622,7 @@ pub fn diff(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     out::print(
         &json!({"graph": graph, "since": since, "revision": current["revision"],
         "receipts": chosen, "changed": changed,
-        "fence": s.token(owner.as_deref(), &current), "at": current}),
+        "fence": token::for_reply(s, owner.as_deref(), &current), "at": current}),
     );
     Ok(())
 }

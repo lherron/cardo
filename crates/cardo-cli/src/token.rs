@@ -13,42 +13,23 @@
 use crate::out::{Fail, refusal, refused};
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Fence {
-    pub mount: String,
-    pub owner: Option<String>,
-    pub graph: String,
-    pub session: String,
-    /// A whole-graph fence's revision.
-    pub revision: Option<u64>,
-    /// A node-scoped fence's reads, `[{kind: node, id, revision} | {kind: absent, id}]`.
-    pub reads: Option<Vec<Value>>,
+pub use cardo_client::Fence;
+
+pub trait FenceToken {
+    fn encode(&self) -> String;
+    fn decode(token: &str) -> Result<Fence, Fail>;
 }
 
-impl Fence {
-    /// The whole-graph fence a wire `{graph, session, revision}` names.
-    pub fn whole(mount: &str, owner: Option<&str>, wire: &Value) -> Option<Fence> {
-        Some(Fence {
-            mount: mount.into(),
-            owner: owner.map(str::to_string),
-            graph: wire["graph"].as_str()?.into(),
-            session: wire["session"].as_str()?.into(),
-            revision: Some(wire["revision"].as_u64()?),
-            reads: None,
-        })
-    }
+pub fn for_reply(
+    s: &cardo_client::cli::Session,
+    owner: Option<&str>,
+    wire: &Value,
+) -> Option<String> {
+    Fence::whole(&s.addr.mount, owner, wire).map(|fence| fence.encode())
+}
 
-    /// The whole-graph fence after a commit, from its receipt.
-    pub fn after(mount: &str, owner: Option<&str>, receipt: &Value) -> Option<Fence> {
-        Fence::whole(
-            mount,
-            owner,
-            &json!({"graph": receipt["graph"], "session": receipt["session"],
-                "revision": receipt["revision_after"]}),
-        )
-    }
-
-    pub fn encode(&self) -> String {
+impl FenceToken for Fence {
+    fn encode(&self) -> String {
         let mut body =
             json!({"m": self.mount, "o": self.owner, "g": self.graph, "s": self.session});
         if let Some(revision) = self.revision {
@@ -60,7 +41,7 @@ impl Fence {
         format!("f1.{}", base64url(body.to_string().as_bytes()))
     }
 
-    pub fn decode(token: &str) -> Result<Fence, Fail> {
+    fn decode(token: &str) -> Result<Fence, Fail> {
         let bad = || {
             refused(
                 "fence_invalid",
@@ -86,46 +67,6 @@ impl Fence {
             return Err(bad());
         }
         Ok(fence)
-    }
-
-    /// The wire's `args.target`.
-    pub fn target(&self) -> Value {
-        match (&self.revision, &self.reads) {
-            (Some(revision), _) => json!({"fence": {"kind": "whole_graph", "graph": self.graph,
-                "session": self.session, "revision": revision}}),
-            (None, reads) => json!({"fence": {"kind": "node_scoped", "graph": self.graph,
-                "session": self.session, "reads": reads}}),
-        }
-    }
-
-    /// Refuses a token read from another mount, owner or graph than the
-    /// command addresses (§5.4). `owner` is the owner the command resolved,
-    /// `None` when it names none and the kernel picks no default.
-    pub fn check(&self, mount: &str, owner: Option<&str>, graph: &str) -> Result<(), Fail> {
-        let mismatch = |what: &str, token: &str, command: &str| {
-            let message = format!(
-                "the fence was read from {what} {token:?} and this command addresses {what} {command:?}"
-            );
-            Err(Fail::Refused(json!({
-                "code": "fence_mismatch",
-                "message": message,
-                "details": {"fence": {"mount": self.mount, "owner": self.owner, "graph": self.graph},
-                    "violations": [{"path": "--fence", "rule": "fence_mismatch", "message": message,
-                        "fix": format!("read {what} {command} again and pass that read's fence")}]},
-            })))
-        };
-        if self.mount != mount {
-            return mismatch("mount", &self.mount, mount);
-        }
-        if let (Some(token), Some(command)) = (&self.owner, owner)
-            && token != command
-        {
-            return mismatch("owner", token, command);
-        }
-        if self.graph != graph {
-            return mismatch("graph", &self.graph, graph);
-        }
-        Ok(())
     }
 }
 

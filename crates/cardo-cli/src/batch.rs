@@ -10,8 +10,8 @@
 
 use crate::args::Words;
 use crate::out::{self, Fail};
-use crate::session::Session;
-use crate::token::Fence;
+use crate::token::{Fence, FenceToken};
+use cardo_client::cli::Session;
 use serde_json::{Value, json};
 use std::io::Read;
 

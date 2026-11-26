@@ -8,12 +8,6 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 pub const EXIT_OK: u8 = 0;
-pub const EXIT_REFUSED: u8 = 1;
-pub const EXIT_USAGE: u8 = 2;
-pub const EXIT_TIME: u8 = 3;
-pub const EXIT_UNKNOWN: u8 = 7;
-pub const EXIT_NOT_LIVE: u8 = 75;
-
 static TEXT: OnceLock<bool> = OnceLock::new();
 
 /// `--text` was given: print a table instead of JSON.
@@ -100,14 +94,32 @@ impl Fail {
     }
 }
 
-pub fn unknown_effect(error: &Value) -> bool {
-    error["details"]["effect"] == "unknown"
-}
+pub use cardo_client::cli::{
+    EXIT_NOT_LIVE, EXIT_REFUSED, EXIT_TIME, EXIT_UNKNOWN, EXIT_USAGE, refusal, unknown_effect,
+};
 
-/// An error object in the one refusal shape (§6.2), with one violation.
-pub fn refusal(code: &str, path: &str, message: &str, fix: &str) -> Value {
-    json!({"code": code, "message": message, "details": {"violations": [
-        {"path": path, "rule": code, "message": message, "fix": fix}]}})
+impl From<cardo_client::Failure> for Fail {
+    fn from(failure: cardo_client::Failure) -> Self {
+        use cardo_client::Failure;
+        match failure {
+            Failure::Refused(error)
+            | Failure::Transport {
+                error,
+                status: None,
+            } => Self::Refused(error.into_json()),
+            Failure::Usage(message) => Self::Usage(message),
+            Failure::Timeout(status) => Self::Timeout(status),
+            Failure::OutcomeUnknown(error) => Self::Unknown(error.into_json()),
+            Failure::NotLive { status, error }
+            | Failure::Transport {
+                error,
+                status: Some(status),
+            } => Self::NotLive {
+                out: status,
+                error: error.into_json(),
+            },
+        }
+    }
 }
 
 /// [`refusal`] as a [`Fail::Refused`].

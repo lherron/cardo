@@ -47,6 +47,7 @@ pub enum Lost {
 }
 
 /// What one reply carries.
+#[derive(Debug)]
 pub struct Reply {
     pub result: Value,
     pub receipt: Option<Value>,

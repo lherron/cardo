@@ -3,9 +3,8 @@
 //! addresses (design `cardo-lattice-v1.md` §5.1, §5.4).
 
 use crate::address::Address;
-use crate::out::{Fail, refusal};
+use crate::failure::{Failure as Fail, refusal};
 use crate::registry::{self, Entry};
-use crate::token::Fence;
 use crate::wire::{self, Conn, Lost, Reply};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -28,18 +27,20 @@ impl Session {
             other => return Err(registry::not_live(&addr.mount, other.as_ref())),
         };
         entry.check_protocol()?;
-        let conn = Conn::open(&entry.socket).map_err(|error| Fail::NotLive {
-            out: json!({"mount": addr.mount, "live": false, "socket": entry.socket}),
-            error: refusal(
-                "mount_unreachable",
-                "mount",
-                &format!(
-                    "{} holds its lock but its socket {} refused: {error}",
-                    addr.mount,
-                    entry.socket.display()
+        let conn = Conn::open(&entry.socket).map_err(|error| {
+            Fail::transport(
+                refusal(
+                    "mount_unreachable",
+                    "mount",
+                    &format!(
+                        "{} holds its lock but its socket {} refused: {error}",
+                        addr.mount,
+                        entry.socket.display()
+                    ),
+                    &format!("`cardo {} status`, then restart it", addr.mount),
                 ),
-                &format!("`cardo {} status`, then restart it", addr.mount),
-            ),
+                Some(json!({"mount": addr.mount, "live": false, "socket": entry.socket})),
+            )
         })?;
         Ok(Session {
             root: root.to_path_buf(),
@@ -107,7 +108,7 @@ impl Session {
                         "open one with `cardo {at} op graph.open '{{\"graph\": \"NAME\", \"durability\": {{\"mode\": \"none\"}}}}'`"
                     ),
                 };
-                Err(Fail::Refused(
+                Err(Fail::refused(
                     json!({"code": "graph_required", "message": message,
                     "details": {"graphs": graphs, "violations": [{"path": "graph",
                         "rule": "graph_required", "message": message, "fix": fix}]}}),
@@ -124,7 +125,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn envelope_fence(&self) -> bool {
+    pub fn envelope_fence(&self) -> bool {
         self.entry.protocol.is_some_and(|version| version >= (3, 2))
     }
 
@@ -140,7 +141,7 @@ impl Session {
             && fenced
             && !self.entry.protocol.is_some_and(|version| version >= (3, 6))
         {
-            return Err(Fail::Refused(refusal(
+            return Err(Fail::refused(refusal(
                 "protocol_mismatch",
                 "protocol",
                 "the kernel is older than 3.6",
@@ -156,7 +157,7 @@ impl Session {
         if self.entry.protocol.is_some_and(|version| version < (3, 5))
             && members.iter().any(|member| args.contains_key(*member))
         {
-            return Err(Fail::Refused(refusal(
+            return Err(Fail::refused(refusal(
                 "protocol_mismatch",
                 "protocol",
                 "the kernel is older than 3.5",
@@ -166,12 +167,12 @@ impl Session {
         Ok(())
     }
 
-    pub(crate) fn check_target_input(&self, declaration: &Value) -> Result<(), Fail> {
+    pub fn check_target_input(&self, declaration: &Value) -> Result<(), Fail> {
         if !self.envelope_fence()
             && declaration["provider"] != "cardo"
             && declaration["input"]["fields"].get("target").is_some()
         {
-            return Err(Fail::Refused(refusal(
+            return Err(Fail::refused(refusal(
                 "protocol_mismatch",
                 "protocol",
                 "the kernel is older than 3.2",
@@ -192,7 +193,7 @@ impl Session {
         self.call_target(op, args, owner, true, None)
     }
 
-    pub(crate) fn call_target(
+    pub fn call_target(
         &mut self,
         op: &str,
         args: Value,
@@ -201,7 +202,7 @@ impl Session {
         target: Option<Value>,
     ) -> Result<Reply, Fail> {
         match self.conn.call_target(op, args, owner, target) {
-            Ok(reply) => wire::split(reply).map_err(|error| Fail::Refused(self.addressed(error))),
+            Ok(reply) => wire::split(reply).map_err(|error| Fail::refused(self.addressed(error))),
             Err(lost) => Err(self.lost(op, writes, lost)),
         }
     }
@@ -209,15 +210,18 @@ impl Session {
     /// What a request whose reply never came means: unsent is a refusal to
     /// repeat; a write's lost reply is outcome unknown (exit 7); a read
     /// that ran past its wait is a time bound (exit 3).
-    pub(crate) fn lost(&self, op: &str, writes: bool, lost: Lost) -> Fail {
+    pub fn lost(&self, op: &str, writes: bool, lost: Lost) -> Fail {
         match lost {
-            Lost::NotSent(error) => Fail::Refused(refusal(
-                "connection_lost",
-                "",
-                &format!("{op} was not sent to {}: {error}", self.addr.mount),
-                "run the command again",
-            )),
-            Lost::Unanswered(error) if writes => Fail::Unknown(refusal(
+            Lost::NotSent(error) => Fail::transport(
+                refusal(
+                    "connection_lost",
+                    "",
+                    &format!("{op} was not sent to {}: {error}", self.addr.mount),
+                    "run the command again",
+                ),
+                None,
+            ),
+            Lost::Unanswered(error) if writes => Fail::unknown(refusal(
                 "outcome_unknown",
                 "",
                 &format!(
@@ -230,12 +234,15 @@ impl Session {
                 Fail::Timeout(json!({"op": op, "mount": self.addr.mount,
                     "waited_s": self.conn.wait().as_secs_f64(), "reason": error.to_string()}))
             }
-            Lost::Unanswered(error) => Fail::Refused(refusal(
-                "connection_lost",
-                "",
-                &format!("{op}'s reply from {} was lost: {error}", self.addr.mount),
-                "run the command again",
-            )),
+            Lost::Unanswered(error) => Fail::transport(
+                refusal(
+                    "connection_lost",
+                    "",
+                    &format!("{op}'s reply from {} was lost: {error}", self.addr.mount),
+                    "run the command again",
+                ),
+                None,
+            ),
         }
     }
 
@@ -264,10 +271,5 @@ impl Session {
             }
         }
         error
-    }
-
-    /// The fence token for a wire `{graph, session, revision}`.
-    pub fn token(&self, owner: Option<&str>, wire: &Value) -> Option<String> {
-        Fence::whole(&self.addr.mount, owner, wire).map(|fence| fence.encode())
     }
 }

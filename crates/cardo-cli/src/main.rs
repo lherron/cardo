@@ -8,7 +8,6 @@
 //! moment. Which words are commands and base verbs is
 //! `cardo_app::RESERVED_NAMES`, the one list no app may take as its name.
 
-mod address;
 mod apps;
 mod args;
 mod author;
@@ -23,18 +22,15 @@ mod life;
 mod new;
 mod out;
 mod read;
-mod registry;
 mod run;
-mod session;
 mod stream;
 mod token;
-mod wire;
 mod write;
 
-use address::Address;
 use cardo_app::RESERVED_NAMES;
+use cardo_client::Address;
+use cardo_client::cli::{self as registry, self as wire, Session};
 use out::Fail;
-use session::Session;
 use std::path::PathBuf;
 use std::process::ExitCode;
 

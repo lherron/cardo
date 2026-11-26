@@ -1,11 +1,11 @@
 //! Installed app records and starting their binaries (§5.5).
 use crate::{
-    address::Address,
     args::Words,
     life,
     out::{self, Fail},
     registry,
 };
+use cardo_client::Address;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

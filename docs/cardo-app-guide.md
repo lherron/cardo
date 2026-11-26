@@ -68,6 +68,31 @@ A pin move that meets a break not listed here reports it to cardo's forward-fix 
 
 Copy `nonvisual-domain`'s shape for a new kernel crate: declarations, rules and handlers in a library crate the binary composes. The split keeps the kernel testable without a socket.
 
+### 2.1 Live-kernel operations in a product CLI
+
+Pin `cardo-client` at the same revision as the product's other cardo crates.
+It depends on `cardo-app` and is intended for products that already embed a
+kernel. A product CLI can give these functions its own command names and
+choose how to present the returned values and failures.
+
+- `mounts` lists the addressable owners, with an option to include non-live
+  registry records. `status` reports a kernel's state and carries any recorded
+  start failure when a mount is down.
+- `card` returns the whole or module-scoped discovery card, including its
+  rendered text. `describe` returns a single operation or type declaration.
+- `call` invokes a declared operation with JSON arguments and an optional
+  fence. Pass the fence from `query` or `get` directly to `call`.
+- `stop` asks the kernel to shut down and waits for its lock to be released.
+
+Pass a registry root and parse addresses with `Address::parse` using
+`<mount>[@<owner>][/<graph>]`. Match on `Failure` to distinguish a refusal,
+a non-live mount, a transport failure, and a write whose outcome is unknown.
+`exit_code` is available for a caller that wants the developer CLI's codes.
+
+A CLI written in another language can run the `cardo` binary for the same
+verbs and read its JSON and exit code. The binary spells `mounts` as `ls`
+and `call` as `op`.
+
 ## 3. The kernel
 
 ### 3.1 What `run` does, so that no kernel writes it

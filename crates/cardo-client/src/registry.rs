@@ -6,8 +6,8 @@
 //! record written by a kernel at a newer minor version still reads. A
 //! record is live when its pid runs and the lock beside its socket is held.
 
-use crate::out::{Fail, refusal};
-use cardo_app::record::{kernels_dir, lock_path, record_path};
+use crate::failure::{Failure as Fail, refusal};
+use cardo_app::record::{Record, kernels_dir, lock_path, record_path};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 /// The protocol this CLI speaks. `CARDO_CLI_PROTOCOL=MAJOR.MINOR` replaces
 /// it, so the version-skew gate can run a CLI that reports another minor
 /// against a real kernel (design §12 gate 1); nothing else reads it.
-pub fn cli_protocol() -> (u64, u64) {
+fn cli_protocol() -> (u64, u64) {
     std::env::var("CARDO_CLI_PROTOCOL")
         .ok()
         .and_then(|text| {
@@ -48,7 +48,11 @@ impl Entry {
             .as_u64()
             .map(|major| (major, raw["protocol"]["minor"].as_u64().unwrap_or(0)));
         let state = raw["state"].as_str().unwrap_or("serving").to_string();
-        let live = pid != 0 && is_live(pid, &socket);
+        // Use the host record's liveness check when the record matches
+        // this pin. Keep accepting partial records and future state names.
+        let live = pid != 0
+            && serde_json::from_value::<Record>(raw.clone())
+                .map_or_else(|_| is_live(pid, &socket), |record| record.is_live());
         Some(Entry {
             path: path.to_path_buf(),
             raw,
@@ -73,7 +77,7 @@ impl Entry {
     pub fn check_protocol(&self) -> Result<(), Fail> {
         let (major, minor) = cli_protocol();
         let Some((kernel_major, kernel_minor)) = self.protocol else {
-            return Err(Fail::Refused(refusal(
+            return Err(Fail::refused(refusal(
                 "protocol_mismatch",
                 "protocol",
                 &format!(
@@ -111,7 +115,7 @@ impl Entry {
                 ),
             )
         };
-        Err(Fail::Refused(json!({
+        Err(Fail::refused(json!({
             "code": "protocol_mismatch",
             "message": message,
             "details": {
@@ -147,7 +151,7 @@ pub fn is_live(pid: u32, socket: &Path) -> bool {
     pid_runs(pid) && lock_held(socket)
 }
 
-pub fn pid_runs(pid: u32) -> bool {
+fn pid_runs(pid: u32) -> bool {
     // SAFETY: signal 0 checks for the process and delivers nothing.
     let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
     alive || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
@@ -155,7 +159,7 @@ pub fn pid_runs(pid: u32) -> bool {
 
 /// Whether some process holds the single-instance lock beside `socket`.
 /// Probing takes the lock for an instant when it is free.
-pub fn lock_held(socket: &Path) -> bool {
+fn lock_held(socket: &Path) -> bool {
     let Ok(file) = OpenOptions::new().write(true).open(lock_path(socket)) else {
         return false;
     };
@@ -167,31 +171,31 @@ pub fn not_live(mount: &str, entry: Option<&Entry>) -> Fail {
     match entry {
         None => {
             let message = format!("no kernel has a registry record named {mount}");
-            Fail::NotLive {
-                out: json!({"mount": mount, "live": false, "record": null}),
-                error: refusal(
+            Fail::not_live(
+                json!({"mount": mount, "live": false, "record": null}),
+                refusal(
                     "mount_unknown",
                     "mount",
                     &message,
                     "name a live mount from `cardo ls`, or start the kernel",
                 ),
-            }
+            )
         }
         Some(entry) => {
             let message = format!(
                 "{mount} is not live: its record reads {} and pid {} does not hold its lock",
                 entry.state, entry.pid
             );
-            Fail::NotLive {
-                out: json!({"mount": mount, "live": false, "state": entry.state,
+            Fail::not_live(
+                json!({"mount": mount, "live": false, "state": entry.state,
                     "failure": entry.raw["failure"], "record": entry.raw}),
-                error: refusal(
+                refusal(
                     "mount_not_live",
                     "mount",
                     &message,
                     &format!("start {mount} again; `cardo {mount} status` shows why it stopped"),
                 ),
-            }
+            )
         }
     }
 }

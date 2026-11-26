@@ -27,7 +27,7 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 
 | Document | Kind | Code | Grader |
 |---|---|---|---|
-| [cardo-app-guide.md](cardo-app-guide.md) | guide | `crates/cardo-app/**`, `crates/cardo-runtime-tokio/**` | `conformance/embed_suite.py`, `crates/cardo-app/tests/app.rs` |
+| [cardo-app-guide.md](cardo-app-guide.md) | guide | `crates/cardo-app/**`, `crates/cardo-client/**`, `crates/cardo-runtime-tokio/**` | `conformance/embed_suite.py`, `crates/cardo-app/tests/app.rs` |
 | [cardo-code-mode.md](cardo-code-mode.md) | guide | `crates/cardo-cli/src/run.rs`, `crates/cardo-execution/python/cardo/**` | `conformance/code_mode_suite.py` |
 | [decisions.md](decisions.md) | decisions | | |
 

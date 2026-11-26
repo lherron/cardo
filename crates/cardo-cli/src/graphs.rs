@@ -1,12 +1,11 @@
 //! Copy a complete saved graph while both ends are closed, including feed
 //! checkpoint nodes. No kernel needs to be running.
 use crate::{
-    address::Address,
     out::{self, Fail, refusal},
     registry,
-    session::Session,
 };
 use cardo_app::args::{Args, Paths};
+use cardo_client::{Address, cli::Session};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 

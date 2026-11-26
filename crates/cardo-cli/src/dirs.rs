@@ -4,7 +4,7 @@
 //! `cardo` binary its pinned interpreter.
 
 use crate::out::{self, Fail};
-use crate::session::Session;
+use cardo_client::cli::Session;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 

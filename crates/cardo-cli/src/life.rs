@@ -1,11 +1,12 @@
 //! A kernel's lifecycle from the CLI: `stop`, `restart`, `reload`, `log`
 //! and `conform` (design `cardo-lattice-v1.md` §3.6, §4, §5.2).
 
-use crate::address::Address;
 use crate::args::Words;
 use crate::out::{self, Fail, refusal};
-use crate::registry::{self, Entry};
-use crate::session::Session;
+use crate::registry;
+use cardo_client::Address;
+use cardo_client::cli::Session;
+use cardo_client::cli::{log_path, paths, stop_kernel};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -16,62 +17,13 @@ use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(100);
 
-/// The kernel log of the instance a record (or address) names: what
-/// `cardo_app::Paths` gives under `root`.
-pub fn log_path(root: &Path, entry: &Entry) -> PathBuf {
-    paths(
-        root,
-        entry.raw["app"].as_str().unwrap_or(&entry.mount),
-        entry.raw["instance"].as_str(),
-    )
-    .log
-}
-
-fn paths(root: &Path, app: &str, instance: Option<&str>) -> cardo_app::Paths {
-    let args = cardo_app::Args {
-        root: Some(root.to_path_buf()),
-        instance: instance.map(str::to_string),
-        ..cardo_app::Args::default()
-    };
-    cardo_app::Paths::new(app, &args)
-}
-
-/// Waits until no process holds `socket`'s lock; `false` at the deadline.
-fn released(pid: u32, socket: &Path, deadline: Instant) -> bool {
-    while registry::is_live(pid, socket) {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(POLL);
-    }
-    true
-}
-
-/// Sends `kernel.stop` and waits until the lock is released.
-fn stop_kernel(root: &Path, addr: &Address, deadline: Instant) -> Result<Entry, Fail> {
-    let mut s = Session::open(root, addr)?;
-    let entry = s.entry.clone();
-    s.write("kernel.stop", json!({}), None)?;
-    if !released(entry.pid, &entry.socket, deadline) {
-        return Err(Fail::Timeout(
-            json!({"mount": addr.mount, "stopped": false, "pid": entry.pid,
-            "reason": "the kernel still holds its lock at the time bound"}),
-        ));
-    }
-    Ok(entry)
-}
-
 /// `cardo <m> stop [--timeout SECONDS]`: sends the built-in `kernel.stop`
 /// and waits until the kernel's lock is released (30 s by default).
 pub fn stop(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
     let words = Words::parse("stop", words, &["--timeout"], &[])?;
     words.exactly("stop", &[])?;
-    let deadline = Instant::now() + Duration::from_secs_f64(words.seconds_or("--timeout", 30.0)?);
-    let entry = stop_kernel(root, addr, deadline)?;
-    out::print(
-        &json!({"mount": addr.mount, "stopped": true, "pid": entry.pid,
-        "incarnation": entry.raw["incarnation"]}),
-    );
+    let timeout = Duration::from_secs_f64(words.seconds_or("--timeout", 30.0)?);
+    out::print(&json!(cardo_client::stop(root, addr, timeout)?));
     Ok(())
 }
 
@@ -86,7 +38,7 @@ pub fn restart(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail
     words.exactly("restart", &[])?;
     let deadline = Instant::now() + Duration::from_secs_f64(words.seconds_or("--timeout", 60.0)?);
     let Some(entry) = registry::read(root, &addr.mount) else {
-        return Err(registry::not_live(&addr.mount, None));
+        return Err(registry::not_live(&addr.mount, None).into());
     };
     let start = &entry.raw["start"];
     let argv: Vec<String> = start["argv"]
@@ -257,7 +209,10 @@ fn tail_lines(path: &Path, n: usize) -> Vec<String> {
 pub fn reload(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
     Words::parse("reload", words, &[], &[])?.exactly("reload", &[])?;
     let mut s = Session::open(root, addr)?;
-    match s.write("kernel.reload", json!({}), None) {
+    match s
+        .write("kernel.reload", json!({}), None)
+        .map_err(Fail::from)
+    {
         Ok(reply) => {
             out::print(&reply.result);
             Ok(())
