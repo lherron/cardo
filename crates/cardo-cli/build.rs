@@ -4,7 +4,7 @@ fn main() {
         "build.rs",
         "../../scripts/author_help.py",
         "../cardo-core/src/schema.rs",
-        "../cardo-core/src/registry.rs",
+        "../cardo-core/src/registry/declarations.rs",
         "../cardo-app/src/authoring.rs",
         "../cardo-execution/python/cardo",
     ] {

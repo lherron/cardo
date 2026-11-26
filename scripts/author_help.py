@@ -117,7 +117,7 @@ def types():
                  '  example: ' + json.dumps(row['example'], separators=(',', ':')),
                  '  value schema: ' + json.dumps(json_schema(row['example']), separators=(',', ':'))]
         text.extend('  '+f['name']+': '+f['description'] for f in row['keys'] if f['description'])
-    declarations = (ROOT / 'crates/cardo-core/src/registry.rs').read_text()
+    declarations = (ROOT / 'crates/cardo-core/src/registry/declarations.rs').read_text()
     node = re.search(r'pub struct NodeTypeDeclaration \{(.*?)\n\}', declarations, re.S)[1]
     for key in ('validate', 'metadata'):
         description = re.search(r'((?:    ///[^\n]*\n|    #\[[^\n]*\n)*)    pub ' + key + r':', node)[1]
