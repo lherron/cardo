@@ -9,7 +9,7 @@ cardo is a kernel and kernel modules (`decisions.md`, first entry). This spec de
 **In scope:**
 - Two companion crates in the cardo workspace: `cardo-agent-contracts` (the neutral types and traits) and `cardo-agent` (the host executor, the journal, delegated execution, the event bus and the effect wire). Both were extracted from arris with their history (arris `b5763bd`), and the runtime-visible strings from that origin are unchanged: `service_boundary: "arris-agent-host"` and the `arris-host-*` thread names.
 - A JSON-Lines effect wire for direct callers, with a conformance suite (§3).
-- Two consumers. Arris links the crates and calls them in-process. Foundry's kernel serves the effect wire and Foundry's host is its client.
+- Arris links the crates and calls them in-process. The reference host serves the effect wire (§3.6).
 
 cardo runs no agent. These crates govern the *effects* of agent tool calls.
 
@@ -102,7 +102,7 @@ A dispatch token is one-use (`DelegatedExecutionHost::consume`).
 
 **The modes:**
 - **`serial`**: one host-wide slot with a ≤30 s acquire (`SLOT_WAIT`), refused `serial_dispatch_busy` after that. Every Arris descriptor declares it.
-- **`concurrent`** keeps the authorization and one-use state per `action_id`, with no host-wide slot and no acquire wait. Foundry's seat bash (`proc.exec`) declares it: a seat issues bash calls in parallel, and a serial slot would fail a routine second one after 30 s.
+- **`concurrent`** keeps the authorization and one-use state per `action_id`, with no host-wide slot and no acquire wait. Foundry's earlier effect-wire integration used it for `proc.exec` because a seat can issue Bash calls in parallel.
 
 **Identical in both modes:** the admission rule order, one-use consume, the fences and §3.5 recovery. `abandon` settles each action individually.
 
@@ -110,7 +110,7 @@ A dispatch token is one-use (`DelegatedExecutionHost::consume`).
 
 ### 3.4 Delivery
 `action.delivered` means **the declared recipient acknowledged receipt**, not "the host sent it".
-- Each product names its acknowledgment point (Foundry's is in its adoption contract, §4).
+- Each product names its acknowledgment point.
 - Until that point the record stays `DeliveryPending` and is listed by `unresolved`. On the wire, a route-host action is left `DeliveryPending` with no delivery attempt (`DeliveryDirective::Await`).
 
 ### 3.5 Recovery
@@ -150,7 +150,7 @@ A storage marker is never validated or projected as if it were provider output.
 **Reconciliation trigger.**
 - **The effect fact comes from the descriptor.** `reconcile_uncertain` sets the fact from the descriptor's `effect_kind`, exactly as normal execution does (`record_effect_fact`): `NativeMutation` → `committed`, `NativeSave` → `saved`, `ExternalEffect` → `externally_effected`.
 - `HostExecutor::recover` calls `reconcile_uncertain` for every `OutcomeUncertain` record whose descriptor declares a `reconciliation` other than `None`.
-  - The reference host and Foundry's kernel call `recover` at startup, and `action.reconcile` re-triggers one record.
+  - The reference host calls `recover` at startup, and `action.reconcile` re-triggers one record.
   - Arris calls `reconcile_uncertain` itself, in its reset ladder (`arris-codex-adapter`, `lifecycle.rs`).
 - Records whose kind is `None`, or whose lookup does not confirm, stay `OutcomeUncertain` as durable evidence. They are listed and surfaced, and never replayed. A lookup that errors during `recover` leaves the record `OutcomeUncertain` with reconciliation `recovery_failed` and the error as its evidence.
 - They are not aged. They leave only under pressure, and only after an hour unchanged; there is no manual-acknowledge transition.
@@ -173,7 +173,6 @@ A storage marker is never validated or projected as if it were provider output.
   - `proof.scratch_write`, route delegated, serial: a scratch file write keyed by `action_id`, `ReconciliationKind::None`;
   - `proof.scratch_write_concurrent`: the same, with `delegated_dispatch: "concurrent"`.
 
-  This host and Foundry's `proc.exec` exercise the delegated route.
 - **Suite.** `conformance/agent_effect_suite.py` (Python stdlib, black-box over the socket, SIGKILLing the served process where a class says so) plus `conformance/agent_break_proxy.py`, which has one break mode per class.
 
 Classes, each proved **red** under the break proxy:
@@ -201,11 +200,11 @@ Two properties are not wire properties and are covered by Rust tests in `cardo-a
 
 ## 4. Foundry adoption
 
-Foundry's side is `~/praesidium/foundry/architecture/contracts/foundry-cardo-agent-adoption-v1.md`. `foundry-kernel` composes a `cardo_agent::HostExecutor`, calls `recover`, and serves the effect wire of §3 at `agent.sock`; Foundry is a direct caller (§3.1).
+Foundry retired its effect-wire integration and now sends keyed writes through its Cardo kernel. Foundry's `architecture/contracts/foundry-on-lattice-v1.md` documents the receipts and recovery rationale under “Durable write receipts.”
 
 ### 4.4 Delivery and surfacing
 
-Foundry's acknowledgment point (§3.4) and how it surfaces unresolved actions are in that contract, §2.3 and §2.4.
+Foundry reuses the call's correlation key on a resend. A stored receipt returns the previous outcome, and an uncertain write is surfaced to the seat for readback before any retry.
 
 ## 5. Language boundary
 
@@ -213,7 +212,6 @@ Foundry's acknowledgment point (§3.4) and how it surfaces unresolved actions ar
 |---|---|---|
 | `cardo-agent-contracts`, `cardo-agent` | Rust library | cardo workspace |
 | Effect wire v1 | Wire contract for direct callers, graded by a stdlib-Python suite | `cardo/docs/cardo-agent-v1.md` §3 + `conformance/` |
-| Foundry wire client | One TypeScript module, `foundry/host/src/agent.ts` | Foundry. Not a shared package until a second Bun consumer exists. |
 | harness-broker protocol | Existing wire; unchanged | agent-spaces |
 
 ## 6. Rulings on contract drift (Lance, 2026-09-30)
