@@ -1,15 +1,16 @@
 //! Startup contribution and the existing sourced-call bridge for programs.
-use super::{Origin, Refused, lock, violation};
+use super::{Checked, Dirs, Origin, Program, Refused, lock, violation};
 use crate::authoring::ModuleEvent;
 use crate::parts::send;
 use cardo_execution::program::{
-    CallError, ContributionError, Contributions, ProgramCaller, ProgramEvent,
+    CallError, ContributionError, Contributions, ProgramCaller, ProgramEvent, ProgramProcess,
+    ProgramSpec,
 };
 use cardo_runtime::core_adapter::WorkerCall;
 use cardo_runtime::service::{CommandOutcome, DispatchFailure, KernelClient, RequestOutcome};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -249,4 +250,97 @@ pub(super) fn log_loaded(name: &str, origin: Origin, generation: &Value) {
             "name": name, "origin": origin.name(), "generation": generation,
         }),
     );
+}
+
+impl Dirs {
+    /// Starts `programs/<stem>.py` under the supervisor; `updated` is
+    /// called on each of its state changes.
+    pub(super) fn start_program(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        dir: &Path,
+        (stem, source): (&str, Vec<u8>),
+        checked: &Checked,
+        (origin, loaded): (Origin, Arc<std::sync::atomic::AtomicBool>),
+        updated: impl Fn() + Send + Sync + 'static,
+    ) -> Option<Program> {
+        let client = client.owner_client()?;
+        let pin = self.interpreter(dir).ok()?;
+        let name = &checked.name;
+        let identity_provider = if self
+            .options
+            .modules_dir
+            .as_ref()
+            .is_some_and(|root| dir.parent() == Some(root))
+        {
+            self.provider_name(name, dir)
+        } else {
+            name.clone()
+        };
+        let (entry, python_path, provider) = match stem.strip_prefix("entry:") {
+            Some(entry) => (
+                entry,
+                dir.to_owned(),
+                format!("{identity_provider}.entry.{entry}"),
+            ),
+            None => (
+                stem,
+                dir.join("programs"),
+                format!("{identity_provider}.{stem}"),
+            ),
+        };
+        let config = json!({"socket": self.socket, "mount": self.mount, "dir": dir,
+                            "directory": name, "program": stem, "ledgers": self.ledgers.config(name),
+                            "app": self.own_app(dir), "definitions": checked.definitions(),
+                            "reserved": self.options.reserved});
+        let deadlines = checked
+            .interfaces
+            .program_deadlines
+            .iter()
+            .map(|(name, deadline)| (name.clone(), deadline.unwrap_or(self.options.worker_call)))
+            .collect();
+        let credentials = self.credentials.clone();
+        let identity = checked.module_identity();
+        let module = name.clone();
+        let discovery = client.clone();
+        let process = ProgramProcess::start_scoped(
+            ProgramSpec {
+                contributions: Some(contribute(
+                    client,
+                    self.staged_programs.clone(),
+                    (provider, name.clone()),
+                    deadlines,
+                    Some((dir.to_path_buf(), self.mount_name().into())),
+                )),
+                worker: pin.worker("cardo.program", &[python_path]),
+                entry: entry.into(),
+                config: Arc::new(move |_| Ok(config.clone())),
+                initial_restarts: 0,
+                alive_within: self.options.alive_within,
+                stop_grace: self.options.stop_grace,
+                updated: Arc::new(updated),
+            },
+            stem.starts_with("entry:").then(|| dir.to_owned()),
+            move |config| Box::new(credentials.issue(config, &identity, None)),
+            move |event| {
+                log_process(&module, event);
+                if event.state == "running"
+                    && !loaded.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    let generation =
+                        super::send(&discovery, "registry.discover", json!({"protocol":3}))
+                            .map(|catalog| catalog["generation"].clone())
+                            .unwrap_or(Value::Null);
+                    log_loaded(&module, origin, &generation);
+                }
+            },
+        );
+        Some(Program {
+            name: stem.into(),
+            process,
+            last: json!({"state": "starting"}),
+            refusal: None,
+            source,
+        })
+    }
 }
