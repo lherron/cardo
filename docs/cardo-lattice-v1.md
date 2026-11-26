@@ -1,6 +1,6 @@
 # cardo lattice v1: kernels extend cardo, one CLI, discovery as the help
 
-Status: canonical design, complete. Every gate of §12 passed and every product in §11 is on protocol 3; protocol 2 was retired at `151f93f` (2026-11-19). The current protocol is 3.10 (§10); products pin `lattice-v1.1` or `lattice-v1.2`. Sections 0–15 describe the contract and its current boundaries; Appendix A preserves revision history and Appendix B records the protocol-3.0 gates. The wire contract is `cardo-wire-v3.md`; the Rust and module authoring paths are in `cardo-app-guide.md`.
+Status: canonical design, complete. Every gate of §12 passed and every product in §11 is on protocol 3; protocol 2 was retired at `151f93f` (2026-11-19). The current protocol is 3.10 (§10); products pin `lattice-v1.1` or `lattice-v1.2`. The wire contract is `cardo-wire-v3.md`; the Rust and module authoring paths are in `cardo-app-guide.md`.
 
 Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
 
@@ -35,7 +35,7 @@ This spec changes core semantics in one place, named in §15: a registry reload 
 
 ### 0.1 The six product claims
 
-Each is a gate in §12. Nothing else in this spec is gated. They are in the order the campaign can prove them (§14).
+Each is a gate in §12. Nothing else in this spec is gated.
 
 1. A `cardo` CLI and a kernel one minor protocol version apart work together; a major version apart refuse with one line that says which side to move.
 2. **Growth.** Something starts as one handler in a module loaded into a running kernel, gains a type, changes that type, gains a program, and moves to another kernel, with its graphs intact and its operations' names unchanged throughout.
@@ -329,7 +329,7 @@ The conformance suite grades the hot and warm levels on the reference kernel and
 
 ### 3.7 Python dependencies
 
-**RULED (Lance, 2026-11-15):** installing packages is an explicit step. A kernel never builds or deletes an environment; it only reads one. **RULED (Lance, 2026-11-15, r14):** each module has one environment and one handler process of its own. This replaces the same day's ruling of one environment per kernel, which did not survive a kernel being several modules (Appendix A, r14).
+**RULED (Lance, 2026-11-15):** installing packages is an explicit step. A kernel never builds or deletes an environment; it only reads one. **RULED (Lance, 2026-11-15, r14):** each module has one environment and one handler process of its own. This replaces the same day's ruling of one environment per kernel, which did not survive a kernel being several modules.
 
 cardo's own Python package is standard library only. A module that needs other packages lists them in `requirements.txt`, in pip's format. This holds for any module, loaded into a kernel with or without Rust or served alone.
 
@@ -344,7 +344,7 @@ cardo's own Python package is standard library only. A module that needs other p
 
 ### 3.7.1 Shipped environments for product packages
 
-**RULED (Lance, 2026-11-16):** "Own directories run in one environment shipped by the product installer, independent of the data root; third-party directories keep one each." This amends his ruling of 2026-11-15 (r14, Appendix A (r14) item 1) for a kernel's own modules (§3.13) and for nothing else. His other ruling of that day stands: a kernel never builds or deletes an environment; it only reads one.
+**RULED (Lance, 2026-11-16):** "Own directories run in one environment shipped by the product installer, independent of the data root; third-party directories keep one each." This amends his ruling of 2026-11-15 (§3.7) for a kernel's own modules (§3.13) and for nothing else. His other ruling of that day stands: a kernel never builds or deletes an environment; it only reads one.
 
 - An own module's handler process, programs and long calls start from the kernel's interpreter pin: what the binary gives `App::python`, or its `runtime.json` by default (programs v1 §3). That is the environment the product's installer prepared. cardo's package directory is first on the path, as for any module. Nothing under `<root>/state/<module>/` is read or needed for its packages, and `cardo deps install` plays no part.
 - **The installer records what it installed.** For each own module with a `requirements.txt`, the product's installer leaves a copy of that file, as `<module name>.txt`, in one directory of records. The kernel names that directory with an opening beside `.own_module()`; by default it is `own-requirements/` beside the binary's `runtime.json`. Writing the copies is the installer's step, after its package install succeeds. A kernel only reads them.
@@ -535,13 +535,13 @@ Every kernel keeps one record. It writes the record as its first act after takin
 
 ## 5. The `cardo` CLI
 
-As built (T-13539): the crate `cardo-cli`, binary `cardo`, with addressing, `ls`, the base verbs, fence tokens, `stop`, `restart` and the protocol check; `docs/cardo-cli.md` says what each prints and which verbs later tasks add.
+Install the operator with `just install-cli`. Use `cardo help` for the base card, `cardo <mount> --help` for generated commands, and `cardo <mount> help` for the kernel's guides.
 
 ### 5.1 Rules
 
 - **Every command names its mount.** There is no current kernel, no `cardo use`, and no environment variable that selects one. `cardo <mount> <verb> …`.
 - **The full address is `<mount>[@<owner>][/<graph>]`** (§5.4). `@<owner>` is required when the kernel has several owners and no default; `/<graph>` is required when the addressed owner serves more than one graph.
-- **Output is one JSON object on stdout**, the wire's result, with `--text` for a table. Exit codes: 0 ok, 1 refused (the refusal on stdout), 2 usage, 3 a wait, watch or run ended on its time bound, 4 a script run by `cardo run` raised (§5.7), 7 outcome unknown (the reply to a write was lost), 75 no such live mount.
+- **Output is one JSON object on stdout**, the wire's result, with `--text` for a table. Exit codes: 0 ok, 1 refused (the refusal on stdout), 2 usage, 3 a wait, watch or run ended on its time bound, 4 a script run by `cardo run` raised (§5.7), 7 outcome unknown (the reply to a write was lost; read back before repeating), 75 no such live mount.
 - **A fence comes from a read.** Every read prints a `fence` token. A write takes `--fence TOKEN`; the token carries the mount, graph, session and either the revision or the reads. A token from another mount or graph is refused `fence_mismatch` by the CLI before anything is sent. There is no flag that means "whatever is current".
 - **The CLI holds no kernel code.** Every kernel-specific word it prints comes from that kernel's discovery at that moment.
 
@@ -613,7 +613,7 @@ The CLI holds no kernel code, and a kernel still gets a CLI surface of its own. 
 - **Every operation is a subcommand.** `cardo <mount> <operation> [--flag value …]`: the operation name with dots as spaces (`scenario.add_node` is `cardo arris:roadmap scenario add-node`). A first segment equal to the kernel's name is dropped (`notes.archive` is `cardo notes archive`), unless what remains would begin with a base verb of §5.2, in which case the full name is kept (`notes.status` is `cardo notes notes status`). The rule depends only on the operation's own name, so adding an operation never renames another's command. Flags are the top-level fields of the input schema, typed from it: a boolean is a switch, an array repeats, an object or map takes JSON. `--help` on any level prints the description, the flags with their descriptions, and the declared examples in this form. `cardo <mount> op NAME JSON` stays as the raw form.
 - **Files in and out.** Two schema kinds, `file_in` (in an input schema) and `file_out` (in an output schema). The value is a path on the kernel's filesystem, which on one node is the operator's own: the CLI sends `{"path": <absolute>}` for a `file_in`, and for a `file_out` copies or moves the returned file to `--out`. This is what lets `import-svg IN.svg` and `render --out page.png` be operations. Sending a file's content over the wire is for a kernel on another node, which is a known gap (§13.1).
 - **Composites are operations.** A command that does several things (Arris's deliver: save, reopen, render, compare) is one operation the kernel serves, so every client gets it. The CLI never runs a kernel's recipe.
-- **Starting a kernel is a cardo command.** A kernel's install writes one record, `<root>/state/cardo/apps/<kernel>.json`: `{app, binary, start: {args, instance_from}, description}`. `cardo <kernel> start [ARGS]` runs that binary with the standard arguments and waits for its registry record to say `serving`; `cardo apps` lists installed kernels beside live ones. A declared module may have a record too, with `cardo` as its binary and `serve DIR` as its arguments; it is then started and restarted like any other. One run by hand with `cardo serve DIR` is in the foreground and refuses `restart` (§5.2). So `cardo arris start diagram.arris.json --gui` replaces `arris serve diagram.arris.json --gui`, and a product needs no CLI of its own. A product may still ship a binary name that is a thin alias for `cardo <kernel> …`.
+- **Starting a kernel is a cardo command.** A kernel's install writes one record, `<root>/state/cardo/apps/<kernel>.json`: `{app, binary, start: {args, instance_from}, description}`. `cardo <kernel> start [ARGS]` runs that binary with the standard arguments and waits for its registry record to say `serving`; `cardo apps` lists installed kernels beside live ones. Set `start.instance_from` to `first_arg_stem` for file-addressed kernels with matching launchers (`crates/cardo-app/src/args.rs#instance_from_path`). An explicit instance overrides the derived name. A declared module may have a record too, with `cardo` as its binary and `serve DIR` as its arguments; it is then started and restarted like any other. One run by hand with `cardo serve DIR` is in the foreground and refuses `restart` (§5.2). So `cardo arris start diagram.arris.json --gui` replaces `arris serve diagram.arris.json --gui`, and a product needs no CLI of its own. A product may still ship a binary name that is a thin alias for `cardo <kernel> …`.
 - **Help is the kernel's.** `cardo <mount> help [TOPIC]` prints the kernel's guides (§6.1), and `cardo help search` already covers them.
 
 Not offered: code a kernel ships that runs inside the `cardo` process, and per-kernel output formatting beyond `--text`'s table. A kernel that wants a richer client writes one; it is a convenience, and §8 still requires that everything be reachable without it.
@@ -685,9 +685,9 @@ print(done.value)                                  # results exist after the blo
 - This is how a client offers a transaction its author can read. The client keeps the list of calls made so far. Each step sends the whole list with `dry_run` and reads the answer; the commit is the same list sent once without it, under the same fence. The kernel holds nothing between requests that a client depends on.
 - It rests on one rule, which r24 states for every handler: **a handler is a function of the candidate it is given and its arguments.** One that mints ids from anything else (a counter outside the graph, the clock, randomness) takes them as arguments, provisioned by the caller (`ids.provision`). A handler that mints ids from the candidate alone, as Arris's do, replays to the same ids with no provisioning.
 - A wire client still never sends raw edits on a type that only operations write. A dry run answers what calls would do; it does not turn a client into the author of edits.
-- **A prefix cache, as an optimisation only.** Plain replay runs 1 + 2 + … + n handler calls for a block of n, which is visible when a call is slow (Arris measured its layout at 0.4 s and its declare at 2 s). The kernel may keep the candidate of a connection's last dry run, keyed by the fence and the exact list of calls it was built from. A dry run or a commit on that connection whose list begins with that exact list resumes from the kept candidate and runs only the calls after it; anything else replays from the committed graph. There is one entry per connection. The kernel drops it whenever it likes, and always when anything changes what a fresh candidate of that graph would be: a commit, undo or redo, a close, a registry reload, `ids.provision` on that graph, and any write that is not a dry run, whether or not it commits, since a write that refuses may already have reserved ids (as built: the graph's kept candidates are dropped before such a command can reach the allocator) (provisioning reserves ids without moving the revision, so a kept candidate could hold an id a fresh one would no longer mint; Appendix A, r25).
+- **A prefix cache, as an optimisation only.** Plain replay runs 1 + 2 + … + n handler calls for a block of n, which is visible when a call is slow (Arris measured its layout at 0.4 s and its declare at 2 s). The kernel may keep the candidate of a connection's last dry run, keyed by the fence and the exact list of calls it was built from. A dry run or a commit on that connection whose list begins with that exact list resumes from the kept candidate and runs only the calls after it; anything else replays from the committed graph. There is one entry per connection. The kernel drops it whenever it likes, and always when anything changes what a fresh candidate of that graph would be: a commit, undo or redo, a close, a registry reload, `ids.provision` on that graph, and any write that is not a dry run, whether or not it commits, since a write that refuses may already have reserved ids (as built: the graph's kept candidates are dropped before such a command can reach the allocator) (provisioning reserves ids without moving the revision, so a kept candidate could hold an id a fresh one would no longer mint).
 - A dry run keeps its candidate only after all stage checks pass, including provider checks (§3.15). A refusal keeps nothing. The cache saves handler calls, never check results: a resumed request finishes a new stage over the whole candidate and reruns the type and host-prepared checks for its created and changed nodes.
-- **The deadline counts the whole list** (Appendix A, r25–r26). The kept candidate carries the time its calls took to run. A request that resumes from it starts its deadline with that time already spent, so the bound applies to the list and not to the new calls alone: a list whose calls have taken longer than `batch_seconds_max` in total refuses `batch_timeout` on a hit, as it would on a replay or as a queued batch. What the cache saves is the author's waiting, not the bound.
+- **The deadline counts the whole list**. The kept candidate carries the time its calls took to run. A request that resumes from it starts its deadline with that time already spent, so the bound applies to the list and not to the new calls alone: a list whose calls have taken longer than `batch_seconds_max` in total refuses `batch_timeout` on a hit, as it would on a replay or as a queued batch. What the cache saves is the author's waiting, not the bound.
 - **`batch_timeout` is not a repeatable outcome, with the cache or without it.** The deadline is wall time. The same list sent twice to a kernel with no cache can finish in 28 seconds once and pass 30 the next time, because the machine was busier; nothing in this design makes a handler's duration deterministic and nothing will. So a list near its deadline may succeed when it resumes from a kept candidate and refuse when it replays, or the reverse, exactly as two plain replays may differ. A client treats `batch_timeout` as it does for any batch: the block is too long for one request.
 - With those rules a hit and a replay that both finish give the same answer: the same `results`, `changed` and refusals other than `batch_timeout`. Conformance grades that by running one sequence with the cache and again with it disabled, with calls far inside the deadline.
 - **What a dry run does not promise.** Its answer is true of the graph at that moment. An id that cardo itself mints for a natural-key upsert can differ at the commit if ids were provisioned on that graph in between; the fence does not cover provisioning. A client whose later call names a node an earlier call created passes that id in as an argument (provisioned, or derived from the candidate by the handler's own rule, as Arris does) rather than reading one cardo minted in a dry run.
@@ -962,7 +962,7 @@ Rust unfenced `Call` includes `registry: Option<Arc<RegistrySnapshot>>`. App-bac
 
 The pieces `run` is made of are public in `cardo_app::parts`: the lock, the record, the wire handle, the owner. `run` is written over them, so there is one implementation. A product that cannot give cardo its lifecycle composes them itself. The owner it builds takes the same openings an `App` does (handlers, including unfenced and long ones, rules, a module), so an embedder writes no dispatch adapter. The parts install no signal handlers and never exit the process; every start step returns its error; the wire is a handle the embedder stops and joins from its own runtime, tokio included; teardown runs in the order the embedder calls it; and the parts may be started and stopped more than once in one process (a plugin loaded into a game engine). It inherits nothing, so the conformance suite grades it on every policy an `App` would have given it: the registry record and its states, the reload contract, the standard operations (`status`, `health`, `perf.snapshot`), §8's surface rules, the log line shape. A product either inherits a policy or proves it.
 
-The task that builds `cardo-app` first reads why four products bypassed `CoreAdapter` and records it (done: `bypass-reasons.md` in T-13564's artifact directory; Appendix A (r16) lists what it changed). A reason the openings do not answer is a flaw in the openings; dropping down is for a product that needs it, not for one the framework failed.
+The task that builds `cardo-app` first reads why four products bypassed `CoreAdapter` and records it (done: `bypass-reasons.md` in T-13564's artifact directory). A reason the openings do not answer is a flaw in the openings; dropping down is for a product that needs it, not for one the framework failed.
 
 ### 9.5 Derived work
 
@@ -1062,7 +1062,7 @@ There is no request-log hook. The runtime's structured `rpc.request` line has `l
 Each is that product's own spec and task, owned by its Mable seat. This spec fixes only what cardo requires of them. Every product moves to protocol 3, writes the registry record and passes the surface rules of §8. A product either **extends** (its `main` is `App…run()`, §9) or **embeds** (it keeps its lifecycle and composes `cardo_app::parts`, §9.4, and is graded on every policy it did not inherit). The table of dispositions, with confidence and owner seats, is `product-dispositions.md` in T-13535's artifact directory; it is provisional until the bypass study (§9.4) and each product's seat confirm.
 
 - **Arris: extends.** Its own requests become declared operations with typed arguments; `history.undo` and its kin are dropped for the base operations; refusals take §6.2's shape; the revision shift goes. Layout, findings, fix and deliver become operations its kernel serves, so they are reachable without `arris_client`. Its serve registry, attach resolution and help index are replaced by §4 and §6. Boards stay Arris's: a board is an Arris graph of frames.
-- **jobhunt: extends, first.** At about 150 lines it is the first conversion, straight after `cardo-app` (§14), because a real product is the test of the openings. Later a candidate to become a declared module.
+- **jobhunt: extends, first.** At about 150 lines it is the first conversion, straight after `cardo-app`, because a real product is the test of the openings. Later a candidate to become a declared module.
 - **The praesidium kernel and `prae`: extends.** `prae` stays: it is the platform's agent surface and carries identity and authority that the generic CLI does not.
 - **Foundry: extends.** Today one process serves one socket per project; whether its projects become owners or instances is Foundry's call.
 - **signal-pipeline: extends**, as a Rust binary; its projector is Rust, so it is not a declared module.
@@ -1073,7 +1073,7 @@ Each is that product's own spec and task, owned by its Mable seat. This spec fix
 
 ## 12. Gates
 
-One per claim of §0.1. Each is a script in the artifact directory of the task that proves it (§14), with its result beside it, run against the installed binaries. Each has a falsification run.
+One per claim of §0.1. Each is a script in the artifact directory of the task that proves it, with its result beside it, run against the installed binaries. Each has a falsification run.
 
 1. **Version skew.** CLI 3.1 against kernel 3.0 and the reverse both work; 3 against 2 refuses with the fix line. The skewed kernels are test fixtures.
 2. **Growth.** Against the running reference kernel, in order: a module with one handler is loaded and its operation answers; it gains a type and a node of it is written; the type gains a required field under a raised `schema_version` with a migration, and the node is rewritten in one commit; it gains a `requirements.txt` and, after unload, install and load, a handler that imports the package answers; it gains a program whose operation answers; it is unloaded and loaded into a second reference kernel with its graph moved. Passes when the first kernel's pid never changes, every node written is readable at the end, and each operation's wire name is the same before and after the move. Falsified twice: the same type change with the version kept, and with the version raised and no migration, must each be refused with the node intact, and a file with an unannotated parameter must leave the old generation serving.
@@ -1129,29 +1129,6 @@ Known gaps this version does not close, named so that nothing is built around th
 - **Other nodes.** The registry, `cardo map` and a feed from another kernel see one node. Reaching a kernel on another node is the transport's job today.
 - **Identity and authority.** The wire carries a `caller` and enforces nothing, so a kernel that must say who may do what carries that itself, as `prae` does. When a second kernel needs it, it becomes cardo's.
 
-## 14. Campaign dependencies
-
-This is the original campaign dependency plan, not current implementation status (the protocol-3.0 checkpoint is in Appendix B): steps that share no files and do not build on each other run side by side, and the campaign's tasks (P-01117) say which. Each task leaves `just check` and `just conformance` green, with protocol 2 still served until step 17.
-
-1. Rename document to graph in the kept crates. Done.
-2. The protocol 3 wire, as a fresh Rust module beside protocol 2.
-3. `cardo-app`: lifecycle, openings, the registry record. cardo's two reference kernels move, and the bypass study is recorded (§9.4).
-4. The first conversion: jobhunt, by its own seat (§11, §12).
-5. The managed store opening.
-6. The `cardo` CLI, core: addressing, the base verbs, fences, `stop` and `restart`, the protocol check. Gate 1, and the owner half of gate 5.
-7. Discovery as the help: descriptions, examples, the map and file kinds, the refusal shape, the card, help search.
-8. The CLI surface a kernel extends: generated subcommands, files, `apps` and `start`, `help`.
-9. Python handlers from a module, for any kernel: `.dir(dir)` and the stock `cardo serve DIR`, `load` and `unload`, `@operation`, a handler process and an environment per module, the reload contract with calls in flight finishing, `cardo check`.
-10. Long operations: a process per call, timeout, cancel, progress, `calls`. Built (T-13557): `cardo_app::calls`, `dir::long`, `Long`, and wire v3 §28.1; graded by `conformance/long_suite.py`.
-11. Ledgers from a module.
-12. Changing a type: the reload check, migrations, `graphs move`. Gate 2.
-13. Live discovery for programs, in both directions.
-14. Joints: the `address` kind, a feed from another kernel, `cardo map`, `resolve`, `check-addresses`. Gate 4.
-15. Code mode. Gate 3.
-16. Product conversions, Arris first. Gate 5. The tag `protocol-3.0` is cut at the first of them.
-17. Retire protocol 2 from cardo and move product profiles out.
-18. The declared module, finished: `rules.py`, `cardo new`. Gate 6.
-
 ## 15. Rulings this spec amends
 
 | Ruling | Change | Agreed |
@@ -1171,234 +1148,3 @@ This is the original campaign dependency plan, not current implementation status
 | cardo-agent v1: the effect authority for agent tool calls | Not an opening. New kernels do effects as idempotent unfenced operations (§3.12); the crates stay for Arris and Foundry until their conversions | proposed here, r12 |
 | Ecosystem contract: an address is ordinary payload | It is a declared schema kind that discovery lists; its value is still not checked against the other kernel at commit (§7.1) | built, T-13560 |
 | Ingest v1 §5, §9: sources are a product's programs | cardo ships one source of its own, another kernel's ledger or query (§7.1) | built, T-13560 |
-
-## Appendix A. Revision history
-
-Historical rationale and review outcomes, not a second contract. Old section references in this appendix refer to the pre-consolidation document; current behavior is in §§0–15. Both appendices keep the vocabulary of their time (§1, RULED 2026-11-20): read "app" as kernel, "directory" as module, "extension" as provider and "verb" as operation where they name a unit or a callable; "lattice" and "latticework" there are the retired picture of cardo.
-
-### Approval chronology (former status paragraph)
-
-Protocol 3.5 completes explicit-save persistence authority, destination locks and guarded close, plus product-sized same-id replacement (wire v3 §8.1; approved T-13695 revision 1, EN-57162, contract record 0fcc0a0), built and tagged `protocol-3.5`; 3.6 and 3.7 followed (§10). Protocol 3.4 adds approved T-13680 revision1 nullable map values (final section below; contract record 85e6e18). Protocol 3.3 added approved T-13679 revision2 inline native initialization. Prior r30, 2026-11-16, approved by Daedalus (contract `cardo.lattice-v1`, record ce55912): a request's fence may sit at the top level of the envelope, so an app's operation may have an input named `target` (§38). Protocol 3.2. r29 proposed it for `graph` too and was rejected on one flaw, which r30 answers. r28, 2026-11-16, approved by Daedalus (contract `cardo.lattice-v1`, record ede9363): an app's own directories run in the environment the product ships (§37), on Lance's ruling of 2026-11-16. No wire change. r27, 2026-11-16, approved by Daedalus (contract `cardo.lattice-v1`, record f5f29f2): three openings found by Arris's provider-directory design (§36), which are protocol 3.1. r26 and everything before it is protocol 3.0, frozen at the tag `protocol-3.0` (c363992). r26, 2026-11-15, approved by Daedalus (contract `cardo.lattice-v1`, record db2ff59): a dry run of a batch (§32), with the corrections of §33 and §34 to r24 and r25, which he rejected. r23 (§31) records fixes inside the approved openings found by the product conversions and needed no review. r22, 2026-11-15, was approved by Daedalus (contract `cardo.lattice-v1`, record 9153c63): the caller reaches a handler, and where a multi-owner app keeps its graphs (§30). r21 was approved before it (record 187472b): two corrections found by the first builders (§29). r20 was approved before it (record ed2ef2c); r19 was rejected on one flaw, which r20 answers (§28). r19: r19 (§9.5, §27) writes the derived-work contract that r16 left as a known gap. r18 is approved by Daedalus (contract `cardo.lattice-v1`, record c5f13e5). r16 (§24) adds what the bypass study found the openings were missing; it was rejected on one flaw, which r17 answers (§25). r17 was rejected on one flaw of its own, which r18 answers (§26). r15 was approved by Daedalus (contract `cardo.lattice-v1`, record 696f6f9). r14 (§22) was rejected on one flaw, which r15 answers (§23). This is the canonical copy. r2 to r5 were approved by Daedalus (contract `cardo.lattice-v1`). r6 (§3.7, §5.6, the `check`, `dir`, `python`, `wait` and `follow` rows of §5.2) and r7 (§5.7, code mode) stand by Lance's ruling of 2026-11-15, which ended review. r8 is one consistency pass after a cold read, made on Lance's go-ahead of 2026-11-15: it removes contradictions between sections and adds the five changes listed in §16. r9 follows a review of the whole design against its goal (§17): it makes the directory the unit of growth (§3.8), adds a rule for changing a type (§3.9) and the joints between apps (§7.1), re-aims the gates and defers the periphery. r10 removes what version 1 has no case for, on Lance's ruling of 2026-11-15 (§18). r6 to r10 carry no Daedalus approval and the approval record does not cover them; r9 was submitted for review, r10 only removes text from it, and r11 answers the three flaws of that review (§19); Daedalus approved r11. r12 adds what an app needs to run work that takes minutes and to keep durable records without Rust (§20), and r13 answers the one flaw of its review (§21).
-
-### A.r8 — former §16 (changed)
-
-Five changes of substance, each mable's recommendation taken on Lance's go-ahead of 2026-11-15:
-
-1. The product claims and gates are re-cut to six, in campaign order, and now cover code mode (§0.1, §12).
-2. One small product, jobhunt, converts straight after `cardo-app`, before the CLI (§11, §14).
-3. Top-level commands and base verbs are reserved, and a generated subcommand's name depends only on its own operation name (§3.1, §5.2, §5.5).
-4. `cardo <mount> stop` and `restart`, with the built-in `kernel.stop` and a `start` member in the registry record (§4, §5.2).
-5. One deadline for a whole queued batch (§5.7).
-
-Consistency fixes: "instance" is a term, and an app has one or more (§1, §2, §4); an app directory is source only and all state is under the root (§3.1, §9.1); the registry record is written first and removed on a clean exit (§4, §9.1); the handler example describes its argument (§3.3); hot reload names what is watched and where `requirements.txt` is compared (§3.5); §11 follows the dispositions and names Loggia as open; §5 is in order and §5.2 lists every command; protocol 3.0 has a freeze point (§10); the build order is the campaign's (§14).
-
-### A.r9 — former §17 (changed)
-
-r9 came from one question: does this design give a lattice that apps grow on and that joins into a latticework? Through r8 it gave a uniform, operable app and cheap growth of behaviour, and it left out how data shape grows, where a new thing starts, and what joins apps. Lance's go-ahead of 2026-11-15 covers these changes:
-
-1. The directory is the unit of growth: it has its own name, is loaded into a running app, and moves to another app or is served alone, unchanged (§1, §3.1, §3.8).
-2. A rule for changing a type: free when no stored node fails, otherwise a declared migration applied with the reload as one commit (§3.5, §3.6, §3.9).
-3. Joints between apps: the `address` schema kind, a feed from another app, `cardo map`, `resolve` and `check-addresses` (§7.1).
-4. The gates are re-aimed: growth and joining are gated, hot add is folded into growth, and the two fresh-agent gates are one (§0.1, §12).
-5. Deferred: stubs, `cardo python` and the tool definitions (§5.2, §5.7, §13.1). Identity and other nodes are named as known gaps.
-
-### A.r10 — former §18 (removed)
-
-Ruled by Lance, 2026-11-15, from mable's list of what version 1 has no case for:
-
-1. `cardo supervise`, `up` and `down` (§2.1), and with them the `supervise` branch of `restart` (§4, §5.2).
-2. The bytes form of file arguments, `file_bytes_max` and `file_too_large`; files are paths on one node (§5.5).
-3. `cli` hints on operations (§5.5). Subcommands are generated from the schema alone.
-4. Numbered Python environments and `deps prune`; an app has one environment, installed while it is stopped (§3.7).
-5. `cardo dev`, `cardo <m> dir` (now in `status`), `.loads(false)`, the `previous_start` member of the start event, and `cardo.generate`.
-
-Kept by the same ruling: the help search index and `discover {since}` (§6.1, §6.3), and all three of `watch`, `wait` and `follow`.
-
-### A.r11 — former §19 (changed)
-
-The three flaws of Daedalus's review of r10 (ruling of 2026-11-15, thread T-13535), each accepted:
-
-1. **An address could not name an owner.** The address value, a feed's app source and `graphs move` now carry the optional `owner` of §5.4, required where a request to that kernel would require it (§1, §3.8, §5.2, §7.1, gate 4).
-2. **The migration contract promised transitions core does not make.** A change stored nodes fail must now raise the type's `schema_version`, and a migration rewrites payload and version together. Unavailable content after an undo and at a cold start then follows from semantics §8.2 as written, and the cold load is not changed (§3.5, §3.6, §3.9, §15, gate 2).
-3. **`cardo map` could not know where an address points.** It now shows feed edges, which declarations name, and the address fields an app declares; destinations are node data and are reported by `check-addresses` (§5.2, §7.1, gate 4).
-
-### A.r12 — former §20 (added)
-
-From a pressure test (Lance, 2026-11-15): could an app start as a small core and build the rest of itself as directories it loads while running, when its work is long-running calls to the outside? The growth half held. Four things were missing, and none is specific to one app:
-
-1. **Long operations** (§3.10): a declared timeout, a process per call, cancel, progress, and a held reply.
-2. **Calls in flight finish across a reload** (§3.6), so a handler is not cut off by a reload it causes.
-3. **Ledgers from a directory** (§3.11): durable append and follow without Rust.
-4. **An effect is an operation** (§3.12): unfenced, idempotent when it must be, recorded in a ledger. `cardo-agent` is not an opening.
-
-Also `app.tools()` (§7), the library half of the deferred tool-definition verb. No gate is added: each is graded by a conformance class with a break mode, in the task that builds it (§14 steps 9 to 11). No app is added to the campaign.
-
-### A.r13 — former §21 (changed)
-
-The one flaw of Daedalus's review of r12 (ruling of 2026-11-15, thread T-13535), accepted: r12 told a short unfenced handler to append to a ledger and then call a write operation, and a short handler that calls its own app waits on the one handler process it is occupying. Now a short handler never calls its own app and is refused `reentrant_call` if it tries, and an operation that must both append and write is a long operation or a program, each in a process of its own (§3.3, §3.10, §3.11). From the same review's commentary: §3.12 and §15 now say that keeping idempotency keys in the managed store is new, not as built.
-
-### A.r14 — former §22 (changed)
-
-From a cold read of r13 end to end, the first since r7. Three rulings by Lance (2026-11-15) and a set of places where §3.8 to §3.12 had not been checked against each other.
-
-Ruled:
-
-1. **One environment and one handler process per directory** (§3.2, §3.3, §3.5, §3.6, §3.7, §3.8, §3.10, §4, §5.2, §9.1, gate 2). r10's one environment per app was written when an app was one directory. With several, two directories' installs overwrote each other, and a directory that needed a package could only be loaded by stopping the app, which broke the growth claim. Now the environment is the directory's, installing it needs only that directory unloaded, and a failed install or a bad import costs one directory and not the app.
-2. **`cardo serve DIR` is built with directory loading**, at step 9 and not last, so the no-Rust path is under test from then on. `rules.py`, `cardo new` and gate 6 stay last (§14).
-3. **Step 9 is three steps**: directory loading, long operations, ledgers (§14).
-
-Made consistent:
-
-4. `unload` says what happens to calls in flight, long calls, programs, feeds and ledgers (§3.8).
-5. A write handler in flight across a reload finishes and is then refused `registry_generation_moved`; only unfenced and read calls return their result (§3.6).
-6. Graph names are not prefixed, so `cardo new` names the first graph after the directory, and the examples follow (§3.1, §4, §6.3, §7.1).
-7. A move carries graphs only (what a graph holds is corrected in §23), in the order unload, move, load, and `graphs move` works on a mount that is not live (§0.1, §3.8).
-8. Rules belong to graphs: a directory's `rules.py` runs for the graphs it lists (§3.4).
-9. A migration's result is checked by the graph's rules before it is applied, and a migration runs whenever a graph is opened, not only at a cold start (§3.9).
-10. A program's provider is `<directory>.<program>` (§7).
-11. A directory may not be named after a base verb (§3.1).
-12. `app.json` and `ledgers/` are watched, and a reload opens or starts what was added (§3.5).
-13. A declared app may have an install record, which is what makes `restart` work for it (§5.5).
-14. The registry record lists `dirs`; the vocabulary table's cells are in the right rows (§1, §4).
-
-### A.r15 — former §23 (changed)
-
-The one flaw of Daedalus's review of r14 (ruling of 2026-11-15, thread T-13535), accepted: r14 said the cursors of feeds stay in the old instance's store when a graph moves. A feed's checkpoint is a `cardo.ingest_cursor` node in its destination graph, committed with that graph's content, so it moves with the graph and could not be left behind without breaking ingest's content-and-cursor rule. §3.8 now says a graph moves whole, checkpoint included; only ledger rows and idempotency outcomes stay; and a feed in another app that read the moved directory's ledger is declared again against the new mount. From the same review's commentary: a `load` holds the install lock from its environment check until the record lists the directory (§3.7).
-
-### A.r16 — former §24 (changed)
-
-The bypass study (T-13564, `bypass-reasons.md`) read the adapters HRC, signal-pipeline, seraxis and Arris wrote in place of `CoreAdapter`. §9.4 says a reason the openings do not answer is a flaw in the openings; these are the reasons, and what each changed.
-
-1. An embedder had to write its own dispatch to get Rust handlers. The parts now take the same openings as an `App`, never exit or take signals, return their start errors, and can start and stop more than once in a process (§9.4).
-2. A product's own arguments had nowhere to go. An Arguments opening (§9.1, §9.2).
-3. seraxis's handlers wait for its simulation loop. A Rust handler with no graph runs on its connection's thread, off the owner, and may block (§9.2). Not a held reply: the study showed blocking is enough.
-4. Three products rewrote the cancelled and timed-out answers to say the work may still complete. `effect: none | unknown` on both (§3.10).
-5. Tuning, a clock and the saved-format name were set on `CoreAdapter` and had no opening. Limits, Clock and Format (§9.2).
-6. Arris keeps its window up when a handler panics. A handler's panic refuses that call and leaves the graph as it was (§9.1). Arris's quarantine of the document is not taken up.
-7. The Executor opening has no contract. Named as a known gap, to be closed before Arris converts (§13.1).
-8. Dispositions: signal-pipeline extends as a Rust binary; seraxis splits; HRC embedding and Arris extending are confirmed (§11).
-
-### A.r17 — former §25 (changed)
-
-The one flaw of Daedalus's review of r16 (ruling of 2026-11-15, thread T-13535), accepted: r16 promised that a panicked Rust handler leaves the graph as it was, and rested that on discarding the call's stage. But today's binding hands a handler `&mut Graph`, the live graph, so a handler could stage and commit through it and then panic, and nothing discarded afterwards would undo that commit. r17 closes it at the type: a Rust handler in `cardo-app` is given a read view of its graph and a way to take ids, with no `stage` or `commit`, and changes the graph only through the edits it returns (§9.2). cardo stages and commits those after the handler returns, so there is nothing to undo when it panics (§9.1). The old `OperationBinding` over `&mut Graph` stays inside `cardo-runtime` for cardo's own built-ins and is not what a product's handler is given.
-
-From Arris's Mable seat, asked whether refusing without quarantine is enough (it is, on these conditions), all in §9.1 and §9.3:
-
-1. Nothing of cardo's per-call state is ahead of the graph after a panicked call.
-2. A panic in the product's `Rules` is treated as a panic in the handler.
-3. `handler_panicked` carries the panic's message and source location.
-4. A store write by a handler that then panics is rolled back or reported `effect: unknown`.
-
-### A.r18 — former §26 (changed)
-
-The one flaw of Daedalus's review of r17 (ruling of 2026-11-15, thread T-13535), accepted: r17 released a panicked call's idempotency claim without condition, while also allowing a store write by that call to stay committed. A repeat with the same key would then run the effect a second time, against §3.12 and the rule that a key is released only when no effect landed. r18 ties the claim to the effect (§9.1): it is released only when the effect is `none`, which cardo can say only for an operation on a graph whose call wrote nothing to the store or had its writes rolled back. Otherwise the effect is `unknown` and the claim is kept as uncertain, so a repeat answers `idempotency_uncertain` and runs nothing. An unfenced operation that panics is always in the second case. §9.3 says the same from the store's side.
-
-### A.r19 — former §27 (changed)
-
-r16 named the Executor opening's missing contract as a known gap. Arris's Mable seat, asked for the contract Arris needs, corrected the premise: Arris's derived work does not run through `WorkExecutor` at all but through `cardo-execution`'s evaluation service, started inside its session after each commit. r19 therefore adds a Derived work opening and §9.5, which makes that service part of `cardo-app`, and leaves `WorkExecutor` as a pass-through. The one rule that is new to the code as well as the spec: a job becomes `obsolete` at the commit that outdates it, in that commit's change set, and currentness is one field, the state, never computed on read. Arris computed it lazily and its GUI refetched an outdated job forever (Arris T-13552). It is built as a task of its own before Arris converts (gate 5). Arris's seat read the section before submission; the hook's signature, the product's own invalidation, job diagnostics and the single state field are its corrections.
-
-### A.r20 — former §28 (changed)
-
-The one flaw of Daedalus's review of r19 (ruling of 2026-11-15, thread T-13535), accepted: r19 wrote a job's binding as graph, revision, registry generation and context, and left close and open out of what makes a job obsolete. A graph closed and replaced by another of the same name at the same revision would then share a binding with the old one, and an old job could be joined or succeed for the wrong contents. r20 binds to the whole fence, session included, which is what `cardo-execution` already does and what r19 wrongly shortened, and adds close, open and load to the events that make jobs obsolete (§9.5). From the same review's open question: an older payload is released only by a newer success for the same graph and context.
-
-### A.r21 — former §29 (changed)
-
-Two corrections from the first people to build on r20.
-
-1. **Writes at current** (§9.2). jobhunt's conversion found seven operations that write its graph with no fence from the caller: the nightly harvest records what it observed, and nothing it read beforehand matters. Protocol 2 served these through the wire's `current` map, and protocol 3's wire honours the same map, but `cardo-app` offered it only to an app with several owners. r21 makes it an opening for every app. It adds no wire behaviour: the app, never the client, decides which operations commit at current.
-2. **Retention of derived results** (§9.5). r20 said a late result is kept and readable with `allow_stale`. That was loose wording carried from Arris's seat, who corrected it: `cardo-execution` releases a payload when its job becomes obsolete, and Arris depends on that, since a drag outdates every job before it finishes. The only payload kept is one a product invalidation asks to keep for inspection. §9.5 now says what the crate does.
-
-### A.r22 — former §30 (changed)
-
-1. **The caller reaches a handler** (§3.3, §9.2). The praesidium kernel's seat, planning its move to this design, found no route for the caller it admits to reach a program's handler: with the input schema taken from the signature, a `caller` parameter would be published as something any client can pass. r22 gives every handler a `ctx.caller` outside the schema, and gives a host a Caller opening to set it. cardo still enforces nothing with it; §13.1's known gap on identity and authority stands.
-2. **Where a multi-owner app keeps its graphs** (§9.1). §3.8 requires `graphs move` to work while a kernel is down, and §9.1 named a graph path only for an app with one owner. Found by the task that builds `graphs move`.
-
-
-### A.r23 — former §31 (changed)
-
-1. Product refusals carry an optional JSON object of details beside `violations`.
-   `violations` is reserved; supplying it or a non-object is a programming error
-   reported when constructing the refusal. Rust `Failure::with_details` and Python
-   `Refusal(..., details=None)` share this contract, including long calls.
-2. A graph may be app-written: wire writes, undo and redo refuse `graph_read_only`
-   with a fix explaining that the app writes it itself. In-process writes remain
-   admitted. This is independent of rebuildable ingest-only graphs, whose existing
-   `projection_read_only` rule remains. Status and the card disclose this policy.
-3. The current opening takes the operation and the request's optional graph;
-   returning a graph commits there and returning None refuses as before.
-4. `parts::Record::new` fills the build revision, protocol, process id and start
-   time; App uses it too. Embedders supply their own identity, paths, graphs,
-   directories and start provenance, and can record starting, serving or failure.
-   `cardo_app::REVISION` exports the same revision.
-5. An embedder can disable wire stop with its own fix. `kernel.stop` then refuses
-   `stop_unsupported`; status reports support and the fix. Default stop is unchanged.
-
-Clarification (T-13699): item 1 holds for a Rust graph handler too. Its
-`core::Refusal::InvalidCandidate` carries optional evidence, set with
-`Refusal::with_details` and stored as a validated, immutable `RefusalDetails`.
-A Rust graph refusal reserves three top-level keys: `violations`, generated
-from the refusal's violations; `effect`, cardo's settlement authority; and
-`__cardo_output_violations`, cardo's private output-schema channel. A non-object
-root, a reserved key, or evidence on another variant panics at construction.
-The wire answers the evidence as `details`, with the generated `violations`
-added. Nested values are not inspected, and the fix stays a string. Existing
-directory, `Failure` and Long conversions, admission and effect ordering are
-unchanged. No protocol minor.
-
-### A.r24 — former §32 (changed)
-
-One addition, from Arris's conversion plan.
-
-**A dry run of a batch** (§5.7, §13). Arris's authoring API is a client-side transaction the author reads as they go: each verb answers at once with the id it minted, a layout report or a refusal's fix, and the author's next line depends on it; the whole block commits once, as one revision and one undo step. A queued batch cannot express that, because its results exist only after the block. Splitting the block into several commits would give several revisions, several undo steps and an evaluation at each. Every Arris recipe and agent skill is written the first way, so without this the conversion changes how every agent authors.
-
-Arris asked for the kernel to accept the client's staged edits and to commit them at the end. r24 refuses that shape: it would make a wire client the author of raw edits on types only operations may write. r24 instead adds `dry_run: true` to `graph.batch`: the client carries calls, never edits, and replays them. That needs handlers to be functions of the candidate and their arguments, which they already are in every app built so far, and r24 writes the rule down. A prefix cache keeps replay from re-running a slow call at every step; it is specified so that no client can depend on it.
-
-What this is not: the stage held open that was removed on 2026-09-25. The kernel keeps no transaction, holds no lane between requests, and a kernel that drops its cache at any moment answers the same.
-
-Gates: (1) a dry run of calls A, B, C answers the same `results` as the committed batch does, changes nothing (same fence, same query rows, no receipt, no event), and its `changed` equals the difference the commit then makes; (2) a dry run that would refuse answers the refusal the commit would, with the same `details.call`; (3) with the cache, a sequence of growing dry runs then the commit calls each handler once per new call (counted by the handler), and answers the same `results`, `changed` and refusals as the same sequence with the cache disabled; (4) a commit to the graph from another connection between two dry runs makes the second refuse `stale_revision`, cache or no cache; (5) (r25) a dry run that upserts a new node, then `ids.provision` reserving the id it minted, then the same dry run again: the kernel does not resume from the kept candidate (the handler is called again), and the answer equals a cache-disabled run's; (6) (r26, as built in T-13599) the charge is real: with a small bound, a dry run of [A] where A takes most of the bound succeeds and is kept; a dry run of [A, B] then resumes, B alone fits the bound, and the request refuses `batch_timeout` because the kept time plus B passes it, with A's handler called once across both. A refused dry run keeps nothing. No gate compares a timeout outcome between a cached run and a replay.
-
-### A.r25 — former §33 (changed)
-
-Two corrections to r24's prefix cache, from Daedalus's rejection of it (EN-54843 on T-13535). The dry run itself and the call-list replay are unchanged.
-
-1. **The cache did not track id allocation** (his F1). A candidate copies the graph's issued ids, and an upsert mints from them. `ids.provision` changes that state without moving the revision, so r24's kept candidate could hold `T-1` where a fresh candidate, after someone provisioned `T-1`, would mint `T-2`; committing from the kept one would reach `id_reissued`. r25 drops the cache on `ids.provision` for that graph, and states the general rule: the cache is dropped by anything that changes what a fresh candidate would be. Gate 5. r25 also says plainly what no cache rule can fix: an id cardo mints in a dry run is not promised at the commit across an interleaved provisioning, so a client that needs the id passes it in.
-2. **A hit changed deadline admission** (his F2). r24 kept one deadline per request and ran only the new calls on a hit, so sixteen two-second calls could succeed one at a time with the cache and refuse `batch_timeout` on a replay without it. r25 makes the kept candidate carry the time its calls took and charges it against the deadline of a request that resumes from it. The bound on a list is then the same as for the queued batch of the same calls, cache or no cache. Gate 6. r24's "answer identically" is restated as the same results, changed nodes and refusals; timings are not part of the answer.
-
-### A.r26 — former §34 (changed)
-
-One correction to r25, from Daedalus's second rejection (EN-54866 on T-13535). His F1 was resolved by r25 and is unchanged.
-
-**r25 claimed too much about the deadline** (his F2, remaining). r25 said that charging a kept candidate's time against the deadline means dropping the cache never turns a success into a refusal. That is false, and no rule can make it true: the deadline is wall time, a replayed prefix can take 28 seconds where it took 20 before, and the list then refuses where the cached run succeeded. The same is true of two replays with no cache at all. r26 withdraws the claim instead of adding mechanism. It keeps the charging rule for what it does give (the bound applies to the whole list, so a cache cannot let a list run past it), says outright that `batch_timeout` is not a repeatable outcome, excludes it from the equivalence a hit and a replay are promised, replaces gate 6 with one that tests the charge alone, and lists the repeatable timeout under §13 as unsupported.
-
-Not adopted: a deterministic deadline (counting handler work instead of wall time, or replaying recorded durations). It would be a second clock for one feature, and a client near the deadline has the same remedy either way: a shorter block.
-
-### A.r27–r30 — former §§36–38
-
-r27 added product own-directory identity, metadata and named value checks (protocol 3.1; approved record `f5f29f2`, T-13611). The current contracts are §3.13–§3.15. Its installed acceptance's four cases are own identity, cross-provider metadata across reload/unload, type checks, and host-prepared checks (T-13611 artifact directory).
-
-r28 changed own directories to the product installer's shipped environment on Lance's 2026-11-16 ruling (record `ede9363`, T-13651). The contract is §3.7.1; its installed gates cover a fresh root and absent/different requirements records.
-
-r29 proposed moving both graph and target to the envelope and was rejected. r30 kept graph in args and moved only the fence target, preserving built-ins and legacy clients (record `ce55912`, T-13654). The contract is §5.8; acceptance covers a declared target input through raw wire, CLI, Python and both batch forms, plus legacy/built-in placement and duplicate-fence refusal.
-
-T-13595's refusal, channel-close and feed-health corrections are in §6.2 and §9.2.1. T-13602 and T-13605's generated authoring help and presentation are in §6.4. T-13667's maintained derivation and owner composition are in §9.5.1 and §9.2.2 (approved revision4 `5a3b9f8147f88844b218ef5d7aa9ba02ed0dea60`, write-failure amendment `94aea79e4fbfc6387fb2134200e701d10d0a9afe`). They do not change protocol 3.2.
-
-Protocol 3.3 added inline initialization (T-13679 revision2); protocol 3.4 added nullable map values (T-13680 revision1, record `85e6e18`). See §9.1.1 and §3.3.1. Each immutable minor tag is cut after independent installed grading; `protocol-3.3` remains at `f2ecc35`.
-
-## Appendix B. Gates as run at protocol-3.0 (former §35)
-
-Recorded 2026-11-15 by mable. Protocol 3.0 freezes at the tag `protocol-3.0` (§10), cut on the commit that carries this section; `lattice-v1` names the same commit, because that is the name the product seats were given. From here an addition to the wire is a minor.
-
-| Gate | Result | Where the evidence is |
-|---|---|---|
-| 1. The CLI core | PASS | T-13539 |
-| 2. Changing a type | PASS | T-13559 |
-| 3. Code mode | PASS | T-13547 |
-| 4. Joining | PASS | T-13560 |
-| 5. Arris through cardo | passed 2026-11-18, 16/16, run by mable@cardo on the installed Arris (99c8930d, protocol 3 only) at cardo a17f60f (lattice-v1.1): create, three edits, undo, save and deliver through `cardo arris:g5 …` alone, then a board with frames and no default, an edit to each frame by `@a` and `@b` in its own invocation, and an ownerless command refused `owner_required` with every owner in the fix | `/Users/lherron/praesidium/var/wrkq-artifacts/T-13544/gate5/gate5.sh`, `gate5.result.txt` |
-| 6. A fresh agent | PASS on its second run, after the first run's findings were fixed (T-13602); falsification red on the reading criterion | T-13601, T-13603, T-13604 |
-
-Converted at the tag, by each product seat's own report: jobhunt, signal-pipeline, seraxis (serve and Unity plugin), raspd on three nodes, HRC on three nodes. Not converted: Arris, Foundry, the praesidium kernel (which moves at this tag). Protocol 2 is still served and is retired by T-13544 when they are across.
-
-Afterwards: the praesidium kernel and Foundry moved at `lattice-v1.2` (`6cf2d01`), Arris at `lattice-v1.1` (`a17f60f`), and Loggia went protocol-3 only; protocol 2 was retired from cardo at `151f93f` (T-13544, 2026-11-19).
-
-Built after r22 and inside this tag: the conversion fixes of §31 (T-13595), the embedder conformance suite (T-13596), the batch dry run of §32 to §34 (T-13599), the author help (T-13602).

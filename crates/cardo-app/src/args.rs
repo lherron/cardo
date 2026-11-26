@@ -82,7 +82,7 @@ fn check_instance(name: &str) -> Result<(), String> {
 }
 
 /// The instance name a path's file stem gives (`instance_from:
-/// first_arg_stem`, docs/cardo-cli.md): lowercase ASCII, each run of
+/// first_arg_stem`, docs/cardo-lattice-v1.md §5.5): lowercase ASCII, each run of
 /// characters outside `[a-z0-9-_.]` one `-`, leading characters that are
 /// not a letter or digit dropped and trailing `-` trimmed, so
 /// `My Board.arris` is `my-board`. A product launcher that derives its own

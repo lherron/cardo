@@ -1,5 +1,5 @@
 //! Directories (design `cardo-lattice-v1.md` §3.2, §3.8;
-//! `docs/cardo-cli.md` §8): `cardo serve DIR`, `cardo <mount> load DIR`
+//! `docs/cardo-lattice-v1.md` §3.8): `cardo serve DIR`, `cardo <mount> load DIR`
 //! and `cardo <mount> unload NAME`, and the install step that gives the
 //! `cardo` binary its pinned interpreter.
 

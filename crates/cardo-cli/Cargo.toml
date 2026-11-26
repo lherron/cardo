@@ -1,6 +1,6 @@
 [package]
 name = "cardo-cli"
-description = "The cardo CLI: one binary that operates any protocol 3 kernel from its registry record and discovery (docs/cardo-cli.md)"
+description = "The cardo CLI: one binary that operates any protocol 3 kernel from its registry record and discovery"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

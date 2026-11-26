@@ -1,5 +1,5 @@
 //! `cardo`: one binary that operates any protocol 3 kernel (design
-//! `cardo-lattice-v1.md` §5, `docs/cardo-cli.md`).
+//! `docs/cardo-lattice-v1.md` §5).
 //!
 //! Every command names its mount: `cardo <mount>[@<owner>][/<graph>] <verb>
 //! …`. The mount is found in the kernel registry (§4); there is no current

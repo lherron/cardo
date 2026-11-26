@@ -225,7 +225,7 @@ Beside the base operations of the wire (`docs/cardo-wire-v3.md`), every kernel a
 
 ### 3.10 Testing a kernel
 
-`cardo_app::test::start(app)` runs the whole kernel in the test's process on a scratch root under `/tmp`, and returns once it serves (`Running`: `socket()`, `record()`, `paths`, `stop()`, `wait()`). It installs no signal handlers and prints no ready line. A start that refuses answers `Refused { exit, paths }`, whose `record()` is the failed record. `crates/cardo-app/tests/app.rs` is the example. `cardo <mount> conform` runs the wire suite's socket classes against a served kernel (`docs/cardo-cli.md` §4).
+`cardo_app::test::start(app)` runs the whole kernel in the test's process on a scratch root under `/tmp`, and returns once it serves (`Running`: `socket()`, `record()`, `paths`, `stop()`, `wait()`). It installs no signal handlers and prints no ready line. A start that refuses answers `Refused { exit, paths }`, whose `record()` is the failed record. `crates/cardo-app/tests/app.rs` is the example. `cardo <mount> conform` runs the wire suite's socket classes against a served kernel (`docs/cardo-lattice-v1.md` §5.2).
 
 ### Derived work
 

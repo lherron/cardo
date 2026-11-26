@@ -28,7 +28,7 @@ check:
 # which Loggia's supervisor restarts it on the new one.
 install: install-cli install-proof install-ui
 
-# Install the cardo CLI (docs/cardo-cli.md, T-13539): `cardo <mount> <verb> …`
+# Install the cardo CLI (docs/cardo-lattice-v1.md §5): `cardo <mount> <verb> …`
 # over any protocol 3 kernel, with the wire suite beside it for `conform`,
 # and `cardo serve DIR`'s pinned interpreter (T-13541).
 install-cli prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:

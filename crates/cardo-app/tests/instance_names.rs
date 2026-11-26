@@ -1,5 +1,5 @@
 //! `cardo_app::args::instance_from_path`: the instance a path's file stem
-//! gives under `--instance`'s alphabet (docs/cardo-cli.md, `instance_from`).
+//! gives under `--instance`'s alphabet (docs/cardo-lattice-v1.md §5.5).
 //! Found by Arris stage 8 (T-13710): "My Board.arris" gave an instance the
 //! standard arguments refuse.
 use cardo_app::Args;
