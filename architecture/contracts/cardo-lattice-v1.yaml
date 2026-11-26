@@ -2,7 +2,7 @@ id: cardo.lattice-v1
 kind: contract
 status: active
 owner: cardo
-title: Declared apps, one cardo CLI and protocol 3
+title: Declared apps, Cardo developer tooling and protocol 3
 decision: APPROVE
 decided_by: daedalus
 decided_at: 2026-11-16
@@ -51,6 +51,69 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: developer-cli-r2
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-11-26
+    task: T-14738
+    task_slug: demote-cardo-cli-removals
+    submission: EN-63602
+    draft: r2
+    source: wrkq task T-14738 specification
+    task_specification_etag: 4
+    repository_revision_reviewed: 863269ab5fbea4e948fc13a622ec2de4b233fc22
+    normative_sections: "0, 0.1, 3.6, 4, 5.2–5.5, 6.4, 9.1, 12 and 15 as amended by r2"
+    scope: >-
+      Each product owns its command line, per Lance's 2026-11-26 ruling.
+      Cardo is a developer tool for live kernel inspection and calls,
+      module authoring and conformance. Withdraws claim 5 and its gate for
+      running Arris through Cardo alone. Claim 6 retains build-free module
+      authoring and locates unfamiliar-kernel operation at the wire through
+      the kernel's card and declarations.
+    boundaries:
+      - >-
+        Remove generated operation subcommands and their per-command help,
+        CLI file argument and result translation including --out, apps,
+        installed-kernel start and its install records, and mount restart.
+        A removed command exits 2 with usage. Raw op, describe, guide help,
+        stop and the other developer verbs remain.
+      - >-
+        Mounted --help retains the section 6.4 response and renders op NAME
+        with JSON arguments and the declared examples, including a fence
+        for graph-fenced operations. Its base verbs reflect the retained
+        commands. The reload_unsupported fix points to stopping the kernel
+        and starting it again through its launcher. Cold restart retains
+        the existing lifecycle and wire conformance expectations.
+      - >-
+        Protocol 3.11, discovery, kernel cards, file_in and file_out path
+        schemas, and the module and interface admission rules are unchanged.
+        The shared reserved-name list still reserves apps, start and restart.
+        The cardo-client library is unaffected.
+      - >-
+        The installed-kernel start, apps and restart removal lands after the
+        Arris owner confirms board startup, install records and the
+        launcher_restart conformance leg have been migrated or retired as
+        specified in r2. The rest of the product conformance contract stands.
+    acceptance: >-
+      The installed CLI reports usage for removed commands and preserves
+      retained-verb output with r2's two named exceptions for reload refusal
+      and mounted help. Module loads still refuse apps and start. Help
+      advertises only supported invocations. Check and conformance run per r2.
+    law_disposition: >-
+      Amends cardo.lattice-v1 and supersedes r5-declared-cli and the canonical
+      r30 boundaries to the extent they require the retired CLI behavior.
+      Preserves live registry admission, wire schemas and lifecycle semantics.
+    verification:
+      method: Submitted design, active contracts, source and prior conformance evidence.
+      gates_run: []
+      evidence:
+        - EN-63595
+        - EN-63602
+        - "crates/cardo-app/src/lib.rs:83–134 and dir/manifest.rs:232–250"
+        - "crates/cardo-cli/src/life.rs:221–236 and generated.rs:123–164"
+        - "docs/cardo-wire-v3.md:211–214 and conformance/wire_restart.py:38–65"
+        - "arris/conformance/arris_kernel.py:594–632,809–824 at 62691e6c"
+
   - id: module-host-r4
     decision: APPROVE
     decided_by: daedalus
