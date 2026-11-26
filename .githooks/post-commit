@@ -1,5 +1,5 @@
 #!/bin/sh
 # Post the new HEAD to the cardo project timeline as a git.commit fact, so the
 # Foundry resident re-measures. Best-effort: never blocks a commit.
-command -v wrkp >/dev/null 2>&1 && wrkp git commit >/dev/null 2>&1
-exit 0
+wrkp="$HOME/.local/bin/wrkp"
+[ -x "$wrkp" ] && "$wrkp" git commit >/dev/null 2>&1 || true
