@@ -11,7 +11,7 @@ nonvisual = "\n".join(
     path.read_text().split("#[cfg(test)]")[0] for path in sorted(nonvisual_src.rglob("*.rs"))
 )
 errors = []
-for path in core.glob("*.rs"):
+for path in core.rglob("*.rs"):
     if re.search(r"pub\s+trait\s+DomainModel\b|struct\s+(Document|Graph)\s*<\s*\w+\s*:\s*DomainModel", path.read_text()):
         errors.append(f"legacy core graph model in {path}")
 # The Graph guard is the one owner of a graph's data, and only it installs.
