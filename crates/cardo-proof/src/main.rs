@@ -473,7 +473,7 @@ fn send(
 
 fn expect_ok(outcome: CommandOutcome) -> Value {
     match outcome {
-        CommandOutcome::Succeeded { value } => value,
+        CommandOutcome::Succeeded { value } | CommandOutcome::Read { value, .. } => value,
         other => panic!("expected success: {other:?}"),
     }
 }
