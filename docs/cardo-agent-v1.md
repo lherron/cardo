@@ -122,7 +122,7 @@ A dispatch token is one-use (`DelegatedExecutionHost::consume`).
 - **The host-event journal** is a ring of the newest 50,000 events (`HOST_EVENT_RING`), deleted by sequence range in the append transaction, whatever their kind. Its sequence continues from the stored maximum at open. It follows the same replacement rule, and a failed event write never fails the action that caused it (`event_writes_dropped`).
 - **Stats** (`HostExecutor::journal_stats`, `journal.stats`) show every replacement with its reason, time and set-aside path, and whether the store is in memory. The signals worth a warning are: a replacement; the store in memory; used bytes over the cap; a parked record evicted under pressure; a caller evicted under pressure in the last hour. Cardo reports; the embedder decides what to warn on.
 
-**On store reopen.** Three functions, each containing the one before it. Every step uses a transition `valid_transition` (`journal.rs`) allows.
+**On store reopen.** Three functions, each containing the one before it. Every step uses a transition `valid_transition` (`journal/records.rs`) allows.
 - `SqliteActionStore::reopen` applies the dispositions that need no projector: `Proposed`, `DispatchPrepared` and `Running`.
 - `HostExecutor::reopen` calls it, then moves each `OutcomeKnown` record to `DeliveryPending` with its projection rebuilt (below).
 - `HostExecutor::recover` calls that, then runs the reconciliation trigger (below). A host calls `recover` once after opening the executor, before serving new proposals.
@@ -194,7 +194,7 @@ Classes, each proved **red** under the break proxy:
 
 Two properties are not wire properties and are covered by Rust tests in `cardo-agent`:
 - the retired-steering suppression for resident callers (`tests.rs`, `retired_steering_suppresses_a_resident_callers_late_result`);
-- `retire` deletes the correlation row in the same transaction as its record (`journal.rs`, `retire_deletes_the_correlation_row_in_the_same_transaction`).
+- `retire` deletes the correlation row in the same transaction as its record (`journal/tests/retention.rs`, `a_correlation_lives_exactly_as_long_as_its_record`).
 
 **How it runs.** `just conformance` runs the effect suite against `cardo-proof serve --agent-socket`, then again with `--prove-red`, where every class must go red behind its break; that leaves one `<class>.red.log` each in `var/agent-effect-red`. The same recipe runs the cardo wire and program suites, which their own docs describe.
 
