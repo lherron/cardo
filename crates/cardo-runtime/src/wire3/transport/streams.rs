@@ -18,7 +18,7 @@ pub(crate) type Render =
 
 /// A subscribe request's reply, its runtime subscription, its renderer and
 /// the ring lines it replays before the first live line.
-pub(crate) type Subscribed = (Value, Subscription, Render, Vec<RingLine>);
+pub(crate) type Subscribed = (Value, LiveSubscription, Render, Vec<RingLine>);
 
 /// A subscribe request's id and args, strictly shaped.
 fn subscribe_envelope(line: &str) -> Result<(Value, Value), Value> {
@@ -138,15 +138,8 @@ pub(crate) fn subscribe_request(client: &KernelClient, line: &str) -> Result<Sub
     let (subscription, replay) = match after {
         None => (client.subscribe_events().map_err(refused)?, None),
         Some(after) => match client.resume_events(after, lanes).map_err(refused)? {
-            Resumed::Replay {
-                lines,
-                subscription,
-            } => (subscription, Some(lines)),
-            Resumed::Lagged {
-                after,
-                oldest,
-                newest,
-            } => {
+            Ok((lines, subscription)) => (subscription, Some(lines)),
+            Err((oldest, newest)) => {
                 return Err(json!({"id": id, "ok": false, "error": {
                     "code": "lag",
                     "message": format!(
@@ -196,10 +189,9 @@ pub(crate) fn query_subscribe_request(
             "code": failure.code, "message": failure.message, "details": failure.details}})
     };
     let (filter, _) = query::parse(&args, true).map_err(refuse)?;
-    let mut subscription = client
+    let (snapshot, subscription) = client
         .subscribe_query(filter.graph_id.clone())
         .map_err(|failure| error(id.clone(), &failure.code, &failure.message))?;
-    let snapshot = subscription.take_initial();
     let Some(readback) = snapshot.graphs.get(&filter.graph_id) else {
         return Err(error(id, "document_unknown", &filter.graph_id));
     };
@@ -288,7 +280,7 @@ fn query_render(filter: Filter, hierarchies: Option<Vec<String>>) -> Render {
 pub(crate) fn subscribed<R: Read + AsRawFd, T>(
     reader: &mut BufReader<R>,
     stream: Socket,
-    mut subscription: Subscription,
+    mut subscription: LiveSubscription,
     render: Render,
     requests: impl FnOnce(&mut BufReader<R>, &Mutex<Socket>) -> T,
 ) -> T {

@@ -7,6 +7,7 @@ mod commands;
 mod contracts;
 mod lifecycle;
 mod observations;
+pub(crate) use client::LiveSubscription;
 pub use client::{KernelClient, ReplyWaiter, RuntimeOwner, Subscription};
 pub use contracts::*;
 pub(crate) use observations::authored_nodes;

@@ -23,33 +23,24 @@ impl ReplyWaiter {
 /// that must see every event uses a cursored subscription
 /// (`cardo_store::subscribe`) instead.
 pub struct Subscription {
-    initial: Option<ServiceSnapshot>,
-    cursor: ServiceSeq,
-    pub(super) receiver: Receiver<QueuedObservation>,
-    lag: LagSlot,
-    lag_reported: bool,
-    client: KernelClient,
-    _registration: SubscriptionRegistration,
+    initial: ServiceSnapshot,
+    live: LiveSubscription,
 }
 impl Subscription {
     #[cfg(test)]
     pub(crate) fn try_recv_now(&mut self) -> Option<Observation> {
-        let observation = match self.receiver.try_recv() {
-            Ok(queued) => queued.observation,
-            Err(crossbeam_channel::TryRecvError::Disconnected) => return self.lagged(),
+        let received = match self.receiver().try_recv() {
+            Ok(queued) => Ok(queued),
+            Err(crossbeam_channel::TryRecvError::Disconnected) => Err(crossbeam_channel::RecvError),
             Err(crossbeam_channel::TryRecvError::Empty) => return None,
         };
-        self.note(&observation);
-        Some(observation)
+        self.complete_recv(received)
     }
     pub fn initial(&self) -> &ServiceSnapshot {
-        self.initial.as_ref().expect("native subscription snapshot")
-    }
-    pub(crate) fn take_initial(&mut self) -> ServiceSnapshot {
-        self.initial.take().expect("query subscription snapshot")
+        &self.initial
     }
     pub fn cursor(&self) -> ServiceSeq {
-        self.cursor
+        self.live.cursor()
     }
     /// The bounded queue for a caller's crossbeam select.
     ///
@@ -81,7 +72,7 @@ impl Subscription {
     /// }
     /// ```
     pub fn receiver(&self) -> &Receiver<QueuedObservation> {
-        &self.receiver
+        self.live.receiver()
     }
     /// Completes a receive from [`Self::receiver`]. Queued changes arrive
     /// before exactly one `Lagged`; subsequent disconnections return `None`.
@@ -90,28 +81,19 @@ impl Subscription {
         &mut self,
         received: Result<QueuedObservation, crossbeam_channel::RecvError>,
     ) -> Option<Observation> {
-        self.complete_recv_with_previous(received)
+        self.live
+            .complete_recv_with_previous(received)
             .map(|(observation, _)| observation)
     }
-    pub(crate) fn complete_recv_with_previous(
-        &mut self,
-        received: Result<QueuedObservation, crossbeam_channel::RecvError>,
-    ) -> Option<(Observation, Option<Arc<BTreeMap<String, Value>>>)> {
-        let Ok(queued) = received else {
-            return self.lagged().map(|observation| (observation, None));
-        };
-        self.note(&queued.observation);
-        Some((queued.observation, queued.previous))
-    }
     pub fn recv(&mut self) -> Option<Observation> {
-        let received = self.receiver.recv();
+        let received = self.receiver().recv();
         self.complete_recv(received)
     }
     pub fn recv_timeout(
         &mut self,
         timeout: std::time::Duration,
     ) -> Result<Observation, crossbeam_channel::RecvTimeoutError> {
-        let received = match self.receiver.recv_timeout(timeout) {
+        let received = match self.receiver().recv_timeout(timeout) {
             Ok(queued) => Ok(queued),
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 Err(crossbeam_channel::RecvError)
@@ -125,9 +107,38 @@ impl Subscription {
     /// re-arm a lagged subscription: that one has ended, and the caller
     /// subscribes again.
     pub fn resync(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
-        let snapshot = self.client.snapshot()?;
-        self.cursor = snapshot.cursor;
+        let snapshot = self.live.client.snapshot()?;
+        self.live.cursor = snapshot.cursor;
         Ok(snapshot)
+    }
+}
+
+/// The live queue and its registration, shared by native and wire subscriptions.
+pub(crate) struct LiveSubscription {
+    cursor: ServiceSeq,
+    receiver: Receiver<QueuedObservation>,
+    lag: LagSlot,
+    lag_reported: bool,
+    client: KernelClient,
+    _registration: SubscriptionRegistration,
+}
+
+impl LiveSubscription {
+    pub(crate) fn cursor(&self) -> ServiceSeq {
+        self.cursor
+    }
+    pub(crate) fn receiver(&self) -> &Receiver<QueuedObservation> {
+        &self.receiver
+    }
+    pub(crate) fn complete_recv_with_previous(
+        &mut self,
+        received: Result<QueuedObservation, crossbeam_channel::RecvError>,
+    ) -> Option<(Observation, Option<Arc<BTreeMap<String, Value>>>)> {
+        let Ok(queued) = received else {
+            return self.lagged().map(|observation| (observation, None));
+        };
+        self.note(&queued.observation);
+        Some((queued.observation, queued.previous))
     }
     /// The one `Lagged` a drained, overflowed subscription reports.
     fn lagged(&mut self) -> Option<Observation> {
@@ -143,6 +154,8 @@ impl Subscription {
         }
     }
 }
+pub(crate) type ResumedEvents = Result<(Vec<RingLine>, LiveSubscription), (ServiceSeq, ServiceSeq)>;
+
 #[derive(Clone)]
 pub struct KernelClient {
     pub(super) sender: Sender<OwnerMessage>,
@@ -221,26 +234,31 @@ impl KernelClient {
     /// change queue, taken atomically. It may lag and end; see
     /// [`Subscription`] for the loss rule.
     pub fn subscribe(&self) -> Result<Subscription, AdmissionRefusal> {
-        self.subscribe_with_snapshot(SubscribeSnapshot::Full)
+        let parts = self.subscribe_parts(SubscribeSnapshot::Full)?;
+        self.native_subscription(parts)
     }
-    pub(crate) fn subscribe_events(&self) -> Result<Subscription, AdmissionRefusal> {
-        self.subscribe_with_snapshot(SubscribeSnapshot::None)
+    pub(crate) fn subscribe_events(&self) -> Result<LiveSubscription, AdmissionRefusal> {
+        let (_, live) = self.live_subscription(self.subscribe_parts(SubscribeSnapshot::None)?);
+        Ok(live)
     }
-    pub(crate) fn subscribe_query(&self, graph: String) -> Result<Subscription, AdmissionRefusal> {
-        self.subscribe_with_snapshot(SubscribeSnapshot::Query(graph))
+    pub(crate) fn subscribe_query(
+        &self,
+        graph: String,
+    ) -> Result<(ServiceSnapshot, LiveSubscription), AdmissionRefusal> {
+        let parts = self.subscribe_parts(SubscribeSnapshot::Query(graph))?;
+        self.subscription_with_snapshot(parts)
     }
-    fn subscribe_with_snapshot(
+    fn subscribe_parts(
         &self,
         snapshot: SubscribeSnapshot,
-    ) -> Result<Subscription, AdmissionRefusal> {
+    ) -> Result<SubscribeParts, AdmissionRefusal> {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
             .try_send(OwnerMessage::Subscribe { snapshot, response })
             .map_err(queue_refusal)?;
-        let parts = received
+        received
             .recv()
-            .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))??;
-        Ok(self.subscription(parts))
+            .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?
     }
     /// Live class, like [`subscribe`](Self::subscribe): the ring is
     /// bounded, so a resume can answer `Lagged`, and the subscription it
@@ -258,38 +276,11 @@ impl KernelClient {
         after: ServiceSeq,
         graphs: Option<BTreeSet<String>>,
     ) -> Result<Resumed, AdmissionRefusal> {
-        self.resume_with_snapshot(after, graphs, SubscribeSnapshot::Full)
-    }
-    pub(crate) fn resume_events(
-        &self,
-        after: ServiceSeq,
-        graphs: Option<BTreeSet<String>>,
-    ) -> Result<Resumed, AdmissionRefusal> {
-        self.resume_with_snapshot(after, graphs, SubscribeSnapshot::None)
-    }
-    fn resume_with_snapshot(
-        &self,
-        after: ServiceSeq,
-        graphs: Option<BTreeSet<String>>,
-        snapshot: SubscribeSnapshot,
-    ) -> Result<Resumed, AdmissionRefusal> {
-        let (response, received) = crossbeam_channel::bounded(1);
-        self.sender
-            .try_send(OwnerMessage::Resume {
-                after,
-                graphs,
-                snapshot,
-                response,
-            })
-            .map_err(queue_refusal)?;
         Ok(
-            match received
-                .recv()
-                .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))??
-            {
+            match self.resume_parts(after, graphs, SubscribeSnapshot::Full)? {
                 Ok((lines, parts)) => Resumed::Replay {
                     lines,
-                    subscription: self.subscription(parts),
+                    subscription: self.native_subscription(parts)?,
                 },
                 Err((oldest, newest)) => Resumed::Lagged {
                     after,
@@ -299,19 +290,69 @@ impl KernelClient {
             },
         )
     }
-    fn subscription(
+    pub(crate) fn resume_events(
+        &self,
+        after: ServiceSeq,
+        graphs: Option<BTreeSet<String>>,
+    ) -> Result<ResumedEvents, AdmissionRefusal> {
+        Ok(self
+            .resume_parts(after, graphs, SubscribeSnapshot::None)?
+            .map(|(lines, parts)| {
+                let (_, live) = self.live_subscription(parts);
+                (lines, live)
+            }))
+    }
+    fn resume_parts(
+        &self,
+        after: ServiceSeq,
+        graphs: Option<BTreeSet<String>>,
+        snapshot: SubscribeSnapshot,
+    ) -> Result<ResumeParts, AdmissionRefusal> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .try_send(OwnerMessage::Resume {
+                after,
+                graphs,
+                snapshot,
+                response,
+            })
+            .map_err(queue_refusal)?;
+        received
+            .recv()
+            .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?
+    }
+    fn native_subscription(&self, parts: SubscribeParts) -> Result<Subscription, AdmissionRefusal> {
+        let (initial, live) = self.subscription_with_snapshot(parts)?;
+        Ok(Subscription { initial, live })
+    }
+    fn subscription_with_snapshot(
+        &self,
+        parts: SubscribeParts,
+    ) -> Result<(ServiceSnapshot, LiveSubscription), AdmissionRefusal> {
+        let (initial, live) = self.live_subscription(parts);
+        let initial = initial.ok_or_else(|| {
+            refusal(
+                "internal_error",
+                "runtime owner omitted subscription snapshot",
+            )
+        })?;
+        Ok((initial, live))
+    }
+    fn live_subscription(
         &self,
         (initial, cursor, receiver, lag, registration): SubscribeParts,
-    ) -> Subscription {
-        Subscription {
+    ) -> (Option<ServiceSnapshot>, LiveSubscription) {
+        (
             initial,
-            cursor,
-            receiver,
-            lag,
-            lag_reported: false,
-            client: self.clone(),
-            _registration: registration,
-        }
+            LiveSubscription {
+                cursor,
+                receiver,
+                lag,
+                lag_reported: false,
+                client: self.clone(),
+                _registration: registration,
+            },
+        )
     }
     /// The adapter's catalogue without admitting a command or emitting a
     /// settlement. None means the adapter uses the wire's legacy fallback.

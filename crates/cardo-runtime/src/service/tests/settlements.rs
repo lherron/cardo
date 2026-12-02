@@ -252,7 +252,7 @@ fn a_settlement_replays_the_live_bytes_and_precedes_its_reply() {
     );
 
     let second = request();
-    let Observation::Change(change) = live.receiver.try_recv().unwrap().observation else {
+    let Observation::Change(change) = live.receiver().try_recv().unwrap().observation else {
         panic!("settlement must already be queued when the reply is received");
     };
     assert_eq!(change.cause, Some(second.command_id));
@@ -531,7 +531,7 @@ fn a_successful_read_settles_with_its_status_and_no_result() {
     // Each settlement as the in-process subscriber sees it, checked against
     // the replayed ring line, which must be the same bytes as the live one.
     let settled = |reply: &CorrelatedReply| {
-        let Observation::Change(change) = live.receiver.try_recv().unwrap().observation else {
+        let Observation::Change(change) = live.receiver().try_recv().unwrap().observation else {
             panic!("settlement is queued before the reply");
         };
         assert_eq!(change.cause, Some(reply.command_id));
