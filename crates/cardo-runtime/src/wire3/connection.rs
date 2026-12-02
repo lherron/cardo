@@ -537,14 +537,14 @@ fn subscribe<R: Read + AsRawFd>(
     } else {
         transport::subscribe_request(client, line)
     };
-    let (reply, subscription, mut render, replay) = match accepted {
+    let (reply, subscription, render, replay) = match accepted {
         Ok(accepted) => accepted,
         Err(answer) => return Subscribe::Refused(answer),
     };
     let reply = with_generation(names::reply_out(op, reply), client);
     log.reply(&reply);
     let mut sent = write_line(&mut lock(writer), &reply);
-    for ring in &replay {
+    for ring in replay {
         let line = serde_json::from_str::<Value>(&ring.line)
             .map(names::line_out)
             .unwrap_or(Value::Null);
@@ -560,8 +560,13 @@ fn subscribe<R: Read + AsRawFd>(
         return Subscribe::Streamed(Ended::Gone);
     }
     log.open(&reply);
-    let render: transport::Render =
-        Box::new(move |change| render(change).into_iter().map(names::line_out).collect());
+    drop(reply);
+    let render: transport::Render = Box::new(move |change, previous| {
+        render(change, previous)
+            .into_iter()
+            .map(names::line_out)
+            .collect()
+    });
     let stream = lock(writer).clone();
     Subscribe::Streamed(transport::subscribed(
         reader,

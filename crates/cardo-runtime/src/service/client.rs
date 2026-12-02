@@ -23,13 +23,13 @@ impl ReplyWaiter {
 /// that must see every event uses a cursored subscription
 /// (`cardo_store::subscribe`) instead.
 pub struct Subscription {
-    initial: ServiceSnapshot,
+    initial: Option<ServiceSnapshot>,
     cursor: ServiceSeq,
     pub(super) receiver: Receiver<QueuedObservation>,
     lag: LagSlot,
     lag_reported: bool,
     client: KernelClient,
-    id: Uuid,
+    _registration: SubscriptionRegistration,
 }
 impl Subscription {
     #[cfg(test)]
@@ -43,7 +43,10 @@ impl Subscription {
         Some(observation)
     }
     pub fn initial(&self) -> &ServiceSnapshot {
-        &self.initial
+        self.initial.as_ref().expect("native subscription snapshot")
+    }
+    pub(crate) fn take_initial(&mut self) -> ServiceSnapshot {
+        self.initial.take().expect("query subscription snapshot")
     }
     pub fn cursor(&self) -> ServiceSeq {
         self.cursor
@@ -87,12 +90,18 @@ impl Subscription {
         &mut self,
         received: Result<QueuedObservation, crossbeam_channel::RecvError>,
     ) -> Option<Observation> {
+        self.complete_recv_with_previous(received)
+            .map(|(observation, _)| observation)
+    }
+    pub(crate) fn complete_recv_with_previous(
+        &mut self,
+        received: Result<QueuedObservation, crossbeam_channel::RecvError>,
+    ) -> Option<(Observation, Option<Arc<BTreeMap<String, Value>>>)> {
         let Ok(queued) = received else {
-            return self.lagged();
+            return self.lagged().map(|observation| (observation, None));
         };
-        let observation = queued.observation;
-        self.note(&observation);
-        Some(observation)
+        self.note(&queued.observation);
+        Some((queued.observation, queued.previous))
     }
     pub fn recv(&mut self) -> Option<Observation> {
         let received = self.receiver.recv();
@@ -132,14 +141,6 @@ impl Subscription {
         if let Observation::Change(change) = observation {
             self.cursor = change.seq;
         }
-    }
-}
-impl Drop for Subscription {
-    fn drop(&mut self) {
-        let _ = self
-            .client
-            .sender
-            .try_send(OwnerMessage::Unsubscribe { id: self.id });
     }
 }
 #[derive(Clone)]
@@ -220,9 +221,21 @@ impl KernelClient {
     /// change queue, taken atomically. It may lag and end; see
     /// [`Subscription`] for the loss rule.
     pub fn subscribe(&self) -> Result<Subscription, AdmissionRefusal> {
+        self.subscribe_with_snapshot(SubscribeSnapshot::Full)
+    }
+    pub(crate) fn subscribe_events(&self) -> Result<Subscription, AdmissionRefusal> {
+        self.subscribe_with_snapshot(SubscribeSnapshot::None)
+    }
+    pub(crate) fn subscribe_query(&self, graph: String) -> Result<Subscription, AdmissionRefusal> {
+        self.subscribe_with_snapshot(SubscribeSnapshot::Query(graph))
+    }
+    fn subscribe_with_snapshot(
+        &self,
+        snapshot: SubscribeSnapshot,
+    ) -> Result<Subscription, AdmissionRefusal> {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
-            .try_send(OwnerMessage::Subscribe { response })
+            .try_send(OwnerMessage::Subscribe { snapshot, response })
             .map_err(queue_refusal)?;
         let parts = received
             .recv()
@@ -245,11 +258,27 @@ impl KernelClient {
         after: ServiceSeq,
         graphs: Option<BTreeSet<String>>,
     ) -> Result<Resumed, AdmissionRefusal> {
+        self.resume_with_snapshot(after, graphs, SubscribeSnapshot::Full)
+    }
+    pub(crate) fn resume_events(
+        &self,
+        after: ServiceSeq,
+        graphs: Option<BTreeSet<String>>,
+    ) -> Result<Resumed, AdmissionRefusal> {
+        self.resume_with_snapshot(after, graphs, SubscribeSnapshot::None)
+    }
+    fn resume_with_snapshot(
+        &self,
+        after: ServiceSeq,
+        graphs: Option<BTreeSet<String>>,
+        snapshot: SubscribeSnapshot,
+    ) -> Result<Resumed, AdmissionRefusal> {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
             .try_send(OwnerMessage::Resume {
                 after,
                 graphs,
+                snapshot,
                 response,
             })
             .map_err(queue_refusal)?;
@@ -270,7 +299,10 @@ impl KernelClient {
             },
         )
     }
-    fn subscription(&self, (initial, cursor, receiver, lag, id): SubscribeParts) -> Subscription {
+    fn subscription(
+        &self,
+        (initial, cursor, receiver, lag, registration): SubscribeParts,
+    ) -> Subscription {
         Subscription {
             initial,
             cursor,
@@ -278,7 +310,7 @@ impl KernelClient {
             lag,
             lag_reported: false,
             client: self.clone(),
-            id,
+            _registration: registration,
         }
     }
     /// The adapter's catalogue without admitting a command or emitting a

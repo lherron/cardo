@@ -446,7 +446,7 @@ Result: `{"fence": {"kind": "whole_graph", "graph", "session", "revision"}, "cur
 **`query.subscribe`**: the first request on its connection (§11), with `owner` once; later lines refuse `connection_subscribed`. Arguments are `graph`, `type`, `where`, `fields` as `graph.query`; `order`, `limit` or `after` refuse `invalid_argument`. The reply is `{fence, cursor, rows}`, the whole matching set (more than 5000 rows refuses `invalid_argument`, rule `subscribe_too_wide`). Then:
 - `{"diff": {"cursor", "receipt_id", "cause", "fence", "upsert": [row], "remove": [id]}}` for every commit, undo or redo whose effect changes the filtered set; `fence` is the graph's fence after that commit; diffs are in cursor order. A commit that changes nothing in the set emits nothing.
 - On a close or reopen (`graph.closed`, `graph.opened`, a load): `{"diff": {"cursor", "reset": true, "fence": <new fence or null when closed>, "rows": [...]}}`; the client replaces its set.
-- Overflow emits `{"event": {"kind": "lag"}}` and closes; a re-subscribe is a fresh snapshot.
+- Overflow emits `{"event": {"kind": "lag"}}` and closes; a re-subscribe is a fresh snapshot. The query queue charges both the event and any old nodes needed to compute the diff against its byte limit (app guide §6).
 - A graph that is not open refuses `graph_unknown`.
 
 **Class assertions.**

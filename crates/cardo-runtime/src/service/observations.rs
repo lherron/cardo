@@ -8,20 +8,48 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             self.capture_all(report.changes, None);
         }
     }
-    pub(super) fn subscribe(&mut self) -> Result<SubscribeParts, AdmissionRefusal> {
+    pub(super) fn subscribe(
+        &mut self,
+        snapshot: SubscribeSnapshot,
+    ) -> Result<SubscribeParts, AdmissionRefusal> {
         self.prepare_snapshot()
             .map_err(|e| refusal(&e.code, &e.message))?;
-        self.subscribe_prepared()
+        self.subscribe_prepared(snapshot)
     }
-    fn subscribe_prepared(&mut self) -> Result<SubscribeParts, AdmissionRefusal> {
+    fn subscribe_prepared(
+        &mut self,
+        mode: SubscribeSnapshot,
+    ) -> Result<SubscribeParts, AdmissionRefusal> {
         if self.availability == Availability::Unavailable {
             return Err(refusal("unavailable", "runtime owner unavailable"));
         }
-        let snapshot = self
-            .snapshot_prepared()
-            .map_err(|error| refusal(&error.code, &error.message))?;
-        let (sender, receiver) =
-            crossbeam_channel::bounded(self.config.subscription_capacity.max(1));
+        let snapshot = match &mode {
+            SubscribeSnapshot::None => None,
+            _ => Some(
+                self.snapshot_prepared()
+                    .map_err(|error| refusal(&error.code, &error.message))?,
+            ),
+        };
+        let native = matches!(mode, SubscribeSnapshot::Full);
+        let query_graph = match mode {
+            SubscribeSnapshot::Query(graph) => {
+                if !self.query_nodes.contains_key(&graph)
+                    && let Some(readback) = snapshot.as_ref().and_then(|s| s.graphs.get(&graph))
+                {
+                    self.query_nodes
+                        .insert(graph.clone(), index_nodes(readback));
+                }
+                Some(graph)
+            }
+            _ => None,
+        };
+        // Wire queues allocate blocks as entries arrive. Native callers can
+        // inspect the channel capacity through Subscription::receiver.
+        let (sender, receiver) = if native {
+            crossbeam_channel::bounded(self.config.subscription_capacity.max(1))
+        } else {
+            crossbeam_channel::unbounded()
+        };
         let id = Uuid::new_v4();
         let lag = LagSlot::default();
         self.subscribers.insert(
@@ -30,10 +58,15 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 sender,
                 bytes: Arc::new(Capacity::new(self.config.subscription_bytes)),
                 lag: lag.clone(),
+                query_graph,
             },
         );
         self.subscribers_changed();
-        Ok((snapshot.clone(), snapshot.cursor, receiver, lag, id))
+        let registration = SubscriptionRegistration {
+            id,
+            closed: self.subscriber_closed.0.clone(),
+        };
+        Ok((snapshot, self.seq, receiver, lag, registration))
     }
     /// The ring read and the subscription happen in this one owner turn,
     /// so the first live change is the first seq after the newest. It
@@ -44,6 +77,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         &mut self,
         after: ServiceSeq,
         graphs: Option<&BTreeSet<String>>,
+        snapshot: SubscribeSnapshot,
     ) -> Result<ResumeParts, AdmissionRefusal> {
         self.prepare_snapshot()
             .map_err(|e| refusal(&e.code, &e.message))?;
@@ -82,7 +116,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             .cloned()
             .collect();
         lines.sort_by_key(|line| line.cursor);
-        Ok(Ok((lines, self.subscribe_prepared()?)))
+        Ok(Ok((lines, self.subscribe_prepared(snapshot)?)))
     }
     /// Files the change's line in its graph's lane, or the kernel
     /// lane when that graph has none (`docs/cardo-wire-v3.md` §11).
@@ -171,7 +205,8 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             change,
         };
         let bytes = self.retain(&captured);
-        self.fanout(captured, bytes);
+        let previous = self.previous_nodes(&captured.change);
+        self.fanout(captured, bytes, previous);
     }
     pub(super) fn capture_settlement(
         &mut self,
@@ -201,53 +236,150 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             };
             self.seq = captured.seq;
             let bytes = self.retain_line(&captured, captured.change.graph_id.as_deref(), line);
-            self.fanout(captured, bytes);
+            self.fanout(captured, bytes, BTreeMap::new());
         });
     }
-    fn fanout(&mut self, captured: ServiceChange, bytes: usize) {
+    /// Keep a single current index for the graph and move prior values into
+    /// the observation only when a receipt affects them.
+    fn previous_nodes(&mut self, change: &AdapterChange) -> BTreeMap<String, Value> {
+        let mut previous = BTreeMap::new();
+        let Some(readback) = &change.graph else {
+            return previous;
+        };
+        let Some(nodes) = self.query_nodes.get_mut(&readback.graph_id) else {
+            return previous;
+        };
+        match change.kind {
+            ChangeKind::Receipt => {
+                for id in deleted_nodes(change) {
+                    if let Some(node) = nodes.remove(id) {
+                        previous.insert(id.to_owned(), node);
+                    }
+                }
+                for node in authored_nodes(readback, "changed") {
+                    if let Some(id) = node.get("id").and_then(Value::as_str)
+                        && let Some(old) = nodes.insert(id.to_owned(), node.clone())
+                    {
+                        previous.insert(id.to_owned(), old);
+                    }
+                }
+            }
+            ChangeKind::GraphOpened | ChangeKind::GraphReplaced => *nodes = index_nodes(readback),
+            ChangeKind::GraphClosed => *nodes = BTreeMap::new(),
+            _ => {}
+        }
+        previous
+    }
+    fn fanout(&mut self, captured: ServiceChange, bytes: usize, previous: BTreeMap<String, Value>) {
         // An overflowed subscriber is dropped at once: its receiver
         // drains what was queued, then reports one Lagged and ends.
         let fanout = crate::perf::Timer::start();
         let subscribers = self.subscribers.len();
+        let query_bytes = previous.values().fold(bytes, |weight, node| {
+            weight.saturating_add(serde_json::to_vec(node).map_or(usize::MAX, |v| v.len()))
+        });
+        let previous = (!previous.is_empty()).then(|| Arc::new(previous));
+        let count_limit = self.config.subscription_capacity.max(1);
         let captured = Arc::new(captured);
         self.subscribers.retain(|_, subscriber| {
-            let Some(permit) = subscriber.bytes.acquire_weight(bytes) else {
+            let query = subscriber.query_graph.as_deref().is_some_and(|graph| {
+                captured
+                    .change
+                    .graph
+                    .as_ref()
+                    .is_some_and(|readback| readback.graph_id == graph)
+            });
+            let weight = if query { query_bytes } else { bytes };
+            let permit = (subscriber.sender.len() < count_limit)
+                .then(|| subscriber.bytes.acquire_weight(weight))
+                .flatten();
+            let Some(permit) = permit else {
                 let _ = subscriber
                     .lag
                     .set((captured.seq.saturating_sub(1), captured.seq));
                 return false;
             };
-            match subscriber.sender.try_send(QueuedObservation {
-                observation: Observation::Change(Arc::clone(&captured)),
-                _permit: Some(permit),
-            }) {
-                Ok(()) => true,
-                Err(TrySendError::Full(_)) => {
-                    let _ = subscriber
-                        .lag
-                        .set((captured.seq.saturating_sub(1), captured.seq));
-                    false
-                }
-                Err(TrySendError::Disconnected(_)) => false,
-            }
+            subscriber
+                .sender
+                .send(QueuedObservation {
+                    observation: Observation::Change(Arc::clone(&captured)),
+                    previous: if query { previous.clone() } else { None },
+                    _permit: Some(permit),
+                })
+                .is_ok()
         });
         if self.subscribers.len() != subscribers {
+            self.prune_query_nodes();
             self.subscribers_changed();
         }
         crate::perf::record_measurement("owner.fanout", fanout.elapsed());
     }
-    pub(super) fn subscribers_changed(&mut self) {
+    fn subscribers_changed(&mut self) {
         self.adapter.live_subscribers(self.subscribers.len());
+    }
+
+    pub(super) fn remove_subscriber(&mut self, id: Uuid) {
+        if let Some(subscriber) = self.subscribers.remove(&id) {
+            if let Some(graph) = subscriber.query_graph
+                && !self
+                    .subscribers
+                    .values()
+                    .any(|s| s.query_graph.as_ref() == Some(&graph))
+            {
+                self.query_nodes.remove(&graph);
+            }
+            self.subscribers_changed();
+        }
+    }
+
+    fn prune_query_nodes(&mut self) {
+        self.query_nodes.retain(|graph, _| {
+            self.subscribers
+                .values()
+                .any(|s| s.query_graph.as_ref() == Some(graph))
+        });
     }
 
     pub(super) fn broadcast_closed(&mut self, reason: CloseReason) {
         for sub in self.subscribers.values() {
-            let _ = sub.sender.try_send(QueuedObservation {
-                observation: Observation::Closed { reason },
-                _permit: None,
-            });
+            if sub.sender.len() < self.config.subscription_capacity.max(1) {
+                let _ = sub.sender.send(QueuedObservation {
+                    observation: Observation::Closed { reason },
+                    previous: None,
+                    _permit: None,
+                });
+            }
         }
         self.subscribers.clear();
+        self.query_nodes.clear();
         self.subscribers_changed();
     }
+}
+
+fn deleted_nodes(change: &AdapterChange) -> impl Iterator<Item = &str> {
+    change
+        .detail
+        .as_ref()
+        .and_then(|receipt| receipt.get("deleted"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+pub(crate) fn authored_nodes<'a>(readback: &'a GraphReadback, member: &str) -> &'a [Value] {
+    readback
+        .authored
+        .as_ref()
+        .ok()
+        .and_then(|authored| authored.get(member))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn index_nodes(readback: &GraphReadback) -> BTreeMap<String, Value> {
+    authored_nodes(readback, "nodes")
+        .iter()
+        .filter_map(|node| Some((node.get("id")?.as_str()?.to_owned(), node.clone())))
+        .collect()
 }

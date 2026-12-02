@@ -13,7 +13,8 @@ pub(crate) fn reusable(answer: &Value) -> bool {
 }
 
 /// Maps one change on a subscribed connection to the lines it emits.
-pub(crate) type Render = Box<dyn FnMut(&ServiceChange) -> Vec<Value> + Send>;
+pub(crate) type Render =
+    Box<dyn Fn(&ServiceChange, Option<&BTreeMap<String, Value>>) -> Vec<Value> + Send>;
 
 /// A subscribe request's reply, its runtime subscription, its renderer and
 /// the ring lines it replays before the first live line.
@@ -135,8 +136,8 @@ pub(crate) fn subscribe_request(client: &KernelClient, line: &str) -> Result<Sub
     };
     let refused = |failure: AdmissionRefusal| error(id.clone(), &failure.code, &failure.message);
     let (subscription, replay) = match after {
-        None => (client.subscribe().map_err(refused)?, None),
-        Some(after) => match client.resume(after, lanes).map_err(refused)? {
+        None => (client.subscribe_events().map_err(refused)?, None),
+        Some(after) => match client.resume_events(after, lanes).map_err(refused)? {
             Resumed::Replay {
                 lines,
                 subscription,
@@ -173,7 +174,7 @@ pub(crate) fn subscribe_request(client: &KernelClient, line: &str) -> Result<Sub
         })
         .unwrap_or_default();
     let reply = json!({"id": id, "ok": true, "result": result});
-    let render: Render = Box::new(move |change| {
+    let render: Render = Box::new(move |change, _| {
         // An event that does not serialize is dropped, not fatal.
         match event_body(change) {
             Some(event) if admits(&event) => vec![json!({"event": event})],
@@ -195,10 +196,10 @@ pub(crate) fn query_subscribe_request(
             "code": failure.code, "message": failure.message, "details": failure.details}})
     };
     let (filter, _) = query::parse(&args, true).map_err(refuse)?;
-    let subscription = client
-        .subscribe()
+    let mut subscription = client
+        .subscribe_query(filter.graph_id.clone())
         .map_err(|failure| error(id.clone(), &failure.code, &failure.message))?;
-    let snapshot = subscription.initial();
+    let snapshot = subscription.take_initial();
     let Some(readback) = snapshot.graphs.get(&filter.graph_id) else {
         return Err(error(id, "document_unknown", &filter.graph_id));
     };
@@ -220,17 +221,13 @@ pub(crate) fn query_subscribe_request(
     }
     let reply = json!({"id": id, "ok": true, "result": {
         "fence": query::fence(readback), "cursor": subscription.cursor(),
-        "rows": rows.values().collect::<Vec<_>>()}});
-    let render = query_render(filter, hierarchies, rows);
+        "rows": rows.into_values().collect::<Vec<_>>()}});
+    let render = query_render(filter, hierarchies);
     Ok((reply, subscription, render, vec![]))
 }
 
-fn query_render(
-    filter: Filter,
-    hierarchies: Option<Vec<String>>,
-    mut rows: BTreeMap<String, Value>,
-) -> Render {
-    Box::new(move |change| {
+fn query_render(filter: Filter, hierarchies: Option<Vec<String>>) -> Render {
+    Box::new(move |change, previous| {
         let Some(readback) = change
             .change
             .graph
@@ -239,52 +236,22 @@ fn query_render(
         else {
             return vec![];
         };
-        let fresh = |readback| {
-            filter
-                .rows(readback, hierarchies.as_deref())
-                .unwrap_or_default()
-        };
         match change.change.kind {
             ChangeKind::Receipt => {
-                let mut affected = BTreeSet::new();
-                if let Some(deleted) = change
-                    .change
-                    .detail
-                    .as_ref()
-                    .and_then(|receipt| receipt.get("deleted"))
-                    .and_then(Value::as_array)
-                {
-                    affected.extend(deleted.iter().filter_map(Value::as_str));
-                }
-                let changed = readback
-                    .authored
-                    .as_ref()
-                    .ok()
-                    .and_then(|authored| authored.get("changed"))
-                    .and_then(Value::as_array);
-                if let Some(changed) = changed {
-                    affected.extend(
-                        changed
-                            .iter()
-                            .filter_map(|node| node.get("id").and_then(Value::as_str)),
-                    );
-                }
-                // Save only affected rows: neither copying nor re-filtering the
-                // whole result set is needed for a node-local projection.
-                let before: BTreeMap<String, Value> = affected
-                    .iter()
-                    .filter_map(|id| rows.remove(*id).map(|row| ((*id).to_owned(), row)))
+                let project = |node: &Value| {
+                    let id = node.get("id")?.as_str()?;
+                    filter
+                        .matches(node)
+                        .then(|| (id.to_owned(), filter.row(node, hierarchies.as_deref())))
+                };
+                let before = previous
+                    .into_iter()
+                    .flat_map(BTreeMap::values)
+                    .filter_map(project)
                     .collect();
-                if let Some(changed) = changed {
-                    for node in changed.iter().filter(|node| filter.matches(node)) {
-                        if let Some(id) = node.get("id").and_then(Value::as_str) {
-                            rows.insert(id.to_owned(), filter.row(node, hierarchies.as_deref()));
-                        }
-                    }
-                }
-                let after = affected
+                let after = crate::service::authored_nodes(readback, "changed")
                     .iter()
-                    .filter_map(|id| rows.get(*id).map(|row| ((*id).to_owned(), row.clone())))
+                    .filter_map(project)
                     .collect();
                 let (upsert, remove) = query::diff(&before, &after);
                 if upsert.is_empty() && remove.is_empty() {
@@ -301,12 +268,13 @@ fn query_render(
                     "fence": query::fence(readback), "upsert": upsert, "remove": remove}})]
             }
             ChangeKind::GraphOpened | ChangeKind::GraphReplaced => {
-                rows = fresh(readback);
+                let rows = filter
+                    .rows(readback, hierarchies.as_deref())
+                    .unwrap_or_default();
                 vec![json!({"diff": {"cursor": change.seq, "reset": true,
-                    "fence": query::fence(readback), "rows": rows.values().collect::<Vec<_>>()}})]
+                    "fence": query::fence(readback), "rows": rows.into_values().collect::<Vec<_>>()}})]
             }
             ChangeKind::GraphClosed => {
-                rows.clear();
                 vec![json!({"diff": {"cursor": change.seq, "reset": true,
                     "fence": null, "rows": []}})]
             }
@@ -321,7 +289,7 @@ pub(crate) fn subscribed<R: Read + AsRawFd, T>(
     reader: &mut BufReader<R>,
     stream: Socket,
     mut subscription: Subscription,
-    mut render: Render,
+    render: Render,
     requests: impl FnOnce(&mut BufReader<R>, &Mutex<Socket>) -> T,
 ) -> T {
     let writer = Arc::new(Mutex::new(stream));
@@ -337,12 +305,14 @@ pub(crate) fn subscribed<R: Read + AsRawFd, T>(
                     recv(stopping) -> _ => break,
                     recv(subscription.receiver()) -> received => received,
                 };
-                let Some(observation) = subscription.complete_recv(received) else {
+                let Some((observation, previous)) =
+                    subscription.complete_recv_with_previous(received)
+                else {
                     break;
                 };
                 let delivering = perf::Timer::start();
                 let (lines, lag) = match observation {
-                    Observation::Change(change) => (render(&change), false),
+                    Observation::Change(change) => (render(&change, previous.as_deref()), false),
                     // `after` is the last cursor delivered: resume from it.
                     Observation::Lagged { after, .. } => (
                         vec![json!({"event": {"kind": "lag", "after": after}})],

@@ -49,8 +49,9 @@ pub const DEFAULT_SUBSCRIPTION_BYTES: usize = 32 * 1024 * 1024;
 pub struct RuntimeConfig {
     pub command_capacity: usize,
     pub subscription_capacity: usize,
-    /// Serialized event bytes queued per subscriber, in addition to the
-    /// event count bound. Exceeding either bound ends the live stream.
+    /// Serialized payload bytes queued per subscriber, in addition to the
+    /// event count bound. Query queues charge attached old nodes as well as
+    /// the event line. Exceeding either bound ends the live stream.
     pub subscription_bytes: usize,
     pub terminal_tombstone_capacity: NonZeroUsize,
     pub control_poll_millis: u64,

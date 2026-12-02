@@ -9,10 +9,11 @@ mod lifecycle;
 mod observations;
 pub use client::{KernelClient, ReplyWaiter, RuntimeOwner, Subscription};
 pub use contracts::*;
+pub(crate) use observations::authored_nodes;
 
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -109,12 +110,26 @@ impl Drop for Permit {
 }
 /// A new subscription as the owner hands it to its client.
 type SubscribeParts = (
-    ServiceSnapshot,
+    Option<ServiceSnapshot>,
     ServiceSeq,
     Receiver<QueuedObservation>,
     LagSlot,
-    Uuid,
+    SubscriptionRegistration,
 );
+enum SubscribeSnapshot {
+    Full,
+    None,
+    Query(String),
+}
+struct SubscriptionRegistration {
+    id: Uuid,
+    closed: Sender<Uuid>,
+}
+impl Drop for SubscriptionRegistration {
+    fn drop(&mut self) {
+        let _ = self.closed.send(self.id);
+    }
+}
 /// The replayed lines and subscription, or the ring's `(oldest, newest)`.
 type ResumeParts = Result<(Vec<RingLine>, SubscribeParts), (ServiceSeq, ServiceSeq)>;
 enum OwnerMessage {
@@ -130,11 +145,13 @@ enum OwnerMessage {
         response: Sender<Result<SubmissionReceipt, AdmissionRefusal>>,
     },
     Subscribe {
+        snapshot: SubscribeSnapshot,
         response: Sender<Result<SubscribeParts, AdmissionRefusal>>,
     },
     Resume {
         after: ServiceSeq,
         graphs: Option<BTreeSet<String>>,
+        snapshot: SubscribeSnapshot,
         response: Sender<Result<ResumeParts, AdmissionRefusal>>,
     },
     Snapshot {
@@ -147,17 +164,10 @@ enum OwnerMessage {
     Discovery {
         response: Sender<Result<Option<serde_json::Value>, DispatchFailure>>,
     },
-    Unsubscribe {
-        id: Uuid,
-    },
     #[cfg(test)]
-    TestSubscriberCount {
-        response: Sender<usize>,
-    },
+    TestSubscriberCount { response: Sender<usize> },
     #[cfg(test)]
-    TestLanes {
-        response: Sender<Vec<String>>,
-    },
+    TestLanes { response: Sender<Vec<String>> },
 }
 /// One ring lane (`docs/cardo-wire-v3.md` §11): its lines oldest first, bounded by
 /// `config.ring_events` and `config.ring_bytes`, and its floor, the
@@ -216,12 +226,14 @@ struct Subscriber {
     sender: Sender<QueuedObservation>,
     bytes: Arc<Capacity>,
     lag: LagSlot,
+    query_graph: Option<String>,
 }
 /// Opaque subscription envelope returned by [`Subscription::receiver`].
 /// Complete it with [`Subscription::complete_recv`]. Its byte permit is
 /// refunded on completion, failed send, or envelope/queue destruction.
 pub struct QueuedObservation {
     observation: Observation,
+    previous: Option<Arc<BTreeMap<String, Value>>>,
     _permit: Option<Permit>,
 }
 struct PendingLifecycle {
@@ -251,6 +263,8 @@ struct OwnerLoop<A: DispatchAdapter> {
     active_clients: Arc<Mutex<HashMap<CommandId, ClientId>>>,
     tombstones: VecDeque<Tombstone>,
     subscribers: HashMap<Uuid, Subscriber>,
+    subscriber_closed: (Sender<Uuid>, Receiver<Uuid>),
+    query_nodes: HashMap<String, BTreeMap<String, Value>>,
     seq: ServiceSeq,
     /// The ring (`docs/cardo-wire-v3.md` §11): lines with no open graph's lane.
     kernel_lane: Lane,
@@ -303,6 +317,8 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             active_clients,
             tombstones: VecDeque::new(),
             subscribers: HashMap::new(),
+            subscriber_closed: crossbeam_channel::unbounded(),
+            query_nodes: HashMap::new(),
             seq: 0,
             kernel_lane: Lane::default(),
             lanes: HashMap::new(),
@@ -339,7 +355,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     let _ =
                         response.send(Err(refusal("owner_unavailable", "runtime owner stopped")));
                 }
-                OwnerMessage::Subscribe { response } => {
+                OwnerMessage::Subscribe { response, .. } => {
                     let _ =
                         response.send(Err(refusal("owner_unavailable", "runtime owner stopped")));
                 }
@@ -365,7 +381,6 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                         "runtime owner stopped",
                     )));
                 }
-                OwnerMessage::Unsubscribe { .. } => {}
                 #[cfg(test)]
                 OwnerMessage::TestSubscriberCount { response } => {
                     let _ = response.send(usize::MAX);
@@ -434,6 +449,11 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     }
                 },
                 recv(self.wake_rx) -> _ => poll = true,
+                recv(self.subscriber_closed.1) -> closed => {
+                    if let Ok(id) = closed {
+                        self.remove_subscriber(id);
+                    }
+                },
                 default(timeout) => poll = true,
             }
             if self.shutdown.is_some() {
@@ -455,6 +475,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         }
     }
     fn handle(&mut self, message: OwnerMessage) {
+        while let Ok(id) = self.subscriber_closed.1.try_recv() {
+            self.remove_subscriber(id);
+        }
         match message {
             OwnerMessage::RegistryPhase { phase, response } => {
                 let preparation = if let RegistryPhase::Prepare(update) = &phase {
@@ -521,15 +544,16 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     }
                 }
             }
-            OwnerMessage::Subscribe { response } => {
-                let _ = response.send(self.subscribe());
+            OwnerMessage::Subscribe { snapshot, response } => {
+                let _ = response.send(self.subscribe(snapshot));
             }
             OwnerMessage::Resume {
                 after,
                 graphs,
+                snapshot,
                 response,
             } => {
-                let _ = response.send(self.resume(after, graphs.as_ref()));
+                let _ = response.send(self.resume(after, graphs.as_ref(), snapshot));
             }
             OwnerMessage::Registry { response } => {
                 let _ = response.send(self.adapter.inspect_registry());
@@ -554,11 +578,6 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     None => self.snapshot_prepared(),
                 };
                 let _ = response.send(result);
-            }
-            OwnerMessage::Unsubscribe { id } => {
-                if self.subscribers.remove(&id).is_some() {
-                    self.subscribers_changed();
-                }
             }
             #[cfg(test)]
             OwnerMessage::TestSubscriberCount { response } => {
