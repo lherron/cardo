@@ -39,7 +39,7 @@ cardo --version                       the lattice tag, protocol and commit of th
 cardo [--root DIR] [--text] help [TOPIC | search WORDS]   add a module to a kernel: cardo --text help modules
 cardo [--root DIR] [--text] ls [--all]
 cardo [--root DIR] [--text] map
-cardo run [SCRIPT|-] [--timeout S] [--max-output BYTES]  run Python once
+cardo run [SCRIPT|-] [--timeout S] [--max-output BYTES] [-- ARG…]  run Python once
 cardo new DIR                         scaffold a declared module (new --help)
 cardo serve DIR [--modules-dir PATH] [--root DIR] [--instance NAME] [--socket PATH]
 cardo serve DIR [OPTIONS] --once [--lock-wait SECONDS] -- COMMAND [ARG…]

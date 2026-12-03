@@ -10,9 +10,9 @@ import tempfile
 import traceback
 
 
-def child(script, original):
+def child(script, original, *arguments):
     from cardo.wire import Refused
-    sys.argv = [original]
+    sys.argv = [original, *arguments]
     sys.path.insert(0, str(Path(original).resolve().parent) if original != '-' else os.getcwd())
     try:
         source = Path(script).read_bytes()
@@ -58,7 +58,7 @@ def prune(runs):
             continue
 
 
-def run(root, timeout, cap, script):
+def run(root, timeout, cap, script, arguments=()):
     import time
     runs = Path(root) / 'run/cardo/runs'
     runs.mkdir(parents=True, exist_ok=True)
@@ -73,7 +73,7 @@ def run(root, timeout, cap, script):
         (directory / 'wire').mkdir()
         with (directory / 'stdout').open('wb') as stdout, (directory / 'stderr').open('wb') as stderr:
             process = subprocess.Popen([sys.executable, '-u', '-m', 'cardo.run', '--child',
-                                        str(captured), script], env=env, stdout=stdout,
+                                        str(captured), script, *arguments], env=env, stdout=stdout,
                                        stderr=stderr, start_new_session=True)
             try:
                 try:
@@ -119,9 +119,10 @@ def main():
     parser.add_argument('--timeout', type=float, required=True)
     parser.add_argument('--max-output', type=int, required=True)
     parser.add_argument('script', nargs='?', default='-')
+    parser.add_argument('arguments', nargs='*')
     args = parser.parse_args()
     try:
-        return run(args.root, args.timeout, args.max_output, args.script)
+        return run(args.root, args.timeout, args.max_output, args.script, args.arguments)
     except OSError as error:
         print(f'run_unavailable: {error} -- fix: check the script path and run directory permissions', file=sys.stderr)
         return 1

@@ -587,7 +587,7 @@ This table lists the public command surface, including the explicitly deferred r
 | `cardo serve DIR --once [--lock-wait SECONDS] -- COMMAND [ARG…]` | Serve for one command, with the ready line on stderr and a bounded wait for the instance lock (§2.1). |
 | `cardo check DIR [--app NAME]` | Validate a module with no kernel running: its manifest (`module.json` or `app.json`), types, and every Python file loaded in a scratch process on the module's interpreter and current environment. Prints one refusal line per violation and exits 1, including `dependencies_not_installed` when `requirements.txt` differs from the installed environment. `--app NAME` applies own-module prefix/provider admission (§3.13). |
 | `cardo deps install DIR` | Build the module's virtual environment from `requirements.txt` (§3.7) |
-| `cardo run [SCRIPT]` | Code mode (§5.7) |
+| `cardo run [SCRIPT] [-- ARG…]` | Code mode (§5.7) |
 | `cardo <m> conform` | Run the wire suite against the mount |
 
 Deferred, not in this campaign (§13): `cardo <m> tools` and `cardo tools --code` (tool definitions generated from discovery), `cardo python` (an interactive prompt) and `cardo stubs` (the API written out as files). An agent has a shell, and `cardo run` covers scripts.
@@ -636,7 +636,7 @@ app.ops.scenario_add_node(id="q", name="Queue", fence=rows.fence)
 
 **RULED (Lance, 2026-11-15):** cardo supports code mode, with queued batches. An agent writes one Python script against the kernels it is operating; the script runs in one step; only what it prints returns to the agent. §5.6 is the base: the script is a client, outside every kernel. This section adds what makes one script worth one step.
 
-**One-shot runs.** `cardo run [SCRIPT | -] [--timeout SECONDS] [--max-output BYTES]` runs a script on the pinned interpreter with the `cardo` package.
+**One-shot runs.** `cardo run [SCRIPT | -] [--timeout SECONDS] [--max-output BYTES] [-- ARG…]` runs a script on the pinned interpreter with the `cardo` package. Words after `--` are the script's own arguments, verbatim, as `sys.argv[1:]`.
 - Standard output is returned up to the cap (64 KiB by default). Past it the output is cut with a line that says so, and the whole of it is in the run's directory.
 - Exit codes: 0; 1 when the script ended on an uncaught refusal, printed as the usual one line with its fix; 3 on the time bound (120 s by default); 4 on any other uncaught exception, with the last lines of the traceback.
 - Each run has a directory under `<root>/run/cardo/runs/`, holding the script, its full output and the wire transcript (`cardo.wire`'s existing transcript), so a failed run can be read afterwards. cardo keeps the last 50.
