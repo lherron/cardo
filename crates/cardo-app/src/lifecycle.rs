@@ -2,12 +2,29 @@
 
 use super::*;
 
+/// Process policies for [`App::run_with`]. Default values match [`App::run`].
+#[derive(Default)]
+pub struct RunOptions {
+    /// Wait for a held instance lock for up to this long.
+    pub lock_wait: Option<Duration>,
+    /// Print the ready line to stderr instead of stdout.
+    pub ready_on_stderr: bool,
+    /// Deliver SIGINT or SIGTERM to this receiver instead of triggering a
+    /// kernel stop. The recipient is responsible for requesting shutdown.
+    pub signal: Option<Sender<String>>,
+}
+
 impl<R: Rules + Send + 'static> App<R>
 where
     R::Edit: Send,
 {
     /// Runs the app in the foreground until it stops (§9.1).
-    pub fn run(mut self) -> Exit {
+    pub fn run(self) -> Exit {
+        self.run_with(RunOptions::default())
+    }
+
+    /// Runs the same foreground lifecycle with custom process policies.
+    pub fn run_with(mut self, options: RunOptions) -> Exit {
         let args = match self.args.take() {
             Some(args) => args,
             None => {
@@ -31,7 +48,7 @@ where
         self.serve(
             args,
             Mode {
-                process: true,
+                process: Some(options),
                 triggers,
                 ready: None,
             },
@@ -51,7 +68,7 @@ where
             ..
         } = self;
         let Mode {
-            process,
+            mut process,
             triggers: (trigger_tx, triggers),
             ready,
         } = mode;
@@ -83,19 +100,40 @@ where
             }
         }
         // The lock first: a start that does not get it writes nothing.
-        let lock = match Lock::acquire(&paths.socket) {
+        let lock_wait = process.as_ref().and_then(|options| options.lock_wait);
+        let acquired = match lock_wait {
+            Some(bound) => Lock::acquire_wait(&paths.socket, bound),
+            None => Lock::acquire(&paths.socket),
+        };
+        let lock = match acquired {
             Ok(lock) => lock,
             Err(error) => {
                 let held = matches!(error, LockError::Held(_));
-                say(&format!(
-                    "{error}; {}",
-                    if held { "not starting" } else { "cannot start" }
-                ));
+                if held && lock_wait.is_some() {
+                    match Record::read(&paths.record) {
+                        Ok(record) if record.socket == paths.socket && record.is_live() => {
+                            say(&format!("{error} (pid {}); not starting", record.pid));
+                        }
+                        _ => say(&format!("{error} (holder pid unavailable); not starting")),
+                    }
+                } else {
+                    say(&format!(
+                        "{error}; {}",
+                        if held { "not starting" } else { "cannot start" }
+                    ));
+                }
                 let exit = Exit(error.exit_code());
                 ready_with(&exit);
                 return exit;
             }
         };
+        // Until the lock is acquired there is nothing to shut down. A signal
+        // can interrupt the wait with its default process behavior.
+        let custom_signal = process.as_mut().and_then(|options| options.signal.take());
+        let forward_signals = process.is_some() && custom_signal.is_none();
+        if let Some(signal) = custom_signal {
+            (process::Shutdown::on_signal().arm)(signal);
+        }
         if let Ok(live) = Record::read(&paths.record)
             && live.socket != paths.socket
             && live.is_live()
@@ -129,7 +167,12 @@ where
                 cwd: std::env::current_dir().unwrap_or_default(),
             },
         );
-        let record = Kept::new(record, paths.record.clone(), paths.log.clone(), process);
+        let record = Kept::new(
+            record,
+            paths.record.clone(),
+            paths.log.clone(),
+            process.is_some(),
+        );
         if let Err(error) = record.write() {
             say(&format!(
                 "write the record {}: {error}",
@@ -203,7 +246,7 @@ where
             });
         }
 
-        if process {
+        if forward_signals {
             let (signal_tx, signals) = crossbeam_channel::bounded::<String>(1);
             (process::Shutdown::on_signal().arm)(signal_tx);
             forward(signals, trigger_tx.clone(), Trigger::Stop);
@@ -279,12 +322,14 @@ where
             logger.error("kernel.record_failed", json!({"error": error.to_string()}));
         }
         kernel.set_status(json!({"record": record.snapshot().to_json()}));
-        if process {
-            process::ready_line(
-                &paths.socket,
-                json!({"mount": mount, "protocol": record.snapshot().protocol,
-                    "graphs": kernel.graphs()}),
-            );
+        if let Some(options) = process {
+            let extra = json!({"mount": mount, "protocol": record.snapshot().protocol,
+                "graphs": kernel.graphs()});
+            if options.ready_on_stderr {
+                process::write_ready_line(std::io::stderr().lock(), &paths.socket, extra);
+            } else {
+                process::ready_line(&paths.socket, extra);
+            }
         }
         logger.info("kernel.serving", json!({"graphs": kernel.graphs()}));
         if let Some(ready) = &ready {
@@ -402,7 +447,7 @@ fn stop_services(started: &mut Vec<(Box<dyn Service>, Context)>, health: &Health
 
 pub(crate) struct Mode {
     /// The real process: signals, the ready line, the panic hook.
-    pub(crate) process: bool,
+    pub(crate) process: Option<RunOptions>,
     pub(crate) triggers: (Sender<Trigger>, Receiver<Trigger>),
     /// Told once the app serves (`Ok`) or its start ended (`Err(code)`).
     pub(crate) ready: Option<Sender<Result<(), i32>>>,

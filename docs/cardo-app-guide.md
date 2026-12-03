@@ -216,6 +216,10 @@ impl cardo_app::Service for Watcher {
 
 The mount is `<kernel>` for the unnamed instance and `<kernel>:<instance>` otherwise. A kernel names no path of its own for these; `App::paths()` answers them before `run`, for a product that puts files of its own beside them.
 
+For one command, use `cardo serve DIR --once [--lock-wait SECONDS] -- COMMAND [ARG…]`. The stock kernel starts, runs the command while the mount serves, and shuts down in the standard order. The command inherits stdin, stdout and stderr. The ready line goes to stderr. The command's exit status is returned as-is, or as 128 plus the signal that killed it. A client of a non-default root passes its own `--root`.
+
+The instance lock wait defaults to 60 seconds. A timeout exits 75 and reports the holder's PID from the registry when available. Each caller gets its own kernel once it holds the lock. The flag is specific to stock `cardo serve`. Work between runs, subscriptions, watches and streams across runs, kernel sharing or handoff, idle exit, and client-triggered startup are unsupported. The mount uses ordinary discovery and the same wire protocol.
+
 ### 3.7 Product arguments
 
 `App::with_arguments(name, usage, parse)` takes the standard arguments out of the process's arguments and gives the rest, in order and positionals included, to `parse`. A parse error prints the usage and exits 2. The parsed value is the product's, to build its graph specs, services and handlers from:

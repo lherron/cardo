@@ -106,6 +106,12 @@ On the wire, every `document.*` operation becomes `graph.*`, `document_id` becom
 
 `cardo serve DIR` and a kernel's own binary run in the foreground. Keeping one running is the job of whatever started it: launchd, a viewer, or a product's own supervisor. cardo ships no supervisor of kernels (§13.1).
 
+`cardo serve DIR --once [--lock-wait SECONDS] -- COMMAND [ARG…]` runs the stock kernel for one command. The command inherits the caller's stdin, stdout and stderr. The kernel sends its ready line to stderr, leaving stdout to the command. The mount is live while the command runs. Pass `--root` to clients that use a non-default root. A command can read a session fence and write with it during the same run.
+
+The invocation waits for the instance lock for up to 60 seconds by default. On timeout it exits 75 and reports the holder's PID from the registry when available. Overlapping callers take turns, each with its own kernel. A resident kernel can hold the lock until the wait expires. A refused start keeps the regular `serve` refusal and exit status. After the command exits, the kernel shuts down in the standard order and returns the command's status, or 128 plus the signal that killed it. SIGINT and SIGTERM sent to `serve --once` are forwarded to the command's process group before shutdown.
+
+The one-shot lifetime supports work within one run. Timers and programs between runs, subscriptions, watches and streams across runs, kernel sharing or handoff, idle exit, and start on demand by clients are outside its scope. Rust kernel binaries use their own foreground entry points. Clients use the ordinary wire, discovery and protocol version.
+
 ## 3. The declared module
 
 ### 3.1 The module
@@ -578,6 +584,7 @@ This table lists the public command surface, including the explicitly deferred r
 | `cardo <m> help [TOPIC]` | The kernel's guides (§6.1) |
 | `cardo <m> log [--for SECONDS]`, `perf` | The kernel's log lines and `perf.snapshot` |
 | `cardo new DIR`, `cardo serve DIR` | Scaffold, serve |
+| `cardo serve DIR --once [--lock-wait SECONDS] -- COMMAND [ARG…]` | Serve for one command, with the ready line on stderr and a bounded wait for the instance lock (§2.1). |
 | `cardo check DIR [--app NAME]` | Validate a module with no kernel running: its manifest (`module.json` or `app.json`), types, and every Python file loaded in a scratch process on the module's interpreter and current environment. Prints one refusal line per violation and exits 1, including `dependencies_not_installed` when `requirements.txt` differs from the installed environment. `--app NAME` applies own-module prefix/provider admission (§3.13). |
 | `cardo deps install DIR` | Build the module's virtual environment from `requirements.txt` (§3.7) |
 | `cardo run [SCRIPT]` | Code mode (§5.7) |

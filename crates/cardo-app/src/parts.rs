@@ -43,7 +43,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The exit code for "another instance holds the lock" (foundry's).
 pub const EXIT_LOCKED: i32 = 75;
@@ -356,6 +356,11 @@ impl Lock {
     /// Takes the lock beside `socket` without waiting. Contention is
     /// [`LockError::Held`].
     pub fn acquire(socket: &Path) -> Result<Lock, LockError> {
+        Self::acquire_wait(socket, Duration::ZERO)
+    }
+
+    /// Waits up to `bound` for the same lock. A zero bound makes one attempt.
+    pub fn acquire_wait(socket: &Path, bound: Duration) -> Result<Lock, LockError> {
         let path = lock_path(socket);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|error| LockError::Io(path.clone(), error))?;
@@ -366,10 +371,18 @@ impl Lock {
             .write(true)
             .open(&path)
             .map_err(|error| LockError::Io(path.clone(), error))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Lock { _file: file, path }),
-            Err(TryLockError::WouldBlock) => Err(LockError::Held(path)),
-            Err(TryLockError::Error(error)) => Err(LockError::Io(path, error)),
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Lock { _file: file, path }),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(error)) => return Err(LockError::Io(path, error)),
+            }
+            let remaining = bound.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err(LockError::Held(path));
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(25)));
         }
     }
 

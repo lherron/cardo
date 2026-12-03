@@ -48,6 +48,7 @@ pub use cardo_store::{Migrations as StoreMigrations, Store};
 pub use kernel::{
     Call, Durability, GraphSpec, Handler, Migration, OwnerControl, Unfenced, decode_core_edits,
 };
+pub use lifecycle::RunOptions;
 pub use parts::Limits;
 pub use service::{Context, Failure, Service, ServiceState, StopSignal};
 

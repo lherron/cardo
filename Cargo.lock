@@ -96,6 +96,8 @@ dependencies = [
  "cardo-core",
  "cardo-execution",
  "cardo-runtime",
+ "crossbeam-channel",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

@@ -7,6 +7,24 @@ use crate::out::{self, Fail};
 use cardo_client::cli::Session;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const SERVE_USAGE: &str = "cardo serve DIR [--modules-dir PATH] [--var NAME=VALUE]...";
+const ONCE_USAGE: &str = "[--once [--lock-wait SECONDS] -- COMMAND [ARG…]]";
+pub(crate) const ONCE_HELP: &str = "\
+cardo serve DIR --once [--lock-wait SECONDS] -- COMMAND [ARG…]
+  Serve for one command. The ready line goes to stderr and stdout belongs to COMMAND.
+  Wait up to SECONDS for the instance lock (default 60). Timeout exits 75 with the holder's PID when available.
+  Each caller gets its own kernel. The command inherits stdio and supplies its own --root if needed.
+  Unsupported: work between runs, subscriptions, watches and streams across runs, sharing or handing off a kernel,
+  idle exit, client-triggered startup, and Rust kernel binaries. Wire and discovery are the same as serve.";
+
+pub(crate) fn serve_help() -> String {
+    format!(
+        "{SERVE_USAGE} {}\n{ONCE_HELP}",
+        cardo_app::args::STANDARD_USAGE
+    )
+}
 
 /// Takes every `--var NAME=VALUE` out of `argv`: the kernel variables a
 /// module's command bindings may name (lattice §3.5.1).
@@ -48,12 +66,14 @@ pub fn serve(argv: &[String]) -> u8 {
     let usage = |problem: &str| -> u8 {
         eprintln!("cardo serve: {problem}");
         eprintln!(
-            "usage: cardo serve DIR [--modules-dir PATH] [--var NAME=VALUE]... {}",
+            "usage: {SERVE_USAGE} {} {ONCE_USAGE}",
             cardo_app::args::STANDARD_USAGE
         );
         out::EXIT_USAGE
     };
-    let (argv, vars) = match take_vars(argv) {
+    let separator = argv.iter().position(|word| word == "--");
+    let command = separator.map(|at| &argv[at + 1..]);
+    let (argv, vars) = match take_vars(&argv[..separator.unwrap_or(argv.len())]) {
         Ok(taken) => taken,
         Err(problem) => return usage(&problem),
     };
@@ -76,7 +96,31 @@ pub fn serve(argv: &[String]) -> u8 {
         Ok(parsed) => parsed,
         Err(problem) => return usage(&problem),
     };
-    let [dir] = rest.as_slice() else {
+    let mut positionals = Vec::new();
+    let mut once = false;
+    let mut lock_wait = None;
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--once" if !once => once = true,
+            "--once" => return usage("give --once once"),
+            "--lock-wait" if lock_wait.is_none() => {
+                let Some(seconds) = words.next().and_then(|value| value.parse::<u64>().ok()) else {
+                    return usage("--lock-wait takes a non-negative number of whole seconds");
+                };
+                lock_wait = Some(Duration::from_secs(seconds));
+            }
+            "--lock-wait" => return usage("give --lock-wait once"),
+            _ => positionals.push(word),
+        }
+    }
+    if once && command.is_none_or(<[_]>::is_empty) {
+        return usage("--once requires -- COMMAND [ARG…]");
+    }
+    if !once && (command.is_some() || lock_wait.is_some()) {
+        return usage("-- COMMAND and --lock-wait require --once");
+    }
+    let [dir] = positionals.as_slice() else {
         return usage("name one module directory");
     };
     let dir = absolute(dir);
@@ -95,7 +139,16 @@ pub fn serve(argv: &[String]) -> u8 {
     if let Some(path) = modules_dir {
         app = app.modules_dir(path);
     }
-    app.dir(dir).run().0.clamp(0, 255) as u8
+    let app = app.dir(dir);
+    let exit = match command {
+        Some(argv) => crate::foreground::run(
+            app,
+            argv.to_vec(),
+            lock_wait.unwrap_or(Duration::from_secs(60)),
+        ),
+        None => app.run().0,
+    };
+    exit.clamp(0, 255) as u8
 }
 
 /// The module's manifest name and limits, read only to compose the

@@ -16,8 +16,9 @@ pub fn help(root: &Path, words: &[String]) -> Result<(), Fail> {
         [] => {
             let mut card = card::base().to_json();
             card["text"] = json!(format!(
-                "{}\nReserved words: {}",
+                "{}\n{}\nReserved words: {}",
                 card["text"].as_str().unwrap_or_default(),
+                crate::dirs::ONCE_HELP,
                 cardo_app::RESERVED_NAMES.join(", "),
             ));
             out::print(&json!({"card": card}));

@@ -28,10 +28,13 @@ pub fn expect_ok(client: &KernelClient, operation: &str, arguments: Value) -> Va
 /// Prints [`parts::ready_line`](crate::parts::ready_line) as one flushed
 /// line on stdout.
 pub fn ready_line(socket: &Path, extra: Value) {
+    write_ready_line(io::stdout().lock(), socket, extra);
+}
+
+pub(crate) fn write_ready_line(mut output: impl Write, socket: &Path, extra: Value) {
     let line = crate::parts::ready_line(socket, extra);
-    let mut stdout = io::stdout().lock();
-    writeln!(stdout, "{line}")
-        .and_then(|()| stdout.flush())
+    writeln!(output, "{line}")
+        .and_then(|()| output.flush())
         .expect("write the ready line");
 }
 

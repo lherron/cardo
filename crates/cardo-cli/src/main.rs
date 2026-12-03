@@ -13,6 +13,7 @@ mod author;
 mod batch;
 mod deps;
 mod dirs;
+mod foreground;
 mod graphs;
 mod help;
 mod joints;
@@ -41,6 +42,7 @@ cardo [--root DIR] [--text] map
 cardo run [SCRIPT|-] [--timeout S] [--max-output BYTES]  run Python once
 cardo new DIR                         scaffold a declared module (new --help)
 cardo serve DIR [--modules-dir PATH] [--root DIR] [--instance NAME] [--socket PATH]
+cardo serve DIR [OPTIONS] --once [--lock-wait SECONDS] -- COMMAND [ARG…]
 cardo [--root DIR] check DIR [--app NAME]
 cardo [--root DIR] deps install DIR
 cardo [--root DIR] graphs move FROM[@OWNER]/GRAPH TO[@OWNER]
@@ -86,6 +88,9 @@ fn command_usage(command: &str) -> Option<String> {
     if command == "install-python" {
         return Some("cardo install-python LIB PYTHON".into());
     }
+    if command == "serve" {
+        return Some(dirs::serve_help());
+    }
     let lines: Vec<&str> = USAGE
         .lines()
         .filter(|line| {
@@ -115,15 +120,26 @@ fn main() -> ExitCode {
     // `cardo --root DIR serve APP` means what `cardo serve APP --root DIR`
     // does: the globals in front of the verb are handed on behind it.
     let verb = leading_globals(&argv);
+    let operands = argv.get(verb + 1..).unwrap_or_default();
+    let options_end = if argv.get(verb).is_some_and(|word| word == "serve") {
+        operands
+            .iter()
+            .position(|word| word == "--")
+            .unwrap_or(operands.len())
+    } else {
+        operands.len()
+    };
     if let Some(command) = argv.get(verb)
-        && argv[verb + 1..].iter().any(|w| w == "--help" || w == "-h")
+        && operands[..options_end]
+            .iter()
+            .any(|w| w == "--help" || w == "-h")
         && let Some(usage) = command_usage(command)
     {
         println!("{usage}");
         return ExitCode::SUCCESS;
     }
     if let Some(word @ ("serve" | "install-python")) = argv.get(verb).map(String::as_str) {
-        let mut rest = argv[verb + 1..].to_vec();
+        let mut rest = operands[..options_end].to_vec();
         for word in &argv[..verb] {
             match word.strip_prefix("--root=") {
                 Some(dir) => rest.extend(["--root".to_string(), dir.to_string()]),
@@ -131,6 +147,7 @@ fn main() -> ExitCode {
                 None => {}
             }
         }
+        rest.extend_from_slice(&operands[options_end..]);
         return ExitCode::from(match word {
             "serve" => dirs::serve(&rest),
             _ => dirs::install_python(&rest),

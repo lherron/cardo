@@ -55,7 +55,7 @@ where
     let (trigger_tx, triggers) = crossbeam_channel::unbounded();
     let (ready_tx, ready) = crossbeam_channel::bounded(1);
     let mode = Mode {
-        process: false,
+        process: None,
         triggers: (trigger_tx.clone(), triggers),
         ready: Some(ready_tx),
     };
