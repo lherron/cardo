@@ -384,7 +384,7 @@ Unfenced::new(declaration, |call: &cardo_app::Call| {
 })
 ```
 
-- **The declaration** is an `OperationDeclaration` named `<provider>.<operation>`; its fences are forced to `none`. Discovery lists it under that provider.
+- **The declaration** is an `OperationDeclaration` named `<provider>.<operation>`; its fences are forced to `none`. Discovery lists it under that provider. Declare it on the handler only. A provider passed to `.provider` that lists the same operation has no Rust binding for it, so the operation routes to that provider's worker and the start refuses `worker_configuration_missing: <provider>`. The provider declaration for a kernel whose operations are all unfenced carries its name and version and no operations.
 - **It runs on the calling connection's thread, never on the owner.** It may block. Each connection runs its calls one at a time, and connections run side by side, so many blocked handlers wait at once while the owner keeps committing. `call.client` is the in-process client of the kernel's owner, for a handler that reads (`KernelClient::snapshot`) or writes through it.
 - **Arguments** are checked against the declared input before the handler runs; a mismatch refuses `invalid_input` with one violation and fix per field.
 - **Refuse with `Err(Failure::new(code, message, fix))`.**
