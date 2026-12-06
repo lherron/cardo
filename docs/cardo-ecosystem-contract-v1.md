@@ -25,12 +25,16 @@ admission and revisions.
 
 Hosts and kernels have independent lifecycles. A host supervises a kernel
 it starts and reconnects to a resident it attaches to. On attach, `resync`
-supplies the graph snapshot and cursor, and `events.subscribe {after}`
-follows it. An empty kernel is a valid mount. Clients can open graphs with
-`graph.open` where the kernel permits it. Ring streams resume within the
-declared per-graph bound of 4096 events or 32 MiB. Off-ring resumption
-refuses `lag`; the client resyncs. A durably declared ledger source can
-replay past the ring within its retained source history.
+supplies the owner's graph snapshots, cursor and `host_incarnation`. A
+client resumes the ring with `events.subscribe {after, incarnation}`.
+An empty kernel is a valid mount. Clients can open graphs with
+`graph.open` where the kernel permits it. Each open graph lane and the
+kernel lane retain up to the configured limits, which default to 4096
+events and 32 MiB per lane. A resume outside the retained ring or in a
+different incarnation refuses `lag`. To recover, subscribe without
+`after`, resync, then discard stream events at or before the snapshot
+cursor. A durable ledger source replays from its own cursor within its
+retained history. See [Wire v3 §§11–13](cardo-wire-v3.md#11-events-replay-and-resync-class-replay).
 
 ## 2. Operations and addresses
 
@@ -56,8 +60,9 @@ mount refuses the call without queuing it.
 A field declared with `{"kind":"address","type":NAME}` carries
 `{mount, owner?, graph, id}`. The target type is optional. The schema
 checks the address shape and discovery lists the declared fields. The
-host owns the displayed liveness of a binding. `cardo resolve` follows
-one populated address and `cardo check-addresses` distinguishes a missing
+host owns the displayed liveness of a binding.
+`cardo <mount>/<graph> resolve ID FIELD` follows one populated address.
+`cardo <mount> check-addresses [TYPE]` distinguishes a missing
 destination from an unreachable mount. `cardo map` reports declared
 fields and application feed edges. Reference integrity and cascades
 are local to a graph.

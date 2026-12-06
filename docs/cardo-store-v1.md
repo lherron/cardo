@@ -7,8 +7,10 @@
 The instance lock precedes this open. WAL, full synchronous writes, foreign
 keys and a bounded busy timeout apply. `Store::open` applies cardo-store's schema
 before the product component. A migration failure or a file ahead of this
-binary refuses startup with the database path and a fix line. A kernel declaring
-idempotency or a module ledger gets this database even without `.store(...)`.
+binary refuses startup with the database path and a fix line. Startup opens
+the store for explicitly configured migrations or a statically declared
+keyed operation. Module ledger validation and keys claimed by operations
+enabled later use the shared lazy opener described below.
 
 Services receive `Context::store`; unfenced handlers receive `Call::store`;
 graph handlers receive `GraphView::store`. `Store::read` opens a read-only
@@ -19,7 +21,10 @@ Handler-handle clones share that marker even when moved to another thread.
 The owner retains it with the live command across parked work and restores it
 when the command resumes; interleaved calls cannot erase it.
 A graph-handler or rules panic after that mark has `effect: unknown` and keeps
-its key uncertain. This implementation tracks writes; it does not roll back
+its key uncertain. A declared-write handler panic or output-schema failure
+also has unknown effect, even before a managed write attempt
+([lattice §9.1](cardo-lattice-v1.md#91-what-run-does-so-that-no-kernel-writes-it)).
+This implementation tracks writes; it does not roll back
 previously committed store transactions when a handler later panics. A callback
 that itself panics before its store transaction commits rolls back that
 transaction; the write mark is deliberately conservative. Unfenced panics
@@ -59,8 +64,10 @@ wire-call rows become uncertain; repeats refuse `idempotency_uncertain` and
 never dispatch. Subscription intents carry no wire-call marker and keep their
 own recovery policy. Refusals that landed nothing release the key; unknown
 effects retain it. Done rows expire after the declared horizon, measured from
-settlement using database time; open and uncertain rows never expire. Operations enabled later use the same shared lazy opener: a kernel that never
-claims a key and never requests a store creates no database. Parts composers
+settlement using database time; open and uncertain rows never expire.
+Operations enabled later use the same shared lazy opener. With no eager
+store configuration, the database opens on the first module ledger
+validation or durable key claim. Parts composers
 may supply `Openings::managed_store`. A custom owner router passes
 `OwnerControl::idempotency_keys()` into each owner's `RuntimeOwner::start_with_keys`;
 this retains the router's ownership of owner construction. Storage
@@ -95,18 +102,20 @@ lazily opens the same managed store as idempotency, with one shared opener.
 fields is compatible. Removing and loading a declaration again checks that
 persisted schema. Renaming a ledger starts a new ledger; old rows stay saved.
 
-Python handlers and programs use `ctx.ledger(NAME).append(row)` and
-`read(after=CURSOR, limit=N)`. The private instance endpoint checks each row
+Python module handlers use `ctx.ledger(NAME)` and a program's main loop uses
+`program.ledger(NAME)`. Both return a ledger with `append(row)` and
+`read(after=CURSOR, limit=N)`. The private instance endpoint checks each appended row
 with `cardo_core::schema::Schema` before `Store::write` appends through the
 reference `Ledger`. Concurrent Python processes use this same pinned SQLite
 writer and its immediate transactions; no Python SQLite writer is added.
 Appends return `{incarnation, seq}`. Reads return `{rows: [{cursor, row}], cursor}`;
 the cursor is exclusive and includes the ledger incarnation. Limits are 1–10000.
+An out-of-range cursor or a different incarnation refuses `lag`.
 The kernel registers each active ledger as a source for follow and clients.
 Unload removes that declaration, answering `source_unknown` to new follows,
 without deleting rows or changing the incarnation. Load registers it again.
-A short graph handler receives no ledger context: a graph commit and an
-append are separate transactions, so a long operation or program performs both.
+A short module graph handler receives no ledger access. An unfenced handler,
+long operation or program can append separately from a graph commit.
 
 Code: `cardo-app::dir::ledger::Ledgers`, `cardo.ledgers.Ledger`,
 `cardo-runtime::ledger::LedgerSources`, `cardo-store::schema::schema`.
