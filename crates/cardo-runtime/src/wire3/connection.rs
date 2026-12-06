@@ -489,8 +489,16 @@ fn host(
 /// The generation observed after answering: clients refresh their catalogue
 /// before their next call when this moves (lattice v1 §7).
 fn with_generation(mut reply: Value, client: &KernelClient) -> Value {
-    if let Ok(snapshot) = client.snapshot_for_graph(None) {
-        reply["generation"] = json!(snapshot.registry_generation);
+    let generation = match client.inspect_registry() {
+        Ok(Some(registry)) => Some(registry.generation()),
+        // Adapters without registry inspection can still report it in their snapshot.
+        _ => client
+            .snapshot_for_graph(None)
+            .ok()
+            .map(|snapshot| snapshot.registry_generation),
+    };
+    if let Some(generation) = generation {
+        reply["generation"] = json!(generation);
     }
     reply
 }
