@@ -805,10 +805,14 @@ impl AppShared {
             declarations.insert(provider.clone(), declaration);
             if let Some(endpoint) = self.dirs.staged_endpoint(&provider) {
                 endpoints.insert(provider.clone(), endpoint);
+            } else {
+                endpoints.remove(&provider);
             }
 
             if let Some(process) = self.dirs.candidate_process(&provider) {
                 processes.insert(provider.clone(), process);
+            } else {
+                processes.remove(&provider);
             }
             provider
         } else {

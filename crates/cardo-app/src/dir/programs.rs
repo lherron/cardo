@@ -195,11 +195,11 @@ pub(super) fn log_refused(name: &str, refused: &Value) {
     );
 }
 
-pub(super) fn log_ignored(name: &str, path: &std::path::Path) {
+pub(super) fn log_ignored(name: &str, path: &std::path::Path, reason: &str) {
     log(
         "info",
         ModuleEvent::Ignored,
-        json!({"name": name, "path": path, "reason": "no module.json or app.json"}),
+        json!({"name": name, "path": path, "reason": reason}),
     );
 }
 
@@ -267,12 +267,7 @@ impl Dirs {
         let client = client.owner_client()?;
         let pin = self.interpreter(dir).ok()?;
         let name = &checked.name;
-        let identity_provider = if self
-            .options
-            .modules_dir
-            .as_ref()
-            .is_some_and(|root| dir.parent() == Some(root))
-        {
+        let identity_provider = if self.options.roots.contains(dir) {
             self.provider_name(name, dir)
         } else {
             name.clone()

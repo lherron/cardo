@@ -168,7 +168,16 @@ impl Dirs {
         origin: Origin,
     ) -> Result<String, Refused> {
         let _changing = lock(&self.changing);
-        if origin == Origin::ModulesDir {
+        self.load_locked(client, path, origin).map(|(name, _)| name)
+    }
+
+    pub(super) fn load_locked(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        path: &Path,
+        origin: Origin,
+    ) -> Result<(String, Value), Refused> {
+        if matches!(origin, Origin::ModulesDir | Origin::Ordered) {
             watch::refuse_symlinks(path)?;
         }
         let dir = std::fs::canonicalize(path).map_err(|error| {
@@ -183,8 +192,11 @@ impl Dirs {
         let fingerprint = watch::fingerprint(&dir);
         let hot = reload::hot_files(&dir);
         let mut checked = self.check(&dir)?;
+        if origin == Origin::Ordered {
+            checked.check_ordered(&dir)?;
+        }
         self.check_routed(client, &dir, &checked)?;
-        if origin == Origin::ModulesDir
+        if matches!(origin, Origin::ModulesDir | Origin::Ordered)
             && dir.file_name().and_then(|name| name.to_str()) != Some(&checked.name)
         {
             return Err(Refused::one(
@@ -256,16 +268,20 @@ impl Dirs {
         };
         // Enable the provider; the source hands its worker to the owner.
         let provider = checked.provider();
-        if let Some(process) = &process {
-            lock(&self.staged).insert(identity.clone(), process.clone());
+        if origin == Origin::Ordered && ordered::candidate_fingerprint(&dir) != fingerprint {
+            lock(&self.staged_rules).remove(&identity);
+            return Err(fail(ordered::tree_changed(&dir), &process));
         }
         let commands = self.commands_for(&name, &dir, &checked);
-        if let Some(commands) = &commands {
-            lock(&self.staged_commands).insert(identity.clone(), commands.clone());
-        }
+        lock(&self.staged).insert(
+            identity.clone(),
+            super::StagedHandlers {
+                process: process.clone(),
+                commands: commands.clone(),
+            },
+        );
         let enabled = send_with_directory(client, "registry.enable", provider, Some(dir.clone()));
         lock(&self.staged).remove(&identity);
-        lock(&self.staged_commands).remove(&identity);
         lock(&self.staged_rules).remove(&identity);
         let generation = match enabled {
             Ok(enabled) => enabled["generation"].clone(),
@@ -307,31 +323,37 @@ impl Dirs {
                 }
             }
         }
-        self.ledgers
-            .activate(&name, &checked.ledgers)
-            .map_err(|e| {
-                Refused::one(
-                    &dir,
-                    "ledgers",
-                    "ledger_unavailable",
-                    e.to_string(),
-                    "check the managed store and retry the load".into(),
-                )
-            })?;
+        if origin != Origin::Ordered {
+            self.ledgers
+                .activate(&name, &checked.ledgers)
+                .map_err(|e| {
+                    Refused::one(
+                        &dir,
+                        "ledgers",
+                        "ledger_unavailable",
+                        e.to_string(),
+                        "check the managed store and retry the load".into(),
+                    )
+                })?;
+        }
         let program_loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let programs = reload::program_sources(&dir, &checked)
-            .into_iter()
-            .filter_map(|(stem, source)| {
-                self.start_program(
-                    client,
-                    &dir,
-                    (&stem, source),
-                    &checked,
-                    (origin, program_loaded.clone()),
-                    || {},
-                )
-            })
-            .collect::<Vec<_>>();
+        let programs = if origin == Origin::Ordered {
+            Vec::new()
+        } else {
+            reload::program_sources(&dir, &checked)
+                .into_iter()
+                .filter_map(|(stem, source)| {
+                    self.start_program(
+                        client,
+                        &dir,
+                        (&stem, source),
+                        &checked,
+                        (origin, program_loaded.clone()),
+                        || {},
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
         if programs.is_empty() {
             programs::log_loaded(&name, origin, &generation);
         }
@@ -378,12 +400,12 @@ impl Dirs {
         if !self.changed() {
             // Cold start: App publishes the record when it attaches its
             // listener. Keep the locks until that first publication.
-            if origin != Origin::ModulesDir {
+            if matches!(origin, Origin::Build | Origin::Load) {
                 lock(&self.pending_installs).push(held);
             }
         }
         self.calls.open(&name);
-        Ok(name)
+        Ok((name, generation))
     }
 
     /// What this app already declares, less what directory `own` declares:
@@ -499,11 +521,23 @@ impl Dirs {
         name: &str,
     ) -> Result<Value, Refused> {
         let _changing = lock(&self.changing);
+        self.unload_locked(client, name)
+    }
+
+    pub(super) fn unload_locked(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        name: &str,
+    ) -> Result<Value, Refused> {
         let here = Path::new(name);
-        let Some((process, graphs, loaded_from)) = lock(&self.loaded)
-            .get(name)
-            .map(|l| (l.process.clone(), l.graphs.clone(), l.path.clone()))
-        else {
+        let Some((process, graphs, loaded_from, origin)) = lock(&self.loaded).get(name).map(|l| {
+            (
+                l.process.clone(),
+                l.graphs.clone(),
+                l.path.clone(),
+                l.origin,
+            )
+        }) else {
             let loaded: Vec<String> = lock(&self.loaded).keys().cloned().collect();
             return Err(Refused::unload(
                 here,
@@ -544,19 +578,16 @@ impl Dirs {
             program.process.stop();
         }
         let identity = self.provider_name(name, &loaded_from);
-        let program_prefix = if self
-            .options
-            .modules_dir
-            .as_ref()
-            .is_some_and(|root| loaded_from.parent() == Some(root))
-        {
+        let program_prefix = if self.options.roots.contains(&loaded_from) {
             &identity
         } else {
             name
         };
         // Includes declarations of a program whose source was removed at
         // the warm level: it stayed declared while down, until unload.
-        if let Ok(discovery) = send(client, "registry.discover", json!({"protocol": 3})) {
+        if origin != Origin::Ordered
+            && let Ok(discovery) = send(client, "registry.discover", json!({"protocol": 3}))
+        {
             for provider in discovery["providers"].as_array().into_iter().flatten() {
                 if let Some(provider) = provider["name"].as_str()
                     && provider.starts_with(&format!("{program_prefix}."))
@@ -589,10 +620,11 @@ impl Dirs {
                 closed.push(graph.clone());
             }
         }
-        self.ledgers.remove(name);
+        if origin != Origin::Ordered {
+            self.ledgers.remove(name);
+        }
         // 5. It is forgotten.
         lock(&self.loaded).remove(name);
-        drop(_changing);
         self.changed();
         Ok(json!({"unloaded": name, "closed": closed}))
     }

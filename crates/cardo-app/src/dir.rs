@@ -33,6 +33,7 @@ pub(crate) mod ledger;
 mod lifecycle;
 mod long;
 mod manifest;
+mod ordered;
 pub(crate) use manifest::manifest_name;
 pub use manifest::manifest_path;
 pub(crate) mod process;
@@ -111,6 +112,7 @@ enum Origin {
     /// `load` at run time: remembered in the instance's state.
     Load,
     ModulesDir,
+    Ordered,
 }
 
 impl Origin {
@@ -118,7 +120,7 @@ impl Origin {
         match self {
             Self::Build => "build",
             Self::Load => "load",
-            Self::ModulesDir => "modules_dir",
+            Self::ModulesDir | Self::Ordered => "modules_dir",
         }
     }
 }
@@ -173,6 +175,12 @@ struct Loaded {
     fingerprint: watch::Fingerprint,
 }
 
+#[derive(Clone)]
+struct StagedHandlers {
+    process: Option<Arc<HandlerProcess>>,
+    commands: Option<Arc<commands::Commands>>,
+}
+
 /// The interpreter directories start from, resolved at the first load.
 pub enum Python {
     /// A pin the app names.
@@ -188,6 +196,7 @@ pub(crate) struct Dirs {
     pub(crate) options: ModuleOptions,
     pub(crate) credentials: credentials::Credentials,
     module_rows: Mutex<BTreeMap<PathBuf, Value>>,
+    ordered_refusals: Mutex<BTreeMap<PathBuf, watch::Fingerprint>>,
     /// Modules-directory subdirectories with no manifest (not modules).
     ignored: Mutex<BTreeMap<PathBuf, Value>>,
     stopped: std::sync::atomic::AtomicBool,
@@ -202,10 +211,9 @@ pub(crate) struct Dirs {
     pub(crate) root: PathBuf,
     pending_installs: Mutex<Vec<std::fs::File>>,
     pin: Mutex<Option<Pin>>,
-    /// Handler processes waiting for `registry.enable` to take them.
-    staged: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
-    /// Command bindings waiting for `registry.enable` to take them.
-    staged_commands: Mutex<BTreeMap<String, Arc<commands::Commands>>>,
+    /// A pending activation shadows both serving handler sources, including
+    /// when the candidate removes one of them.
+    staged: Mutex<BTreeMap<String, StagedHandlers>>,
     /// The kernel variables command bindings may name.
     pub(crate) vars: BTreeMap<String, String>,
     staged_rules: Arc<Mutex<BTreeMap<String, Arc<HandlerProcess>>>>,
@@ -242,8 +250,39 @@ pub(crate) fn validate_module_watch_interval(interval: Duration) -> Result<(), F
     Ok(())
 }
 
+#[derive(Default)]
+pub(crate) enum ModuleRoots {
+    #[default]
+    None,
+    Single(PathBuf),
+    Ordered(Vec<PathBuf>),
+}
+
+impl ModuleRoots {
+    pub(crate) fn map(self, normalize: impl Fn(PathBuf) -> PathBuf) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Single(path) => Self::Single(normalize(path)),
+            Self::Ordered(paths) => Self::Ordered(paths.into_iter().map(normalize).collect()),
+        }
+    }
+
+    pub(crate) fn paths(&self) -> &[PathBuf] {
+        match self {
+            Self::None => &[],
+            Self::Single(path) => std::slice::from_ref(path),
+            Self::Ordered(paths) => paths,
+        }
+    }
+
+    fn contains(&self, dir: &Path) -> bool {
+        self.paths().iter().any(|root| dir.parent() == Some(root))
+    }
+}
+
 pub(crate) struct ModuleOptions {
-    pub modules_dir: Option<PathBuf>,
+    pub roots: ModuleRoots,
+    pub shipped_only: BTreeSet<String>,
     pub watch_interval: Duration,
     pub reserved: BTreeSet<String>,
     pub gate: Option<LoadGate>,
@@ -255,7 +294,8 @@ pub(crate) struct ModuleOptions {
 impl Default for ModuleOptions {
     fn default() -> Self {
         Self {
-            modules_dir: None,
+            roots: ModuleRoots::default(),
+            shipped_only: BTreeSet::new(),
             watch_interval: DEFAULT_MODULE_WATCH_INTERVAL,
             reserved: interfaces::reserved(),
             gate: None,
@@ -296,6 +336,7 @@ impl Dirs {
             options: ModuleOptions::default(),
             credentials: Default::default(),
             module_rows: Mutex::default(),
+            ordered_refusals: Mutex::default(),
             ignored: Mutex::default(),
             stopped: std::sync::atomic::AtomicBool::new(false),
             own_dirs: own_dirs.to_vec(),
@@ -309,8 +350,7 @@ impl Dirs {
             root: graphs_dir.ancestors().nth(4).unwrap_or(graphs_dir).into(),
             pending_installs: Mutex::default(),
             pin: Mutex::new(None),
-            staged: Arc::default(),
-            staged_commands: Mutex::default(),
+            staged: Mutex::default(),
             vars: BTreeMap::new(),
             rule_processes: Arc::default(),
             staged_rules: Arc::default(),
@@ -331,11 +371,7 @@ impl Dirs {
     }
 
     fn own_app(&self, dir: &Path) -> Option<&str> {
-        (self
-            .options
-            .modules_dir
-            .as_ref()
-            .is_some_and(|root| dir.parent() == Some(root))
+        (self.options.roots.contains(dir)
             || self
                 .own_dirs
                 .iter()
@@ -369,15 +405,13 @@ impl Dirs {
     }
 
     fn candidate_commands(&self, provider: &str) -> Option<Arc<commands::Commands>> {
-        lock(&self.staged_commands)
-            .get(provider)
-            .cloned()
-            .or_else(|| {
-                lock(&self.loaded)
-                    .values()
-                    .find(|loaded| self.provider_name(&loaded.name, &loaded.path) == provider)
-                    .and_then(|loaded| loaded.commands.clone())
-            })
+        if let Some(handlers) = lock(&self.staged).get(provider) {
+            return handlers.commands.clone();
+        }
+        lock(&self.loaded)
+            .values()
+            .find(|loaded| self.provider_name(&loaded.name, &loaded.path) == provider)
+            .and_then(|loaded| loaded.commands.clone())
     }
 
     fn provider_name(&self, name: &str, dir: &Path) -> String {
@@ -470,12 +504,13 @@ impl Dirs {
     }
 
     pub(crate) fn candidate_process(&self, provider: &str) -> Option<Arc<HandlerProcess>> {
-        lock(&self.staged).get(provider).cloned().or_else(|| {
-            lock(&self.loaded)
-                .values()
-                .find(|loaded| self.provider_name(&loaded.name, &loaded.path) == provider)
-                .and_then(|loaded| loaded.process.clone())
-        })
+        if let Some(handlers) = lock(&self.staged).get(provider) {
+            return handlers.process.clone();
+        }
+        lock(&self.loaded)
+            .values()
+            .find(|loaded| self.provider_name(&loaded.name, &loaded.path) == provider)
+            .and_then(|loaded| loaded.process.clone())
     }
     pub(crate) fn host_operations(&self, names: impl IntoIterator<Item = String>) {
         lock(&self.host_operations).extend(names);

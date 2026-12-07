@@ -1,5 +1,6 @@
 //! Reconcile module trees after two matching observations at least one watch interval apart.
-use super::{Dirs, Origin, Refused, lock};
+use super::ordered::{Observation, candidate_fingerprint};
+use super::{Dirs, ModuleRoots, Origin, Refused, lock};
 use crate::authoring::ModuleState;
 use crate::parts::DirectoryCommands;
 use serde_json::{Value, json};
@@ -79,20 +80,37 @@ pub(super) fn wait_quiet(path: &Path) {
 /// The quiet-tree rule for several trees at once: one interval for all of
 /// them, then another only while some tree is still changing.
 pub(super) fn wait_quiet_all(paths: &[std::path::PathBuf]) {
-    let mut pending: Vec<_> = paths
-        .iter()
-        .filter_map(|path| fingerprint(path).map(|print| (path, print)))
+    quiet_observations(paths.iter().cloned(), fingerprint);
+}
+
+/// Returns the observations that passed the explicit quiet-tree interval.
+pub(super) fn quiet_observations(
+    paths: impl IntoIterator<Item = PathBuf>,
+    observe: impl Fn(&Path) -> Fingerprint,
+) -> BTreeMap<PathBuf, Fingerprint> {
+    let mut seen: BTreeMap<_, _> = paths
+        .into_iter()
+        .map(|path| {
+            let print = observe(&path);
+            (path, print)
+        })
         .collect();
+    let mut pending: Vec<_> = if seen.values().any(Option::is_some) {
+        seen.keys().cloned().collect()
+    } else {
+        Vec::new()
+    };
     while !pending.is_empty() {
         std::thread::sleep(EXPLICIT_QUIET_INTERVAL);
-        pending = pending
-            .into_iter()
-            .filter_map(|(path, previous)| {
-                let current = fingerprint(path)?;
-                (current != previous).then_some((path, current))
-            })
-            .collect();
+        pending.retain(|path| {
+            let previous = seen.get_mut(path).expect("pending observation");
+            let current = observe(path);
+            let changed = current != *previous;
+            *previous = current;
+            changed && previous.is_some()
+        });
     }
+    seen
 }
 
 pub(crate) struct Watcher {
@@ -111,8 +129,10 @@ impl Watcher {
             .name("cardo-dir-watch".into())
             .spawn(move || {
                 let mut observed = BTreeMap::<PathBuf, (Fingerprint, bool)>::new();
+                let mut ordered = BTreeMap::new();
                 loop {
                     let Some(dirs) = dirs.upgrade() else { break };
+                    dirs.scan_ordered(client.as_ref(), &mut ordered);
                     dirs.scan(client.as_ref(), &mut observed);
                     drop(dirs);
                     if !matches!(
@@ -143,32 +163,60 @@ impl Drop for Watcher {
 }
 
 impl Dirs {
-    /// Records the modules directory's subdirectories that hold no manifest,
-    /// logging `module.ignored` once when one appears.
-    fn note_ignored(&self, now: BTreeMap<PathBuf, String>) {
+    /// Logs newly ignored subdirectories and retains them for status.
+    pub(super) fn note_ignored(&self, now: BTreeMap<PathBuf, (String, &'static str)>) {
         let mut ignored = lock(&self.ignored);
-        for (path, name) in &now {
-            if !ignored.contains_key(path) {
-                super::programs::log_ignored(name, path);
+        for (path, (name, reason)) in &now {
+            if ignored.get(path).is_none_or(|row| row["reason"] != *reason) {
+                super::programs::log_ignored(name, path, reason);
             }
         }
         *ignored = now
             .into_iter()
-            .map(|(path, name)| {
+            .map(|(path, (name, reason))| {
                 let row = json!({
                     "name": name,
                     "path": path,
-                    "reason": "no module.json or app.json",
-                    "fix": "add module.json with a name matching the directory, or move the directory out",
+                    "reason": reason,
+                    "fix": if reason == "shipped-only module" {
+                        "move the directory out of the higher-priority root"
+                    } else {
+                        "add module.json with a name matching the directory, or move the directory out"
+                    },
                 });
                 (path, row)
             })
             .collect();
     }
 
-    /// The modules directory's subdirectories that are not modules.
+    /// Discovered subdirectories ignored by the loader.
     pub(crate) fn ignored(&self) -> Vec<Value> {
         lock(&self.ignored).values().cloned().collect()
+    }
+
+    fn scan_ordered(
+        &self,
+        client: &dyn DirectoryCommands,
+        observed: &mut BTreeMap<PathBuf, Fingerprint>,
+    ) {
+        let mut next = BTreeMap::new();
+        for name in self.ordered_directories() {
+            let candidates: Vec<_> = self
+                .ordered_paths(&name)
+                .map(|path| {
+                    let fingerprint = candidate_fingerprint(&path);
+                    let quiet = observed.get(&path) == Some(&fingerprint);
+                    next.insert(path.clone(), fingerprint.clone());
+                    Observation {
+                        path,
+                        fingerprint,
+                        quiet,
+                    }
+                })
+                .collect();
+            let _ = self.reconcile_ordered(client, &name, &candidates, super::reload::Cause::Watch);
+        }
+        *observed = next;
     }
 
     fn scan(
@@ -177,7 +225,10 @@ impl Dirs {
         observed: &mut BTreeMap<PathBuf, (Fingerprint, bool)>,
     ) {
         let mut paths = BTreeMap::new();
-        for loaded in lock(&self.loaded).values() {
+        for loaded in lock(&self.loaded)
+            .values()
+            .filter(|l| l.origin != Origin::Ordered)
+        {
             paths.insert(
                 loaded.path.clone(),
                 (loaded.name.clone(), loaded.origin, true),
@@ -189,6 +240,10 @@ impl Dirs {
                 Some("load") => Origin::Load,
                 _ => Origin::ModulesDir,
             };
+            if origin == Origin::ModulesDir && matches!(self.options.roots, ModuleRoots::Ordered(_))
+            {
+                continue;
+            }
             paths.entry(path.clone()).or_insert_with(|| {
                 (
                     row["name"].as_str().unwrap_or_default().to_owned(),
@@ -197,7 +252,7 @@ impl Dirs {
                 )
             });
         }
-        if let Some(root) = &self.options.modules_dir
+        if let ModuleRoots::Single(root) = &self.options.roots
             && let Ok(entries) = std::fs::read_dir(root)
         {
             let mut ignored = BTreeMap::new();
@@ -214,7 +269,7 @@ impl Dirs {
                         .entry(path)
                         .or_insert((name, Origin::ModulesDir, false));
                 } else {
-                    ignored.insert(path, name);
+                    ignored.insert(path, (name, "no module.json or app.json"));
                 }
             }
             self.note_ignored(ignored);
@@ -324,14 +379,24 @@ impl Dirs {
         origin: Origin,
         error: &Refused,
     ) {
+        if error.code != "waiting" {
+            super::programs::log_refused(name, &error.row());
+        }
+        self.set_module_failure(path, name, origin, error);
+    }
+
+    pub(super) fn set_module_failure(
+        &self,
+        path: &Path,
+        name: &str,
+        origin: Origin,
+        error: &Refused,
+    ) {
         let state = if error.code == "waiting" {
             ModuleState::Waiting
         } else {
             ModuleState::Refused
         };
-        if state == ModuleState::Refused {
-            super::programs::log_refused(name, &error.row());
-        }
         lock(&self.module_rows).insert(
             path.to_owned(),
             json!({

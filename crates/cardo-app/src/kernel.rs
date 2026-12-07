@@ -203,7 +203,9 @@ impl Kernel {
         );
         dirs.own_requirements = openings.own_requirements.take();
         dirs.vars = std::mem::take(&mut openings.command_vars);
-        dirs.options.modules_dir = openings.modules_dir.take().map(modules::directory_path);
+        dirs.options.roots =
+            std::mem::take(&mut openings.module_roots).map(modules::directory_path);
+        dirs.options.shipped_only = std::mem::take(&mut openings.shipped_only_modules);
         dirs.options.watch_interval = openings.module_watch_interval;
         dirs.options.worker_call = openings.limits.worker_call;
         let dirs = Arc::new(dirs);
@@ -241,7 +243,7 @@ impl Kernel {
         if !routed
             && openings.graphs.is_empty()
             && openings.format.is_none()
-            && (!openings.dirs.is_empty() || dirs.options.modules_dir.is_some())
+            && (!openings.dirs.is_empty() || !dirs.options.roots.paths().is_empty())
         {
             openings.format = Some(Format::new(DIR_FORMAT, 1));
         }

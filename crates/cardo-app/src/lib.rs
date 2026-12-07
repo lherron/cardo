@@ -304,6 +304,23 @@ where
         self
     }
 
+    /// Watches own modules in ascending precedence order, with the shipped root first.
+    /// Calling this or `modules_dir` replaces the previous root configuration.
+    pub fn module_roots(mut self, roots: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self {
+        self.openings.module_roots =
+            crate::dir::ModuleRoots::Ordered(roots.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Allows these discovered module names only in the first ordered root.
+    pub fn shipped_only_modules(
+        mut self,
+        names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.openings.shipped_only_modules = names.into_iter().map(Into::into).collect();
+        self
+    }
+
     /// Sets the interval between automatic module scans. Defaults to one
     /// second. A zero duration refuses startup.
     pub fn module_watch_interval(mut self, interval: Duration) -> Self {

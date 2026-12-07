@@ -30,6 +30,7 @@
 //! every loaded directory now; with nothing changed it changes nothing and
 //! says so.
 
+use super::ordered::{Observation, candidate_fingerprint};
 use super::process::{self, HandlerProcess};
 use super::{Dirs, Program, Refused, lock, violation};
 use crate::log::Logger;
@@ -197,7 +198,7 @@ impl Cause {
 }
 
 /// A hot reload that the registry took.
-struct Reloaded {
+pub(super) struct Reloaded {
     generation: Value,
     opened: Vec<String>,
     closed: Vec<String>,
@@ -249,8 +250,17 @@ impl Dirs {
         client: &dyn crate::parts::DirectoryCommands,
         name: Option<&str>,
     ) -> Result<Value, Refused> {
-        let names: Vec<String> = match name {
-            Some(name) if lock(&self.loaded).contains_key(name) => vec![name.into()],
+        let mut ordered = self.ordered_directories();
+        let ordinary: BTreeMap<_, _> = lock(&self.loaded)
+            .values()
+            .filter(|module| module.origin != super::Origin::Ordered)
+            .map(|module| (module.name.clone(), module.path.clone()))
+            .collect();
+        ordered.retain(|name| !ordinary.contains_key(name));
+        let names: std::collections::BTreeSet<_> = match name {
+            Some(name) if ordinary.contains_key(name) || ordered.contains(name) => {
+                [name.to_owned()].into()
+            }
             Some(name) => {
                 return Err(Refused::one(
                     Path::new(name),
@@ -263,20 +273,53 @@ impl Dirs {
                     ),
                 ));
             }
-            None => lock(&self.loaded).keys().cloned().collect(),
-        };
-        let paths: Vec<_> = {
-            let loaded = lock(&self.loaded);
-            names
-                .iter()
-                .filter_map(|name| loaded.get(name).map(|l| l.path.clone()))
-                .collect()
+            None => ordinary.keys().chain(&ordered).cloned().collect(),
         };
         // One quiet-tree wait for every module, not one per module (FF-22).
-        super::watch::wait_quiet_all(&paths);
+        let paths = names.iter().flat_map(|name| {
+            ordinary
+                .get(name)
+                .cloned()
+                .into_iter()
+                .chain(self.ordered_paths(name).filter(|_| ordered.contains(name)))
+        });
+        let quiet = super::watch::quiet_observations(paths, |path| {
+            if ordinary.values().any(|ordinary| ordinary == path) {
+                super::watch::fingerprint(path)
+            } else {
+                candidate_fingerprint(path)
+            }
+        });
         let directories: Vec<Value> = names
             .iter()
-            .map(|name| self.refresh(client, name, Cause::Command))
+            .map(|name| {
+                if ordered.contains(name) {
+                    let observations = |quiet: &BTreeMap<_, super::watch::Fingerprint>| {
+                        self.ordered_paths(name)
+                            .map(|path| Observation {
+                                fingerprint: quiet[&path].clone(),
+                                path,
+                                quiet: true,
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let mut candidates = observations(&quiet);
+                    loop {
+                        match self.reconcile_ordered(client, name, &candidates, Cause::Command) {
+                            Ok(Some(result)) => return result,
+                            Ok(None) => break,
+                            Err(()) => {
+                                let quiet = super::watch::quiet_observations(
+                                    self.ordered_paths(name),
+                                    super::ordered::candidate_fingerprint,
+                                );
+                                candidates = observations(&quiet);
+                            }
+                        }
+                    }
+                }
+                self.refresh(client, name, Cause::Command)
+            })
             .collect();
         let changed = directories.iter().any(|d| {
             d["hot"]["outcome"] != "unchanged"
@@ -321,7 +364,7 @@ impl Dirs {
             json!({"outcome": "unchanged"})
         } else {
             let declarations = match &checked {
-                Ok(checked) => self.reload_declarations(client, name, &dir, checked.clone()),
+                Ok(checked) => self.reload_declarations(client, name, &dir, checked.clone(), None),
                 Err(refused) => Err(refused.clone()),
             };
             let outcome = self.report_hot(client, name, cause, declarations);
@@ -347,7 +390,7 @@ impl Dirs {
         json!({"directory": name, "hot": hot, "warm": warm})
     }
 
-    fn report_hot(
+    pub(super) fn report_hot(
         &self,
         client: &dyn crate::parts::DirectoryCommands,
         name: &str,
@@ -395,12 +438,13 @@ impl Dirs {
 
     /// Steps 1 to 5 of a hot reload; a refusal before the registry takes
     /// the reload changes nothing.
-    fn reload_declarations(
+    pub(super) fn reload_declarations(
         &self,
         client: &dyn crate::parts::DirectoryCommands,
         name: &str,
         dir: &Path,
         mut checked: super::Checked,
+        ordered: Option<(Files, super::watch::Fingerprint)>,
     ) -> Result<Reloaded, Refused> {
         // 1. The directory is checked as a load checks it.
         if checked.has_programs || process::has_python(dir) {
@@ -458,13 +502,21 @@ impl Dirs {
         }
         self.check_feeds(dir, &checked)?;
         // 4. One registry.reload; the source hands the owner the new process.
-        if let Some(process) = &process {
-            lock(&self.staged).insert(identity.clone(), process.clone());
+        if let Some((_, fingerprint)) = &ordered
+            && candidate_fingerprint(dir) != *fingerprint
+        {
+            lock(&self.staged_rules).remove(&identity);
+            stop(&process);
+            return Err(super::ordered::tree_changed(dir));
         }
         let commands = self.commands_for(name, dir, &checked);
-        if let Some(commands) = &commands {
-            lock(&self.staged_commands).insert(identity.clone(), commands.clone());
-        }
+        lock(&self.staged).insert(
+            identity.clone(),
+            super::StagedHandlers {
+                process: process.clone(),
+                commands: commands.clone(),
+            },
+        );
         let answer = send_with_directory(
             client,
             "registry.reload",
@@ -472,7 +524,6 @@ impl Dirs {
             Some(dir.to_path_buf()),
         );
         lock(&self.staged).remove(&identity);
-        lock(&self.staged_commands).remove(&identity);
         lock(&self.staged_rules).remove(&identity);
         let generation = match answer {
             Ok(answer) => answer["generation"].clone(),
@@ -497,16 +548,18 @@ impl Dirs {
                 });
             }
         };
-        self.ledgers.activate(name, &checked.ledgers).map_err(|e| {
-            Refused::one(
-                dir,
-                "ledgers",
-                "ledger_unavailable",
-                e.to_string(),
-                "check the managed store and retry reload".into(),
-            )
-        })?;
-        self.stop_feeds(client, name);
+        if ordered.is_none() {
+            self.ledgers.activate(name, &checked.ledgers).map_err(|e| {
+                Refused::one(
+                    dir,
+                    "ledgers",
+                    "ledger_unavailable",
+                    e.to_string(),
+                    "check the managed store and retry reload".into(),
+                )
+            })?;
+            self.stop_feeds(client, name);
+        }
         // The new generation serves. The old process finishes its calls.
         let (old, entries, graphs) = {
             let mut loaded = lock(&self.loaded);
@@ -524,6 +577,11 @@ impl Dirs {
                 .filter_map(|t| t["name"].as_str().map(str::to_owned))
                 .collect();
             loaded.commands = commands;
+            if let Some((files, fingerprint)) = ordered {
+                loaded.path = dir.to_owned();
+                loaded.hot = files;
+                loaded.fingerprint = fingerprint;
+            }
             (
                 std::mem::replace(&mut loaded.process, process),
                 loaded.entries.clone(),

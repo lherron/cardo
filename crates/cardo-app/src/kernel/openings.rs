@@ -208,7 +208,8 @@ where
     pub(crate) long: Vec<crate::Long>,
     pub(crate) graphs: Vec<GraphSpec>,
     pub(crate) dirs: Vec<PathBuf>,
-    pub(crate) modules_dir: Option<PathBuf>,
+    pub(crate) module_roots: crate::dir::ModuleRoots,
+    pub(crate) shipped_only_modules: std::collections::BTreeSet<String>,
     pub(crate) module_watch_interval: Duration,
     pub(crate) own_dirs: Vec<PathBuf>,
     pub(crate) own_requirements: Option<PathBuf>,
@@ -289,7 +290,8 @@ where
             long: Vec::new(),
             graphs: Vec::new(),
             dirs: Vec::new(),
-            modules_dir: None,
+            module_roots: Default::default(),
+            shipped_only_modules: Default::default(),
             module_watch_interval: crate::dir::DEFAULT_MODULE_WATCH_INTERVAL,
             own_dirs: Vec::new(),
             own_requirements: None,
@@ -343,7 +345,8 @@ where
             long: self.long,
             graphs: self.graphs,
             dirs: self.dirs,
-            modules_dir: self.modules_dir,
+            module_roots: self.module_roots,
+            shipped_only_modules: self.shipped_only_modules,
             module_watch_interval: self.module_watch_interval,
             own_dirs: self.own_dirs,
             own_requirements: self.own_requirements,
@@ -391,7 +394,7 @@ where
 
     /// Watches an explicit directory of own modules.
     pub fn modules_dir(&mut self, path: impl Into<PathBuf>) {
-        self.modules_dir = Some(path.into());
+        self.module_roots = crate::dir::ModuleRoots::Single(path.into());
     }
 
     /// A module loaded at every start (design §3.8). A module that does not

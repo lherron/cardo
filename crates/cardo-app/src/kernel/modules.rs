@@ -1,6 +1,6 @@
 //! The directory host shared by App and kernels that own their adapter.
 use super::{CoreAdapter, Openings, Rules, Setup, Value, composition::AppShared};
-use crate::dir::{Dirs, LoadGate, ModuleOptions, Python};
+use crate::dir::{Dirs, LoadGate, ModuleOptions, ModuleRoots, Python};
 use crate::parts::{DirectoryCommands, Failure, Limits};
 use cardo_runtime::core_adapter::{Announcement, Announcer};
 use cardo_runtime::service::{
@@ -59,7 +59,28 @@ impl ModulesConfig {
     }
 
     pub fn modules_dir(mut self, path: impl Into<PathBuf>) -> Self {
-        self.options.modules_dir = Some(directory_path(path.into()));
+        self.options.roots = ModuleRoots::Single(directory_path(path.into()));
+        self
+    }
+
+    /// Watches own modules in ascending precedence order, with the shipped root first.
+    /// Calling this or `modules_dir` replaces the previous root configuration.
+    pub fn module_roots(mut self, roots: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self {
+        self.options.roots = ModuleRoots::Ordered(
+            roots
+                .into_iter()
+                .map(|path| directory_path(path.into()))
+                .collect(),
+        );
+        self
+    }
+
+    /// Allows these discovered module names only in the first ordered root.
+    pub fn shipped_only_modules(
+        mut self,
+        names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.options.shipped_only = names.into_iter().map(Into::into).collect();
         self
     }
 
@@ -128,7 +149,19 @@ impl ModulesConfig {
 
 pub(super) fn directory_path(path: PathBuf) -> PathBuf {
     let path = std::path::absolute(&path).unwrap_or(path);
-    path.canonicalize().unwrap_or(path)
+    // A watched root can be created later. Normalize its existing ancestor
+    // so discovered paths still match their canonical registry origins.
+    for ancestor in path.ancestors() {
+        if let Ok(canonical) = ancestor.canonicalize() {
+            let suffix = path.strip_prefix(ancestor).expect("ancestor prefix");
+            return if suffix.as_os_str().is_empty() {
+                canonical
+            } else {
+                canonical.join(suffix)
+            };
+        }
+    }
+    path
 }
 
 /// A module host. Attach before starting the owner and stop from the
@@ -290,8 +323,7 @@ impl Modules {
         rows
     }
 
-    /// Subdirectories of the modules directory that hold no manifest. They
-    /// are not modules and have no status row.
+    /// Watched subdirectories without a manifest or excluded by shipped-only policy.
     pub fn ignored(&self) -> Vec<Value> {
         self.shared.dirs.ignored()
     }

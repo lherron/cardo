@@ -38,6 +38,39 @@ impl Checked {
         }
     }
 
+    pub(super) fn check_ordered(&self, dir: &Path) -> Result<(), Refused> {
+        let violations: Vec<_> = [
+            (!self.graphs.is_empty(), "module.json.graphs", "graphs"),
+            (!self.ledgers.is_empty(), "ledgers", "module ledgers"),
+            (!self.feeds.is_empty(), "module.json.feeds", "feeds"),
+            (
+                self.has_programs || !sorted_files(&dir.join("programs"), "py").is_empty(),
+                if self.entry.is_some() {
+                    "module.json.entry"
+                } else {
+                    "programs"
+                },
+                "supervised programs",
+            ),
+        ]
+        .into_iter()
+        .filter(|(present, _, _)| *present)
+        .map(|(_, path, contribution)| {
+            violation(
+                path,
+                "ordered_module_ineligible",
+                &format!("a module in ordered watched roots cannot declare {contribution}"),
+                "move the module out of discovery and load it explicitly",
+            )
+        })
+        .collect();
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(Refused::new(dir, violations))
+        }
+    }
+
     /// Every interface definition, by name, for the handler process: an
     /// `@operation` of a defined name takes its declaration from here.
     pub(super) fn definitions(&self) -> Value {
