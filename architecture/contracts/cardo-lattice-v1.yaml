@@ -32,8 +32,8 @@ scope: >-
   current-selector, configured-default discovery, preflight validation and
   protocol 3.3 inline native initialization, protocol 3.4 nullable map values,
   protocol 3.5 explicit-save lifecycle, protocol 3.6 whole-graph fenced save,
-  protocol 3.7 owner history readback, and protocol 3.9 module host
-  amendments below. Section 38 and
+  protocol 3.7 owner history readback, protocol 3.9 module host, and per-host
+  module watch interval amendments below. Section 38 and
   its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
@@ -51,6 +51,45 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: module-watch-interval
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-12-07
+    task: T-15961
+    task_slug: module-watch-interval
+    submission: EN-79499
+    source: wrkq room mail EN-79499
+    repository_revision_reviewed: c982268b6644ab31afb80c31ad74e7e152dd823e
+    normative_sections: "9.6 as amended by EN-79499"
+    scope: >-
+      Enable a per-host interval for automatic reconciliation in the shared
+      module host. The default is one second.
+    boundaries:
+      - >-
+        App::module_watch_interval and ModulesConfig::module_watch_interval
+        both set the same internal host option. A zero duration refuses during
+        host configuration with invalid_module_watch_interval.
+      - >-
+        Automatic reconciliation becomes eligible after two consecutive
+        matching tree fingerprints observed at least the configured interval
+        apart. A changed scan observation restarts the check. Waiting
+        candidates retry on the watch cadence.
+      - >-
+        Explicit load and reload keep their one-second quiet-tree interval,
+        including the shared wait for reload-all. Build and remembered startup
+        loads stay synchronous and without a quiet-tree wait.
+    law_disposition: >-
+      Amends cardo.lattice-v1 section 9.6 and module-host-r4 only for automatic
+      watch timing and the host configuration entry points.
+    verification:
+      method: Reviewed the submitted design against the active contract and source.
+      gates_run: []
+      evidence:
+        - EN-79499
+        - "crates/cardo-app/src/dir/watch.rs:74-95,112-123,221-243,286-315"
+        - "crates/cardo-app/src/kernel.rs:203-218 and kernel/modules.rs:164-196,234-254"
+        - "crates/cardo-app/src/dir/lifecycle.rs:43-52,70-85,121-129 and dir/reload.rs:241-276"
+
   - id: developer-cli-r2
     decision: APPROVE
     decided_by: daedalus
