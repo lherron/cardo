@@ -214,7 +214,11 @@ impl Dirs {
         client: Arc<dyn crate::parts::DirectoryCommands>,
         announcer: Option<Announce>,
     ) {
-        let watcher = match super::watch::Watcher::start(Arc::downgrade(self), client) {
+        let watcher = match super::watch::Watcher::start(
+            Arc::downgrade(self),
+            client,
+            self.options.watch_interval,
+        ) {
             Ok(watcher) => Some(watcher),
             Err(error) => {
                 eprintln!(

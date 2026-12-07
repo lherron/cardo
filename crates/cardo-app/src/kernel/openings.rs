@@ -209,6 +209,7 @@ where
     pub(crate) graphs: Vec<GraphSpec>,
     pub(crate) dirs: Vec<PathBuf>,
     pub(crate) modules_dir: Option<PathBuf>,
+    pub(crate) module_watch_interval: Duration,
     pub(crate) own_dirs: Vec<PathBuf>,
     pub(crate) own_requirements: Option<PathBuf>,
     /// Kernel variables a module's command bindings may name (§3.5.1).
@@ -289,6 +290,7 @@ where
             graphs: Vec::new(),
             dirs: Vec::new(),
             modules_dir: None,
+            module_watch_interval: crate::dir::DEFAULT_MODULE_WATCH_INTERVAL,
             own_dirs: Vec::new(),
             own_requirements: None,
             command_vars: Default::default(),
@@ -342,6 +344,7 @@ where
             graphs: self.graphs,
             dirs: self.dirs,
             modules_dir: self.modules_dir,
+            module_watch_interval: self.module_watch_interval,
             own_dirs: self.own_dirs,
             own_requirements: self.own_requirements,
             command_vars: self.command_vars,

@@ -1,4 +1,4 @@
-//! Reconcile module trees after two matching observations a second apart.
+//! Reconcile module trees after two matching observations at least one watch interval apart.
 use super::{Dirs, Origin, Refused, lock};
 use crate::authoring::ModuleState;
 use crate::parts::DirectoryCommands;
@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-const INTERVAL: Duration = Duration::from_secs(1);
+const EXPLICIT_QUIET_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) type Fingerprint = Option<Vec<(PathBuf, u64, Option<SystemTime>)>>;
 
 pub(super) fn fingerprint(root: &Path) -> Fingerprint {
@@ -71,7 +71,7 @@ pub(super) fn refuse_symlinks(root: &Path) -> Result<(), Refused> {
     Ok(())
 }
 
-/// A synchronous explicit load observes the same quiet-tree rule.
+/// A synchronous explicit load observes the quiet-tree rule at a fixed interval.
 pub(super) fn wait_quiet(path: &Path) {
     wait_quiet_all(std::slice::from_ref(&path.to_path_buf()));
 }
@@ -84,7 +84,7 @@ pub(super) fn wait_quiet_all(paths: &[std::path::PathBuf]) {
         .filter_map(|path| fingerprint(path).map(|print| (path, print)))
         .collect();
     while !pending.is_empty() {
-        std::thread::sleep(INTERVAL);
+        std::thread::sleep(EXPLICIT_QUIET_INTERVAL);
         pending = pending
             .into_iter()
             .filter_map(|(path, previous)| {
@@ -104,6 +104,7 @@ impl Watcher {
     pub(crate) fn start(
         dirs: Weak<Dirs>,
         client: Arc<dyn DirectoryCommands>,
+        interval: Duration,
     ) -> Result<Self, String> {
         let (stop, stopped) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -115,7 +116,7 @@ impl Watcher {
                     dirs.scan(client.as_ref(), &mut observed);
                     drop(dirs);
                     if !matches!(
-                        stopped.recv_timeout(INTERVAL),
+                        stopped.recv_timeout(interval),
                         Err(mpsc::RecvTimeoutError::Timeout)
                     ) {
                         break;

@@ -229,8 +229,22 @@ pub(crate) struct Dirs {
 pub(crate) type LoadGate =
     Arc<dyn Fn(&crate::parts::Candidate) -> crate::parts::Gate + Send + Sync>;
 
+pub(crate) const DEFAULT_MODULE_WATCH_INTERVAL: Duration = Duration::from_secs(1);
+
+pub(crate) fn validate_module_watch_interval(interval: Duration) -> Result<(), Failure> {
+    if interval.is_zero() {
+        return Err(Failure::new(
+            "invalid_module_watch_interval",
+            "the module watch interval must be positive",
+            "pass a positive duration to module_watch_interval",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) struct ModuleOptions {
     pub modules_dir: Option<PathBuf>,
+    pub watch_interval: Duration,
     pub reserved: BTreeSet<String>,
     pub gate: Option<LoadGate>,
     pub alive_within: Option<Duration>,
@@ -242,6 +256,7 @@ impl Default for ModuleOptions {
     fn default() -> Self {
         Self {
             modules_dir: None,
+            watch_interval: DEFAULT_MODULE_WATCH_INTERVAL,
             reserved: interfaces::reserved(),
             gate: None,
             alive_within: None,

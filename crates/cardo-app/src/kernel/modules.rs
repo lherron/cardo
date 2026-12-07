@@ -63,6 +63,13 @@ impl ModulesConfig {
         self
     }
 
+    /// Sets the interval between automatic module scans. Defaults to one
+    /// second. A zero duration is refused by [`Modules::new`].
+    pub fn module_watch_interval(mut self, interval: Duration) -> Self {
+        self.options.watch_interval = interval;
+        self
+    }
+
     /// Load this own module at every kernel start.
     pub fn own_module(self, path: impl Into<PathBuf>) -> Self {
         self.own_dir(path)
@@ -135,6 +142,7 @@ pub struct Modules {
 
 impl Modules {
     pub fn new(config: ModulesConfig) -> Result<Self, Failure> {
+        crate::dir::validate_module_watch_interval(config.options.watch_interval)?;
         let state = config
             .setup
             .graphs

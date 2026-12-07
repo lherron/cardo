@@ -304,6 +304,13 @@ where
         self
     }
 
+    /// Sets the interval between automatic module scans. Defaults to one
+    /// second. A zero duration refuses startup.
+    pub fn module_watch_interval(mut self, interval: Duration) -> Self {
+        self.openings.module_watch_interval = interval;
+        self
+    }
+
     /// Lists a module as this kernel's own without loading it. Own modules
     /// use `<kernel>.<module>` as provider and may declare `<kernel>.*` names.
     pub fn own_module(self, path: impl Into<PathBuf>) -> Self {

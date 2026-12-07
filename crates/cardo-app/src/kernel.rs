@@ -140,6 +140,7 @@ impl Kernel {
         if let Some(failure) = openings.errors.first().cloned() {
             return Err(failure);
         }
+        crate::dir::validate_module_watch_interval(openings.module_watch_interval)?;
         normalize_long(&mut openings)?;
         let calls = crate::calls::Calls::default();
         let (stop_tx, stop_requests) = crossbeam_channel::unbounded();
@@ -203,6 +204,7 @@ impl Kernel {
         dirs.own_requirements = openings.own_requirements.take();
         dirs.vars = std::mem::take(&mut openings.command_vars);
         dirs.options.modules_dir = openings.modules_dir.take().map(modules::directory_path);
+        dirs.options.watch_interval = openings.module_watch_interval;
         dirs.options.worker_call = openings.limits.worker_call;
         let dirs = Arc::new(dirs);
         let routed = openings.owners.is_some();
