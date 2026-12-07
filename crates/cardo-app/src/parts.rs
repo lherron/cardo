@@ -36,6 +36,9 @@ pub use crate::record::{
 pub use crate::service::{Failure, Health, ServiceHealth, ServiceState};
 pub use crate::{Cancel, Feed, Long, LongCall, REVISION};
 use cardo_runtime::service::*;
+pub use cardo_runtime::service::{
+    CommandOutcome, CommandRequest, KernelCommand, Request, RequestOutcome, TargetFence,
+};
 pub use cardo_runtime::wire3::{Caller, CallerRequest, CredentialResolver, ModuleIdentity};
 use crossbeam_channel::Sender;
 use serde_json::{Value, json};
