@@ -32,9 +32,9 @@ scope: >-
   current-selector, configured-default discovery, preflight validation and
   protocol 3.3 inline native initialization, protocol 3.4 nullable map values,
   protocol 3.5 explicit-save lifecycle, protocol 3.6 whole-graph fenced save,
-  protocol 3.7 owner history readback, protocol 3.9 module host, and per-host
-  module watch interval amendments below. Section 38 and
-  its section 10 amendment add optional top-level target in protocol 3.2,
+  protocol 3.7 owner history readback, protocol 3.9 module host, per-host
+  module watch interval and ordered module roots amendments below. Section 38
+  and its section 10 amendment add optional top-level target in protocol 3.2,
   separating an app operation's declared target input from its request fence.
   Graph addressing stays inside args and base-provider compatibility is
   preserved. R29 was rejected; r30 resolves its older-kernel refusal flaw.
@@ -51,6 +51,66 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: ordered-module-roots-r2
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-12-07
+    task: T-15960
+    task_slug: ordered-module-roots
+    submission: EN-79505
+    draft: r2
+    source: wrkq task T-15960 specification
+    task_specification_etag: 4
+    repository_revision_reviewed: bf055dfbeed526d0ebc72931c261869df4bfd95a
+    normative_sections: "3.8, 3.14 and 9.6 as amended by r2"
+    scope: >-
+      Opt-in ordered watched roots for the shared module host, with one
+      effective provider per name and live fallback.
+    boundaries:
+      - >-
+        The last eligible, admitted root wins. The loader excludes higher-root
+        copies of host-configured shipped-only names before reading manifests
+        or loading code. Explicit startup modules take precedence over
+        discovered copies and retain their synchronous startup behavior.
+      - >-
+        Ordered selection admits registry contributions and staged handlers.
+        Candidates declaring graphs, module ledgers, feeds or supervised
+        programs, including manifest entry programs, are refused before
+        registry enable or reload. Loader and host-gate refusals govern
+        fallback. Product interpretation of metadata remains product-owned.
+      - >-
+        A live switch reloads under the existing provider identity. The
+        admitted path and declarations publish in the same owner registry
+        generation, with earlier snapshots retaining their original path
+        and declarations. A refused candidate publishes neither.
+      - >-
+        The watcher and named or all-module forced reload share per-name
+        reconciliation and retain their respective quiet-tree checks.
+        Candidate path and fingerprint outcomes are independent of the
+        serving module's fingerprint. Removal or refusal selects the next
+        valid lower candidate. When forced reload detects the refusal first,
+        it completes fallback before answering. Repeated observations of the
+        same fingerprint neither report the same refusal again nor republish
+        an already serving fallback. With no valid fallback, a present
+        last-good copy may keep serving and removal uses ordinary unload.
+      - >-
+        Status uses the existing effective module path and refusal logs name
+        the rejected candidate's path. Single-root and explicit loads retain
+        their ordinary lifecycle. Wire request and reply shapes are unchanged.
+    law_disposition: >-
+      Amends cardo.lattice-v1 and module-host-r4 for opt-in ordered roots.
+      Preserves provider-directory-origin-r1 and module-watch-interval.
+    verification:
+      method: Reviewed owner specification r2, prior ruling, active contracts and source.
+      gates_run: []
+      evidence:
+        - EN-79500
+        - EN-79505
+        - "crates/cardo-app/src/dir/manifest.rs:568–585 and dir/environment.rs:81–107,133–173"
+        - "crates/cardo-app/src/dir/lifecycle.rs:266–320 and dir/reload.rs:464–574 at c982268"
+        - "crates/cardo-app/src/dir/reload.rs:243–342 and dir/watch.rs:221–244 at c982268"
+        - "crates/cardo-runtime/src/core_adapter/dispatch.rs:165–211"
+
   - id: module-watch-interval
     decision: APPROVE
     decided_by: daedalus
