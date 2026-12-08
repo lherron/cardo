@@ -152,8 +152,9 @@ pub(super) fn directory_path(path: PathBuf) -> PathBuf {
     // A watched root can be created later. Normalize its existing ancestor
     // so discovered paths still match their canonical registry origins.
     for ancestor in path.ancestors() {
-        if let Ok(canonical) = ancestor.canonicalize() {
-            let suffix = path.strip_prefix(ancestor).expect("ancestor prefix");
+        if let Ok(canonical) = ancestor.canonicalize()
+            && let Ok(suffix) = path.strip_prefix(ancestor)
+        {
             return if suffix.as_os_str().is_empty() {
                 canonical
             } else {

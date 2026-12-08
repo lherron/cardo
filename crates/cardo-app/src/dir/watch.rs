@@ -103,17 +103,16 @@ pub(super) fn quiet_observations(
         })
         .collect();
     let mut pending: Vec<_> = if seen.values().any(Option::is_some) {
-        seen.keys().cloned().collect()
+        seen.iter_mut().collect()
     } else {
         Vec::new()
     };
     while !pending.is_empty() {
         std::thread::sleep(EXPLICIT_QUIET_INTERVAL);
-        pending.retain(|path| {
-            let previous = seen.get_mut(path).expect("pending observation");
+        pending.retain_mut(|(path, previous)| {
             let current = observe(path);
-            let changed = current != *previous;
-            *previous = current;
+            let changed = current != **previous;
+            **previous = current;
             changed && previous.is_some()
         });
     }
