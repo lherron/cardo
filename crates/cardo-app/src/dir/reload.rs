@@ -215,11 +215,8 @@ impl Dirs {
         client: Arc<dyn crate::parts::DirectoryCommands>,
         announcer: Option<Announce>,
     ) {
-        let watcher = match super::watch::Watcher::start(
-            Arc::downgrade(self),
-            client,
-            self.options.watch_interval,
-        ) {
+        let watcher = match super::watch::Watcher::start(self, client, self.options.watch_interval)
+        {
             Ok(watcher) => Some(watcher),
             Err(error) => {
                 eprintln!(
@@ -300,12 +297,19 @@ impl Dirs {
                                 fingerprint: quiet[&path].clone(),
                                 path,
                                 quiet: true,
+                                deferred: false,
                             })
                             .collect::<Vec<_>>()
                     };
                     let mut candidates = observations(&quiet);
                     loop {
-                        match self.reconcile_ordered(client, name, &candidates, Cause::Command) {
+                        match self.reconcile_ordered(
+                            client,
+                            name,
+                            &candidates,
+                            Cause::Command,
+                            |_| {},
+                        ) {
                             Ok(Some(result)) => return result,
                             Ok(None) => break,
                             Err(()) => {
@@ -337,6 +341,15 @@ impl Dirs {
         cause: Cause,
     ) -> Value {
         let _changing = lock(&self.changing);
+        self.refresh_locked(client, name, cause)
+    }
+
+    pub(super) fn refresh_locked(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        name: &str,
+        cause: Cause,
+    ) -> Value {
         let Some((dir, origin, attempted, previous)) = lock(&self.loaded).get(name).map(|l| {
             (
                 l.path.clone(),

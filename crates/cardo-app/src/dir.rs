@@ -196,6 +196,7 @@ pub(crate) struct Dirs {
     pub(crate) options: ModuleOptions,
     pub(crate) credentials: credentials::Credentials,
     module_rows: Mutex<BTreeMap<PathBuf, Value>>,
+    watch_inbox: Mutex<Option<Arc<watch::Inbox>>>,
     ordered_refusals: Mutex<BTreeMap<PathBuf, watch::Fingerprint>>,
     /// Modules-directory subdirectories with no manifest (not modules).
     ignored: Mutex<BTreeMap<PathBuf, Value>>,
@@ -337,6 +338,7 @@ impl Dirs {
             credentials: Default::default(),
             module_rows: Mutex::default(),
             ordered_refusals: Mutex::default(),
+            watch_inbox: Mutex::default(),
             ignored: Mutex::default(),
             stopped: std::sync::atomic::AtomicBool::new(false),
             own_dirs: own_dirs.to_vec(),

@@ -11,6 +11,7 @@ impl Dirs {
         if published {
             lock(&self.pending_installs).clear();
         }
+        self.wake_watch_inventory(None);
         let mut remembered: Vec<Value> = lock(&self.loaded)
             .values()
             .filter(|l| l.origin == Origin::Load)
@@ -125,8 +126,9 @@ impl Dirs {
         path: &Path,
     ) -> Result<Value, Refused> {
         watch::wait_quiet(path);
-        let name = self
-            .load(client, path, Origin::Load)
+        let _changing = lock(&self.changing);
+        let (name, _) = self
+            .load_locked(client, path, Origin::Load)
             .inspect_err(|refused| {
                 if refused.code != "waiting" {
                     let name = path
@@ -141,6 +143,7 @@ impl Dirs {
         self.changed();
         let loaded = lock(&self.loaded);
         let dir = &loaded[&name];
+        self.wake_watch_admission(dir.path.clone());
         Ok(
             json!({"loaded": dir.name, "path": dir.path, "graphs": dir.graphs,
                   "operations": dir.operations, "types": dir.types}),
@@ -521,7 +524,15 @@ impl Dirs {
         name: &str,
     ) -> Result<Value, Refused> {
         let _changing = lock(&self.changing);
-        self.unload_locked(client, name)
+        let path = lock(&self.loaded)
+            .get(name)
+            .map(|loaded| loaded.path.clone());
+        let result = self.unload_locked(client, name)?;
+        if let Some(path) = path {
+            lock(&self.module_rows).remove(&path);
+            self.wake_watch_inventory(Some(path));
+        }
+        Ok(result)
     }
 
     pub(super) fn unload_locked(
@@ -634,6 +645,7 @@ impl Dirs {
         self.stopped
             .store(true, std::sync::atomic::Ordering::SeqCst);
         // The watcher first, so no reload starts while the kernel stops.
+        lock(&self.watch_inbox).take();
         let live = lock(&self.live).take();
         drop(live);
         self.calls.close(None);

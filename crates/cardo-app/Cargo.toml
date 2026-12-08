@@ -14,6 +14,7 @@ cardo-core = { path = "../cardo-core" }
 cardo-runtime = { path = "../cardo-runtime" }
 crossbeam-channel.workspace = true
 libc = "0.2"
+notify = "8.2"
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

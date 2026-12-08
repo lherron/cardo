@@ -9,6 +9,7 @@ pub(super) struct Observation {
     pub path: PathBuf,
     pub fingerprint: Fingerprint,
     pub quiet: bool,
+    pub deferred: bool,
 }
 
 impl Dirs {
@@ -72,6 +73,7 @@ impl Dirs {
         name: &str,
         candidates: &[Observation],
         cause: Cause,
+        mut waiting: impl FnMut(&Path),
     ) -> Result<Option<Value>, ()> {
         let _changing = lock(&self.changing);
         let active = lock(&self.loaded).get(name).map(|module| {
@@ -95,12 +97,16 @@ impl Dirs {
             path,
             fingerprint: print,
             quiet,
+            deferred,
         } in candidates
         {
             if !quiet || candidate_fingerprint(path) != *print {
                 // A higher-priority observation must settle before a lower
                 // candidate can be selected.
                 return Err(());
+            }
+            if *deferred {
+                continue;
             }
             let already_refused = {
                 let mut refusals = lock(&self.ordered_refusals);
@@ -145,6 +151,7 @@ impl Dirs {
                 }
                 Err(error) if error.code == "waiting" => {
                     self.set_module_failure(path, name, Origin::Ordered, &error);
+                    waiting(path);
                 }
                 Err(error) => {
                     lock(&self.ordered_refusals).insert(path.clone(), print.clone());
