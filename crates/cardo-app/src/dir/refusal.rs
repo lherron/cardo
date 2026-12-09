@@ -8,6 +8,7 @@ pub(crate) struct Refused {
     pub(crate) code: String,
     pub(crate) message: String,
     pub(crate) violations: Vec<Value>,
+    pub(super) version: Option<String>,
 }
 
 impl Refused {
@@ -46,7 +47,13 @@ impl Refused {
                 lines.join("; ")
             ),
             violations,
+            version: None,
         }
+    }
+
+    pub(super) fn with_version(mut self, version: Option<String>) -> Self {
+        self.version = version;
+        self
     }
 
     pub(super) fn one(dir: &Path, path: &str, rule: &str, message: String, fix: String) -> Refused {

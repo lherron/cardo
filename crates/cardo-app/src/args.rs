@@ -1,8 +1,13 @@
 //! The standard arguments and the paths they give (design
 //! `cardo-lattice-v1.md` §9.1): `--socket`, `--root`, `--instance`, and
-//! `--started-by start`, which only `cardo <app> start` passes.
+//! `--started-by` and `--stop-on-stdin-eof`.
 
+use crate::Failure;
 use crate::record::{StartedBy, lock_path, record_path};
+use sha2::{Digest, Sha256};
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 /// What a start was told by its standard arguments.
@@ -15,11 +20,12 @@ pub struct Args {
     /// The instance name, for an app that runs several (`<app>:<instance>`).
     pub instance: Option<String>,
     pub started_by: StartedBy,
+    /// Stop the process in order when its launcher closes stdin.
+    pub stop_on_stdin_eof: bool,
 }
 
 /// The usage line for the standard arguments.
-pub const STANDARD_USAGE: &str =
-    "[--socket PATH] [--root DIR] [--instance NAME] [--started-by start|foreground]";
+pub const STANDARD_USAGE: &str = "[--socket PATH] [--root DIR] [--instance NAME] [--started-by start|foreground] [--stop-on-stdin-eof]";
 
 impl Args {
     /// Takes the standard arguments out of `argv` and answers the rest, in
@@ -54,6 +60,7 @@ impl Args {
                         }
                     }
                 }
+                "--stop-on-stdin-eof" => args.stop_on_stdin_eof = true,
                 _ => rest.push(word.clone()),
             }
         }
@@ -121,7 +128,7 @@ pub fn instance_from_path(path: &Path) -> Result<String, String> {
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub root: PathBuf,
-    /// `run/<app>/kernel.sock`, or `run/<app>/<instance>.sock`, unless `--socket`.
+    /// The root-relative socket, a short fallback, or an explicit `--socket`.
     pub socket: PathBuf,
     /// The single-instance lock beside the socket.
     pub lock: PathBuf,
@@ -142,7 +149,58 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// Computes paths without creating directories. A long default socket
+    /// gets its final name once the root exists.
     pub fn new(app: &str, args: &Args) -> Paths {
+        let mut paths = Self::derive(app, args);
+        if paths.needs_short_socket(args)
+            && let Ok(root) = paths.root.canonicalize()
+        {
+            paths.set_socket(short_socket(&root, &mount(app, args.instance.as_deref())));
+        }
+        paths
+    }
+
+    pub(crate) fn for_start(app: &str, args: &Args) -> Result<Paths, Failure> {
+        let mut paths = Self::derive(app, args);
+        if paths.needs_short_socket(args) {
+            let root = fs::create_dir_all(&paths.root)
+                .and_then(|()| paths.root.canonicalize())
+                .map_err(|error| {
+                    Failure::new(
+                        "bind_failed",
+                        format!("resolve root {}: {error}", paths.root.display()),
+                        "use a root that can be created and resolved",
+                    )
+                })?;
+            let socket = short_socket(&root, &mount(app, args.instance.as_deref()));
+            let dir = socket.parent().expect("short socket has a parent");
+            prepare_short_dir(dir).map_err(|error| {
+                Failure::new(
+                    "bind_failed",
+                    format!(
+                        "use short socket {} for {}: {error}",
+                        socket.display(),
+                        paths.socket.display()
+                    ),
+                    "pass --socket PATH",
+                )
+            })?;
+            paths.set_socket(socket);
+        }
+        Ok(paths)
+    }
+
+    fn needs_short_socket(&self, args: &Args) -> bool {
+        args.socket.is_none() && self.socket.as_os_str().as_encoded_bytes().len() >= 104
+    }
+
+    fn set_socket(&mut self, socket: PathBuf) {
+        self.lock = lock_path(&socket);
+        self.socket = socket;
+    }
+
+    fn derive(app: &str, args: &Args) -> Paths {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let absolute = |path: &Path| {
             if path.is_absolute() {
@@ -181,6 +239,39 @@ impl Paths {
             state,
             logs,
         }
+    }
+}
+
+fn uid() -> u32 {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+fn short_socket(root: &Path, mount: &str) -> PathBuf {
+    let mut hash = Sha256::new();
+    hash.update(root.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    hash.update(mount.as_bytes());
+    let hash = format!("{:x}", hash.finalize());
+    PathBuf::from(format!("/tmp/cardo-{}/{}.sock", uid(), &hash[..16]))
+}
+
+fn prepare_short_dir(dir: &Path) -> io::Result<()> {
+    match DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(dir)?;
+            if metadata.is_dir() && metadata.uid() == uid() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!(
+                    "{} must be a directory owned by uid {}",
+                    dir.display(),
+                    uid()
+                )))
+            }
+        }
+        Err(error) => Err(error),
     }
 }
 

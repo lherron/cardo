@@ -204,17 +204,20 @@ impl cardo_app::Service for Watcher {
 
 ### 3.6 Standard arguments and paths
 
-`--socket PATH`, `--root DIR` and `--instance NAME` are the standard arguments. The product launcher starts its kernel process. For a standalone module, use `cardo serve DIR`. Every path comes from one root, `~/praesidium/var` unless `--root` names another (`cardo_app::Paths`):
+`--socket PATH`, `--root DIR`, `--instance NAME`, `--started-by start|foreground` and `--stop-on-stdin-eof` are the standard arguments. The product launcher starts its kernel process. For a standalone module, use `cardo serve DIR`. The default root is `~/praesidium/var` (`cardo_app::Paths`).
 
 | Path | What |
 |---|---|
 | `run/<kernel>/kernel.sock` (`<instance>.sock` for a named instance) | the socket, unless `--socket` |
+| `/tmp/cardo-<uid>/<hash>.sock` | the fallback when the default socket path is at least 104 bytes, named from the canonical root and mount |
 | `<socket>.lock` | the single-instance lock |
 | `run/cardo/kernels/<mount>.json` | the registry record |
 | `state/<kernel>/<instance>/graphs/` | saved graphs (`default` for the unnamed instance) |
 | `logs/<kernel>/kernel.log` (`<instance>.log`) | the kernel log, JSON lines `{ts, level, component, event, data}` |
 
-The mount is `<kernel>` for the unnamed instance and `<kernel>:<instance>` otherwise. A kernel names no path of its own for these; `App::paths()` answers them before `run`, for a product that puts files of its own beside them.
+The mount is `<kernel>` for the unnamed instance and `<kernel>:<instance>` otherwise. `App::paths()` reports the paths without creating directories. The short socket's final name is available once the root exists.
+
+Pass `--stop-on-stdin-eof` and keep the write end of the kernel's stdin pipe open to own a foreground launch. Closing the pipe triggers ordered shutdown.
 
 For one command, use `cardo serve DIR --once [--lock-wait SECONDS] -- COMMAND [ARG…]`. The stock kernel starts, runs the command while the mount serves, and shuts down in the standard order. The command inherits stdin, stdout and stderr. The ready line goes to stderr. The command's exit status is returned as-is, or as 128 plus the signal that killed it. A client of a non-default root passes its own `--root`.
 
@@ -236,6 +239,8 @@ If the binary has already consumed arguments (for example `serve --protocol 3`),
 `run` keeps one record per instance (design §4), written only by the lock holder (`cardo_app::record::Record`): `name` (the mount), `app`, `instance`, `socket`, `pid`, `protocol: {major, minor}`, `cardo` (the cardo commit `cardo-app` was built at), `incarnation` (the owner's `host_incarnation`, null while starting), `started_at`, `dirs` (the modules it loaded), `graphs`, `state` (`starting`, `serving`, `failed`), `failure: {at, code, message, fix, log}` or null, and `start: {by, argv, cwd}` (`by` is `foreground` or `start`). The record `kernel.status` returns also carries `modules`, the same rows as its `dirs` (wire 3.10).
 
 A record is live when its pid runs and the lock beside its socket is held (`Record::is_live`). `cardo_app::record::list(root)` reads every record under a root and marks each live or not; a SIGKILLed kernel leaves a record that reads as not live, and the next start replaces it.
+
+Call `App::build("1.2.3+abc")` to expose the host's build identity in `record.build`. Loaded directory and module rows carry the manifest's `version`. Either field is null when unspecified.
 
 For an embed, `parts::Record::new(app, instance, socket, graphs, dirs, start)`
 creates a starting record with the same revision, protocol, pid and start time

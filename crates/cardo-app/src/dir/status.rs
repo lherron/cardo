@@ -30,6 +30,7 @@ impl Dirs {
             .map(|l| record::Dir {
                 name: l.name.clone(),
                 path: l.path.clone(),
+                version: l.version.clone(),
             })
             .collect()
     }
@@ -86,6 +87,7 @@ impl Dirs {
             processes.extend(handler);
             let mut row = json!({
                 "name": module.name, "path": module.path, "origin": module.origin.name(),
+                "version": module.version,
                 "state": state, "last_error": last_error, "last_exit": last_exit, "processes": processes,
                 "graphs": module.graphs, "operations": module.operations, "types": module.types,
                 "handler_pid": handler_pid, "programs": module.programs.iter().map(|p| &p.name).collect::<Vec<_>>(),

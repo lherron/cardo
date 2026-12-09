@@ -51,6 +51,8 @@ pub struct Start {
 pub struct Dir {
     pub name: String,
     pub path: PathBuf,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// Why a start refused or a running kernel stopped on a failure.
@@ -75,6 +77,9 @@ pub struct Record {
     pub protocol: Protocol,
     /// The cardo commit `cardo-app` was built at.
     pub cardo: String,
+    /// The host's own build identity, when supplied.
+    #[serde(default)]
+    pub build: Option<String>,
     /// The owner's `host_incarnation`; null while starting.
     pub incarnation: Option<u64>,
     pub started_at: String,
@@ -108,6 +113,7 @@ impl Record {
                 minor: cardo_runtime::wire3::PROTOCOL.1,
             },
             cardo: crate::REVISION.into(),
+            build: None,
             incarnation: None,
             started_at: crate::log::now(),
             dirs,

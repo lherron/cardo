@@ -239,6 +239,7 @@ pub const STATUS_LISTS: &[Field] = &[
 pub const STATUS_ROW_FIELDS: &[Field] = &[
     field("name", "the module's name."),
     field("path", "its directory."),
+    field("version", "the declared module version, or null."),
     field(
         "origin",
         "how it was loaded: build (the kernel's own), load (cardo <kernel> load, remembered) or modules_dir.",

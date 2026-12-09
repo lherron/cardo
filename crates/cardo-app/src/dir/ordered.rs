@@ -198,27 +198,36 @@ impl Dirs {
     ) -> Result<Value, Refused> {
         refuse_symlinks(path)?;
         let checked = self.check(path)?;
-        checked.check_ordered(path)?;
-        self.check_gate(path, &checked)?;
-        let files = hot_files(path);
-        if candidate_fingerprint(path) != *print {
-            return Err(tree_changed(path));
-        }
-        if path.join("requirements.txt").exists() {
-            self.interpreter(path)?;
-        }
-        if let Some(loaded) = lock(&self.loaded).get_mut(name)
-            && loaded.path == path
-            && loaded.hot == files
-        {
-            loaded.fingerprint = print.clone();
-            return Ok(unchanged(name));
-        }
-        let done =
-            self.reload_declarations(client, name, path, checked, Some((files, print.clone())))?;
-        lock(&self.module_rows).remove(path);
-        let hot = self.report_hot(client, name, cause, Ok(done));
-        Ok(json!({"directory": name, "hot": hot, "warm": []}))
+        let version = checked.version.clone();
+        let attempt = || {
+            checked.check_ordered(path)?;
+            self.check_gate(path, &checked)?;
+            let files = hot_files(path);
+            if candidate_fingerprint(path) != *print {
+                return Err(tree_changed(path));
+            }
+            if path.join("requirements.txt").exists() {
+                self.interpreter(path)?;
+            }
+            if let Some(loaded) = lock(&self.loaded).get_mut(name)
+                && loaded.path == path
+                && loaded.hot == files
+            {
+                loaded.fingerprint = print.clone();
+                return Ok(unchanged(name));
+            }
+            let done = self.reload_declarations(
+                client,
+                name,
+                path,
+                checked,
+                Some((files, print.clone())),
+            )?;
+            lock(&self.module_rows).remove(path);
+            let hot = self.report_hot(client, name, cause, Ok(done));
+            Ok(json!({"directory": name, "hot": hot, "warm": []}))
+        };
+        attempt().map_err(|refused| refused.with_version(version))
     }
 }
 

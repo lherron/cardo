@@ -638,6 +638,7 @@ impl Dirs {
         if let Some(loaded) = lock(&self.loaded).get_mut(name) {
             loaded.feeds = feeds;
             loaded.graphs = open;
+            loaded.version = checked.version;
             loaded.entries = checked.graphs;
         }
         self.changed();

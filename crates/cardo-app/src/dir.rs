@@ -155,6 +155,7 @@ impl Program {
 
 struct Loaded {
     name: String,
+    version: Option<String>,
     path: PathBuf,
     origin: Origin,
     /// The graphs open for it, and the `app.json` entry each opened from.

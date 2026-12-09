@@ -36,6 +36,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 cardo --version                       the lattice tag, protocol and commit of this cardo
+cardo --python-path                   the installed Python client path and protocol
 cardo [--root DIR] [--text] help [TOPIC | search WORDS]   add a module to a kernel: cardo --text help modules
 cardo [--root DIR] [--text] ls [--all]
 cardo [--root DIR] [--text] map
@@ -220,7 +221,10 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
     let leading = leading_globals(&argv);
     if let Some(flag) = argv.get(leading)
         && flag.starts_with('-')
-        && !matches!(flag.as_str(), "--help" | "-h" | "--version")
+        && !matches!(
+            flag.as_str(),
+            "--help" | "-h" | "--version" | "--python-path"
+        )
     {
         return Err(Fail::Usage(format!("unknown global flag {flag}")));
     }
@@ -240,6 +244,7 @@ fn run(argv: Vec<String>) -> Result<(), Fail> {
             println!("cardo {}", version());
             return Ok(());
         }
+        "--python-path" => return run::python_path(),
         "ls" => return read::ls(&root, rest),
         "map" => return joints::map(&root, rest),
         "deps" => return deps::install(&root, rest),

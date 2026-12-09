@@ -528,13 +528,14 @@ Every kernel keeps one record. It writes the record as its first act after takin
 
 ```json
 {"name": "notes", "socket": "/…/notes/kernel.sock", "pid": 4411,
- "protocol": {"major": 3, "minor": 0}, "cardo": "<git sha>",
- "incarnation": "…", "started_at": "…", "dirs": [{"name": "notes", "path": "/…/my-module"}], "graphs": ["notes"],
+ "protocol": {"major": 3, "minor": 12}, "cardo": "<git sha>", "build": "1.2.3+abc",
+ "incarnation": "…", "started_at": "…", "dirs": [{"name": "notes", "path": "/…/my-module", "version": "1.2.3"}], "graphs": ["notes"],
  "state": "serving", "failure": null}
 ```
 
 - `name` is the mount, and is unique on a node. A second kernel with a live record's name refuses to start, exit 75, as the single-instance lock does today. A kernel that runs several instances names each (`arris:<stem>`, `foundry:<project>`); the part before the colon is the kernel.
 - `dirs` lists the modules loaded, and the kernel rewrites the record when one is loaded or unloaded. `kernel.status` shows the record with the same list also as `modules` (wire 3.10). `cardo deps install` reads it to refuse an install under a live kernel (§3.7).
+- In wire 3.12, a host can set `build` with `App::build`, and each directory row carries its manifest's `version`. Either field is null when unspecified.
 - The record also carries launch metadata as `start: {by, argv, cwd}`, where `by` is `start` or `foreground`.
 - A record is live when its pid holds the lock beside its socket. A reader checks that and ignores a stale record; the next start replaces it.
 - `cardo-app` writes and keeps the record, so every kernel gets it without code of its own. Arris's private serve registry is retired by its conversion (§11).
@@ -591,6 +592,8 @@ This table lists the public command surface, including the explicitly deferred r
 | `cardo <m> conform` | Run the wire suite against the mount |
 
 Deferred, not in this campaign (§13): `cardo <m> tools` and `cardo tools --code` (tool definitions generated from discovery), `cardo python` (an interactive prompt) and `cardo stubs` (the API written out as files). An agent has a shell, and `cardo run` covers scripts.
+
+The top-level flags `--version` and `--python-path` report the CLI build and installed Python client respectively. `--python-path` prints `path`, `package` and `protocol` as JSON. These flags reserve no command names.
 
 ### 5.3 What a product CLI keeps
 
@@ -854,6 +857,8 @@ There is one kind of kernel. A declared module served alone (§3) is a kernel th
 
 ### 9.1 What `run` does, so that no kernel writes it
 
+The standard arguments also include `--started-by start|foreground` and `--stop-on-stdin-eof`. With `--stop-on-stdin-eof`, closing the launcher-held stdin pipe triggers the same ordered shutdown as a signal. The flag appears in the record's `start.argv`. The command launched by `cardo serve --once` keeps its inherited stdin.
+
 In order: parse the standard arguments (`--socket`, `--root`, `--instance`) and hand every other argument to the product's parser (§9.2); take the single-instance lock; write the registry record (§3.6, §4); set up logging at the standard location and format; start the owner; enable providers; run store migrations; open graphs; load the modules; start services in declaration order; bind the wire; print the ready line. On SIGTERM, SIGINT, `kernel.stop` or a service asking to stop: stop the wire, stop services in reverse order, stop programs, stop the owner, remove the record, exit, all under one watchdog. A panic on the owner or in an essential service ends the process with the reason in the record. A panic inside a Rust handler, or inside the product's `Rules` while they check that call's candidate, does not: that call refuses `handler_panicked` with the panic's message and source location in its detail, the committed graph is as it was before the call, the panic is logged, and `health` counts it. This holds because a handler cannot commit (§9.2): it returns its edits, and cardo stages and commits them after it returns, so a panic leaves nothing of the call behind in the graph, its undo history, its receipts or its events. Ids the call took are not handed out again. `handler_panicked` carries `effect` (§3.10), and the call's idempotency claim follows it. A declared-write handler panic or output-schema failure is always `effect: unknown`, including an untracked service effect and a panic before mutation; the key remains uncertain. An ordinary returned refusal with no tracked effect still releases its key. A read-handler graph panic retains managed-store accounting (§9.3): only an effect of `none` releases the claim and permits a repeat. In every other case, which includes every unfenced operation because its effects are outside cardo's sight (§3.12), the effect is `unknown`, the claim is kept as uncertain, and a repeat answers `idempotency_uncertain` as it does after a kernel that died mid-call. A claim is never released while an effect may have landed. A panic in cardo's own commit code is still fatal.
 
 Free to every kernel, with no product code:
@@ -871,6 +876,8 @@ Free to every kernel, with no product code:
 
 Paths come from one root, `~/praesidium/var` by default and `--root` otherwise: `run/cardo/kernels/`, `run/<kernel>/`, `state/<kernel>/`, `logs/<kernel>/`. Saved graphs are `state/<kernel>/<instance>/graphs/` for a kernel with one owner, and `state/<kernel>/<instance>/owners/<owner>/graphs/` for each owner of a kernel with several (supplied by `OwnerControl::graphs_directory`), so that `cardo graphs move` (§3.8) resolves a graph from names alone while a kernel is down; an owner router that sets its own graph directory can be moved only while its kernel is live and says where that is; a module's Python environment is `state/<module name>/venv/`, shared by every kernel that loads it (§3.7). A kernel names no path of its own for these. The one exception is a graph an operator keeps in a file of their own (a document editor's `PATH` argument, §9's Arguments opening): a Rust kernel's graph spec may name that file with `.at(path)`, and it is then the restore source, the file `.existing()` checks and the save destination, with the format check unchanged; `cardo graphs move` does not reach it. A Rust kernel's graph spec may also give a new graph its starting content with `.initial(document)`, the content of a saved file in the graph's format: when the graph's file is absent the graph opens as if that file had been there, with a restore's checks, and an existing file is restored instead (Arris's new drawing holds its structural nodes before the first edit). A Rust kernel may mark a graph spec `.existing()`: startup refuses `graph_missing` when its saved file is absent, naming the expected path and how to restore it. An unmarked graph still starts empty when absent.
 
+
+When the default socket path is at least 104 bytes, it and its adjacent lock use `/tmp/cardo-<uid>/<hash>.sock` and its `.lock` counterpart. The hash is the first 16 hex characters of SHA-256 over the canonical root, a NUL byte and the mount name. Cardo creates the directory with mode 0700 and requires an existing directory there to belong to that uid. The record names the actual socket, and clean shutdown removes the socket. An explicit `--socket` takes precedence. Concurrent starts through root aliases that fall on opposite sides of the length cutoff are unsupported if both pass the live-record check before either publishes.
 
 ### 9.1.1 Inline native initialization (protocol 3.3)
 
@@ -1049,7 +1056,7 @@ There is no request-log hook. The runtime's structured `rpc.request` line has `l
 
 **Amended (Lance agreed 2026-11-15):** the one-collective-rev ruling (`docs/decisions.md` §5.4) is replaced. Kernels are separate processes, so the wire is the contract between them, and library revs float.
 
-- Discovery and the registry record carry `protocol: {major, minor}`. The supported minor and its additions are listed in `cardo-wire-v3.md`.
+- Discovery and the registry record carry `protocol: {major, minor}`. The current version is 3.12. Additions by minor are listed in `cardo-wire-v3.md`.
 - The baseline is `protocol-3.0` (`c363992`). Existing tags never move.
 - A minor version adds: operations, optional fields, error codes. A client ignores what it does not know. A major version changes or removes.
 - A minor request states what a module author gets and who else uses it (§0, ruled 2026-11-17). The next schema-nullability request gets one rule for every schema node, not a fourth spelling.

@@ -1,7 +1,31 @@
 //! One script in the operator's pinned interpreter (lattice §5.7).
-use crate::{args::Words, out::Fail};
+use crate::{
+    args::Words,
+    out::{self, Fail},
+};
+use cardo_execution::interpreter;
+use serde_json::json;
 use std::path::Path;
 use std::process::Command;
+
+pub fn python_path() -> Result<(), Fail> {
+    let missing =
+        |message: String| out::refused("python_not_installed", "", &message, "just install-cli");
+    let lib = interpreter::installed_lib("cardo").map_err(|error| missing(error.to_string()))?;
+    let path = lib.join("python");
+    let package = path.join("cardo");
+    if !package.join("__init__.py").is_file() {
+        return Err(missing(format!(
+            "Python client is absent from {}",
+            package.display()
+        )));
+    }
+    let (major, minor) = cardo_runtime::wire3::PROTOCOL;
+    out::line(
+        &json!({"path": path, "package": package, "protocol": {"major": major, "minor": minor}}),
+    );
+    Ok(())
+}
 
 pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
     if words == ["--help"] {

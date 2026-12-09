@@ -164,6 +164,7 @@ where
     R::Edit: Send,
 {
     name: String,
+    build: Option<String>,
     openings: Openings<R>,
     services: Vec<Entry>,
     main_thread: Option<MainThread>,
@@ -181,6 +182,7 @@ impl App<CoreRules> {
     pub fn new(name: &str) -> Self {
         App {
             name: name.into(),
+            build: None,
             openings: Openings::default(),
             services: Vec::new(),
             main_thread: None,
@@ -242,6 +244,12 @@ where
         self
     }
 
+    /// Names the host build in the record and `kernel.status`.
+    pub fn build(mut self, identity: &str) -> Self {
+        self.build = Some(identity.into());
+        self
+    }
+
     /// Rust rules: whole-graph validation on the owner thread, and the
     /// decoder for edits a worker proposes. Call it before `.handlers`.
     pub fn rules<R2: Rules + Send + 'static>(
@@ -254,6 +262,7 @@ where
     {
         App {
             name: self.name,
+            build: self.build,
             openings: self.openings.rules(rules, decode),
             services: self.services,
             main_thread: self.main_thread,

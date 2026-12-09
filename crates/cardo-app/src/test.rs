@@ -50,8 +50,9 @@ where
     if let Some(root) = &scratch {
         args.root = Some(root.clone());
     }
-    let paths = Paths::new(&app.name, &args);
-    let mount = crate::args::mount(&app.name, args.instance.as_deref());
+    let name = app.name.clone();
+    let mount = crate::args::mount(&name, args.instance.as_deref());
+    let start_args = args.clone();
     let (trigger_tx, triggers) = crossbeam_channel::unbounded();
     let (ready_tx, ready) = crossbeam_channel::bounded(1);
     let mode = Mode {
@@ -61,9 +62,11 @@ where
     };
     let thread = std::thread::Builder::new()
         .name(format!("cardo-app-test:{mount}"))
-        .spawn(move || app.serve(args, mode))
+        .spawn(move || app.serve(start_args, mode))
         .expect("spawn the app's thread");
-    match ready.recv() {
+    let result = ready.recv();
+    let paths = Paths::new(&name, &args);
+    match result {
         Ok(Ok(())) => Ok(Running {
             mount,
             paths,

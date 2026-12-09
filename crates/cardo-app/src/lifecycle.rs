@@ -60,6 +60,7 @@ where
     pub(crate) fn serve(self, args: Args, mode: Mode) -> Exit {
         let App {
             name,
+            build,
             mut openings,
             services,
             main_thread,
@@ -83,8 +84,15 @@ where
             ready_with(&Exit::FAILED);
             return Exit::FAILED;
         }
-        let paths = Paths::new(&name, &args);
         let say = |message: &str| eprintln!("{mount}: {message}");
+        let paths = match Paths::for_start(&name, &args) {
+            Ok(paths) => paths,
+            Err(failure) => {
+                say(&format!("start refused: {failure}"));
+                ready_with(&Exit::FAILED);
+                return Exit::FAILED;
+            }
+        };
         let socket_dir = paths.socket.parent().map(PathBuf::from).unwrap_or_default();
         for dir in [
             &paths.run,
@@ -155,7 +163,7 @@ where
                 return Exit::FAILED;
             }
         };
-        let record = Record::new(
+        let mut record = Record::new(
             &name,
             args.instance.clone(),
             paths.socket.clone(),
@@ -167,6 +175,7 @@ where
                 cwd: std::env::current_dir().unwrap_or_default(),
             },
         );
+        record.build = build;
         let record = Kept::new(
             record,
             paths.record.clone(),
@@ -250,6 +259,11 @@ where
             let (signal_tx, signals) = crossbeam_channel::bounded::<String>(1);
             (process::Shutdown::on_signal().arm)(signal_tx);
             forward(signals, trigger_tx.clone(), Trigger::Stop);
+        }
+        if process.is_some() && args.stop_on_stdin_eof {
+            let (stdin_tx, stdin) = crossbeam_channel::bounded(1);
+            (process::Shutdown::on_stdin_eof().arm)(stdin_tx);
+            forward(stdin, trigger_tx.clone(), Trigger::Stop);
         }
         forward(kernel.stop_requests(), trigger_tx.clone(), |reason| {
             Trigger::Stop(format!("{reason} over the wire"))

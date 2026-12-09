@@ -18,7 +18,7 @@ pub(super) struct Checked {
     pub(super) entry: Option<String>,
     pub(super) has_programs: bool,
     pub(super) checks: Vec<Value>,
-    version: String,
+    pub(super) version: Option<String>,
     pub(super) types: Vec<Value>,
     hierarchies: Vec<Value>,
     pub(super) families: Vec<Value>,
@@ -127,7 +127,7 @@ impl Checked {
                 op
             })
             .collect();
-        let mut provider = json!({"provider": self.identity, "version": self.version,
+        let mut provider = json!({"provider": self.identity, "version": self.version.as_deref().unwrap_or("0.0.0"),
             "module": self.name, "node_types": self.types, "operations": operations});
         if let Some(metadata) = &self.metadata {
             provider["metadata"] = json!(metadata);
@@ -328,8 +328,8 @@ pub(super) fn check_for(
             })
     };
     let version = match app.get("version") {
-        None => "0.0.0".to_string(),
-        Some(Value::String(v)) => v.clone(),
+        None => None,
+        Some(Value::String(v)) => Some(v.clone()),
         Some(_) => {
             push(
                 "module.json.version",
@@ -337,7 +337,7 @@ pub(super) fn check_for(
                 "version is not a string".into(),
                 "write the version as a string, \"0.1.0\"",
             );
-            String::new()
+            None
         }
     };
     if let Some(protocol) = app.get("protocol")
@@ -596,7 +596,7 @@ pub(super) fn check_for(
         )
     };
     if !bad.is_empty() {
-        return Err(Refused::new(dir, bad));
+        return Err(Refused::new(dir, bad).with_version(version));
     }
     Ok(Checked {
         has_programs: entry.is_some() || !reload::program_files(dir).is_empty(),

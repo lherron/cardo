@@ -29,6 +29,18 @@ same `query`, `matches`, and `errors` object. `root=...` selects an isolated
 registry for `mount`, `mounts`, and `search`; scripts inherit the root passed
 to `cardo --root DIR run`.
 
+## Use your own Python interpreter
+
+Use `cardo --python-path` to locate the installed client package. Set
+`PYTHONPATH` to the response's `path` for your interpreter.
+
+```sh
+PYTHONPATH="$(cardo --python-path | jq -r .path)" python3 task.py
+```
+
+In the script, import `cardo` and open the mount with `cardo.mount(name, root=R)`
+when the kernel uses a private root.
+
 ## One graph, one commit
 
 ```python

@@ -194,7 +194,21 @@ impl Dirs {
         })?;
         let fingerprint = watch::fingerprint(&dir);
         let hot = reload::hot_files(&dir);
-        let mut checked = self.check(&dir)?;
+        let checked = self.check(&dir)?;
+        let version = checked.version.clone();
+        self.load_checked(client, dir, origin, checked, fingerprint, hot)
+            .map_err(|refused| refused.with_version(version))
+    }
+
+    fn load_checked(
+        &self,
+        client: &dyn crate::parts::DirectoryCommands,
+        dir: PathBuf,
+        origin: Origin,
+        mut checked: Checked,
+        fingerprint: watch::Fingerprint,
+        hot: reload::Files,
+    ) -> Result<(String, Value), Refused> {
         if origin == Origin::Ordered {
             checked.check_ordered(&dir)?;
         }
@@ -375,6 +389,7 @@ impl Dirs {
             name.clone(),
             Loaded {
                 name: name.clone(),
+                version: checked.version,
                 path: dir,
                 origin,
                 graphs: opened,

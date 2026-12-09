@@ -92,7 +92,7 @@ pub fn serve(argv: &[String]) -> u8 {
             options.push(word);
         }
     }
-    let (args, rest) = match cardo_app::Args::parse(&options) {
+    let (mut args, rest) = match cardo_app::Args::parse(&options) {
         Ok(parsed) => parsed,
         Err(problem) => return usage(&problem),
     };
@@ -119,6 +119,10 @@ pub fn serve(argv: &[String]) -> u8 {
     }
     if !once && (command.is_some() || lock_wait.is_some()) {
         return usage("-- COMMAND and --lock-wait require --once");
+    }
+    if once {
+        // The command owns stdin for the duration of serve --once.
+        args.stop_on_stdin_eof = false;
     }
     let [dir] = positionals.as_slice() else {
         return usage("name one module directory");
