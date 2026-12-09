@@ -51,6 +51,62 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: owned-launch-and-status-3-12
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-12-09
+    task: T-16151
+    task_slug: cardo-app-short-socket-owned-launch-python-path-build-identity-in-status
+    submission: EN-83359
+    source: wrkq task T-16151 specification
+    task_specification_etag: 6
+    repository_revision_reviewed: 23086af0092dd820e8029d623240b3182551feb8
+    normative_sections: "4, 5.2, 9.1 and 10 as amended by the submitted specification"
+    scope: >-
+      Default socket fallback for long roots, stdin-owned launch, discovery of
+      the installed Python client and optional build and module versions.
+    boundaries:
+      - >-
+        A default derived socket path of 104 bytes or more uses a per-user
+        short socket named from the canonical root and mount. A fitting path
+        or explicit socket keeps its ordinary location. The registry stores
+        the actual socket and readers use the adjacent lock for liveness.
+      - >-
+        Default launches of one mount in the same root through a single
+        spelling, or through spellings that all take the fallback, share
+        a lock. Concurrent starts of that mount through aliases on opposite
+        sides of the cutoff are unsupported when both reach the live-record
+        check before either publishes. After publication the live-record
+        check still applies. Private-root discovery remains with the caller
+        that retains the root.
+      - >-
+        The standard --stop-on-stdin-eof flag opts into ordered shutdown on
+        stdin closure. The existing start.by values are preserved and
+        start.argv carries the flag. Existing launch defaults and
+        serve --once retain their behavior.
+      - >-
+        The top-level --python-path flag exposes the installed Python
+        client path and reserves no mount or module name.
+      - >-
+        Protocol 3.12 advertises optional record.build and module version
+        metadata in the record and kernel.status. The host supplies build
+        identity and module versions come from the manifest. Compatibility
+        judgments based on these values belong to the product.
+    law_disposition: >-
+      Amends cardo.lattice-v1 for the four submitted surfaces. The explicit
+      concurrent-alias exclusion governs the fallback launch boundary.
+    verification:
+      method: Reviewed the owner specification, prior rulings, active contract and source.
+      gates_run: []
+      evidence:
+        - EN-83347
+        - EN-83356
+        - EN-83358
+        - EN-83359
+        - "crates/cardo-app/src/args.rs:145–172 and lifecycle.rs:102–176"
+        - "Max3 scratch probe: one registry path, derived socket lengths 103 and 111 bytes, distinct ordinary and fallback sockets both bind."
+        - "Cardo and voxelworld transcripts, Dec 3–9: zero reports of duplicate admission through root aliases."
+
   - id: ordered-module-roots-r2
     decision: APPROVE
     decided_by: daedalus
