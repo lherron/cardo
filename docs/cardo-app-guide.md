@@ -316,6 +316,11 @@ A service, an unfenced handler or an embedder talks to the owner through its `Ke
 - **Cancel.** `KernelClient::cancel` interrupts an active program call after admission by killing the child. The batch is discarded without a receipt.
 - **Subscribe before serving**, from a service's `start`, if a product thread follows the kernel's changes, so no commit after start is missed (§6).
 
+**Every operation, as a wire client sees it.** `KernelClient` reaches the owner, not the host. Kernel operations (`kernel.*`, `call.*`), `App::handlers` unfenced operations and their schema check answer only on the wire. A service that needs all of them with the wire's schemas, refusals and receipts, such as an in-game console or a tool host, opens a wire connection to its own socket: `cardo_client::cli::Conn::open(&ctx.paths().socket)`, then `call` or `call_target`, and `cardo_client::cli::split` for the reply. `registry.discover` lists every operation with its input schema. Three rules apply:
+- The socket binds after every service's `start` returns, so connect lazily or retry.
+- Call from a worker thread (`Context::spawn`), never from the main-thread service or the owner thread an operation may need. A blocked caller waiting on its own executor deadlocks.
+- A `Conn` carries one request at a time, so give each concurrent caller its own.
+
 ## 4. The product's SQLite beside the kernel
 
 The product's database belongs to the product. cardo never opens it for writing, migrates it or takes a lock on it, unless the product asks for the managed store or declares idempotency (`docs/cardo-store-v1.md`). The kernel's graphs sit beside it.
