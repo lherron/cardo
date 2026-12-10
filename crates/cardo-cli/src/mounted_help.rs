@@ -2,16 +2,7 @@
 
 use crate::out::{self, Fail};
 use cardo_client::cli::Session;
-use serde::Serialize;
 use serde_json::{Value, json};
-
-#[derive(Serialize)]
-struct MountHelp<'a> {
-    read_first: String,
-    commands: Vec<Value>,
-    types: Vec<&'a Value>,
-    base_verbs: Vec<&'static str>,
-}
 
 pub(crate) fn overview(s: &mut Session, _: &[String]) -> Result<(), Fail> {
     let owner = s.owner()?;
@@ -25,7 +16,7 @@ pub(crate) fn overview(s: &mut Session, _: &[String]) -> Result<(), Fail> {
     }
     let is_extension =
         |entry: &&Value| !matches!(entry["provider"].as_str(), Some("cardo" | "kernel"));
-    let commands = catalog["operations"]
+    let commands: Vec<_> = catalog["operations"]
         .as_array()
         .into_iter()
         .flatten()
@@ -59,20 +50,20 @@ pub(crate) fn overview(s: &mut Session, _: &[String]) -> Result<(), Fail> {
             }))
         })
         .collect();
-    let types = catalog["node_types"]
+    let types: Vec<_> = catalog["node_types"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(is_extension)
         .collect();
     let address = s.at(s.addr.owner.as_deref());
-    out::help(&MountHelp {
-        read_first: format!(
+    out::help(&json!({
+        "read_first": format!(
             "Read cardo {address} card first, then cardo {address} describe NAME for one operation."
         ),
-        commands,
-        types,
-        base_verbs: crate::surface::mount_names().collect(),
-    });
+        "commands": commands,
+        "types": types,
+        "base_verbs": crate::surface::mount_names().collect::<Vec<_>>(),
+    }));
     Ok(())
 }

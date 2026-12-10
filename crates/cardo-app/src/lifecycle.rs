@@ -108,9 +108,14 @@ where
         let say = |message: &str| eprintln!("{mount}: {message}");
         let fail = |exit: Exit, failure: Failure| {
             if let Some(report) = report {
+                let refusal = failure.refusal("mount");
                 report(
                     exit.0,
-                    serde_json::to_value(failure.refusal("mount")).expect("refusal serializes"),
+                    json!({
+                        "code": refusal.code,
+                        "message": refusal.message,
+                        "details": refusal.details,
+                    }),
                 );
             }
             ready_with(&exit);

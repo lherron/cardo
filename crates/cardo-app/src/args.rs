@@ -156,7 +156,8 @@ impl Paths {
         if paths.needs_short_socket(args)
             && let Ok(root) = paths.root.canonicalize()
         {
-            paths.set_socket(short_socket(&root, &mount(app, args.instance.as_deref())));
+            let (_, socket) = short_socket(&root, &mount(app, args.instance.as_deref()));
+            paths.set_socket(socket);
         }
         paths
     }
@@ -173,9 +174,8 @@ impl Paths {
                         "use a root that can be created and resolved",
                     )
                 })?;
-            let socket = short_socket(&root, &mount(app, args.instance.as_deref()));
-            let dir = socket.parent().expect("short socket has a parent");
-            prepare_short_dir(dir).map_err(|error| {
+            let (dir, socket) = short_socket(&root, &mount(app, args.instance.as_deref()));
+            prepare_short_dir(&dir).map_err(|error| {
                 Failure::new(
                     "bind_failed",
                     format!(
@@ -247,13 +247,15 @@ fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn short_socket(root: &Path, mount: &str) -> PathBuf {
+fn short_socket(root: &Path, mount: &str) -> (PathBuf, PathBuf) {
     let mut hash = Sha256::new();
     hash.update(root.as_os_str().as_encoded_bytes());
     hash.update([0]);
     hash.update(mount.as_bytes());
     let hash = format!("{:x}", hash.finalize());
-    PathBuf::from(format!("/tmp/cardo-{}/{}.sock", uid(), &hash[..16]))
+    let dir = PathBuf::from(format!("/tmp/cardo-{}", uid()));
+    let socket = dir.join(format!("{}.sock", &hash[..16]));
+    (dir, socket)
 }
 
 fn prepare_short_dir(dir: &Path) -> io::Result<()> {

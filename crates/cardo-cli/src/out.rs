@@ -151,12 +151,9 @@ impl Fail {
                 if machine() {
                     let mut envelope = failure_json(op, error, "transport", &next);
                     if let Value::Object(status) = out {
-                        envelope
-                            .as_object_mut()
-                            .expect("envelope object")
-                            .extend(status);
+                        envelope.extend(status);
                     }
-                    line(&envelope);
+                    line(&Value::Object(envelope));
                 }
                 return EXIT_NOT_LIVE;
             }
@@ -184,17 +181,27 @@ fn envelope(op: Option<&str>, error: Value, exit: u8, class: &str, next: &[&str]
 
 pub fn failure_envelope(op: Option<&str>, error: Value, class: &str, next: &[&str]) {
     if machine() {
-        line(&failure_json(op, error, class, next));
+        line(&Value::Object(failure_json(op, error, class, next)));
     }
 }
 
-fn failure_json(op: Option<&str>, mut error: Value, class: &str, next: &[&str]) -> Value {
+fn failure_json(
+    op: Option<&str>,
+    mut error: Value,
+    class: &str,
+    next: &[&str],
+) -> Map<String, Value> {
     if !error["details"].is_object() {
         error["details"] = json!({});
     }
     error["class"] = json!(class);
     error["next"] = json!(next);
-    json!({"ok": false, "v": 1, "op": op, "error": error})
+    Map::from_iter([
+        ("ok".into(), Value::Bool(false)),
+        ("v".into(), json!(1)),
+        ("op".into(), json!(op)),
+        ("error".into(), error),
+    ])
 }
 
 /// The app has already emitted its startup diagnostic to stderr.
@@ -319,12 +326,11 @@ pub fn print(value: &impl serde::Serialize) {
     let _ = stdout.flush();
 }
 
-pub fn help(value: &impl serde::Serialize) {
-    let value = serde_json::to_value(value).expect("help serializes");
+pub fn help(value: &Value) {
     if machine() {
-        line(&value);
+        line(value);
     } else {
-        println!("{}", render(&value));
+        println!("{}", render(value));
     }
 }
 

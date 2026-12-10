@@ -6,7 +6,7 @@ use crate::{
 };
 use cardo_client::{Address, cli::Session};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::path::Path;
 
 pub type Local = fn(&Path, &[String]) -> Result<(), Fail>;
@@ -523,8 +523,16 @@ pub fn root_help() -> Result<(), Fail> {
 
 pub fn version_json() -> Value {
     let (major, minor) = cardo_runtime::wire3::PROTOCOL;
-    json!({"version": env!("CARDO_LATTICE"), "commit": env!("CARDO_COMMIT"),
-        "protocol": {"major": major, "minor": minor}})
+    let mut version = build_fields();
+    version.insert("protocol".into(), json!({"major": major, "minor": minor}));
+    Value::Object(version)
+}
+
+fn build_fields() -> Map<String, Value> {
+    Map::from_iter([
+        ("version".into(), json!(env!("CARDO_LATTICE"))),
+        ("commit".into(), json!(env!("CARDO_COMMIT"))),
+    ])
 }
 
 const EXITS: &[(u8, &str, &str)] = &[
@@ -538,10 +546,8 @@ const EXITS: &[(u8, &str, &str)] = &[
 ];
 
 fn manifest() -> Value {
-    let mut version = version_json();
-    let top = version.as_object_mut().expect("version is an object");
-    top.remove("protocol");
-    top.extend([
+    let mut manifest = build_fields();
+    manifest.extend([
         ("schema".into(), json!("cli-surface@1")),
         ("binary".into(), json!("cardo")),
         (
@@ -574,7 +580,7 @@ fn manifest() -> Value {
         ),
         ("moved".into(), json!([])),
     ]);
-    version
+    Value::Object(manifest)
 }
 
 pub enum Handler {
