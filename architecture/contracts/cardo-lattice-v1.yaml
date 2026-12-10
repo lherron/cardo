@@ -51,6 +51,60 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: cli-conformance-v1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-12-09
+    task: T-16211
+    task_slug: cardo-cli-conformance-cardo-manifest-cli-surface1-version---json-praesidium-error1-envelope-piped---help-json
+    submission: EN-83799
+    draft: r3
+    source: wrkq task T-16211 specification
+    task_specification_etag: 5
+    repository_revision_reviewed: 158e92d5970ff05d5461d1f4a1996be059219100
+    normative_sections: "3.1 and 5.1–5.2 as amended by r3"
+    scope: >-
+      Adopt Foundry CLI conformance v1 for Cardo's developer CLI. The
+      registered verb table drives parsing, help and the offline
+      cli-surface@1 manifest. Version JSON reports the lattice tag, commit
+      and protocol. Version and manifest reserve their top-level names.
+    boundaries:
+      - >-
+        CLI failures in machine mode use the praesidium-error@1 stdout
+        envelope, retaining refusal codes, details and stderr diagnostics.
+        Recovery commands in next resolve against the registered surface.
+        Mount-specific fixes remain in the refusal prose. Wire envelopes
+        keep their existing contract.
+      - >-
+        Help is JSON in machine mode. Near-miss first words yield usage
+        exit 2 after giving live mounts precedence. Misspelled subcommands
+        carry the parent help in the diagnostic.
+      - >-
+        One dynamic placeholder represents mounted commands. watch and
+        follow keep their exit-3 end record and cursor at the bound. The
+        placeholder has no per-verb entries and enables no stream exercise
+        in clistd.
+      - >-
+        Once a script starts, run keeps the existing script output and
+        normalized exits 0, 1, 3 and 4 without an envelope. Its manifest
+        lists those codes and usage exit 2. serve keeps its foreground
+        output contract and serve --once preserves the child's stdout and
+        exit status, including the signal convention, under section 2.1.
+        Their CLI setup failures use the envelope.
+    law_disposition: >-
+      Amends cardo.lattice-v1 for the CLI surface in sections 3.1 and
+      5.1–5.2. Preserves the code-mode, owned-launch and wire boundaries
+      already in force.
+    verification:
+      method: Reviewed the owner specification, prior rulings, active contracts and source.
+      gates_run: []
+      evidence:
+        - EN-83799
+        - "crates/cardo-cli/src/stream.rs:128–177,185–229,474–507 and conformance/ledger_suite.py:150–173"
+        - "crates/cardo-execution/python/cardo/run.py:23–39,75–109 and crates/cardo-cli/src/foreground.rs:89–93"
+        - "Installed review probe preserved script stdout and mapped SystemExit(37) to 4."
+        - "Foundry clistd at 9f42b86 skips dynamic leaves before stream checks. Focused review probes verified the revised next commands and group help matching."
+
   - id: owned-launch-and-status-3-12
     decision: APPROVE
     decided_by: daedalus
