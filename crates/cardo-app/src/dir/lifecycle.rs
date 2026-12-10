@@ -308,12 +308,7 @@ impl Dirs {
                         cardo_runtime::service::RequestOutcome::Command(
                             cardo_runtime::service::CommandOutcome::Refused { failure },
                         ),
-                    ) => Refused::from_failure(
-                        &dir,
-                        failure,
-                        "",
-                        "fix the declarations the violation names",
-                    ),
+                    ) => Refused::from_registry_failure(&dir, failure),
                     other => Refused::one(
                         &dir,
                         "",

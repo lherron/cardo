@@ -491,8 +491,8 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                         || Instant::now() >= update.deadline
                     {
                         let _ = response.send(Err(dispatch_failure(
-                            "invalid_input",
-                            "abandoned registry preflight",
+                            "owner_timeout",
+                            "owner registry preflight deadline elapsed",
                         )));
                         return;
                     }
@@ -509,8 +509,8 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     let _ = self.adapter.registry_phase(RegistryPhase::Abort);
                     self.registry_held = false;
                     result = Err(dispatch_failure(
-                        "invalid_input",
-                        "abandoned registry preflight",
+                        "owner_timeout",
+                        "owner registry preflight deadline elapsed",
                     ));
                 }
                 let result = result.map(|changes| {

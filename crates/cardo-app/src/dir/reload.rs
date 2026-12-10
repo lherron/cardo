@@ -545,12 +545,7 @@ impl Dirs {
                 return Err(match failed {
                     Failed::Outcome(RequestOutcome::Command(CommandOutcome::Refused {
                         failure,
-                    })) => Refused::from_failure(
-                        dir,
-                        failure,
-                        "",
-                        "fix the declarations the violation names",
-                    ),
+                    })) => Refused::from_registry_failure(dir, failure),
                     other => Refused::one(
                         dir,
                         "",

@@ -356,7 +356,7 @@ impl ModuleState {
                 "the kernel is checking and loading it (dirs only); a module that loads moves to modules."
             }
             ModuleState::Waiting => {
-                "the kernel's own module gate is holding it (dirs only); the kernel decides when it loads."
+                "the kernel is waiting to load it (dirs only). The message names the module gate or owner preflight delay."
             }
         }
     }

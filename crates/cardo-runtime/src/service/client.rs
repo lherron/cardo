@@ -387,10 +387,14 @@ impl KernelClient {
         if let Some((deadline, abandoned)) = deadline {
             match reply.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(result) => result,
-                Err(_) => {
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => Err(dispatch_failure(
+                    "owner_unavailable",
+                    "owner stopped during preflight",
+                )),
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                     abandoned.store(true, std::sync::atomic::Ordering::SeqCst);
                     Err(dispatch_failure(
-                        "invalid_input",
+                        "owner_timeout",
                         "owner registry preflight deadline elapsed",
                     ))
                 }

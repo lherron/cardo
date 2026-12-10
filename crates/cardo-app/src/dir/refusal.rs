@@ -73,6 +73,20 @@ impl Refused {
         refused
     }
 
+    pub(super) fn from_registry_failure(dir: &Path, failure: DispatchFailure) -> Refused {
+        if failure.code == "owner_timeout" {
+            let owner = failure.details["owner"].as_str().unwrap_or("");
+            return Refused::one(
+                dir,
+                owner,
+                "waiting",
+                failure.message,
+                "retry activation after the owner is ready".into(),
+            );
+        }
+        Self::from_failure(dir, failure, "", "fix the declarations the violation names")
+    }
+
     pub(super) fn from_failure(
         dir: &Path,
         failure: DispatchFailure,
