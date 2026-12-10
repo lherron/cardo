@@ -24,6 +24,7 @@ mod out;
 mod read;
 mod run;
 mod stream;
+mod surface;
 mod token;
 mod write;
 
@@ -34,135 +35,233 @@ use out::Fail;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "\
-cardo --version                       the lattice tag, protocol and commit of this cardo
-cardo --python-path                   the installed Python client path and protocol
-cardo [--root DIR] [--text] help [TOPIC | search WORDS]   add a module to a kernel: cardo --text help modules
-cardo [--root DIR] [--text] ls [--all]
-cardo [--root DIR] [--text] map
-cardo run [SCRIPT|-] [--timeout S] [--max-output BYTES] [-- ARG…]  run Python once
-cardo new DIR                         scaffold a declared module (new --help)
-cardo serve DIR [--modules-dir PATH] [--root DIR] [--instance NAME] [--socket PATH]
-cardo serve DIR [OPTIONS] --once [--lock-wait SECONDS] -- COMMAND [ARG…]
-cardo [--root DIR] check DIR [--app NAME]
-cardo [--root DIR] deps install DIR
-cardo [--root DIR] graphs move FROM[@OWNER]/GRAPH TO[@OWNER]
-cardo [--root DIR] [--text] <mount>[@<owner>][/<graph>] <verb> …
-
-reads (each prints a fence token):
-  card [MODULE]                      the kernel card by module (owners when ambiguous), or one module's
-  describe NAME                      one operation or type in full
-  help [TOPIC]                       kernel guides
-  query [TYPE] [--where path=value]… [--fields a,b] [--order f[:desc]] [--limit N] [--after NEXT]
-  get ID                             one node and a node-scoped fence
-  resolve ID FIELD                   follow a declared address to its node
-  check-addresses [TYPE]             count destinations and report broken addresses
-writes (take --fence TOKEN from a read; print the fence after the commit):
-  op NAME [ARGS-JSON | -] [--fence T]
-  request JSON|- [--timeout S]       one wire request as given; the reply line as sent
-  batch FILE|- --fence T [--dry-run]  one commit from a file of {op, args} lines
-  set ID TYPE PAYLOAD-JSON [--domain JSON] [--links JSON] --fence T
-  patch ID [--set path=value]… [--unset path]… --fence T
-  link ID HIERARCHY PARENT [--order O] --fence T
-  unlink ID HIERARCHY --fence T
-  remove ID --fence T
-  undo --fence T | redo --fence T
-streams:
-  watch TYPE [--where …] [--fields …] --for SECONDS
-  watch --args JSON|- [--raw] --for SECONDS
-  wait TYPE [--where …] --until field=value[,value]|gone|any --timeout SECONDS
-  follow SOURCE [--filter JSON] [--after CURSOR|start] --for SECONDS
-  diff --since RECEIPT|REVISION
-the kernel:
-  status | reload | stop [--timeout S]
-  calls | cancel CALL                 running long calls and cancellation
-  load DIR | unload NAME              a module of types, handlers and programs
-  log [--lines N] [--for SECONDS] | perf | conform
-
-exit: 0 ok, 1 refused, 2 usage, 3 time bound, 4 script exception, 7 outcome unknown, 75 no such live mount";
-
-/// Usage is selected from the same top-level forms printed by --help.
-fn command_usage(command: &str) -> Option<String> {
-    if command == "new" {
-        return Some(new::help());
-    }
-    if command == "install-python" {
-        return Some("cardo install-python LIB PYTHON".into());
-    }
-    if command == "serve" {
-        return Some(dirs::serve_help());
-    }
-    let lines: Vec<&str> = USAGE
-        .lines()
-        .filter(|line| {
-            // Select the verb after leading optional global groups, never a
-            // word in the operands or description (an app may be named once).
-            line.strip_prefix("cardo ").is_some_and(|mut form| {
-                while form.starts_with('[') {
-                    let Some((_, rest)) = form.split_once(']') else {
-                        return false;
-                    };
-                    form = rest.trim_start();
-                }
-                form.split_whitespace().next() == Some(command)
-            })
-        })
-        .collect();
-    if lines.is_empty() {
-        None
-    } else {
-        Some(lines.join("\n"))
-    }
-}
-
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    // These take the standard arguments themselves, `--root` included, so
-    // `cardo --root DIR serve APP` means what `cardo serve APP --root DIR`
-    // does: the globals in front of the verb are handed on behind it.
-    let verb = leading_globals(&argv);
-    let operands = argv.get(verb + 1..).unwrap_or_default();
-    let options_end = if argv.get(verb).is_some_and(|word| word == "serve") {
-        operands
-            .iter()
-            .position(|word| word == "--")
-            .unwrap_or(operands.len())
-    } else {
-        operands.len()
-    };
-    if let Some(command) = argv.get(verb)
-        && operands[..options_end]
-            .iter()
-            .any(|w| w == "--help" || w == "-h")
-        && let Some(usage) = command_usage(command)
-    {
-        println!("{usage}");
-        return ExitCode::SUCCESS;
+    let mut invocation = Invocation::default();
+    match invocation.run(&argv) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(fail) => ExitCode::from(fail.report(invocation.op, &invocation.next, &invocation.root)),
     }
-    if let Some(word @ ("serve" | "install-python")) = argv.get(verb).map(String::as_str) {
-        let mut rest = operands[..options_end].to_vec();
-        for word in &argv[..verb] {
-            match word.strip_prefix("--root=") {
-                Some(dir) => rest.extend(["--root".to_string(), dir.to_string()]),
-                None if word != "--text" && word != "--json" => rest.push(word.clone()),
-                None => {}
-            }
-        }
-        rest.extend_from_slice(&operands[options_end..]);
-        return ExitCode::from(match word {
-            "serve" => dirs::serve(&rest),
-            _ => dirs::install_python(&rest),
-        });
-    }
-    let code = match run(argv) {
-        Ok(()) => out::EXIT_OK,
-        Err(fail) => fail.report(),
-    };
-    ExitCode::from(code)
 }
 
-/// How many leading words are global flags (`--root DIR`, `--root=DIR`,
-/// `--text`, `--json`): the index of the first word that is not one.
+struct Invocation {
+    root: PathBuf,
+    next: String,
+    op: Option<&'static str>,
+}
+
+impl Default for Invocation {
+    fn default() -> Self {
+        Self {
+            root: cardo_app::args::default_root(),
+            next: "cardo --help".into(),
+            op: None,
+        }
+    }
+}
+
+impl Invocation {
+    fn run(&mut self, argv: &[String]) -> Result<(), Fail> {
+        let leading = leading_globals(argv);
+        // The script and owned child receive everything after their separator.
+        let tail = argv
+            .get(leading)
+            .and_then(|word| surface::top(word))
+            .is_some_and(|command| command.tail);
+        let end = if tail {
+            argv.iter()
+                .position(|word| word == "--")
+                .unwrap_or(argv.len())
+        } else {
+            argv.len()
+        };
+        // Set the mode before parsing so even an early usage error honors it.
+        let options = &argv[..end];
+        out::set_mode(
+            options.iter().any(|w| w == surface::JSON.name),
+            options.iter().any(|w| w == surface::TEXT.name),
+        );
+        let mut words = Vec::new();
+        let help = wants_help(options.get(leading + 1..).unwrap_or_default());
+        let mut root_set = false;
+        let mut iter = options.iter();
+        while let Some(word) = iter.next() {
+            let dir = if word == surface::ROOT.name {
+                Some(
+                    iter.next()
+                        .ok_or_else(|| {
+                            Fail::usage("missing_argument", word, "--root takes a directory")
+                        })?
+                        .as_str(),
+                )
+            } else {
+                word.strip_prefix("--root=")
+            };
+            if let Some(dir) = dir {
+                self.root = std::env::current_dir().unwrap_or_default().join(dir);
+                root_set = true;
+            } else if word != surface::TEXT.name && word != surface::JSON.name {
+                words.push(word.clone());
+            }
+        }
+        let Some((first, rest)) = words.split_first() else {
+            println!("{}", surface::root_usage());
+            return Ok(());
+        };
+        match first.as_str() {
+            "--help" | "-h" => return surface::root_help(),
+            "--version" => {
+                println!("cardo {}", version());
+                return Ok(());
+            }
+            "--python-path" => return run::python_path(),
+            flag if flag.starts_with('-') => {
+                return Err(Fail::unknown_flag(
+                    flag,
+                    surface::GLOBALS.iter().map(|f| f.name).chain([
+                        "--help",
+                        "--version",
+                        "--python-path",
+                    ]),
+                ));
+            }
+            _ => {}
+        }
+        if let Some(group) = surface::GROUPS.iter().find(|g| g.name == first) {
+            self.next = format!("cardo {} --help", group.name);
+            let mut children = surface::children(first);
+            match rest.split_first() {
+                Some((sub, args)) => {
+                    if let Some(command) = children.find(|c| c.path[1] == sub) {
+                        return self.local(command, args, &[], root_set, help);
+                    }
+                    if help {
+                        println!("{}", group.help());
+                        return Ok(());
+                    }
+                    if sub.starts_with('-') {
+                        return Err(Fail::unknown_flag(
+                            sub,
+                            ["--help", "--root", "--json", "--text"],
+                        ));
+                    }
+                    let suggestion = out::suggest(sub, surface::children(first).map(|c| c.path[1]));
+                    return Err(Fail::usage(
+                        "unknown_verb",
+                        sub,
+                        format!(
+                            "unknown {first} subcommand {sub:?}{suggestion}\n{}",
+                            group.help()
+                        ),
+                    ));
+                }
+                None if help => {
+                    println!("{}", group.help());
+                    return Ok(());
+                }
+                None => return Err(Fail::usage("missing_argument", first, group.help())),
+            }
+        }
+        if let Some(command) = surface::top(first) {
+            return self.local(command, rest, &argv[end..], root_set, help);
+        }
+        self.mounted(first, rest)
+    }
+
+    fn local(
+        &self,
+        command: &surface::Command,
+        args: &[String],
+        tail: &[String],
+        root_set: bool,
+        help: bool,
+    ) -> Result<(), Fail> {
+        if help {
+            command.show_help();
+            return Ok(());
+        }
+        if command.path == ["install-python"] && root_set {
+            return Err(Fail::unknown_flag(
+                "--root",
+                command.flags.iter().map(|f| f.name),
+            ));
+        }
+        command.validate(args)?;
+        if tail.is_empty() {
+            (command.handler)(&self.root, args)
+        } else {
+            let args = [args, tail].concat();
+            (command.handler)(&self.root, &args)
+        }
+    }
+
+    fn mounted(&mut self, first: &str, rest: &[String]) -> Result<(), Fail> {
+        let addr = Address::parse(first)
+            .map_err(|err| Fail::usage("bad_value", first, err.to_string()))?;
+        if RESERVED_NAMES.contains(&addr.app()) {
+            return Err(Fail::usage(
+                "unknown_verb",
+                first,
+                format!(
+                    "{:?} is a cardo command or base verb, so no kernel is named it",
+                    addr.app()
+                ),
+            ));
+        }
+        let typo = out::nearest(
+            first,
+            surface::top_names().chain(RESERVED_NAMES.iter().copied()),
+        );
+        if let Some(candidate) = typo
+            && !registry::read(&self.root, &addr.mount).is_some_and(|entry| entry.live)
+        {
+            return Err(Fail::usage(
+                "unknown_verb",
+                first,
+                format!(
+                    "unknown verb {first:?}; did you mean {candidate}?\n{}",
+                    surface::root_usage()
+                ),
+            ));
+        }
+        self.next = "cardo help".into();
+        let Some((verb, words)) = rest.split_first() else {
+            return Err(Fail::usage(
+                "missing_argument",
+                first,
+                format!("{first} needs a verb"),
+            ));
+        };
+        let handler = if matches!(verb.as_str(), "--help" | "-h") {
+            self.op = Some("registry.discover");
+            &surface::MOUNT_HELP
+        } else if let Some(command) = surface::MOUNTED.iter().find(|command| command.name == verb) {
+            self.op = command.op;
+            &command.handler
+        } else {
+            let suggestion = out::suggest(verb, surface::mount_names());
+            return Err(Fail::usage(
+                "unknown_verb",
+                verb,
+                format!("unknown mount verb {verb:?}{suggestion}"),
+            ));
+        };
+        match handler {
+            surface::Handler::Addressed(handle) => handle(&self.root, &addr, words),
+            surface::Handler::Connected(handle) => {
+                let mut session = Session::open(&self.root, &addr)?;
+                handle(&mut session, words)
+            }
+        }
+    }
+}
+
+fn wants_help(words: &[String]) -> bool {
+    words
+        .iter()
+        .any(|word| word == surface::HELP.name || surface::HELP.aliases.contains(&word.as_str()))
+}
+
 fn leading_globals(argv: &[String]) -> usize {
     let mut at = 0;
     while let Some(word) = argv.get(at) {
@@ -176,145 +275,7 @@ fn leading_globals(argv: &[String]) -> usize {
     at.min(argv.len())
 }
 
-#[derive(Default)]
-struct Globals {
-    root: Option<PathBuf>,
-    text: bool,
-}
-
-impl Globals {
-    fn root(&self) -> PathBuf {
-        self.root
-            .as_ref()
-            .map_or_else(cardo_app::args::default_root, |root| {
-                std::env::current_dir().unwrap_or_default().join(root)
-            })
-    }
-}
-
-fn globals(argv: impl IntoIterator<Item = String>) -> Result<(Globals, Vec<String>), Fail> {
-    let mut options = Globals::default();
-    let mut rest = Vec::new();
-    let mut words = argv.into_iter();
-    while let Some(word) = words.next() {
-        match word.as_str() {
-            "--root" => {
-                let dir = words
-                    .next()
-                    .ok_or_else(|| Fail::Usage("--root takes a directory".into()))?;
-                options.root = Some(PathBuf::from(dir));
-            }
-            "--text" => options.text = true,
-            // JSON is the default output, so `--json` asks for what it already
-            // gets. Agents reach for it first; accept it and carry on.
-            "--json" => {}
-            _ => match word.strip_prefix("--root=") {
-                Some(dir) => options.root = Some(PathBuf::from(dir)),
-                None => rest.push(word),
-            },
-        }
-    }
-    Ok((options, rest))
-}
-
-fn run(argv: Vec<String>) -> Result<(), Fail> {
-    let leading = leading_globals(&argv);
-    if let Some(flag) = argv.get(leading)
-        && flag.starts_with('-')
-        && !matches!(
-            flag.as_str(),
-            "--help" | "-h" | "--version" | "--python-path"
-        )
-    {
-        return Err(Fail::Usage(format!("unknown global flag {flag}")));
-    }
-    let (options, argv) = globals(argv)?;
-    let root = options.root();
-    out::set_text(options.text);
-    let Some((first, rest)) = argv.split_first() else {
-        println!("{USAGE}");
-        return Ok(());
-    };
-    match first.as_str() {
-        "--help" | "-h" => {
-            println!("{USAGE}");
-            return Ok(());
-        }
-        "--version" => {
-            println!("cardo {}", version());
-            return Ok(());
-        }
-        "--python-path" => return run::python_path(),
-        "ls" => return read::ls(&root, rest),
-        "map" => return joints::map(&root, rest),
-        "deps" => return deps::install(&root, rest),
-        "graphs" => return graphs::run(&root, rest),
-        "check" => return deps::check(&root, rest),
-        "new" => return new::new(rest),
-        "run" => return run::run(&root, rest),
-        "help" => return help::help(&root, rest),
-        word if RESERVED_NAMES.contains(&word) => {
-            return Err(Fail::Usage(format!(
-                "`cardo {word}` is not built in this cardo yet; mount commands are `cardo <mount> <verb>`"
-            )));
-        }
-        _ => {}
-    }
-    let addr = Address::parse(first)?;
-    check_mount(&addr)?;
-    let Some((verb, words)) = rest.split_first() else {
-        return Err(Fail::Usage(format!("{first} needs a verb")));
-    };
-    // Verbs that read the registry record themselves.
-    match verb.as_str() {
-        "status" => return read::status(&root, &addr, words),
-        "stop" => return life::stop(&root, &addr, words),
-        "reload" => return life::reload(&root, &addr, words),
-        "log" => return life::log(&root, &addr, words),
-        "conform" => return life::conform(&root, &addr, words),
-        _ => {}
-    }
-    let handler: fn(&mut Session, &[String]) -> Result<(), Fail> = match verb.as_str() {
-        "card" => help::card,
-        "help" => help::guides,
-        "describe" => read::describe,
-        "query" => read::query,
-        "get" => read::get,
-        "resolve" => joints::resolve,
-        "check-addresses" => joints::check,
-        "perf" => read::perf,
-        "op" => write::op,
-        "request" => write::request,
-        "batch" => batch::run,
-        "set" => write::set,
-        "patch" => write::patch,
-        "link" => write::link,
-        "unlink" => write::unlink,
-        "remove" => write::remove,
-        "undo" => |s, w| write::history(s, "undo", w),
-        "redo" => |s, w| write::history(s, "redo", w),
-        "watch" => stream::watch,
-        "wait" => stream::wait,
-        "follow" => stream::follow,
-        "diff" => stream::diff,
-        "load" => dirs::load,
-        "unload" => dirs::unload,
-        "calls" => dirs::calls,
-        "cancel" => dirs::cancel,
-        "--help" | "-h" => mounted_help::overview,
-        word if is_reserved_mount_verb(word) => {
-            return Err(Fail::Usage(format!(
-                "`cardo <mount> {word}` is not built in this cardo yet"
-            )));
-        }
-        _ => return Err(Fail::Usage(format!("unknown mount verb {verb}"))),
-    };
-    let mut session = Session::open(&root, &addr)?;
-    handler(&mut session, words)
-}
-
-/// What this cardo is: `<lattice tag> · protocol <major>.<minor> · <commit>`.
-/// An untagged build's tag reads `lattice-v1.14-3-g<hash>`.
+/// What this cardo is: lattice tag, protocol and commit.
 pub fn version() -> String {
     let (major, minor) = cardo_runtime::wire3::PROTOCOL;
     format!(
@@ -322,32 +283,4 @@ pub fn version() -> String {
         env!("CARDO_LATTICE"),
         env!("CARDO_COMMIT")
     )
-}
-
-fn check_mount(addr: &Address) -> Result<(), Fail> {
-    if RESERVED_NAMES.contains(&addr.app()) {
-        return Err(Fail::Usage(format!(
-            "{:?} is a cardo command or base verb, so no kernel is named it",
-            addr.app()
-        )));
-    }
-    Ok(())
-}
-
-/// Top-level-only commands do not occupy a verb under an addressed mount.
-fn is_reserved_mount_verb(word: &str) -> bool {
-    RESERVED_NAMES.contains(&word)
-        && !matches!(
-            word,
-            "ls" | "graphs"
-                | "map"
-                | "apps"
-                | "new"
-                | "serve"
-                | "check"
-                | "deps"
-                | "run"
-                | "python"
-                | "stubs"
-        )
 }

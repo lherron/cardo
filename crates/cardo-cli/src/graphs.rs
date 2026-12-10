@@ -17,7 +17,7 @@ fn component(name: &str) -> Result<(), Fail> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     {
-        return Err(Fail::Usage(format!("invalid path component {name:?}")));
+        return Err(Fail::bad(name, format!("invalid path component {name:?}")));
     }
     Ok(())
 }
@@ -159,33 +159,28 @@ fn location(root: &Path, addr: &Address, graph: &str) -> Result<PathBuf, Fail> {
 }
 
 pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
-    let [verb, from, to] = words else {
-        return Err(Fail::Usage(
-            "graphs move FROM[@OWNER]/GRAPH TO[@OWNER]".into(),
-        ));
+    let [from, to] = words else {
+        unreachable!("command positionals are validated before dispatch");
     };
-    if verb != "move" {
-        return Err(Fail::Usage(
-            "graphs move FROM[@OWNER]/GRAPH TO[@OWNER]".into(),
-        ));
-    }
     let from = Address::parse(from)?;
     let to = Address::parse(to)?;
     let graph = from
         .graph
         .as_deref()
-        .ok_or_else(|| Fail::Usage("the source needs /GRAPH".into()))?;
+        .ok_or_else(|| Fail::missing("GRAPH", "the source needs /GRAPH"))?;
     component(graph)?;
     if to.graph.is_some() {
-        return Err(Fail::Usage(
-            "the destination is a mount, without /GRAPH".into(),
+        return Err(Fail::bad(
+            &words[1],
+            "the destination is a mount, without /GRAPH",
         ));
     }
     let source = location(root, &from, graph)?;
     let destination = location(root, &to, graph)?;
     if source == destination {
-        return Err(Fail::Usage(
-            "source and destination are the same graph file".into(),
+        return Err(Fail::bad(
+            &words[1],
+            "source and destination are the same graph file",
         ));
     }
     // Ordered locks prevent a graph opening while the copy is made.

@@ -21,11 +21,11 @@ fn calls(path: &str) -> Result<Vec<Value>, Fail> {
         let mut text = String::new();
         std::io::stdin()
             .read_to_string(&mut text)
-            .map_err(|error| Fail::Usage(format!("batch: reading stdin: {error}")))?;
+            .map_err(|error| Fail::bad(path, format!("batch: reading stdin: {error}")))?;
         text
     } else {
         std::fs::read_to_string(path)
-            .map_err(|error| Fail::Usage(format!("batch: reading {path}: {error}")))?
+            .map_err(|error| Fail::bad(path, format!("batch: reading {path}: {error}")))?
     };
     let mut calls = Vec::new();
     for (number, line) in text.lines().enumerate() {
@@ -34,22 +34,28 @@ fn calls(path: &str) -> Result<Vec<Value>, Fail> {
             continue;
         }
         let call: Value = serde_json::from_str(line).map_err(|error| {
-            Fail::Usage(format!("batch: line {} is not JSON: {error}", number + 1))
+            Fail::bad(
+                path,
+                format!("batch: line {} is not JSON: {error}", number + 1),
+            )
         })?;
         let shaped = call.as_object().is_some_and(|map| {
             map.get("op").is_some_and(Value::is_string)
                 && map.keys().all(|key| key == "op" || key == "args")
         });
         if !shaped {
-            return Err(Fail::Usage(format!(
-                "batch: line {} is not a call; a call is {{\"op\": NAME, \"args\": {{…}}}}",
-                number + 1
-            )));
+            return Err(Fail::bad(
+                path,
+                format!(
+                    "batch: line {} is not a call; a call is {{\"op\": NAME, \"args\": {{…}}}}",
+                    number + 1
+                ),
+            ));
         }
         calls.push(call);
     }
     if calls.is_empty() {
-        return Err(Fail::Usage(format!("batch: {path} holds no calls")));
+        return Err(Fail::bad(path, format!("batch: {path} holds no calls")));
     }
     Ok(calls)
 }

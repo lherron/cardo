@@ -77,16 +77,14 @@ fn error_value(error: &Fail) -> Value {
             "script execution failed",
             "read the script diagnostics",
         ),
-        Fail::Refused(_) | Fail::Unknown(_) | Fail::UnknownReply(_) | Fail::NotLive { .. } => {
-            error.error()
-        }
         Fail::Timeout(e) => e.clone(),
-        Fail::Usage(message) => refusal(
+        Fail::Usage { message, .. } => refusal(
             "invalid_argument",
             "",
             message,
             "correct the address and try again",
         ),
+        _ => error.error(),
     }
 }
 fn nodes(s: &mut Session, graph: &str) -> Result<Vec<Value>, Fail> {
@@ -121,7 +119,7 @@ fn target(root: &Path, address: &Value) -> Result<Value, Fail> {
 }
 pub fn resolve(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let [id, field] = words else {
-        return Err(Fail::Usage("resolve takes ID FIELD".into()));
+        return Err(Fail::invalid("resolve takes ID FIELD".into()));
     };
     let graph = s.graph()?;
     let owner = s.owner()?;
@@ -165,7 +163,7 @@ pub fn resolve(s: &mut Session, words: &[String]) -> Result<(), Fail> {
 }
 pub fn check(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     if words.len() > 1 {
-        return Err(Fail::Usage("check-addresses takes [TYPE]".into()));
+        return Err(Fail::invalid("check-addresses takes [TYPE]".into()));
     }
     let owner = s.owner()?;
     let discovery = s
@@ -231,7 +229,7 @@ pub fn check(s: &mut Session, words: &[String]) -> Result<(), Fail> {
 }
 pub fn map(root: &Path, words: &[String]) -> Result<(), Fail> {
     if !words.is_empty() {
-        return Err(Fail::Usage("map takes no arguments".into()));
+        return Err(Fail::invalid("map takes no arguments".into()));
     }
     let mut mounts = Vec::new();
     for entry in registry::list(root).into_iter().filter(|e| e.live) {

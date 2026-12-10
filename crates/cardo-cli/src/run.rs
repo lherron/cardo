@@ -5,6 +5,9 @@ use crate::{
 };
 use cardo_execution::interpreter;
 use serde_json::json;
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::os::unix::{net::UnixStream, process::CommandExt};
 use std::path::Path;
 use std::process::Command;
 
@@ -28,15 +31,6 @@ pub fn python_path() -> Result<(), Fail> {
 }
 
 pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
-    if words == ["--help"] {
-        println!(
-            "cardo run [SCRIPT | -] [--timeout SECONDS] [--max-output BYTES] [-- ARG…]\n\
-                  Pinned Python with cardo; stdin by default. Default: 120 s, 65536 bytes.\n\
-                  Words after -- are the script's own arguments (sys.argv[1:]).\n\
-                  Runs: <root>/run/cardo/runs/ (last 50). Exit: 0 success, 1 refusal, 3 timeout, 4 exception."
-        );
-        return Ok(());
-    }
     // Everything after the first `--` belongs to the script, flags included.
     let (words, script_args) = match words.iter().position(|word| word == "--") {
         Some(at) => (&words[..at], &words[at + 1..]),
@@ -44,22 +38,34 @@ pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
     };
     let words = Words::parse("run", words, &["--timeout", "--max-output"], &[])?;
     if words.positional.len() > 1 {
-        return Err(Fail::Usage(
+        return Err(Fail::invalid(
             "run takes one script path, or - for stdin; put the script's own arguments after --"
                 .into(),
         ));
     }
     let seconds = words.seconds_or("--timeout", 120.0)?;
-    let cap: u64 = words
-        .one("--max-output")?
-        .unwrap_or("65536")
+    let cap = words.one("--max-output")?.unwrap_or("65536");
+    let cap: u64 = cap
         .parse()
-        .map_err(|_| Fail::Usage("--max-output is a nonnegative byte count".into()))?;
+        .map_err(|_| Fail::bad(cap, "--max-output is a nonnegative byte count"))?;
     let pin = cardo_app::environment::pinned()
         .map_err(|v| Fail::Refused(serde_json::json!({"code": v["rule"], "message": v["message"], "details": {"violations": [v]}})))?;
     let config = pin.worker("cardo.run", &[]);
-    let cli = std::env::current_exe().map_err(|e| Fail::Usage(e.to_string()))?;
-    let status = Command::new(config.executable)
+    let cli = std::env::current_exe().map_err(|e| Fail::invalid(e.to_string()))?;
+    // The supervisor reports startup errors on a private channel. Script
+    // stdout, stderr and even an exit of 1 remain the script's once spawned.
+    let setup_error = |error: std::io::Error| {
+        out::refused(
+            "run_unavailable",
+            "run",
+            &error.to_string(),
+            "check the script path and run directory permissions",
+        )
+    };
+    let (mut report, supervisor) = UnixStream::pair().map_err(setup_error)?;
+    let fd = supervisor.as_raw_fd();
+    let mut command = Command::new(config.executable);
+    command
         .args(["-u", "-m", "cardo.run", "--root"])
         .arg(root)
         .args([
@@ -73,8 +79,44 @@ pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
         .args(script_args)
         .env("PYTHONPATH", config.python_path)
         .env("CARDO_RUN_CLI", cli)
-        .status()
-        .map_err(|e| Fail::Usage(format!("run: {e}; check the pinned Python interpreter")))?;
+        .env("CARDO_RUN_STARTUP_FD", fd.to_string());
+    // SAFETY: fcntl only changes the supervisor socket in the child before
+    // exec. Python's subprocess closes this descriptor when starting the script.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let mut child = command.spawn().map_err(|e| {
+        Fail::usage(
+            "bad_value",
+            "python",
+            format!("run: {e}; check the pinned Python interpreter"),
+        )
+    })?;
+    drop(supervisor);
+    let status = child.wait().map_err(setup_error)?;
+    let mut message = String::new();
+    report.read_to_string(&mut message).map_err(setup_error)?;
+    if !message.is_empty() {
+        // The supervisor already printed the legacy stderr diagnostic.
+        out::failure_envelope(
+            None,
+            out::refusal(
+                "run_unavailable",
+                "run",
+                &message,
+                "check the script path and run directory permissions",
+            ),
+            "refusal",
+            &[],
+        );
+        return Err(Fail::Script(out::EXIT_REFUSED));
+    }
     if status.success() {
         Ok(())
     } else {

@@ -10,12 +10,9 @@ fn refused(violations: Vec<Value>) -> Fail {
 }
 
 pub fn install(root: &Path, words: &[String]) -> Result<(), Fail> {
-    let [verb, dir] = words else {
-        return Err(Fail::Usage("deps install DIR".into()));
+    let [dir] = words else {
+        unreachable!("command positionals are validated before dispatch");
     };
-    if verb != "install" {
-        return Err(Fail::Usage("deps install DIR".into()));
-    }
     let env =
         cardo_app::environment::install(root, Path::new(dir)).map_err(|v| refused(vec![v]))?;
     out::print(&json!({"installed": dir, "environment": env}));
@@ -23,7 +20,7 @@ pub fn install(root: &Path, words: &[String]) -> Result<(), Fail> {
 }
 
 pub fn check(root: &Path, words: &[String]) -> Result<(), Fail> {
-    let usage = || Fail::Usage("check DIR [--app NAME] [--var NAME=VALUE]...".into());
+    let usage = || Fail::invalid("check DIR [--app NAME] [--var NAME=VALUE]...".into());
     let (words, vars) = crate::dirs::take_vars(words).map_err(|_| usage())?;
     let (dir, app) = match words.as_slice() {
         [dir] => (dir, None),
@@ -46,13 +43,8 @@ pub fn check(root: &Path, words: &[String]) -> Result<(), Fail> {
     // rules, which may not be its kernel's.
     let cardo = crate::version();
     if !violations.is_empty() {
-        let Fail::Refused(error) = refused(violations) else {
-            unreachable!("refused builds a refusal")
-        };
-        out::print(&json!({"cardo": cardo, "ok": false, "error": error}));
         eprintln!("cardo {cardo}");
-        out::refusal_lines(&error);
-        return Err(Fail::Script(out::EXIT_REFUSED));
+        return Err(refused(violations));
     }
     let mut checked = json!({"cardo": cardo, "checked": dir, "ok": true});
     if !unresolved.is_empty() {

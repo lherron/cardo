@@ -78,7 +78,7 @@ pub fn log(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
     let lines: usize = match words.one("--lines")? {
         Some(text) => text
             .parse()
-            .map_err(|_| Fail::Usage(format!("--lines is a number, not {text:?}")))?,
+            .map_err(|_| Fail::bad(text, format!("--lines is a number, not {text:?}")))?,
         None => 50,
     };
     let path = match registry::read(root, &addr.mount) {
@@ -115,7 +115,7 @@ pub fn log(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Err(Fail::Timeout(
+    Err(Fail::StreamEnd(
         json!({"end": {"reason": "time", "log": path}}),
     ))
 }

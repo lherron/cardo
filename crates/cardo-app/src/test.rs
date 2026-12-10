@@ -62,7 +62,7 @@ where
     };
     let thread = std::thread::Builder::new()
         .name(format!("cardo-app-test:{mount}"))
-        .spawn(move || app.serve(start_args, mode))
+        .spawn(move || app.serve(start_args, mode, None))
         .expect("spawn the app's thread");
     let result = ready.recv();
     let paths = Paths::new(&name, &args);

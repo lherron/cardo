@@ -93,6 +93,8 @@ pub const RESERVED_NAMES: &[&str] = &[
     "check",
     "deps",
     "run",
+    "version",
+    "manifest",
     // Base verbs after a mount.
     "card",
     "describe",

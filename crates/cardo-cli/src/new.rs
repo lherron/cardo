@@ -34,7 +34,7 @@ pub fn new(words: &[String]) -> Result<(), Fail> {
         return Ok(());
     }
     let [dir] = words else {
-        return Err(Fail::Usage(
+        return Err(Fail::invalid(
             "new takes one directory: cardo new DIR (cardo new --help)".into(),
         ));
     };

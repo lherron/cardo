@@ -144,7 +144,7 @@ my-module/
 
 A module's directory is source only. Everything a running instance writes (saved graphs, environments, logs) is under the root, in `state/<kernel>/` and its siblings (§9.1), so a module can be checked in, copied and served by several instances.
 
-`name` is the module's name. Every operation and type the module declares is named `<name>.<thing>`; a declaration under another prefix refuses the load, except in a kernel's own module, which may also use the kernel's name (§3.13). Served alone, `name` is also the kernel's name and the mount name of its only instance; loaded into another kernel, it is that kernel's provider `<name>` (§3.8). A reserved name (§5.2) refuses the start or load with `name_reserved`. Graph names are not prefixed, and two modules in one kernel may not list the same one (§3.8), so `cardo new` names a module's first graph after the module and not `main`. `cardo new DIR` creates a new module directory with `module.json`, one generic item type, a `finish` handler with an example, and a `<name>-start` guide. Existing directories and invalid or reserved names refuse before any source is overwritten. `cardo new --help` explains checking, serving and operating the result. A graph listed here is opened at start and restored from the instance's state directory when its file exists. A kernel may also open graphs at run time with `graph.open`.
+`name` is the module's name. Every operation and type the module declares is named `<name>.<thing>`; a declaration under another prefix refuses the load, except in a kernel's own module, which may also use the kernel's name (§3.13). Served alone, `name` is also the kernel's name and the mount name of its only instance; loaded into another kernel, it is that kernel's provider `<name>` (§3.8). A reserved name (§5.2), including `version` and `manifest`, refuses the start or load with `name_reserved`. Graph names are not prefixed, and two modules in one kernel may not list the same one (§3.8), so `cardo new` names a module's first graph after the module and not `main`. `cardo new DIR` creates a new module directory with `module.json`, one generic item type, a `finish` handler with an example, and a `<name>-start` guide. Existing directories and invalid or reserved names refuse before any source is overwritten. `cardo new --help` explains checking, serving and operating the result. A graph listed here is opened at start and restored from the instance's state directory when its file exists. A kernel may also open graphs at run time with `graph.open`.
 
 ### 3.2 What `cardo serve DIR` composes
 
@@ -549,7 +549,9 @@ Install the developer CLI with `just install-cli`. Use `cardo help` for the base
 
 - **Every command names its mount.** There is no current kernel, no `cardo use`, and no environment variable that selects one. `cardo <mount> <verb> …`.
 - **The full address is `<mount>[@<owner>][/<graph>]`** (§5.4). `@<owner>` is required when the kernel has several owners and no default; `/<graph>` is required when the addressed owner serves more than one graph.
-- **Output is one JSON object on stdout**, the wire's result, with `--text` for a table. `--json` is accepted anywhere and changes nothing, because JSON is already the default. Exit codes: 0 ok, 1 refused (the refusal on stdout), 2 usage, 3 a wait, watch or run ended on its time bound, 4 a script run by `cardo run` raised (§5.7), 7 outcome unknown (the reply to a write was lost; read back before repeating), 75 no such live mount.
+- **Commands default to JSON**, with `--text` for a table where the command supports one. Help is JSON when piped or with `--json`, and text on a terminal or with `--text`. With no operands, `--help` in JSON mode returns the same base card as `cardo help`.
+- **Failures keep prose on stderr.** With `--json`, or with stdout piped and no `--text`, a CLI failure also writes one line on stdout in the `praesidium-error@1` shape: `{"ok":false,"v":1,"op":<operation or null>,"error":{"class":…,"code":…,"message":…,"details":{…},"next":[…]}}`. The refusal code and details, including violation fixes, carry through from the wire. `next` gives recovery commands registered by `cardo manifest`. Usage points to base or group help, transport points to the mount list, and base refusals point to `cardo help errors`. A failed mount status also retains its registry fields at top level for existing readers.
+- **Exit codes** are 0 ok, 1 refusal, 2 usage, 3 time bound, 4 a script raised, 7 outcome unknown (read back before repeating), and 75 transport (no live mount). Once a script or server has started, its output follows §5.7 or §2.1. At their time bound, `follow` and `watch` exit 3 with their terminal end record and resume cursor as the last line. `log --for` likewise ends with its log trailer. The raw `request` verb keeps the kernel's reply when the reply counts as a successful exchange.
 - **A fence comes from a read.** Every read prints a `fence` token. A write takes `--fence TOKEN`; the token carries the mount, graph, session and either the revision or the reads. A token from another mount or graph is refused `fence_mismatch` by the CLI before anything is sent. There is no flag that means "whatever is current".
 - **The CLI holds no kernel code.** Every kernel-specific word it prints comes from that kernel's discovery at that moment.
 
@@ -559,6 +561,8 @@ This table lists the public command surface, including the explicitly deferred r
 
 | Verb | Does |
 |---|---|
+| `cardo version [--json]` | The lattice tag, commit and protocol as JSON |
+| `cardo manifest` | The offline `cli-surface@1` manifest, generated from the parser's registered commands |
 | `cardo ls` | Live mounts: name, kernel, graphs, protocol, uptime |
 | `cardo help [TOPIC | search WORDS]` | The base card (§6.3), offline authoring topics; search built-ins and every live mount |
 | `cardo <m> card` | The kernel's card |
@@ -592,6 +596,8 @@ This table lists the public command surface, including the explicitly deferred r
 | `cardo <m> conform` | Run the wire suite against the mount |
 
 Deferred, not in this campaign (§13): `cardo <m> tools` and `cardo tools --code` (tool definitions generated from discovery), `cardo python` (an interactive prompt) and `cardo stubs` (the API written out as files). An agent has a shell, and `cardo run` covers scripts.
+
+The manifest lists the offline command tree and one dynamic `<mount> <verb>` placeholder. `cardo <mount> --help` uses live discovery. A first word one edit from a reserved command or verb gives a usage error with a suggestion unless it addresses a live mount. Unknown commands inside `deps` or `graphs` show the group's help. In `new`, `check`, `deps install` and `serve`, an unrecognized long option exits 2 with `unknown_flag`. Use a path such as `./--name` for a directory whose name starts with `--`.
 
 The top-level flags `--version` and `--python-path` report the CLI build and installed Python client respectively. `--python-path` prints `path`, `package` and `protocol` as JSON. These flags reserve no command names.
 

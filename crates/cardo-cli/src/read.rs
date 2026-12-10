@@ -25,10 +25,13 @@ pub fn ls(root: &Path, words: &[String]) -> Result<(), Fail> {
 pub fn describe(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let words = Words::parse("describe", words, &[], &[])?;
     if words.positional.is_empty() {
-        return Err(Fail::Usage(format!(
-            "describe takes NAME, an operation or type; cardo {} card lists them",
-            s.addr.mount
-        )));
+        return Err(Fail::missing(
+            "NAME",
+            format!(
+                "describe takes NAME, an operation or type; cardo {} card lists them",
+                s.addr.mount
+            ),
+        ));
     }
     let [name] = words
         .exactly("describe", &["NAME"])?
@@ -55,8 +58,9 @@ pub fn query(s: &mut Session, words: &[String]) -> Result<(), Fail> {
             args.insert("type".into(), json!(kind));
         }
         _ => {
-            return Err(Fail::Usage(
-                "query takes one TYPE (or none for every node)".into(),
+            return Err(Fail::extra(
+                &words.positional[1],
+                "query takes one TYPE (or none for every node)",
             ));
         }
     }
@@ -82,7 +86,7 @@ pub fn query(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     if let Some(limit) = words.one("--limit")? {
         let limit: u64 = limit
             .parse()
-            .map_err(|_| Fail::Usage(format!("--limit is a number, not {limit:?}")))?;
+            .map_err(|_| Fail::bad(limit, format!("--limit is a number, not {limit:?}")))?;
         args.insert("limit".into(), json!(limit));
     }
     if let Some(after) = words.one("--after")? {

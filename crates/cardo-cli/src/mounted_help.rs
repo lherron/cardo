@@ -5,46 +5,12 @@ use cardo_client::cli::Session;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-const BASE_VERBS: &[&str] = &[
-    "card",
-    "describe",
-    "help",
-    "query",
-    "get",
-    "op",
-    "request",
-    "batch",
-    "set",
-    "patch",
-    "link",
-    "unlink",
-    "remove",
-    "undo",
-    "redo",
-    "watch",
-    "wait",
-    "follow",
-    "diff",
-    "resolve",
-    "check-addresses",
-    "status",
-    "reload",
-    "calls",
-    "cancel",
-    "load",
-    "unload",
-    "stop",
-    "log",
-    "perf",
-    "conform",
-];
-
 #[derive(Serialize)]
 struct MountHelp<'a> {
     read_first: String,
     commands: Vec<Value>,
     types: Vec<&'a Value>,
-    base_verbs: &'static [&'static str],
+    base_verbs: Vec<&'static str>,
 }
 
 pub(crate) fn overview(s: &mut Session, _: &[String]) -> Result<(), Fail> {
@@ -100,13 +66,13 @@ pub(crate) fn overview(s: &mut Session, _: &[String]) -> Result<(), Fail> {
         .filter(is_extension)
         .collect();
     let address = s.at(s.addr.owner.as_deref());
-    out::print(&MountHelp {
+    out::help(&MountHelp {
         read_first: format!(
             "Read cardo {address} card first, then cardo {address} describe NAME for one operation."
         ),
         commands,
         types,
-        base_verbs: BASE_VERBS,
+        base_verbs: crate::surface::mount_names().collect(),
     });
     Ok(())
 }

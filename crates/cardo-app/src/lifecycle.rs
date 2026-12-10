@@ -24,7 +24,17 @@ where
     }
 
     /// Runs the same foreground lifecycle with custom process policies.
-    pub fn run_with(mut self, options: RunOptions) -> Exit {
+    pub fn run_with(self, options: RunOptions) -> Exit {
+        self.run_reporting_start(options, None)
+    }
+
+    /// As [`run_with`](Self::run_with), with a structured report for a
+    /// failure before the kernel's wire starts serving.
+    pub fn run_reporting_start(
+        mut self,
+        options: RunOptions,
+        report: Option<&dyn Fn(i32, Value)>,
+    ) -> Exit {
         let args = match self.args.take() {
             Some(args) => args,
             None => {
@@ -52,12 +62,13 @@ where
                 triggers,
                 ready: None,
             },
+            report,
         )
     }
 
     /// The whole lifecycle; [`run`](Self::run) and [`test::start`] differ
     /// only in `mode`.
-    pub(crate) fn serve(self, args: Args, mode: Mode) -> Exit {
+    pub(crate) fn serve(self, args: Args, mode: Mode, report: Option<&dyn Fn(i32, Value)>) -> Exit {
         let App {
             name,
             build,
@@ -80,17 +91,47 @@ where
         };
         let mount = mount(&name, args.instance.as_deref());
         if let Some(refusal) = name_refusal(&name) {
-            eprintln!("{refusal}");
+            if let Some(report) = report {
+                let error = refusal["error"].clone();
+                eprintln!(
+                    "{}: {}",
+                    error["code"].as_str().unwrap_or_default(),
+                    error["message"].as_str().unwrap_or_default()
+                );
+                report(Exit::FAILED.0, error);
+            } else {
+                eprintln!("{refusal}");
+            }
             ready_with(&Exit::FAILED);
             return Exit::FAILED;
         }
         let say = |message: &str| eprintln!("{mount}: {message}");
+        let fail = |exit: Exit, failure: Failure| {
+            if let Some(report) = report {
+                report(
+                    exit.0,
+                    serde_json::to_value(failure.refusal("mount")).expect("refusal serializes"),
+                );
+            }
+            ready_with(&exit);
+            exit
+        };
+        let io_failure = |message: String| {
+            say(&message);
+            fail(
+                Exit::FAILED,
+                Failure::new(
+                    "start_unavailable",
+                    message,
+                    "check permissions and free space at the kernel root",
+                ),
+            )
+        };
         let paths = match Paths::for_start(&name, &args) {
             Ok(paths) => paths,
             Err(failure) => {
                 say(&format!("start refused: {failure}"));
-                ready_with(&Exit::FAILED);
-                return Exit::FAILED;
+                return fail(Exit::FAILED, failure);
             }
         };
         let socket_dir = paths.socket.parent().map(PathBuf::from).unwrap_or_default();
@@ -102,9 +143,7 @@ where
             &socket_dir,
         ] {
             if let Err(error) = std::fs::create_dir_all(dir) {
-                say(&format!("create {}: {error}", dir.display()));
-                ready_with(&Exit::FAILED);
-                return Exit::FAILED;
+                return io_failure(format!("create {}: {error}", dir.display()));
             }
         }
         // The lock first: a start that does not get it writes nothing.
@@ -117,22 +156,30 @@ where
             Ok(lock) => lock,
             Err(error) => {
                 let held = matches!(error, LockError::Held(_));
-                if held && lock_wait.is_some() {
+                let message = if held && lock_wait.is_some() {
                     match Record::read(&paths.record) {
                         Ok(record) if record.socket == paths.socket && record.is_live() => {
-                            say(&format!("{error} (pid {}); not starting", record.pid));
+                            format!("{error} (pid {}); not starting", record.pid)
                         }
-                        _ => say(&format!("{error} (holder pid unavailable); not starting")),
+                        _ => format!("{error} (holder pid unavailable); not starting"),
                     }
                 } else {
-                    say(&format!(
+                    format!(
                         "{error}; {}",
                         if held { "not starting" } else { "cannot start" }
-                    ));
-                }
-                let exit = Exit(error.exit_code());
-                ready_with(&exit);
-                return exit;
+                    )
+                };
+                say(&message);
+                let failure = Failure::new(
+                    if held {
+                        "mount_locked"
+                    } else {
+                        "lock_unavailable"
+                    },
+                    format!("{mount} at {}: {message}", paths.socket.display()),
+                    "inspect the instance lock and registry record",
+                );
+                return fail(Exit(error.exit_code()), failure);
             }
         };
         // Until the lock is acquired there is nothing to shut down. A signal
@@ -146,21 +193,22 @@ where
             && live.socket != paths.socket
             && live.is_live()
         {
-            say(&format!(
+            let message = format!(
                 "mount {mount} is live at pid {} on {}; not starting",
                 live.pid,
                 live.socket.display()
-            ));
+            );
+            say(&message);
             drop(lock);
-            ready_with(&Exit::LOCKED);
-            return Exit::LOCKED;
+            return fail(
+                Exit::LOCKED,
+                Failure::new("mount_locked", message, "choose a different instance name"),
+            );
         }
         let logger = match Logger::open(&paths.log, &mount) {
             Ok(logger) => logger,
             Err(error) => {
-                say(&format!("open the log {}: {error}", paths.log.display()));
-                ready_with(&Exit::FAILED);
-                return Exit::FAILED;
+                return io_failure(format!("open the log {}: {error}", paths.log.display()));
             }
         };
         let mut record = Record::new(
@@ -183,12 +231,10 @@ where
             process.is_some(),
         );
         if let Err(error) = record.write() {
-            say(&format!(
+            return io_failure(format!(
                 "write the record {}: {error}",
                 paths.record.display()
             ));
-            ready_with(&Exit::FAILED);
-            return Exit::FAILED;
         }
         logger.route_runtime();
         logger.info(
@@ -199,8 +245,7 @@ where
             record.fail(&failure, &paths.log);
             say(&format!("start refused: {failure}"));
             logger.error("kernel.start_refused", failure.to_json());
-            ready_with(&Exit::FAILED);
-            Exit::FAILED
+            fail(Exit::FAILED, failure)
         };
 
         let health = Health::default();

@@ -9,7 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-pub(crate) fn run(app: App, argv: Vec<String>, lock_wait: Duration) -> i32 {
+pub(crate) fn run(
+    app: App,
+    argv: Vec<String>,
+    lock_wait: Duration,
+    report: &dyn Fn(i32, serde_json::Value),
+) -> i32 {
     let (signal, signals) = crossbeam_channel::bounded(1);
     let status = Arc::new(AtomicI32::new(-1));
     let child_status = status.clone();
@@ -18,11 +23,14 @@ pub(crate) fn run(app: App, argv: Vec<String>, lock_wait: Duration) -> i32 {
             child_status.store(run_child(&argv, signals, ctx.stopping()), Ordering::Relaxed);
             Ok(())
         })
-        .run_with(RunOptions {
-            lock_wait: Some(lock_wait),
-            ready_on_stderr: true,
-            signal: Some(signal),
-        });
+        .run_reporting_start(
+            RunOptions {
+                lock_wait: Some(lock_wait),
+                ready_on_stderr: true,
+                signal: Some(signal),
+            },
+            Some(report),
+        );
     match status.load(Ordering::Relaxed) {
         -1 => exit.0,
         code => code,

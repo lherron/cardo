@@ -97,14 +97,15 @@ pub fn watch(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     )?;
     let raw = words.has("--raw");
     if raw && words.one("--args")?.is_none() {
-        return Err(Fail::Usage("watch --raw goes with --args".into()));
+        return Err(Fail::missing("--args", "watch --raw goes with --args"));
     }
     let end = deadline(words.seconds("watch", "--for")?);
     let args = match words.one("--args")? {
         Some(text) => {
             if words.has("--where") || words.has("--fields") {
-                return Err(Fail::Usage(
-                    "watch --args takes the whole query.subscribe arguments; drop --where and --fields".into(),
+                return Err(Fail::bad(
+                    "--args",
+                    "watch --args takes the whole query.subscribe arguments; drop --where and --fields",
                 ));
             }
             words.exactly("watch --args", &[])?;
@@ -133,7 +134,7 @@ pub fn watch(s: &mut Session, words: &[String]) -> Result<(), Fail> {
             Ok(subscribed) => subscribed,
             Err(why) => {
                 if Instant::now() >= end {
-                    return Err(Fail::Timeout(finish("time", &cursor, &fence)));
+                    return Err(Fail::StreamEnd(finish("time", &cursor, &fence)));
                 }
                 if !resubscribed {
                     return Err(Fail::Refused(refusal(
@@ -158,7 +159,7 @@ pub fn watch(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         resubscribed = true;
         loop {
             match conn.line(Some(end)) {
-                Ok(None) => return Err(Fail::Timeout(finish("time", &cursor, &fence))),
+                Ok(None) => return Err(Fail::StreamEnd(finish("time", &cursor, &fence))),
                 Ok(Some(message)) if message.get("diff").is_some() => {
                     let diff = with_token(s, owner.as_deref(), message["diff"].clone());
                     cursor = diff["cursor"].clone();
@@ -186,7 +187,7 @@ pub fn watch(s: &mut Session, words: &[String]) -> Result<(), Fail> {
 /// with watch's own `end` line, exit 3.
 fn watch_raw(s: &Session, args: &Value, owner: Option<&str>, end: Instant) -> Result<(), Fail> {
     let finish =
-        |cursor: &Value| Fail::Timeout(json!({"end": {"reason": "time", "cursor": cursor}}));
+        |cursor: &Value| Fail::StreamEnd(json!({"end": {"reason": "time", "cursor": cursor}}));
     let mut cursor = Value::Null;
     let mut subscribed = false;
     loop {
@@ -248,9 +249,10 @@ impl Until {
             "gone" => Ok(Until::Gone),
             _ => {
                 let Some((path, values)) = text.split_once('=') else {
-                    return Err(Fail::Usage(format!(
-                        "--until is field=value[,value], gone or any, not {text:?}"
-                    )));
+                    return Err(Fail::bad(
+                        text,
+                        format!("--until is field=value[,value], gone or any, not {text:?}"),
+                    ));
                 };
                 Ok(Until::Field {
                     path: path.into(),
@@ -306,7 +308,12 @@ pub fn wait(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let [kind] = words.exactly("wait", &["TYPE"])?.try_into().expect("one");
     let until_text = words
         .one("--until")?
-        .ok_or_else(|| Fail::Usage("wait needs --until field=value[,value] | gone | any".into()))?
+        .ok_or_else(|| {
+            Fail::missing(
+                "--until",
+                "wait needs --until field=value[,value] | gone | any",
+            )
+        })?
         .to_string();
     let until = Until::parse(&until_text)?;
     let timeout = words.seconds("wait", "--timeout")?;
@@ -484,7 +491,7 @@ pub fn follow(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     };
     loop {
         match conn.line(Some(end)) {
-            Ok(None) => return Err(Fail::Timeout(trailer("time", seq))),
+            Ok(None) => return Err(Fail::StreamEnd(trailer("time", seq))),
             Ok(Some(message)) => {
                 let event = &message["event"];
                 match event["kind"].as_str() {
@@ -551,7 +558,7 @@ pub fn diff(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     words.exactly("diff", &[])?;
     let since = words
         .one("--since")?
-        .ok_or_else(|| Fail::Usage("diff needs --since RECEIPT|REVISION".into()))?
+        .ok_or_else(|| Fail::missing("--since", "diff needs --since RECEIPT|REVISION"))?
         .to_string();
     let owner = s.owner()?;
     let graph = s.graph()?;

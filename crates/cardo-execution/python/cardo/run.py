@@ -58,7 +58,7 @@ def prune(runs):
             continue
 
 
-def run(root, timeout, cap, script, arguments=()):
+def run(root, timeout, cap, script, arguments=(), *, on_start=lambda: None):
     import time
     runs = Path(root) / 'run/cardo/runs'
     runs.mkdir(parents=True, exist_ok=True)
@@ -75,6 +75,7 @@ def run(root, timeout, cap, script, arguments=()):
             process = subprocess.Popen([sys.executable, '-u', '-m', 'cardo.run', '--child',
                                         str(captured), script, *arguments], env=env, stdout=stdout,
                                        stderr=stderr, start_new_session=True)
+            on_start()
             try:
                 try:
                     code = process.wait(timeout=timeout)
@@ -121,10 +122,22 @@ def main():
     parser.add_argument('script', nargs='?', default='-')
     parser.add_argument('arguments', nargs='*')
     args = parser.parse_args()
+    startup_fd = os.environ.pop('CARDO_RUN_STARTUP_FD', None)
+
+    def started():
+        nonlocal startup_fd
+        if startup_fd is not None:
+            os.close(int(startup_fd))
+            startup_fd = None
+
     try:
-        return run(args.root, args.timeout, args.max_output, args.script, args.arguments)
+        return run(args.root, args.timeout, args.max_output, args.script, args.arguments,
+                   on_start=started)
     except OSError as error:
         print(f'run_unavailable: {error} -- fix: check the script path and run directory permissions', file=sys.stderr)
+        if startup_fd is not None:
+            # One bounded message fits the startup socket before the caller waits.
+            os.write(int(startup_fd), str(error)[:1024].encode())
         return 1
 
 

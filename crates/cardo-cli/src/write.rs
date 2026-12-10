@@ -70,7 +70,9 @@ fn graph_write(
         }
     }
     args.insert("graph".into(), json!(graph));
-    let reply = s.call_target(op, Value::Object(args), owner.as_deref(), true, target)?;
+    let reply = s
+        .call_target(op, Value::Object(args), owner.as_deref(), true, target)
+        .map_err(|error| Fail::from(error).with_op(op))?;
     print_write(s, owner.as_deref(), reply);
     Ok(())
 }
@@ -84,13 +86,19 @@ pub fn op(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let (name, args) = match words.positional.as_slice() {
         [name] => (name.clone(), Map::new()),
         [name, json] => (name.clone(), args::object("ARGS", json)?),
-        _ => return Err(Fail::Usage("op takes NAME [ARGS-JSON | -]".into())),
+        [] => return Err(Fail::missing("NAME", "op takes NAME [ARGS-JSON | -]")),
+        [_, _, extra, ..] => return Err(Fail::extra(extra, "op takes NAME [ARGS-JSON | -]")),
     };
     let token = words.one("--fence")?;
-    let prepared = cardo_client::cli::prepare_call(s, &name, &args, token.is_some())?;
-    let fence = token.map(Fence::decode).transpose()?;
+    let prepared = cardo_client::cli::prepare_call(s, &name, &args, token.is_some())
+        .map_err(|error| Fail::from(error).with_op(&name))?;
+    let fence = token
+        .map(Fence::decode)
+        .transpose()
+        .map_err(|error| error.with_op(&name))?;
     let cardo_client::CallResult { owner, reply } =
-        cardo_client::cli::execute_call(s, args, fence.as_ref(), prepared)?;
+        cardo_client::cli::execute_call(s, args, fence.as_ref(), prepared)
+            .map_err(|error| Fail::from(error).with_op(&name))?;
     print_write(s, owner.as_deref(), reply);
     Ok(())
 }
@@ -139,8 +147,9 @@ pub fn patch(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         args.insert("unset".into(), json!(unsets));
     }
     if sets.is_empty() && unsets.is_empty() {
-        return Err(Fail::Usage(
-            "patch needs --set path=value or --unset path".into(),
+        return Err(Fail::missing(
+            "--set or --unset",
+            "patch needs --set path=value or --unset path",
         ));
     }
     graph_write(s, "node.patch", args, &words)
@@ -208,24 +217,28 @@ pub fn request(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         .expect("one");
     let mut request = args::object("request", &text)?;
     let Some(Value::String(op)) = request.remove("op") else {
-        return Err(Fail::Usage("request needs \"op\", a string".into()));
+        return Err(Fail::missing("op", "request needs \"op\", a string"));
     };
     let args = request.remove("args").unwrap_or_else(|| json!({}));
     let target = request.remove("target");
     let owner = match (request.remove("owner"), &s.addr.owner) {
         (Some(Value::String(named)), Some(addressed)) if &named != addressed => {
-            return Err(Fail::Usage(format!(
-                "the request names owner {named:?} and the address names {addressed:?}"
-            )));
+            return Err(Fail::bad(
+                &named,
+                format!("the request names owner {named:?} and the address names {addressed:?}"),
+            ));
         }
         (Some(Value::String(named)), _) => Some(named),
-        (Some(_), _) => return Err(Fail::Usage("request \"owner\" is a string".into())),
+        (Some(_), _) => return Err(Fail::bad("owner", "request \"owner\" is a string")),
         (None, addressed) => addressed.clone(),
     };
     if let Some(extra) = request.keys().next() {
-        return Err(Fail::Usage(format!(
-            "request takes op, args, target and owner; {extra:?} is not one (the CLI sets id, client and caller)"
-        )));
+        return Err(Fail::bad(
+            extra,
+            format!(
+                "request takes op, args, target and owner; {extra:?} is not one (the CLI sets id, client and caller)"
+            ),
+        ));
     }
     let declaration = s
         .conn
@@ -246,12 +259,12 @@ pub fn request(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     s.conn.set_wait(wait);
     match s.conn.call_target(&op, args, owner.as_deref(), target) {
         Ok(reply) if reply["ok"] == false && out::unknown_effect(&reply["error"]) => {
-            Err(Fail::UnknownReply(reply))
+            Err(Fail::Unknown(reply["error"].clone()).with_op(&op))
         }
         Ok(reply) => {
             out::line(&reply);
             Ok(())
         }
-        Err(lost) => Err(s.lost(&op, writes, lost).into()),
+        Err(lost) => Err(Fail::from(s.lost(&op, writes, lost)).with_op(&op)),
     }
 }

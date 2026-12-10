@@ -34,25 +34,41 @@ impl Words {
             if valued.contains(&name.as_str()) {
                 let value = match inline {
                     Some(value) => value,
-                    None => words
-                        .next()
-                        .cloned()
-                        .ok_or_else(|| Fail::Usage(format!("{verb}: {name} takes a value")))?,
+                    None => words.next().cloned().ok_or_else(|| {
+                        Fail::usage(
+                            "missing_argument",
+                            &name,
+                            format!("{verb}: {name} takes a value"),
+                        )
+                    })?,
                 };
                 flags.push((name, Some(value)));
-            } else if switches.contains(&name.as_str()) && inline.is_none() {
+            } else if switches.contains(&name.as_str()) {
+                if let Some(value) = inline {
+                    return Err(Fail::usage(
+                        "bad_value",
+                        value,
+                        format!("{name} takes no value"),
+                    ));
+                }
                 flags.push((name, None));
             } else {
-                let mut takes: Vec<&str> = valued.iter().chain(switches).copied().collect();
+                let takes = valued.iter().chain(switches).copied();
+                let suggestion = crate::out::suggest(&name, takes.clone());
+                let mut takes = takes.collect::<Vec<_>>();
                 takes.sort_unstable();
-                return Err(Fail::Usage(format!(
-                    "{verb} does not take {name}; it takes {}",
-                    if takes.is_empty() {
-                        "no flags".to_string()
-                    } else {
-                        takes.join(", ")
-                    }
-                )));
+                return Err(Fail::usage(
+                    "unknown_flag",
+                    &name,
+                    format!(
+                        "{verb} does not take {name}{suggestion}. It takes {}",
+                        if takes.is_empty() {
+                            "no flags".into()
+                        } else {
+                            takes.join(", ")
+                        },
+                    ),
+                ));
             }
         }
         Ok(Words { positional, flags })
@@ -63,7 +79,11 @@ impl Words {
         let mut values = self.all(name).into_iter();
         let first = values.next();
         if values.next().is_some() {
-            return Err(Fail::Usage(format!("{name} is given twice")));
+            return Err(Fail::usage(
+                "bad_value",
+                name,
+                format!("{name} is given twice"),
+            ));
         }
         Ok(first)
     }
@@ -82,20 +102,25 @@ impl Words {
 
     /// Exactly `names.len()` positionals, named in the usage error.
     pub fn exactly(&self, verb: &str, names: &[&str]) -> Result<Vec<String>, Fail> {
-        if self.positional.len() != names.len() {
-            return Err(Fail::Usage(format!(
-                "{verb} takes {}{}",
+        let usage = || {
+            format!(
+                "{verb} takes {}",
                 if names.is_empty() {
                     "no positional arguments".to_string()
                 } else {
                     names.join(" ")
-                },
-                if self.positional.len() > names.len() {
-                    format!("; {:?} is extra", self.positional[names.len()])
-                } else {
-                    String::new()
                 }
-            )));
+            )
+        };
+        if let Some(extra) = self.positional.get(names.len()) {
+            return Err(Fail::usage(
+                "too_many_arguments",
+                extra,
+                format!("{}; {extra:?} is extra", usage()),
+            ));
+        }
+        if let Some(missing) = names.get(self.positional.len()) {
+            return Err(Fail::usage("missing_argument", *missing, usage()));
         }
         Ok(self.positional.clone())
     }
@@ -103,7 +128,11 @@ impl Words {
     /// A required number of seconds.
     pub fn seconds(&self, verb: &str, name: &str) -> Result<f64, Fail> {
         let Some(text) = self.one(name)? else {
-            return Err(Fail::Usage(format!("{verb} needs {name} SECONDS")));
+            return Err(Fail::usage(
+                "missing_argument",
+                name,
+                format!("{verb} needs {name} SECONDS"),
+            ));
         };
         seconds(name, text)
     }
@@ -118,9 +147,11 @@ impl Words {
 fn seconds(name: &str, text: &str) -> Result<f64, Fail> {
     match text.trim_end_matches('s').parse::<f64>() {
         Ok(value) if value >= 0.0 && value.is_finite() => Ok(value),
-        _ => Err(Fail::Usage(format!(
-            "{name} is a number of seconds, not {text:?}"
-        ))),
+        _ => Err(Fail::usage(
+            "bad_value",
+            text,
+            format!("{name} is a number of seconds, not {text:?}"),
+        )),
     }
 }
 
@@ -131,18 +162,28 @@ pub fn value(text: &str) -> Value {
 
 /// A JSON object argument: the text itself, or stdin for `-`.
 pub fn object(what: &str, text: &str) -> Result<Map<String, Value>, Fail> {
+    let word = text;
     let text = if text == "-" {
         let mut input = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)
-            .map_err(|error| Fail::Usage(format!("{what}: read stdin: {error}")))?;
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).map_err(|error| {
+            Fail::usage("bad_value", "-", format!("{what}: read stdin: {error}"))
+        })?;
         input
     } else {
         text.to_string()
     };
     match serde_json::from_str(&text) {
         Ok(Value::Object(map)) => Ok(map),
-        Ok(_) => Err(Fail::Usage(format!("{what} is a JSON object"))),
-        Err(error) => Err(Fail::Usage(format!("{what} is not JSON: {error}"))),
+        Ok(_) => Err(Fail::usage(
+            "bad_value",
+            word,
+            format!("{what} is a JSON object"),
+        )),
+        Err(error) => Err(Fail::usage(
+            "bad_value",
+            word,
+            format!("{what} is not JSON: {error}"),
+        )),
     }
 }
 
@@ -155,9 +196,11 @@ pub fn wheres(given: &[&str]) -> Result<Map<String, Value>, Fail> {
             continue;
         }
         let Some((path, raw)) = text.split_once('=') else {
-            return Err(Fail::Usage(format!(
-                "--where is path=value or a JSON object, not {text:?}"
-            )));
+            return Err(Fail::usage(
+                "bad_value",
+                *text,
+                format!("--where is path=value or a JSON object, not {text:?}"),
+            ));
         };
         map.insert(path.to_string(), value(raw));
     }

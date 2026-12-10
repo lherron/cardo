@@ -1,97 +1,239 @@
-//! What the CLI prints and how it exits (design `cardo-lattice-v1.md` §5.1,
-//! §6.2): one JSON object on stdout, a table with `--text`, and a refusal
-//! as the refusal object on stdout plus one `code: path: message -- fix: …`
-//! line per violation on stderr.
+//! Output modes and the CLI failure envelope (lattice §5.1).
 
 use serde_json::{Map, Value, json};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
+use std::path::Path;
 use std::sync::OnceLock;
 
-pub const EXIT_OK: u8 = 0;
-static TEXT: OnceLock<bool> = OnceLock::new();
+static MODE: OnceLock<Mode> = OnceLock::new();
 
-/// `--text` was given: print a table instead of JSON.
-pub fn set_text(text: bool) {
-    let _ = TEXT.set(text);
+struct Mode {
+    text: bool,
+    machine: bool,
 }
 
-fn text() -> bool {
-    TEXT.get().copied().unwrap_or(false)
+pub fn set_mode(json: bool, text: bool) {
+    let _ = MODE.set(Mode {
+        text,
+        machine: json || (!text && !std::io::stdout().is_terminal()),
+    });
 }
 
-/// Why a command did not end with exit 0.
+pub fn machine() -> bool {
+    MODE.get().is_some_and(|mode| mode.machine)
+}
+
 #[derive(Debug)]
 pub enum Fail {
-    /// The script runner already printed its output and diagnostics.
+    /// A script or running kernel owns the process output and exit.
     Script(u8),
-    /// The kernel or the CLI refused: an error object `{code, message, details}`.
     Refused(Value),
-    /// The command line is wrong; the message goes to stderr.
-    Usage(String),
-    /// A wait, watch or follow ended on its time bound; the object goes to stdout.
+    Usage {
+        code: &'static str,
+        word: String,
+        message: String,
+    },
     Timeout(Value),
-    /// A write was sent and its reply was lost: an error object.
+    StreamEnd(Value),
     Unknown(Value),
-    /// A raw reply carries an unknown effect and keeps its wire envelope.
-    UnknownReply(Value),
-    /// No live kernel holds the mount: the object for stdout and the error
-    /// for the stderr line.
-    NotLive { out: Value, error: Value },
+    NotLive {
+        out: Value,
+        error: Value,
+    },
+    Operation(String, Box<Fail>),
 }
 
 impl Fail {
-    /// The failure as an error object, for a command that reports several
-    /// failures in one answer instead of ending on the first.
-    pub fn error(&self) -> Value {
-        match self {
-            Fail::Refused(error) | Fail::Unknown(error) | Fail::NotLive { error, .. } => {
-                error.clone()
-            }
-            Fail::UnknownReply(reply) => reply["error"].clone(),
-            Fail::Timeout(out) => json!({"code": "timeout", "details": out}),
-            Fail::Usage(message) => json!({"code": "usage", "message": message}),
-            Fail::Script(code) => json!({"code": "script", "exit": code}),
+    pub fn usage(code: &'static str, word: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Usage {
+            code,
+            word: word.into(),
+            message: message.into(),
         }
     }
 
-    /// Prints what the failure carries and answers the exit code.
-    pub fn report(self) -> u8 {
+    pub fn bad(word: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::usage("bad_value", word, message)
+    }
+
+    pub fn missing(word: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::usage("missing_argument", word, message)
+    }
+
+    pub fn extra(word: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::usage("too_many_arguments", word, message)
+    }
+
+    pub fn invalid(message: String) -> Self {
+        let word = message
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        Self::usage("bad_value", word, message)
+    }
+
+    pub fn unknown_flag<'a>(flag: &str, options: impl IntoIterator<Item = &'a str>) -> Self {
+        let suggestion = suggest(flag, options);
+        Self::usage(
+            "unknown_flag",
+            flag,
+            format!("unknown flag {flag:?}{suggestion}"),
+        )
+    }
+
+    pub fn with_op(self, op: &str) -> Self {
+        Self::Operation(op.into(), Box::new(self))
+    }
+
+    /// The embedded error used by commands that report errors per row.
+    pub fn error(&self) -> Value {
         match self {
-            Fail::Script(code) => code,
-            Fail::Refused(error) => {
-                print(&json!({"ok": false, "error": error}));
-                refusal_lines(&error);
-                if unknown_effect(&error) {
-                    EXIT_UNKNOWN
-                } else {
-                    EXIT_REFUSED
-                }
+            Self::Refused(error) | Self::Unknown(error) | Self::NotLive { error, .. } => {
+                error.clone()
             }
-            Fail::Usage(message) => {
-                eprintln!("cardo: {message}");
-                eprintln!("usage: cardo <mount>[@<owner>][/<graph>] <verb> …   (cardo --help)");
-                EXIT_USAGE
-            }
-            Fail::Timeout(out) => {
-                print(&out);
-                EXIT_TIME
-            }
-            Fail::Unknown(error) => {
-                print(&json!({"ok": false, "error": error}));
-                refusal_lines(&error);
-                EXIT_UNKNOWN
-            }
-            Fail::UnknownReply(reply) => {
-                line(&reply);
-                EXIT_UNKNOWN
-            }
-            Fail::NotLive { out, error } => {
-                print(&out);
-                refusal_lines(&error);
-                EXIT_NOT_LIVE
-            }
+            Self::Timeout(out) | Self::StreamEnd(out) => json!({
+                "code": "timeout", "message": "the time bound elapsed", "details": out,
+            }),
+            Self::Usage {
+                code,
+                word,
+                message,
+            } => json!({"code": code, "message": message, "details": {"word": word}}),
+            Self::Script(code) => json!({"code": "script", "exit": code}),
+            Self::Operation(_, fail) => fail.error(),
         }
     }
+
+    pub fn report(self, op: Option<&str>, usage_help: &str, root: &Path) -> u8 {
+        let (error, exit, class, next) = match self {
+            Self::Script(code) => return code,
+            Self::StreamEnd(out) => {
+                print(&out);
+                return EXIT_TIME;
+            }
+            Self::Operation(name, fail) => return fail.report(Some(&name), usage_help, root),
+            Self::Usage { .. } => (self.error(), EXIT_USAGE, "usage", vec![usage_help]),
+            Self::Timeout(_) => (self.error(), EXIT_TIME, "timeout", vec![]),
+            Self::Unknown(error) => (error, EXIT_UNKNOWN, "unknown", vec![]),
+            Self::Refused(error) => {
+                let code = error["code"].as_str().unwrap_or_default();
+                let help = matches!(
+                    code,
+                    "fence_mismatch" | "target_required" | "protocol_mismatch"
+                ) || cardo_runtime::wire3::card::errors()
+                    .as_array()
+                    .is_some_and(|errors| errors.iter().any(|entry| entry["code"] == code));
+                let next = if help {
+                    vec!["cardo help errors"]
+                } else {
+                    vec![]
+                };
+                if unknown_effect(&error) {
+                    (error, EXIT_UNKNOWN, "unknown", next)
+                } else {
+                    (error, EXIT_REFUSED, "refusal", next)
+                }
+            }
+            Self::NotLive { out, mut error } => {
+                refusal_lines(&error);
+                let socket = out["socket"].as_str().or(out["record"]["socket"].as_str());
+                let endpoint = socket.map_or_else(|| root.display().to_string(), str::to_owned);
+                let message = error["message"].as_str().unwrap_or_default();
+                if !message.contains(&endpoint) {
+                    error["message"] = json!(format!("{message} (at {endpoint})"));
+                }
+                let mut next = vec!["cardo ls"];
+                if out["record"].is_object() {
+                    next.push("cardo ls --all");
+                }
+                // Status consumers read these registry fields at top level.
+                if machine() {
+                    let mut envelope = failure_json(op, error, "transport", &next);
+                    if let Value::Object(status) = out {
+                        envelope
+                            .as_object_mut()
+                            .expect("envelope object")
+                            .extend(status);
+                    }
+                    line(&envelope);
+                }
+                return EXIT_NOT_LIVE;
+            }
+        };
+        match class {
+            "usage" => {
+                eprintln!("cardo: {}", error["message"].as_str().unwrap_or_default());
+                eprintln!("usage: {usage_help}");
+            }
+            "timeout" => eprintln!("timeout: {}", error["details"]),
+            _ => refusal_lines(&error),
+        }
+        if class == "usage" {
+            return envelope(None, error, exit, class, &next);
+        }
+        let operation = error["details"]["op"].as_str().map(str::to_owned);
+        envelope(operation.as_deref().or(op), error, exit, class, &next)
+    }
+}
+
+fn envelope(op: Option<&str>, error: Value, exit: u8, class: &str, next: &[&str]) -> u8 {
+    failure_envelope(op, error, class, next);
+    exit
+}
+
+pub fn failure_envelope(op: Option<&str>, error: Value, class: &str, next: &[&str]) {
+    if machine() {
+        line(&failure_json(op, error, class, next));
+    }
+}
+
+fn failure_json(op: Option<&str>, mut error: Value, class: &str, next: &[&str]) -> Value {
+    if !error["details"].is_object() {
+        error["details"] = json!({});
+    }
+    error["class"] = json!(class);
+    error["next"] = json!(next);
+    json!({"ok": false, "v": 1, "op": op, "error": error})
+}
+
+/// The app has already emitted its startup diagnostic to stderr.
+pub fn startup_failure(exit: i32, error: Value) {
+    if exit == i32::from(EXIT_NOT_LIVE) {
+        failure_envelope(None, error, "transport", &["cardo ls", "cardo ls --all"]);
+    } else {
+        failure_envelope(None, error, "refusal", &[]);
+    }
+}
+
+pub fn nearest<'a>(word: &str, options: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    options.into_iter().find(|option| one_edit(word, option))
+}
+
+pub fn suggest<'a>(word: &str, options: impl IntoIterator<Item = &'a str>) -> String {
+    nearest(word, options).map_or_else(String::new, |name| format!("; did you mean {name}?"))
+}
+
+fn one_edit(a: &str, b: &str) -> bool {
+    let (a_len, b_len) = (a.chars().count(), b.chars().count());
+    if a_len > b_len {
+        return one_edit(b, a);
+    }
+    if b_len - a_len > 1 {
+        return false;
+    }
+    let mut short = a.chars();
+    let mut long = b.chars();
+    while let (Some(a), Some(b)) = (short.next(), long.next()) {
+        if a != b {
+            return if a_len == b_len {
+                short.eq(long)
+            } else {
+                std::iter::once(a).chain(short).eq(long)
+            };
+        }
+    }
+    a_len != b_len
 }
 
 pub use cardo_client::cli::{
@@ -107,7 +249,7 @@ impl From<cardo_client::Failure> for Fail {
                 error,
                 status: None,
             } => Self::Refused(error.into_json()),
-            Failure::Usage(message) => Self::Usage(message),
+            Failure::Usage(message) => Self::invalid(message),
             Failure::Timeout(status) => Self::Timeout(status),
             Failure::OutcomeUnknown(error) => Self::Unknown(error.into_json()),
             Failure::NotLive { status, error }
@@ -167,7 +309,7 @@ pub fn refusal_lines(error: &Value) {
 
 /// The command's one stdout object: JSON, or with `--text` a table.
 pub fn print(value: &impl serde::Serialize) {
-    let rendered = if text() {
+    let rendered = if MODE.get().is_some_and(|mode| mode.text) {
         render(&serde_json::to_value(value).expect("CLI output serializes"))
     } else {
         serde_json::to_string(value).expect("CLI output serializes")
@@ -175,6 +317,15 @@ pub fn print(value: &impl serde::Serialize) {
     let mut stdout = std::io::stdout().lock();
     let _ = writeln!(stdout, "{rendered}");
     let _ = stdout.flush();
+}
+
+pub fn help(value: &impl serde::Serialize) {
+    let value = serde_json::to_value(value).expect("help serializes");
+    if machine() {
+        line(&value);
+    } else {
+        println!("{}", render(&value));
+    }
 }
 
 /// One line of a stream (`watch`, `wait`'s progress, `follow`, `log`):

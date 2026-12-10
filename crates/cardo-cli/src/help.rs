@@ -14,24 +14,36 @@ use std::time::Duration;
 pub fn help(root: &Path, words: &[String]) -> Result<(), Fail> {
     match words {
         [] => {
-            let mut card = card::base().to_json();
-            card["text"] = json!(format!(
-                "{}\n{}\nReserved words: {}",
-                card["text"].as_str().unwrap_or_default(),
-                crate::dirs::ONCE_HELP,
-                cardo_app::RESERVED_NAMES.join(", "),
-            ));
-            out::print(&json!({"card": card}));
+            base(false);
             Ok(())
         }
-        [verb] if verb == "search" => Err(Fail::Usage("help search needs WORDS".into())),
+        [verb] if verb == "search" => Err(Fail::missing("WORDS", "help search needs WORDS")),
         [topic] if crate::author::print(topic) => Ok(()),
         [verb, terms @ ..] if verb == "search" && !terms.is_empty() => search(root, terms),
-        [topic] => Err(Fail::Usage(format!(
-            "help has no topic {topic:?}; its topics are {}. A kernel's own guides: cardo <kernel> help lists them, cardo <kernel> help NAME reads one; cardo help search WORDS searches both",
-            crate::author::TOPICS.join(", ")
-        ))),
-        _ => Err(Fail::Usage("help takes [TOPIC | search WORDS]".into())),
+        [topic] => Err(Fail::bad(
+            topic,
+            format!(
+                "help has no topic {topic:?}; its topics are {}. A kernel's own guides: cardo <kernel> help lists them, cardo <kernel> help NAME reads one; cardo help search WORDS searches both",
+                crate::author::TOPICS.join(", ")
+            ),
+        )),
+        [_, extra, ..] => Err(Fail::extra(extra, "help takes [TOPIC | search WORDS]")),
+    }
+}
+
+pub fn base(force_json: bool) {
+    let mut card = card::base().to_json();
+    card["text"] = json!(format!(
+        "{}\n{}\nReserved words: {}",
+        card["text"].as_str().unwrap_or_default(),
+        crate::dirs::ONCE_HELP,
+        cardo_app::RESERVED_NAMES.join(", "),
+    ));
+    let help = json!({"card": card});
+    if force_json {
+        out::line(&help);
+    } else {
+        out::print(&help);
     }
 }
 
@@ -62,7 +74,10 @@ fn search(root: &Path, terms: &[String]) -> Result<(), Fail> {
     // Quote each word as an FTS literal, never as an FTS operator or SQL.
     let words: Vec<&str> = terms.iter().flat_map(|t| t.split_whitespace()).collect();
     if words.is_empty() {
-        return Err(Fail::Usage("help search needs non-blank WORDS".into()));
+        return Err(Fail::bad(
+            terms.join(" "),
+            "help search needs non-blank WORDS",
+        ));
     }
     let query = words
         .iter()
@@ -338,7 +353,7 @@ pub fn guides(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let args = match words {
         [] => json!({"card": true}),
         [topic] => json!({"guide": topic}),
-        _ => return Err(Fail::Usage("help takes [TOPIC]".into())),
+        [_, extra, ..] => return Err(Fail::extra(extra, "help takes [TOPIC]")),
     };
     let result = s.read("registry.discover", args, owner.as_deref())?.result;
     if words.is_empty() {
