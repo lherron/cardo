@@ -74,7 +74,7 @@ This is why a projector is never must-see and why its source can be in another f
 Re-reading named keys covers replay, overlap and compaction. It does not cover a row the projector never read. An owner may delete rows above the floor, and a projector's source can't fence those deletes (its `fence_database` is `None`; `cardo-subscriptions-v1.md` §2.1 invariant 9). So a key whose only event was deleted before ingest read it is never named, and the live graph never learns of it.
 
 The remedy is the projection's own state read, repeated:
-- The runtime runs a **resync pass** every `resync_every_ms`, an option of `ingest.attach` (ingest v1 §3.2). The default is off, for sources that never delete above the floor. The praesidium kernel attaches its feeds with 10 min.
+- The runtime schedules a **resync pass** `resync_every_ms` after attach and after each completed pass. The interval is an option of `ingest.attach` (ingest v1 §3.2). The default is off, for sources that never delete above the floor.
 - A pass runs the same paged `bootstrap` as a fresh start, but against the live graph: no reset, no cursor change. A page call carries `resync: {page}`, and `LedgerIngest` answers it with `Projector::bootstrap`'s `{edits, next}`, ignoring `at`. Its upserts are idempotent.
 - A feed that reports catch-up (§5) starts a pass only once it has caught up. While a pass runs, its pages alternate with the steady-state calls a wake or a full batch asks for, so neither starves. A reset or re-attach abandons the pass. Its state is in memory, so a restart starts the schedule over.
 - The runtime records the `(type, key)` of every upsert the feed commits while the pass runs, by a page or by a step.
@@ -83,13 +83,13 @@ The remedy is the projection's own state read, repeated:
 
 **Ordering: no page writes state older than what the feed has committed.** A feed's calls are serialized: ingest v1 §4 coalescing runs at most one run of a feed at a time, and a run's commit settles before the next run starts. Every page, whether bootstrap or resync, is read at its own call time, in its own read transaction, after every earlier commit of that feed. Every `apply` also re-reads state at its call time. So whichever of a page or an `apply` writes a key last also read it last, and the graph's value for every key is the newest value any of its runs has read. A resync pass never holds a snapshot across pages, and its pages carry no snapshot of their own.
 
-After any pass that started after the last delete, the live graph equals a rebuild. Between passes, a key whose only event was deleted unread is missing for at most the resync interval plus one pass. A pass costs one bootstrap. `ingest.status` reports the last pass and its `added` and `removed` counts under `resync` (`cardo-ingest-v1.md` §7): `added` counts upserts of keys the graph didn't hold, and `removed` counts the last page's removes.
+A successful pass started after the last unread delete repairs the missing key or removes the obsolete node. Quarantine retains the last committed state of refused edits. A pass costs one bootstrap. Catch-up and retry backoff can delay the pass beyond the configured interval. `ingest.status` reports the last pass and its `added` and `removed` counts under `resync` (`cardo-ingest-v1.md` §7): `added` counts upserts of keys the graph didn't hold, and `removed` counts the last page's removes.
 
 **A read-only source.** A projector over another process's store reads it through B7's open (§6), and its `LedgerSource` answers `fence_database() -> None`. The how-to is `cardo-app-guide.md` §9.8.
 
 ## 3. B3: reset
 
-A reset is ingest v1's reset, unchanged. A reset answer from the worker makes the runtime remove the cursor node and every node stamped with the feed's `source`, in one commit (`reset_commit` in `core_adapter/ingest.rs`). The feed then bootstraps from a null cursor. `ingest_reset_loop` still refuses a second reset right after one.
+A reset follows ingest v1 §3.2. A reset answer from the worker makes the runtime remove the cursor node and every node stamped with the feed's `source`, in one commit (`CoreAdapter::reset_commit` in `crates/cardo-runtime/src/core_adapter/ingest/commit.rs`). The feed then bootstraps from a null cursor. `ingest_reset_loop` refuses a second reset right after one.
 
 `LedgerIngest` answers `{"reset": true, "reason": "<reason>"}` when `next_step` returns `Reset` or `Fail`. The reason is `next_step`'s:
 - `incarnation_changed`;
@@ -116,7 +116,7 @@ A projection's live set can be defined by time: a node is a member until a momen
 
 ## 5. B6: projection rules and `bootstrapping`
 
-**Only ingest writes a projection.** `document.open` takes `ingest_only: true`, which requires `rebuildable: true`. Every command to an `ingest_only` graph but `ids.provision` and an `effect: read` operation is refused `projection_read_only` before it stages, so the refusal names the rule rather than the write's own shape. A rebuildable graph that product operations also write is not opened `ingest_only`.
+**Only ingest writes a projection.** `graph.open` takes `ingest_only: true`, which requires `rebuildable: true`. Writes to an `ingest_only` graph from outside its ingest runs are refused `projection_read_only` before staging. Reads and `ids.provision` still answer. A rebuildable graph that product operations also write is opened with `ingest_only: false`.
 
 **Node ids are scoped to one host incarnation.** A `durability: none` (rebuildable) graph mints its node ids again when it rebuilds, so after a restart the same id can name a different node. A consumer that persists a reference across incarnations keys it on the type's declared `natural_key` and re-resolves after an incarnation change: a changed `host_incarnation` (`docs/cardo-wire-v3.md` §12), or any reconnect where it did not record the incarnation the id was read in.
 
@@ -124,14 +124,14 @@ A projection's live set can be defined by time: a node is a member until a momen
 
 **`bootstrapping`**:
 - **Catch-up is an explicit report, not batch size.** An ingest operation may declare `reports_catch_up: true`. Its result then carries `caught_up: bool`, and the runtime trusts nothing else; `more` keeps its scheduling meaning only. `LedgerIngest` declares it and answers as follows:
-  - **After a fresh start or reset**, it answers `caught_up: true` on the call that commits the last bootstrap page. That page's state snapshot is current as of its cursor `at`, so nothing before `at` is unread.
+  - **After a fresh start or reset**, it answers `caught_up: true` on the call that commits the last bootstrap page. Each page reads its own snapshot. The completed baseline uses the first page's `at`, and the next run replays changes after `at`.
   - **After resuming from a stored ledger cursor**, the runtime passes `catch_up: {target}` on every call until the feed answers `caught_up: true` after a committed (or unchanged) run. `LedgerIngest` samples `{incarnation, head}` on the first replay call after the attach, when `target` is `null`, and reports it as `catch_up_target`; the runtime keeps the first one until the next attach or reset. `LedgerIngest` answers `caught_up: true` on the first call whose committed cursor is at or past that target, so a continuously busy source still finishes. A prefix-only `apply` leaves the cursor before the target and keeps `caught_up: false`. While catching up, an idle read that reaches the target advances the cursor despite `idle_every`, so the throttle can't hold the flag.
 - **The flag.** A rebuildable graph has a `bootstrapping` flag once it has a feed and every feed declares `reports_catch_up`. An `ingest_only` graph has it also from its open, and whenever it has no feed; it is then true.
   - It is true after an attach or a reset.
   - It becomes false when every feed has answered `caught_up: true` since its last attach or reset.
 
   A graph with a feed that doesn't declare `reports_catch_up` carries no flag, and its readiness stays product-defined. See `docs/cardo-wire-v3.md` §22 for the wire behavior.
-- **Every change of the flag is an event**, in either direction: `document.bootstrapping {document_id, bootstrapping}` on the stream. The open of an `ingest_only` graph emits `{true}`. An attach that turns a ready graph back to bootstrapping emits it at the attach, so a mount never holds a stale `false`. A change to "no flag" emits nothing.
+- **Every change of the flag is an event**, in either direction. Protocol 3 sends `graph.bootstrapping` with `detail: {graph, bootstrapping}`. The open of an `ingest_only` graph emits `{true}`. An attach that turns a ready graph back to bootstrapping emits it at the attach, so a mount never holds a stale `false`. A change to "no flag" emits nothing.
 - **A host's ready line means accepting.** It is printed after the bind and never waits for bootstrap, so a host supervisor's start timeout can't kill a kernel that is still rebuilding. The how-to is `cardo-app-guide.md` §3.1.
 
 ## 6. B7: safe read-only open of a foreign SQLite
@@ -152,7 +152,7 @@ A product's store may be opened read-only by other processes. Each of them uses 
 | Guard | Claim | Where graded |
 |---|---|---|
 | **F2** | A rebuilt projection equals the live one, including after a resync pass for a key whose only event was deleted unread, and with a key updated between a pass's pages. | wire class `rebuild_live`, `docs/cardo-wire-v3.md` §21 |
-| **Ingest class, extended** | A Rust feed that resumes after a restart loses no fact, and resumes rather than resets. | wire class `ingest_ledger` in `conformance/wire_suite.py`, which owns its host as `durable` does; its break is the `break_proxy.py` mode `drop_cursor_write`. The runtime-level test is `crates/cardo-proof/tests/ledger_ingest.rs` |
+| **Ingest class, extended** | A Rust feed that resumes after a restart loses no fact and retains its cursor. | wire class `ingest_ledger` in `conformance/wire_projections.py`, run by `conformance/wire_suite.py`. Its break is the `break_proxy.py` mode `drop_cursor_write`. The runtime-level test is `crates/cardo-proof/tests/ledger_ingest.rs` |
 | **B6** | `bootstrapping` is true until every feed reports catch-up, then false, and each transition is an event. | wire class `bootstrapping`, `docs/cardo-wire-v3.md` §22 |
 | **B7** | Missing and zero-length files are refused and never created, a long read is bounded, and a live root is refused under test isolation. | `crates/cardo-store/tests/foreign.rs`; break `creating_open` in cardo-store's `redproof` feature |
 

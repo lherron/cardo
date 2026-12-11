@@ -242,7 +242,7 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 
 ### 4.1 Fence
 
-`WholeGraphFence { graph_id, session, revision }` (wire keys `document_id`, `session`, `revision` in protocol 2), checked in **every build**.
+`WholeGraphFence { graph_id, session, revision }` is checked in **every build**.
 
 | Event | graph id | session | revision |
 |---|---|---|---|
@@ -253,7 +253,7 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 | load / reset | same (or the loaded id) | **new** | **restored from the saved graph** |
 | save | same | same | same |
 
-- **Node-scoped fence (RULED C-24855, C-24856).** Instead of the whole-graph revision, a write may present `{document_id, session, reads}`. `reads` is a set of **read predicates** stating every premise the writer based its edit on, including premises about absence and collections. **Built: `node` and `absent`.** The `key`, `children` and `all` predicates, the two revisions they need and automatic read recording are specified but not built (§12):
+- **Node-scoped fence (RULED C-24855, C-24856).** A write that accepts a node-scoped fence presents the graph identity, session and `reads`. `reads` is a set of **read predicates** stating every premise the writer based its edit on, including premises about absence and collections. **Built: `node` and `absent`.** The `key`, `children` and `all` predicates, the two revisions they need and automatic read recording are specified but not built (§12):
 
   | Predicate | Holds when |
   |---|---|
@@ -263,9 +263,9 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
   | `children(P, H) @ c` | parent P's child set and order in hierarchy H is unchanged since children-revision c |
   | `all(T) @ t` | the set of nodes of type T is unchanged since type-revision t |
 
-  - The kernel keeps a **children-revision** per parent per hierarchy (bumped when membership or order changes) and a **type-revision** per node type (bumped when a node of that type is created, changed or deleted).
+  - The deferred collection predicates would require a **children-revision** per parent per hierarchy (bumped when membership or order changes) and a **type-revision** per node type (bumped when a node of that type is created, changed or deleted).
   - The write is refused as stale if any predicate no longer holds.
-  - **Program operations get their predicates recorded automatically** from what they read through their read-only snapshot, so they cannot under-declare. Wire clients declare their own; soundness is relative to what they declare.
+  - Automatic read recording would collect predicates from program snapshots. Today callers supply their own predicates on operations that accept a node-scoped fence.
   - Commits to unrelated nodes (an ingest adapter's observations, or another client editing a different box) no longer invalidate it.
   - The whole-graph fence stays the default. Program operations, undo and redo take only a whole-graph fence and refuse a node-scoped one `invalid_argument`; Rust-bound operations and the `node.*` operations accept it.
   - Rules `validate` still runs on the whole candidate, so cross-node rules hold regardless of how narrow the fence is.
@@ -274,7 +274,7 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 - The host incarnation is not part of the fence; it belongs to cardo-runtime.
 - The session is a fence, not a credential.
 - **Fence on writes (RULED C-24854, A3 #5):**
-  - Wire clients (agents, sockets, program operations) must present a fence.
+  - Wire clients must present a fence for graph edits. Operation addressing and the wire's fence requirements are defined in `docs/cardo-wire-v3.md` §4–§5.
   - In-process clients such as the GUI may pass an explicit `target: current`; the receipt records the revision the edit landed on. A wire client that sends `current` is refused `fence_required`. A host may map named operations to `current` for requests that carry no target (`WireServer::with_current`).
   - Omitting the fence never means last-write-wins.
 
@@ -350,11 +350,11 @@ An operation is a declaration plus exactly one handler.
 
 ### 6.2 Program operations
 
-Programs may register operations. Such an operation:
+Programs may register graph-addressed operations. Such an operation:
 - is declared with schemas in the Registry and runs in the program;
-- receives a read-only snapshot plus its arguments: `{"snapshot": {"fence", "generation", "nodes"}, "arguments"}`;
+- receives a read-only snapshot plus its arguments: `{"snapshot": {"fence", "generation", "nodes", "history"}, "arguments"}`. The history readback carries `undo_depth` and `redo_depth` from the same graph state (`docs/cardo-wire-v3.md` §6.1);
 - returns a **proposed edit batch** carrying the fence and generation it read at: exactly `{"fence", "generation", "edits", "value"}`, with unknown keys refused. The kernel's decoder turns `edits` into its rules' edits;
-- enters the write lane (§4.3) and is committed through the normal path;
+- enters the write lane for a write (§4.3) and commits through the normal path. A read returns its value with the fence it read and must supply an empty `edits` array;
 - never touches state directly;
 - is never re-run by undo.
 
@@ -375,8 +375,8 @@ Rust providers register operations by binding a Rust handler.
 
 ### 7.2 Many graphs
 
-- The owner holds graph id → `Graph` and routes each request by the fence's graph id (`document_id` on the protocol 2 wire).
-- `document.open` and `document.close` are runtime operations.
+- The owner holds graph id → `Graph` and routes a fenced request by the fence's graph id.
+- The wire exposes graph lifecycle through `graph.open` and `graph.close` (`docs/cardo-wire-v3.md` §8).
 - Each graph has its own session, revision, history, receipts and id-provision set.
 - There are no cross-graph batches.
 
@@ -430,7 +430,7 @@ A node whose type or `schema_version` is absent from the Context:
 - refuses edits that touch it;
 - is skipped by evaluation, which reports an explicit `unavailable` result.
 
-The refusal also extends to nodes that depend on it through a **required** reference, found from the declared references. The rest of the graph stays editable. This replaces arris's whole-graph refusal. A load never fails because a type is unavailable; it fails only on structural or codec errors.
+The refusal also extends to nodes that depend on it through a **required** reference, found from the declared references. The rest of the graph stays editable. Load preserves unavailable content and still applies the codec, structure, schema and graph admission checks (§4.2 and §8.1).
 
 ## 9. Boundary with derived work
 

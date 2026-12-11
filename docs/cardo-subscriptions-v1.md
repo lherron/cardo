@@ -6,7 +6,7 @@ Status: approved by Daedalus, 2026-10-19. Record: `architecture/contracts/cardo-
 
 cardo is a kernel and kernel modules (`decisions.md`, first entry). A ledger source is one of its openings, and this spec describes how a consumer reads one without missing an event.
 
-A consumer that must see every event in a product's ledger, across lags, reloads and restarts, uses a **cursored** subscription: it reads the ledger from a committed cursor and never skips. The kernel's own change stream is the **live** class, which is lossy by design (§7). This spec owns:
+A consumer uses a **cursored** subscription to resume a product's ledger from its committed cursor across reloads and restarts. A consumer that needs retention protection for every matching event registers as `must_see` in the source's fence database (§3). The kernel's own change stream is the **live** class, which is lossy by design (§7). This spec owns:
 - the `LedgerSource` interface and its conformance kit (S1);
 - the reference ledger with a post-commit hub (S2);
 - cursored subscriptions in two effect modes (S3);
@@ -204,7 +204,7 @@ Why no replay can reclaim a pruned ledger key:
 
 Open rows (`in_flight`, `uncertain`) are never pruned. They leave only through `complete` or `expire`.
 
-**The key is the identity** (ruled in T-07407). A reused key replays the stored result and never performs again. Nothing compares request contents: there is no request hash and no mismatch refusal. The key is derived from the source event, so it is stable across replays and restarts. A key derived from a seq includes the ledger's incarnation, because a replaced ledger may reuse seqs.
+**The key is the identity** (ruled in T-07407). Claiming a reused key returns its existing state. A completed key returns the stored result. In external mode an in-flight key goes to evidence before any further perform (§5.5). Claim uses the key without comparing request contents or storing a request hash. A key derived from a source event is stable across replays and restarts and includes the ledger incarnation, because a replaced ledger may reuse seqs.
 
 ## 5. S3: cursored subscriptions
 
@@ -252,7 +252,7 @@ Dropping the handle stops the driver.
 
 The two constructors are the two effect modes (§5.3, §5.5).
 
-**One cursor rule, two schedulers.** The cursor logic is a pure function, `cardo_store::subscribe::next_step`:
+**One cursor rule, two schedulers.** The cursor logic is in `cardo_store::subscribe::next_step`:
 
 ```rust
 pub struct Position { pub cursor: Cursor, pub filter: Value }   // a committed position and the filter it was read under
@@ -268,7 +268,7 @@ pub enum Step {
 }
 ```
 
-It touches no store. It covers the §5.2 start and reset checks and invariant 3's advance. S3's driver calls it with the C3 cursor (`Position::from(&StoredCursor)`). Ledger-backed ingest (`cardo-projections-v1.md` §2) calls it with the cursor kept in the graph's ingest cursor node, under the ingest scheduler. So the never-skip and reset semantics have one implementation.
+It reads through `LedgerSource` and returns a step without writing a cursor or applying an effect. It covers the §5.2 start and reset checks and invariant 3's advance. S3's driver calls it with the C3 cursor (`Position::from(&StoredCursor)`). Ledger-backed ingest (`cardo-projections-v1.md` §2) calls it with the cursor kept in the graph's ingest cursor node, under the ingest scheduler. Both use the same coverage and reset checks.
 
 ### 5.2 Start and reset
 

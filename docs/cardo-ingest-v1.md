@@ -68,16 +68,16 @@ A writer that writes by natural key never learns ids. `upsert` therefore lets it
 
 ### 2.2 Rebuildable graphs and durability `none` (semantics §2.12 and §8.1)
 
-- `document.open` accepts `rebuildable: true` and `durability: {"mode": "none"}`. `none` requires `rebuildable`.
+- `graph.open` accepts `rebuildable: true` and `durability: {"mode": "none"}`. `none` requires `rebuildable`.
 - A rebuildable graph may contain only node types declared `observation: true` plus `cardo.ingest_cursor` (§3.2). Any other type is refused (`not_rebuildable`). This makes "can be re-ingested" checkable instead of a promise.
-- A `none` graph starts empty at every open. Every feed's cursor is therefore absent, and each feed bootstraps (§3.3).
+- A `none` graph opens empty unless initialized with admitted inline content (semantics §8.1). An empty graph has no feed cursors, so each attached feed bootstraps (§3.3).
 
 ### 2.3 Node-scoped fence: the `node` and `absent` predicates only
 
-- The fence form `{kind: "node_scoped", document_id, session, reads: [...]}` takes the predicates `node(X) @ r` and `absent(X)` from semantics §4.1. Nodes carry `updated_revision` (semantics §2.2).
+- The fence takes the predicates `node(X) @ r` and `absent(X)` from semantics §4.1. The wire form is in `docs/cardo-wire-v3.md` §5.
 - `key`, `children` and `all` are not built (§10).
 - Commit under a node-scoped fence follows semantics §4.2's rule: **never swap a stale candidate**. If the graph moved but the predicates hold, commit re-applies the batch to live state and re-runs checks, and the receipt says `rebased: true`. For a batch of upserts and removes by key, re-applying is exact by construction.
-- The runtime itself uses this fence only for ingest commits (§3.3). The wire accepts it for any write.
+- Ingest commits use this fence (§3.3). The rules for which writes accept it are in semantics §4.1.
 
 ## 3. Ingest operations and feeds
 
@@ -104,12 +104,14 @@ Optional additions, owned elsewhere: a `cause` on the answer (`docs/cardo-wire-v
   3. when the listing is complete, returns `C0`, not the source's cursor at the end of the listing.
 
   A change made during the listing is at or after `C0`, so the next run replays it. If the listing already included it, replaying it again is harmless, because upsert and remove-by-key are idempotent.
-- `more: true` means the batch hit `limit`. The runtime commits it and immediately runs again. A catch-up of any size becomes a series of bounded commits. A split **bootstrap** returns a provider-defined *listing* cursor that resumes the listing and carries `C0`, for example `{"listing_after": <last key>, "then": C0}`. The final batch of the listing returns `C0` itself. The source's live cursor is never stored before the listing is complete.
+- `more: true` asks the runtime to run again immediately after the batch commits. A provider may ask for another run even when the edits did not reach `limit`, for example on the last page of a ledger bootstrap (projections v1 §2). A catch-up of any size becomes a series of bounded commits. A split **bootstrap** returns a provider-defined *listing* cursor that resumes the listing and carries `C0`, for example `{"listing_after": <last key>, "then": C0}`. The final batch of the listing returns `C0` itself. The source's live cursor is never stored before the listing is complete.
 - The cursor is opaque JSON owned by the provider. The kernel stores it and compares it only for equality. A provider that is handed a cursor it cannot interpret, for example after changing its cursor format, returns `{"reset": true}`, optionally with a string `reason` (`cardo-projections-v1.md` §3). The runtime then **resets the feed** (§3.2) and it bootstraps. A second reset right after one is a run error (`ingest_reset_loop`).
 - An ingest operation receives **no graph snapshot**, only the cursor value the runtime read for it. It cannot read the graph, so it cannot hold a stale premise about it. A source whose logic needs the graph is not an ingest source.
 - Edits may only use upsert or remove-by-key, on the node types the operation declares, and an upsert may not set `source` (§3.2). More than `limit` edits, or any other edit, is a run error (`ingest_edit_refused`).
 
 ### 3.2 Feeds
+
+The runtime shapes below use `document_id`. Protocol 3 uses `graph` for that field in requests, responses and events (`docs/cardo-wire-v3.md` §19).
 
 - `ingest.attach {document_id, binding, operation, config, interval_ms?, source?: bool, resync_every_ms?}` attaches a feed. `binding` is a name that is unique per graph. It creates no nodes.
   - `interval_ms` is §6's interval. `resync_every_ms` (at least 1,000; off when absent) runs resync passes (`cardo-projections-v1.md` §2.1).
@@ -279,7 +281,7 @@ None of these is built.
 ## 12. Reference provider and conformance
 
 - **Reference provider:** `cardo-proof serve` enables `nvingest` (`crates/cardo-proof/src/nvingest_worker.py`, `nvingest_source.py`): a toy source over a local append-only file, with its cursor as a byte offset, a source that watches the file, and one observation type with a natural key. `crates/cardo-proof/src/nvingest_worker.py` and `crates/cardo-proof/src/nvingest_source.py` define the reference fixture's config and line format.
-- **Conformance:** the class `ingest` in `conformance/wire_suite.py` covers:
+- **Conformance:** `conformance/wire_suite.py --class ingest` runs the `ingest` cases in `conformance/wire_ingest.py`. It covers:
   - attach bootstraps, including a split bootstrap (`limit` 1) with a source append during the listing, and no fact is lost;
   - re-attaching with a changed config removes the old cursor and every node that feed wrote, then bootstraps; re-attaching with the same config resumes;
   - a request pipelined after `events.subscribe` gets an in-order `connection_subscribed` refusal;
