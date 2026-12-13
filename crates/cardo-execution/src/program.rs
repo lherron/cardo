@@ -65,7 +65,10 @@ impl ProgramProcess {
     pub fn start(spec: ProgramSpec) -> Self {
         Self::start_inner(spec, None, None, None)
     }
-    /// Hold a process-scoped resource through one spawn and its reap.
+    /// Hold a process-scoped resource through one spawn and its reap. `cwd`
+    /// is the child's working directory on Unix. On Windows the child keeps
+    /// the host's, so that `cwd` can be renamed while it runs, and imports
+    /// only through the worker's `python_path`.
     pub fn start_scoped(
         spec: ProgramSpec,
         cwd: Option<std::path::PathBuf>,

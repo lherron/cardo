@@ -155,8 +155,14 @@ pub struct WorkerConfiguration {
 impl WorkerConfiguration {
     /// Shared module resolution for request workers and source watchers.
     pub fn command_for(&self, module: &str) -> Command {
+        self.command_with(&[], module)
+    }
+
+    /// `command_for` with interpreter flags, which precede `-m`.
+    pub(crate) fn command_with(&self, flags: &[&str], module: &str) -> Command {
         let mut command = component_command(&self.executable);
         command
+            .args(flags)
             .args(["-m", module])
             .env("PYTHONPATH", &self.python_path)
             .env("PYTHONUNBUFFERED", "1");

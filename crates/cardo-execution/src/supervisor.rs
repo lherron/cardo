@@ -244,14 +244,24 @@ type StderrReader = JoinHandle<String>;
 fn spawn(spec: &Spec, config: &Value) -> io::Result<(Child, Option<StderrReader>)> {
     let label = if spec.program { "program" } else { "source" };
     let line = serde_json::to_string(config)?;
-    let mut command = spec.worker.command_for(if spec.program {
+    let module = if spec.program {
         &spec.worker.module
     } else {
         &spec.entry
-    });
-    if let Some(cwd) = &spec.cwd {
-        command.current_dir(cwd);
-    }
+    };
+    // Windows refuses to rename a running process's working directory or any
+    // parent of it, so a child started there would block replacing its module.
+    // It keeps the host's directory instead, and -P keeps that directory out
+    // of sys.path.
+    let mut command = match &spec.cwd {
+        Some(_) if cfg!(windows) => spec.worker.command_with(&["-P"], module),
+        Some(cwd) => {
+            let mut command = spec.worker.command_for(module);
+            command.current_dir(cwd);
+            command
+        }
+        None => spec.worker.command_for(module),
+    };
     if spec.program {
         command
             .arg(&spec.entry)

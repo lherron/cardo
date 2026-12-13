@@ -252,6 +252,19 @@ pub(super) fn log_loaded(name: &str, origin: Origin, generation: &Value) {
     );
 }
 
+/// The directory an entry program imports from. Canonicalizing on Windows
+/// yields `\\?\C:\...`; imports use the plain form, so `__file__` does too.
+fn import_path(dir: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = dir.components().next()
+        && let std::path::Prefix::VerbatimDisk(_) = prefix.kind()
+        && let Some(plain) = dir.to_str().and_then(|dir| dir.strip_prefix(r"\\?\"))
+    {
+        return plain.into();
+    }
+    dir.to_owned()
+}
+
 impl Dirs {
     /// Starts `programs/<stem>.py` under the supervisor; `updated` is
     /// called on each of its state changes.
@@ -275,7 +288,7 @@ impl Dirs {
         let (entry, python_path, provider) = match stem.strip_prefix("entry:") {
             Some(entry) => (
                 entry,
-                dir.to_owned(),
+                import_path(dir),
                 format!("{identity_provider}.entry.{entry}"),
             ),
             None => (
