@@ -3,6 +3,7 @@
 use super::{Refused, lock, violation};
 use cardo_core::schema::Schema;
 use cardo_runtime::ledger::LedgerSources;
+use cardo_runtime::local::{LocalListener, LocalStream};
 use cardo_store::{
     Store,
     ledger::{Ledger, LedgerSource},
@@ -11,10 +12,6 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread::JoinHandle,
@@ -28,8 +25,8 @@ struct State {
 }
 pub(crate) struct Ledgers {
     state: Arc<State>,
-    path: PathBuf,
-    thread: Option<JoinHandle<()>>,
+    path: std::io::Result<PathBuf>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 fn failed(message: impl ToString) -> Value {
@@ -167,19 +164,40 @@ fn describe(schema: &Value, path: &str, bad: &mut Vec<Value>, root: bool) {
     }
 }
 impl Ledgers {
-    pub(crate) fn new(open: Open, sources: LedgerSources) -> std::io::Result<Self> {
-        let path = PathBuf::from(format!(
-            "/tmp/cardo-ledger-{}.sock",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    pub(crate) fn new(open: Open, sources: LedgerSources) -> Self {
+        // Workers capture this endpoint before activation. Only a module
+        // declaring ledgers needs a usable user directory or a listener.
+        let path = cardo_core::platform::user_dir().map(|dir| {
+            dir.join("sock")
+                .join(format!("ledger-{}.sock", uuid::Uuid::new_v4().simple()))
+        });
         let state = Arc::new(State {
             open,
             sources,
             active: Mutex::default(),
         });
-        let serving = state.clone();
+        Self {
+            path,
+            state,
+            thread: Mutex::default(),
+        }
+    }
+    fn bind(&self) -> std::io::Result<()> {
+        let mut slot = lock(&self.thread);
+        if slot.is_some() {
+            return Ok(());
+        }
+        let path = self
+            .path
+            .as_ref()
+            .map_err(|e| std::io::Error::new(e.kind(), e.to_string()))?;
+        crate::args::prepare_short_dir(path.parent().unwrap())?;
+        let listener = LocalListener::bind(path)?;
+        let cleanup = |_: &std::io::Error| {
+            let _ = std::fs::remove_file(path);
+        };
+        cardo_core::platform::restrict_to_owner(path).inspect_err(cleanup)?;
+        let serving = self.state.clone();
         let thread = std::thread::Builder::new()
             .name("cardo-directory-ledgers".into())
             .spawn(move || {
@@ -203,15 +221,13 @@ impl Ledgers {
                     };
                     let _ = writeln!(stream, "{reply}");
                 }
-            })?;
-        Ok(Self {
-            state,
-            path,
-            thread: Some(thread),
-        })
+            })
+            .inspect_err(cleanup)?;
+        *slot = Some(thread);
+        Ok(())
     }
     pub(super) fn config(&self, name: &str) -> Value {
-        json!({"socket":self.path,"directory":name})
+        json!({"socket":self.path.as_ref().ok(),"directory":name})
     }
     pub(super) fn check(&self, dir: &Path, declarations: &[Value]) -> Result<(), Refused> {
         if declarations.is_empty() {
@@ -294,6 +310,7 @@ impl Ledgers {
             return Ok(());
         }
         let store = (self.state.open)().ok_or_else(|| failed("managed store did not open"))?;
+        self.bind().map_err(failed)?;
         let mut readers = Vec::new();
         store.write(|tx| {
             for d in declarations {
@@ -344,14 +361,16 @@ impl Ledgers {
 }
 impl Drop for Ledgers {
     fn drop(&mut self) {
+        let Some(thread) = lock(&self.thread).take() else {
+            return;
+        };
+        let Ok(path) = &self.path else { return };
         // Wake the blocking listener without a timer; an empty request ends it.
-        if let Ok(stream) = UnixStream::connect(&self.path) {
+        if let Ok(stream) = LocalStream::connect(path) {
             let _ = stream.shutdown(std::net::Shutdown::Write);
         }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        let _ = std::fs::remove_file(&self.path);
+        let _ = thread.join();
+        let _ = std::fs::remove_file(path);
     }
 }
 impl State {

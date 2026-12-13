@@ -195,14 +195,7 @@ impl Modules {
         openings.dirs = config.dirs.clone();
         let calls = crate::calls::Calls::default();
         let ledgers =
-            crate::dir::ledger::Ledgers::new(keys.clone(), openings.ledger_sources.clone())
-                .map_err(|error| {
-                    Failure::new(
-                        "ledger_start_failed",
-                        error.to_string(),
-                        "check local socket permissions",
-                    )
-                })?;
+            crate::dir::ledger::Ledgers::new(keys.clone(), openings.ledger_sources.clone());
         let mut dirs = Dirs::new(
             &config.setup.mount,
             &config.own_dirs,

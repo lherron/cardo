@@ -192,14 +192,7 @@ impl Kernel {
                 .take()
                 .unwrap_or_else(|| Python::Installed(crate::process::program())),
             calls.clone(),
-            crate::dir::ledger::Ledgers::new(open.clone(), openings.ledger_sources.clone())
-                .map_err(|e| {
-                    Failure::new(
-                        "ledger_start_failed",
-                        e.to_string(),
-                        "check local socket permissions",
-                    )
-                })?,
+            crate::dir::ledger::Ledgers::new(open.clone(), openings.ledger_sources.clone()),
         );
         dirs.own_requirements = openings.own_requirements.take();
         dirs.vars = std::mem::take(&mut openings.command_vars);
@@ -422,7 +415,11 @@ impl Kernel {
             Failure::new(
                 "bind_failed",
                 format!("bind {}: {error}", socket.display()),
-                "check the socket's directory exists and its path is under 104 bytes",
+                if cfg!(windows) {
+                    "check socket permissions and use a path under 108 bytes"
+                } else {
+                    "check the socket's directory exists and its path is under 104 bytes"
+                },
             )
         })?;
         if let Some(handle) = server.routed_handle() {
