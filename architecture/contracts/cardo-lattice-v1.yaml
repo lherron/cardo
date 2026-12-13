@@ -51,6 +51,58 @@ scope: >-
   governs; later implementation edits do not themselves amend this approval.
 
 amendments:
+  - id: windows-kernel-host-w1
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-12-13
+    task: T-16421
+    task_slug: windows-kernel-host-platform-layer
+    submission: EN-86265
+    draft: r2
+    source: wrkq task T-16421 specification
+    task_specification_etag: 6
+    repository_revision_reviewed: 72db938
+    normative_sections: "Windows application of lattice sections 4 and 9.1 and core-semantics section 8.1"
+    scope: >-
+      Approves the W1 kernel host on x86_64-pc-windows-msvc for one user on
+      local NTFS. Python program hosting and Python registry discovery are
+      outside W1.
+    boundaries:
+      - >-
+        A Windows graph-file write acknowledges after syncing the temporary
+        file and successfully renaming it over the destination. This is a
+        process-crash guarantee. Windows has no directory sync in the write
+        routine and never emits DirectorySynced. No power-loss guarantee is
+        made for the Windows directory entry. Unix retains its directory sync
+        before acknowledgement. The Windows boundary applies to the shared
+        graph-file writer, including per-commit writes and explicit saves.
+      - >-
+        Windows encodes the reserved characters in registry record basenames,
+        including the mount separator and the escape character. The record's
+        name remains the mount identity. Both Rust listings discover the same
+        record and only the instance lock holder publishes it.
+      - >-
+        Windows ordered shutdown applies to CTRL_C, CTRL_BREAK, configured
+        stdin EOF and kernel.stop. Console close, logoff and system shutdown
+        use the process-crash recovery boundary. Graph destination locks
+        remain exclusive during the sweep. Concurrent first opens through
+        distinct case spellings of one missing destination are outside W1.
+    law_disposition: >-
+      Amends cardo.lattice-v1 for the W1 Windows host, including its imported
+      acknowledgement boundary in core-semantics section 8.1 and the Windows
+      representation and trigger mappings in lattice sections 4 and 9.1.
+      This is design approval. Implementation integrates the core-semantics
+      and DurableStep documentation with the writer change.
+    verification:
+      method: Reviewed the three owner specification revisions, prior rulings, source and platform contracts.
+      gates_run: []
+      evidence:
+        - EN-86265
+        - "wrkq task history 386579"
+        - "crates/cardo-core/src/persist.rs:226-283,414-442,454-485"
+        - "crates/cardo-app/src/record.rs:148-170,191-212"
+        - "crates/cardo-client/src/registry.rs:41-65,130-146"
+
   - id: cli-conformance-v1
     decision: APPROVE
     decided_by: daedalus
