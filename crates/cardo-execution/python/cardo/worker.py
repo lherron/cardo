@@ -42,11 +42,11 @@ _CHANNEL = []
 
 
 def _leads_group():
-    return os.getpgrp() == os.getpid()
+    return os.name == "nt" or os.getpgrp() == os.getpid()
 
 
 def _exit_group(status=0):
-    if _leads_group():
+    if os.name != "nt" and _leads_group():
         os.killpg(os.getpid(), signal.SIGKILL)
     os._exit(status)
 
@@ -71,10 +71,12 @@ def _request_lines(interrupt_on_eof=False):
 
 def _take_channel():
     if not _CHANNEL:
+        for stream in (sys.stdin, sys.stdout):
+            stream.reconfigure(encoding="utf-8", newline="\n")
         sys.stdout.flush()
         fd = os.dup(1)
         os.dup2(2, 1)
-        _CHANNEL.append((fd, os.fdopen(fd, "w", encoding="utf-8", buffering=1)))
+        _CHANNEL.append((fd, os.fdopen(fd, "w", encoding="utf-8", newline="\n", buffering=1)))
         sys.stdout = sys.stderr
     return _CHANNEL[0]
 

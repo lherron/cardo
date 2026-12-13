@@ -30,6 +30,8 @@ import time
 from collections import namedtuple
 from collections.abc import Mapping
 
+from cardo import local
+
 __all__ = [
     "connect", "over", "Client", "Watch", "Follow", "Change", "Event", "Rows",
     "Refused", "CallTimeout", "Disconnected", "ProtocolViolation",
@@ -142,6 +144,7 @@ class _Transport:
 
     def __init__(self, read_fd, write_fd, waits, closer):
         self.read_fd, self.write_fd = read_fd, write_fd
+        self.sock = read_fd if isinstance(read_fd, socket.socket) else None
         self.waits = waits
         self.buffer = bytearray()
         # How much of the buffer is known to hold no newline, so a large line
@@ -150,6 +153,11 @@ class _Transport:
         self.scanned = 0
         self.closer = closer
         self.closed = False
+
+    def _read(self):
+        if self.sock is not None:
+            return self.sock.recv(READ_CHUNK)
+        return os.read(self.read_fd, READ_CHUNK)
 
     def _wait(self, read, deadline):
         self.waits.tick()
@@ -171,7 +179,7 @@ class _Transport:
             if not self._wait(False, deadline):
                 continue
             try:
-                sent = os.write(self.write_fd, view)
+                sent = self.sock.send(view) if self.sock else os.write(self.write_fd, view)
             except BlockingIOError:
                 continue
             except OSError as error:
@@ -186,7 +194,7 @@ class _Transport:
             if not self._wait(True, deadline):
                 continue
             try:
-                chunk = os.read(self.read_fd, READ_CHUNK)
+                chunk = self._read()
             except BlockingIOError:
                 continue
             except OSError as error:
@@ -209,7 +217,7 @@ class _Transport:
     def fill(self):
         """One read of what select said is ready; False at EOF."""
         try:
-            chunk = os.read(self.read_fd, READ_CHUNK)
+            chunk = self._read()
         except BlockingIOError:
             return True
         except OSError:
@@ -225,7 +233,7 @@ class _Transport:
     def hung_up(self):
         """Whether the peer has already closed an idle socket. A pipe cannot
         be peeked, so it answers False and the call finds out."""
-        sock = getattr(self, "sock", None)
+        sock = self.sock
         if sock is None or self.buffer:
             return False
         try:
@@ -239,16 +247,12 @@ class _Transport:
 
 
 def _socket_transport(path, waits):
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        sock.connect(path)
+        sock = local.connect(path)
     except OSError as error:
-        sock.close()
         raise Disconnected(f"cannot connect to {path}: {error}") from None
     sock.setblocking(False)
-    transport = _Transport(sock.fileno(), sock.fileno(), waits, sock.close)
-    transport.sock = sock
-    return transport
+    return _Transport(sock, sock, waits, sock.close)
 
 
 # --- transcript -------------------------------------------------------------
@@ -285,7 +289,7 @@ def _configure_launch(config):
     """Keep a child's credential in process, scoped to its launch socket."""
     global _launch_credential
     socket, credential = config.get("socket"), config.get("credential")
-    _launch_credential = (os.path.abspath(socket), credential) if socket and credential else None
+    _launch_credential = (os.path.normcase(os.path.abspath(socket)), credential) if socket and credential else None
 
 
 def _labels(client, caller):
@@ -321,7 +325,7 @@ class Client:
         self._credential = None
         if _launch_credential and isinstance(opener, _Opener):
             socket, credential = _launch_credential
-            if os.path.abspath(opener.path) == socket:
+            if os.path.normcase(os.path.abspath(opener.path)) == socket:
                 self._credential = credential
         self._opener = opener
         self._waits = _Waits(program)
@@ -743,6 +747,8 @@ def over(read_fd, write_fd, program=None, timeout=30.0, transcript=None, table=N
     stdin). Both are made non-blocking. It never reconnects: a transport
     failure closes the client, and every later call raises Disconnected.
     The descriptors stay the caller's to close."""
+    if os.name == "nt":
+        raise Disconnected("unsupported_platform: wire.over requires Unix")
     for fd in (read_fd, write_fd):
         os.set_blocking(fd, False)
     opened = Client(_Descriptors(read_fd, write_fd), program, timeout, transcript, table, client, caller)

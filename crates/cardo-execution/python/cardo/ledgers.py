@@ -1,6 +1,6 @@
 """Narrow managed-ledger access for module handlers and programs."""
 import json
-import socket
+from cardo import local
 
 class Ledger:
     def __init__(self, config, name):
@@ -12,8 +12,7 @@ class Ledger:
             raise Refusal('ledger_unavailable', 'this context has no ledger access',
                           'declare a ledger and use an unfenced handler, long operation or program')
         request = {**self._config, 'name': self.name, 'op': op, **args}
-        with socket.socket(socket.AF_UNIX) as stream:
-            stream.connect(request.pop('socket'))
+        with local.connect(request.pop('socket')) as stream:
             stream.sendall((json.dumps(request, allow_nan=False)+'\n').encode())
             with stream.makefile('rb') as source:
                 reply = json.loads(source.readline())

@@ -1,13 +1,11 @@
 """A protocol 3 client built from live discovery with optional typed refusals."""
-import errno
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
 from types import SimpleNamespace
 
-from cardo import wire
+from cardo import wire, _registry
 from cardo.schema import json_schema, validate
 
 
@@ -35,26 +33,16 @@ def mounts(*, root=None):
     rows = []
     for path in sorted((_root(root) / 'run/cardo/kernels').glob('*.json')):
         try:
-            record = json.loads(path.read_text())
+            with _registry.open_file(path) as source:
+                record = json.load(source)
             pid = record['pid']
-            if type(pid) is not int or pid <= 0:
+            if type(pid) is not int or pid <= 0 or not _registry.pid_runs(pid):
                 continue
-            try:
-                os.kill(pid, 0)
-            except PermissionError:
-                pass
-            with open(record['socket'] + '.lock', 'r+') as lock:
-                try:
-                    # Rust File::try_lock uses flock on Unix.
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError as error:
-                    if error.errno not in (errno.EAGAIN, errno.EACCES):
-                        raise
-                else:
-                    fcntl.flock(lock, fcntl.LOCK_UN)
+            with _registry.open_file(record['socket'] + '.lock', 'r+b') as lock:
+                if not _registry.locked(lock):
                     continue
             rows.append(record)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
             continue
     return rows
 

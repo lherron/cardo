@@ -54,3 +54,12 @@ fn take_line_returns_each_line_whether_it_arrives_in_many_chunks_or_shares_one()
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn windows_registry_never_signals_a_process() {
+    let live = include_str!("../python/cardo/live.py");
+    assert!(!live.contains("os.kill("));
+    let registry = include_str!("../python/cardo/_registry.py");
+    let (windows, _) = registry.split_once("\nelse:\n    import fcntl").unwrap();
+    assert!(!windows.contains("os.kill("));
+}

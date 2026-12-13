@@ -1,7 +1,9 @@
 """The operator's own process: bounded display, durable runs, no kernel eval."""
+import os
+if os.name == "nt":
+    raise RuntimeError("unsupported_platform: cardo run requires Unix")
 import fcntl
 import json
-import os
 from pathlib import Path
 import signal
 import subprocess

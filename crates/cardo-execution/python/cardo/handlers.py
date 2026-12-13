@@ -754,20 +754,26 @@ def _guard(path):
     kernel's own socket from this process refuses `reentrant_call`."""
     if not path:
         return
-    own = os.path.realpath(path)
+    from cardo import local
+    own = os.path.normcase(os.path.realpath(path))
     connect = _socket.socket.connect
 
-    def guarded(self, address):
-        if self.family == _socket.AF_UNIX and isinstance(address, (str, bytes)):
+    def check(address):
+        if isinstance(address, (str, bytes)):
             target = os.fsdecode(address)
-            if os.path.realpath(target) == own:
+            if os.path.normcase(os.path.realpath(target)) == own:
                 raise Refusal("reentrant_call",
                               "a short handler called its own kernel; the call would wait on the "
                               "handler process it is running in",
                               "declare the operation long=True so it runs in a process of its own "
                               "(long operations land with T-13557), or read what it needs from its graph")
+
+    def guarded(self, address):
+        if self.family == getattr(_socket, "AF_UNIX", 1):
+            check(address)
         return connect(self, address)
 
+    local._guard = check
     _socket.socket.connect = guarded
 
 
