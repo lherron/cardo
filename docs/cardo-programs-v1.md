@@ -1,6 +1,6 @@
 # cardo programs v1: hosting Python programs
 
-Status: contract. Approved by Daedalus 2026-11-10, with amendments A1 to A4 approved through 2026-11-13 (record `architecture/contracts/cardo-programs-v1.yaml`).
+Status: contract. Approved by Daedalus 2026-11-10, with amendments through A6 as of 2026-12-13 (record `architecture/contracts/cardo-programs-v1.yaml`).
 
 ## Why
 
@@ -9,6 +9,14 @@ cardo is a kernel and kernel modules (`decisions.md`, first entry). This contrac
 A product that starts Python children from a cardo host needs one answer to four questions: which interpreter, how a child is supervised, what the child's side of the pipe looks like, and how Python talks to a cardo socket. This contract is that answer. cardo-proof uses all of it. The praesidium kernel hosts its long-running programs with `ProgramProcess`. arris uses the interpreter pin, `cardo.wire` and `cardo.worker`.
 
 A program is a CPython child that its host spawns, restarts and reaps. It runs its own loop and calls the kernel back over the kernel's socket.
+
+## Native Windows hosting (A6)
+
+On Windows, references below to killing a process group mean terminating a Job Object. The kernel assigns each suspended worker, source, program or command to its own kill-on-close job before resuming it. All descendants stay in that job. Root exit terminates the remaining tree even when descendants hold stdout open. Kernel loss closes the job immediately. A normal stop still closes stdin and allows the configured grace period. No console signals are required. On both platforms the supervisor observes source exit independently of stdout EOF.
+
+Windows hosts require CPython 3.12 or newer. Worker requests and configuration use UTF-8. A blocked package rename during installation refuses with `runtime_busy`. Module reload uses interval scans. Registry discovery requires a running PID and a held instance lock, and readers permit atomic record replacement.
+
+Hosted modules can call `cardo.local.connect(path)` for a connected AF_UNIX socket, including for `asyncio.open_connection(sock=...)`. The same short-handler reentry and wire credential rules apply. The socket client uses socket I/O on both platforms.
 
 ## 1. The program contract
 
@@ -20,7 +28,7 @@ This is what a program relies on and what a host relies on.
 4. **Liveness.** If the host sets a deadline and no alive line arrives within it, the host kills and restarts the program. The shell writes the first alive line after it reads the config and before it imports the program. After that the line is written only from the program's own thread, at most once a second: by `cardo.wire` inside every wait it makes (a reply, a subscription line, an idle tick, a reconnect backoff), by `program.wait()`, and by an explicit `program.alive()`. No side thread writes it. Every wait in `cardo.wire` is bounded (§4.2), so waiting on the kernel never counts as silence and no wait hides a hang. A host sets the deadline above the longest stretch its program computes between two waits. While a program is inside a wait its alive lines are about a second apart, so a deadline of several seconds or more is safe and one near a second is not.
 5. **Log.** Stderr is inherited by the host and is free-form.
 6. **Restart.** Any exit restarts the program with backoff, including exit 0. A program has no "finished".
-7. **Kill-safe.** A program must be safe to kill at any instant. The grace period is a courtesy. Each process the host starts for a module leads its own process group, and every kill sends SIGKILL to that group. A child that must outlive the program starts its own session.
+7. **Kill-safe.** A program must be safe to kill at any instant. The grace period is a courtesy. Each process the host starts for a module leads its own process group, and every kill sends SIGKILL to that group. On Unix a child that must outlive the program starts its own session. Windows jobs prohibit breakaway.
 8. **Calls.** After the config line, each further line on stdin is one request from the host, `{"id": n, "op": "...", "args": {...}}`. The host assigns `n`, serial per child. The program answers on the stdio protocol channel with `{"id": n, "ok": true, "result": ...}` or `{"id": n, "ok": false, "error": {...}}`, the envelope `worker.serve` answers. A reply is not an alive line and does not count as liveness. A host need not call and a program need not serve.
 
 The host's, not cardo's: which programs run, what the config holds, watching a program's files and deciding to replace it, the deadline and grace values, and how a program is admitted as a caller.
@@ -48,7 +56,7 @@ Module long operations are a separate call lifecycle (`cardo-wire-v3.md` §28.1,
 `cardo_execution::interpreter`. A Rust module, not a new crate: this crate already owns the launch command, and a resolved pin is a `WorkerConfiguration`.
 
 - **One file, one shape.** `<prefix>/lib/<product>/runtime.json`: `{"python_executable", "python_version", "python_implementation"}`. Unknown keys are ignored on read, and install takes extra keys to merge in, so arris keeps its `host_api` key.
-- **Install.** `install(lib_dir, interpreter, minimum_version, extra)`. It runs the interpreter and refuses unless it is CPython at or above the minimum (cardo's own floor is 3.11; a product may pass a higher one). It writes the embedded `cardo` package to `<lib_dir>/python/cardo/`, replacing the directory by rename. It writes `runtime.json` last, by rename. The product's install recipe names the interpreter path. cardo provisions nothing.
+- **Install.** `install(lib_dir, interpreter, minimum_version, extra)`. It runs the interpreter and refuses unless it is CPython at or above the minimum (cardo's floor is 3.11 on Unix and 3.12 on Windows; a product may pass a higher one). It writes the embedded `cardo` package to `<lib_dir>/python/cardo/`, replacing the directory by rename. It writes `runtime.json` last, by rename. The product's install recipe names the interpreter path. cardo provisions nothing.
 - **Resolve.** `resolve(lib_dir, env_override)`. The executable comes from the named environment variable when it is set, otherwise from `runtime.json`. It refuses, with a code, when the file is malformed, when the file is missing and the variable is not set, or when the executable does not exist. With the variable set, a missing file is not a refusal. There is no bare `python3` fallback. `installed_lib(product)` finds `<prefix>/lib/<product>` from the running executable with symlinks resolved.
 - **Use.** `Pin::worker(module, extra_python_path)` returns the `WorkerConfiguration`, with the installed package directory first on the path. `Pin::probe()` runs the interpreter and returns the report a product prints in its own `info`: executable, recorded version, live version, implementation, and where it was resolved from. A difference between recorded and live version is reported, not refused.
 - **Module environments.** `cardo deps install DIR` uses cardo's recorded interpreter to create `<root>/state/<module name>/venv/`, then runs its Python's `-m pip install -r requirements.txt`. This is the only environment writer (`cardo_app::environment`). Loads, handlers and programs select that environment when its stored requirements copy matches; otherwise they refuse `dependencies_not_installed` with the install command. A module without requirements uses the host's pin. Every kernel loading a module shares its environment. Install refuses while any live registry record lists that module. A shared load/check lock and an exclusive install lock protect validation, process launch and registry publication; no environment is rebuilt under a process reading it.
@@ -213,8 +221,8 @@ One suite, `conformance/program_suite.py`, run by `just conformance` against car
 - Provisioning CPython. Module dependency environments are created explicitly by `cardo deps install` (§3).
 - An embedded interpreter, or any language but CPython. arris built both, measured them and adopted the child.
 - A guaranteed graceful exit. Item 7 stands in for it.
-- Containing descendants that start their own session. They outlive the program's process group.
-- A program hung in native code that holds the interpreter lock while its host is killed. No Python thread can run then, so the shell cannot end the process. A live host still kills it, at the liveness deadline or at stop.
+- On Unix, containing descendants that start their own session. They outlive the program's process group.
+- On Unix, a program hung in native code that holds the interpreter lock while its host is killed. No Python thread can run then, so the shell cannot end the process. A live host still kills it, at the liveness deadline or at stop.
 - Detecting a program whose loop turns but does the wrong thing, or one that calls `program.alive()` from a loop that makes no progress.
 - Retrying a call for the caller, and exactly-once writes.
 - Following the `kernel` ring source, or several sources on one follow (`cardo-wire-v3.md` §13 supports neither).
@@ -226,4 +234,6 @@ One suite, `conformance/program_suite.py`, run by `just conformance` against car
 - For host calls: more than one handler running at a time; streaming or partial replies; a call the host retries; cancelling a call; a deadline that excludes time queued behind another call, so a burst that outruns the one serve thread restarts a healthy program; a program calling the host over the pipe; a call into a `SourceProcess`.
 - Resource limits or sandboxing. The process boundary is a failure boundary.
 - Verifying installed package files at start. An installed file edited by hand is not detected.
-- Windows.
+- On Windows, job breakaway and parent jobs that prohibit nesting. Assignment failure refuses with `containment_unavailable`.
+- On Windows, descriptor clients (`wire.over` raises `Disconnected` with `unsupported_platform` before touching either descriptor). The G4 pipe check applies on Unix.
+- On Windows, native module watch notifications and the developer CLI's `run`, `serve --once` and foreground modes.

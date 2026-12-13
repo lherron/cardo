@@ -3,13 +3,7 @@ use super::{Dirs, Program, Refused, lock, programs, violation};
 use crate::parts::send_to as send;
 use cardo_execution::program::{ProgramProcess, ProgramSpec};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeSet,
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, io::Write, path::Path, process::Stdio, sync::Arc};
 
 pub(super) fn declarations(app: &Value) -> Result<Vec<Value>, Vec<Value>> {
     let Some(feeds) = app.get("feeds") else {
@@ -161,22 +155,32 @@ impl Dirs {
         for feed in &checked.feeds {
             let pin = self.interpreter(dir)?;
             let worker = pin.worker("cardo.sources.app", &[]);
-            let mut child = Command::new(&worker.executable)
-                .args(["-m", "cardo.sources.app", "--check"])
-                .env("PYTHONPATH", worker.python_path)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| {
-                    Refused::one(
-                        dir,
-                        "feeds",
-                        "source_check",
-                        e.to_string(),
-                        "check the module's interpreter".into(),
-                    )
-                })?;
+            let mut command = std::process::Command::new(&worker.executable);
+            command
+                .args(["-m", &worker.module])
+                .env("PYTHONPATH", &worker.python_path);
+            #[cfg(windows)]
+            command.env("PYTHONIOENCODING", "utf-8");
+            let mut child = cardo_execution::command::spawn(
+                command
+                    .arg("--check")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped()),
+            )
+            .map_err(|e| {
+                Refused::one(
+                    dir,
+                    "feeds",
+                    if cardo_execution::command::containment_failed(&e) {
+                        "containment_unavailable"
+                    } else {
+                        "source_check"
+                    },
+                    e.to_string(),
+                    "check the module's interpreter".into(),
+                )
+            })?;
             let config = json!({"source":feed["source"],"root":self.root});
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(config.to_string().as_bytes());

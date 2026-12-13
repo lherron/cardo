@@ -16,15 +16,24 @@ fn refusal(code: &str, message: impl ToString) -> ExecutionError {
     ExecutionError::new(code, message.to_string())
 }
 fn report(executable: &str) -> Result<Value, ExecutionError> {
-    if cfg!(windows) {
-        return Err(refusal(
-            "unsupported_platform",
-            "Python hosting requires Unix",
-        ));
-    }
-    let output = crate::worker::component_command(executable).args(["-c",
-        "import json,platform,sys; print(json.dumps(dict(python_version=platform.python_version(),python_implementation=platform.python_implementation(),version=list(sys.version_info[:3]))))"])
-        .output().map_err(|e| refusal("interpreter_unavailable", format!("{executable}: {e}")))?;
+    let mut probe = crate::worker::component_command(executable);
+    probe.args([
+        "-c",
+        concat!(
+            "import json,platform,sys; print(json.dumps(dict(",
+            "python_version=platform.python_version(),",
+            "python_implementation=platform.python_implementation(),",
+            "version=list(sys.version_info[:3]))))"
+        ),
+    ]);
+    let output = crate::command::output(&mut probe).map_err(|e| {
+        let code = if crate::command::containment_failed(&e) {
+            "containment_unavailable"
+        } else {
+            "interpreter_unavailable"
+        };
+        refusal(code, format!("{executable}: {e}"))
+    })?;
     if !output.status.success() {
         return Err(refusal(
             "interpreter_unavailable",
@@ -60,6 +69,15 @@ impl Pin {
     }
     pub fn probe(&self) -> Result<Value, ExecutionError> {
         let live = report(&self.executable)?;
+        #[cfg(windows)]
+        if live["python_implementation"] != "CPython"
+            || (live["version"][0].as_u64(), live["version"][1].as_u64()) < (Some(3), Some(12))
+        {
+            return Err(refusal(
+                "interpreter_unsupported",
+                "requires CPython 3.12 or newer",
+            ));
+        }
         Ok(
             json!({"executable": self.executable, "recorded_version": self.recorded_version,
             "live_version": live["python_version"], "implementation": live["python_implementation"],
@@ -169,13 +187,14 @@ pub fn install(
             .and_then(|v| u32::try_from(v).ok())
             .ok_or_else(|| refusal("interpreter_invalid", "missing or invalid version"))
     };
+    let floor = if cfg!(windows) { (3, 12) } else { (3, 11) };
     let found = (number(0)?, number(1)?);
-    if live["python_implementation"] != "CPython" || found < minimum_version.max((3, 11)) {
+    if live["python_implementation"] != "CPython" || found < minimum_version.max(floor) {
         return Err(refusal(
             "interpreter_unsupported",
             format!(
-                "requires CPython >= {}.{} (cardo floor 3.11)",
-                minimum_version.0, minimum_version.1
+                "requires CPython >= {}.{} (cardo floor {}.{})",
+                minimum_version.0, minimum_version.1, floor.0, floor.1
             ),
         ));
     }
@@ -199,14 +218,22 @@ pub fn install(
     }
     let package = lib_dir.join("python/cardo");
     let old = lib_dir.join("python").join(format!(".old-{suffix}"));
+    let swap_error = |e: std::io::Error| {
+        let _ = fs::remove_dir_all(&stage);
+        if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) {
+            refusal("runtime_busy", e)
+        } else {
+            io(e)
+        }
+    };
     if package.exists() {
-        fs::rename(&package, &old).map_err(io)?;
+        fs::rename(&package, &old).map_err(swap_error)?;
     }
     if let Err(error) = fs::rename(&stage, &package) {
         if old.exists() {
-            let _ = fs::rename(&old, &package);
+            fs::rename(&old, &package).map_err(io)?;
         }
-        return Err(io(error));
+        return Err(swap_error(error));
     }
     if old.exists() {
         fs::remove_dir_all(old).map_err(io)?;

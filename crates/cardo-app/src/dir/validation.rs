@@ -44,22 +44,35 @@ pub(crate) fn validate(
         let pin =
             crate::environment::select(root, &name, dir, crate::environment::pinned()?, None)?;
         let config = pin.worker("cardo.check", &[]);
-        let output = std::process::Command::new(&config.executable)
+        let mut command = std::process::Command::new(&config.executable);
+        command
             .args(["-m", &config.module])
-            .arg(dir)
-            .arg(&name)
-            .args(app)
-            .env("PYTHONPATH", &config.python_path)
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .env("CARDO_CHECK_DEFINITIONS", definitions.to_string())
-            .env(
-                "CARDO_CHECK_RESERVED",
-                serde_json::json!(super::interfaces::reserved()).to_string(),
+            .env("PYTHONPATH", &config.python_path);
+        #[cfg(windows)]
+        command.env("PYTHONIOENCODING", "utf-8");
+        let output = cardo_execution::command::output(
+            command
+                .arg(dir)
+                .arg(&name)
+                .args(app)
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .env("CARDO_CHECK_DEFINITIONS", definitions.to_string())
+                .env(
+                    "CARDO_CHECK_RESERVED",
+                    serde_json::json!(super::interfaces::reserved()).to_string(),
+                ),
+        )
+        .map_err(|e| {
+            crate::environment::violation(
+                if cardo_execution::command::containment_failed(&e) {
+                    "containment_unavailable"
+                } else {
+                    "check_failed"
+                },
+                e,
+                "check the module's interpreter",
             )
-            .output()
-            .map_err(|e| {
-                crate::environment::violation("check_failed", e, "check the module's interpreter")
-            })?;
+        })?;
         if !output.status.success() {
             return Err(crate::environment::violation(
                 "check_failed",

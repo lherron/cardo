@@ -188,8 +188,8 @@ fn run(
     let output = command::run(spec, |abort| ticket.bind(abort)).map_err(|error| {
         refusal(
             operation,
-            if error.kind() == std::io::ErrorKind::Unsupported && cfg!(windows) {
-                "unsupported_platform"
+            if command::containment_failed(&error) {
+                "containment_unavailable"
             } else {
                 "command_failed"
             },

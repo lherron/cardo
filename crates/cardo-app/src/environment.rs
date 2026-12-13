@@ -60,15 +60,14 @@ pub fn venv(root: &Path, name: &str) -> PathBuf {
     root.join("state").join(name).join("venv")
 }
 
+const VENV_PYTHON: &str = if cfg!(windows) {
+    "Scripts/python.exe"
+} else {
+    "bin/python"
+};
+
 /// cardo's own recorded interpreter, also usable from a build tree.
 pub fn pinned() -> Result<Pin, Value> {
-    if cfg!(windows) {
-        return Err(violation(
-            "unsupported_platform",
-            "Python hosting requires Unix",
-            "use a Unix kernel",
-        ));
-    }
     if let (Ok(executable), Some(package)) = (
         std::env::var("CARDO_PYTHON"),
         std::env::var_os("CARDO_PYTHON_PACKAGE"),
@@ -111,7 +110,7 @@ pub fn select(
     let env = venv(root, name);
     let fix = format!("cardo deps install {}", dir.display());
     if fs::read(env.join("requirements.txt")).ok().as_ref() != Some(&bytes)
-        || !env.join("bin/python").is_file()
+        || !env.join(VENV_PYTHON).is_file()
         || fs::read_to_string(env.parent().unwrap().join("directory"))
             .ok()
             .as_deref()
@@ -125,20 +124,13 @@ pub fn select(
     }
     let config = pin.worker("", &[]);
     Ok(Pin::from_parts(
-        env.join("bin/python").to_string_lossy(),
+        env.join(VENV_PYTHON).to_string_lossy(),
         config.python_path,
     ))
 }
 
 /// Rebuild in place: pip's entry points contain absolute interpreter paths.
 pub fn install(root: &Path, dir: &Path) -> Result<PathBuf, Value> {
-    if cfg!(windows) {
-        return Err(violation(
-            "unsupported_platform",
-            "Python hosting requires Unix",
-            "use a Unix kernel",
-        ));
-    }
     let dir = fs::canonicalize(dir).map_err(io)?;
     let name = name(&dir)?;
     let _held = lock(root, &name, true)?;
@@ -181,7 +173,7 @@ pub fn install(root: &Path, dir: &Path) -> Result<PathBuf, Value> {
                 .current_dir(&dir),
         )?;
         command(
-            Command::new(env.join("bin/python"))
+            Command::new(env.join(VENV_PYTHON))
                 .args(["-m", "pip", "install", "--disable-pip-version-check", "-r"])
                 .arg(dir.join("requirements.txt"))
                 .current_dir(&dir),
@@ -205,7 +197,7 @@ pub fn install(root: &Path, dir: &Path) -> Result<PathBuf, Value> {
 }
 
 fn command(command: &mut Command) -> Result<(), Value> {
-    let output = command.output().map_err(io)?;
+    let output = cardo_execution::command::output(command).map_err(io)?;
     if output.status.success() {
         return Ok(());
     }

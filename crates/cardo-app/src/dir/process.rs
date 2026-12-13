@@ -439,13 +439,6 @@ fn spawn_before(
     launch: &Launch,
     deadline: Option<Instant>,
 ) -> Result<(Running, Loaded), DispatchFailure> {
-    if cfg!(windows) {
-        return Err(refusal(
-            "unsupported_platform",
-            "Python hosting requires Unix",
-            "use a Unix kernel",
-        ));
-    }
     let unavailable = |message: String| {
         refusal(
             "handler_process_failed",
@@ -458,6 +451,13 @@ fn spawn_before(
         None => WorkerRuntime::start(&launch.worker, &[]),
     };
     let (mut runtime, _) = started.map_err(|error| {
+        if error.code == "containment_unavailable" {
+            return refusal(
+                &error.code,
+                &error.message,
+                "allow nested jobs for the kernel",
+            );
+        }
         unavailable(format!(
             "the handler process of {} did not start: {error}",
             launch.name

@@ -6,15 +6,6 @@ impl Dirs {
     /// Select the directory's environment without changing it. Reloads use
     /// this same hook before replacing their serving generation.
     pub(crate) fn interpreter(&self, dir: &Path) -> Result<Pin, Refused> {
-        if cfg!(windows) {
-            return Err(Refused::one(
-                dir,
-                "",
-                "unsupported_platform",
-                "Python hosting requires Unix".into(),
-                "use a Unix kernel".into(),
-            ));
-        }
         let pin = self.base_interpreter().map_err(|e| {
             Refused::one(
                 dir,
@@ -69,10 +60,19 @@ impl Dirs {
             .and_then(version)
             .unwrap_or((3, 11))
             .max((3, 11));
-        let live = self
-            .interpreter(dir)?
-            .probe()
-            .map_err(|e| invalid(e.to_string()))?;
+        let live = self.interpreter(dir)?.probe().map_err(|e| {
+            if e.code == "containment_unavailable" {
+                Refused::one(
+                    dir,
+                    "python",
+                    &e.code,
+                    e.message,
+                    "allow nested jobs for the kernel".into(),
+                )
+            } else {
+                invalid(e.to_string())
+            }
+        })?;
         if live["implementation"] != "CPython"
             || live["live_version"]
                 .as_str()

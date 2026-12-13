@@ -263,7 +263,7 @@ fn run(
         if error.is_none() && recovery <= now {
             changes.full = true;
             recovery = now + RECOVERY_INTERVAL;
-            if native.is_none() {
+            if !cfg!(windows) && native.is_none() {
                 match open(inbox.clone()) {
                     Ok(watcher) => native = Some(Native::new(watcher)),
                     Err(failed) => error = Some(failed.to_string()),
