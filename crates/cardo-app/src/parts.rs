@@ -35,6 +35,7 @@ pub use crate::record::{
 };
 pub use crate::service::{Failure, Health, ServiceHealth, ServiceState};
 pub use crate::{Cancel, Feed, Long, LongCall, REVISION};
+pub use cardo_runtime::local::{self, LocalListener, LocalStream};
 use cardo_runtime::service::*;
 pub use cardo_runtime::service::{
     ChangeKind, CommandOutcome, CommandRequest, GraphReadback, KernelClient, KernelCommand,

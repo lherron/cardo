@@ -55,6 +55,7 @@ name = "cardo-agent"
 version = "0.1.0"
 dependencies = [
  "cardo-agent-contracts",
+ "cardo-local",
  "crossbeam-channel",
  "rusqlite",
  "serde",
@@ -87,6 +88,7 @@ dependencies = [
  "sha2",
  "ui-domain",
  "uuid",
+ "windows-sys",
 ]
 
 [[package]]
@@ -112,7 +114,6 @@ dependencies = [
  "cardo-app",
  "cardo-core",
  "cardo-runtime",
- "libc",
  "serde",
  "serde_json",
 ]
@@ -139,6 +140,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cardo-local"
+version = "0.1.0"
+dependencies = [
+ "socket2",
+]
+
+[[package]]
 name = "cardo-proof"
 version = "0.1.0"
 dependencies = [
@@ -162,12 +170,14 @@ version = "0.1.0"
 dependencies = [
  "cardo-core",
  "cardo-execution",
+ "cardo-local",
  "cardo-store",
  "crossbeam-channel",
  "libc",
  "serde",
  "serde_json",
  "uuid",
+ "windows-sys",
 ]
 
 [[package]]
@@ -749,6 +759,16 @@ name = "smallvec"
 version = "1.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba467056f1b547ed52077911161fc86985becbc60e8e1857c8a144dab0def891"
+
+[[package]]
+name = "socket2"
+version = "0.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
 
 [[package]]
 name = "sqlite-wasm-rs"

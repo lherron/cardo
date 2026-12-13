@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+  "crates/cardo-local",
   "crates/cardo-agent",
   "crates/cardo-agent-contracts",
   "crates/cardo-core",

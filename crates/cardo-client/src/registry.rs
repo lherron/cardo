@@ -151,11 +151,7 @@ pub fn is_live(pid: u32, socket: &Path) -> bool {
     pid_runs(pid) && lock_held(socket)
 }
 
-fn pid_runs(pid: u32) -> bool {
-    // SAFETY: signal 0 checks for the process and delivers nothing.
-    let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
-    alive || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
+use cardo_core::platform::pid_runs;
 
 /// Whether some process holds the single-instance lock beside `socket`.
 /// Probing takes the lock for an instant when it is free.

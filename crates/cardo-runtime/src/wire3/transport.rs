@@ -16,12 +16,15 @@ use crate::perf;
 use crate::query::{self, Filter};
 use crate::service::*;
 use cardo_core::{Fence, OperationDeclaration};
+use cardo_local::{LocalListener, LocalStream};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd as SocketHandle, RawFd};
+#[cfg(windows)]
+use std::os::windows::io::{AsRawSocket as SocketHandle, RawSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -32,7 +35,7 @@ use std::time::Duration;
 pub struct WireServer {
     client: Option<KernelClient>,
     owners: Arc<crate::wire3::Owners>,
-    listener: UnixListener,
+    listener: LocalListener,
     socket: PathBuf,
     current: Option<Current>,
     ledger: LedgerSources,
@@ -211,7 +214,7 @@ impl WireStop {
     /// once to the socket to wake it.
     pub fn stop(&self) {
         if !self.stopping.requested.swap(true, Ordering::SeqCst) {
-            let _ = UnixStream::connect(&self.stopping.socket);
+            let _ = LocalStream::connect(&self.stopping.socket);
         }
     }
 }
@@ -227,13 +230,10 @@ pub(crate) fn socket_server(
     if socket.exists() {
         std::fs::remove_file(socket)?;
     }
-    let listener = UnixListener::bind(socket)?;
+    let listener = LocalListener::bind(socket)?;
     // Owner-only whatever the umask: a kernel socket has no reason for
     // group or other access. Set before the server accepts anything.
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-    }
+    cardo_core::platform::restrict_to_owner(socket)?;
     Ok(WireServer {
         client,
         owners,
@@ -354,17 +354,17 @@ impl WireServer {
 /// server's stop all share this one descriptor: a clone is a reference, not
 /// a `dup`, so a connection costs the process exactly one fd.
 #[derive(Clone)]
-pub(crate) struct Socket(Arc<UnixStream>);
+pub(crate) struct Socket(Arc<LocalStream>);
 
 impl Socket {
-    pub(crate) fn new(stream: UnixStream) -> Socket {
+    pub(crate) fn new(stream: LocalStream) -> Socket {
         Socket(Arc::new(stream))
     }
 }
 
 impl std::ops::Deref for Socket {
-    type Target = UnixStream;
-    fn deref(&self) -> &UnixStream {
+    type Target = LocalStream;
+    fn deref(&self) -> &LocalStream {
         &self.0
     }
 }
@@ -384,7 +384,14 @@ impl Write for Socket {
     }
 }
 
-impl AsRawFd for Socket {
+#[cfg(windows)]
+impl SocketHandle for Socket {
+    fn as_raw_socket(&self) -> RawSocket {
+        self.0.as_raw_socket()
+    }
+}
+#[cfg(unix)]
+impl SocketHandle for Socket {
     fn as_raw_fd(&self) -> RawFd {
         self.0.as_raw_fd()
     }

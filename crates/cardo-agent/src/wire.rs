@@ -13,12 +13,12 @@
 
 use crate::{DelegatedExecutionHost, DeliveryDirective, EventSubscription, HostClient};
 use cardo_agent_contracts::*;
+use cardo_local::{LocalListener, LocalStream};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -52,7 +52,7 @@ struct Hosts {
 /// A bound effect-wire socket. Dropping it removes the socket file.
 pub struct AgentWireServer {
     hosts: Arc<Hosts>,
-    listener: UnixListener,
+    listener: LocalListener,
     socket: PathBuf,
 }
 
@@ -68,7 +68,7 @@ pub fn bind(
     if socket.exists() {
         std::fs::remove_file(socket)?;
     }
-    let listener = UnixListener::bind(socket)?;
+    let listener = LocalListener::bind(socket)?;
     Ok(AgentWireServer {
         hosts: Arc::new(Hosts { client, delegated }),
         listener,
@@ -105,7 +105,7 @@ impl Drop for AgentWireServer {
     }
 }
 
-fn connection(stream: UnixStream, hosts: &Hosts) {
+fn connection(stream: LocalStream, hosts: &Hosts) {
     let Ok(reader) = stream.try_clone() else {
         return;
     };
@@ -189,7 +189,7 @@ fn envelope(line: &str) -> Result<(Value, String, Map<String, Value>), Value> {
     Ok((id, op.to_owned(), args))
 }
 
-fn write_line(writer: &mut UnixStream, value: &Value) -> io::Result<()> {
+fn write_line(writer: &mut LocalStream, value: &Value) -> io::Result<()> {
     writer.write_all(format!("{value}\n").as_bytes())
 }
 
@@ -200,8 +200,8 @@ fn error(id: Value, code: &str, message: &str) -> Value {
 /// A subscribed connection streams `{"event": HostEvent}` lines until either
 /// side closes; any further request is refused `connection_subscribed`.
 fn subscribed(
-    mut reader: BufReader<UnixStream>,
-    stream: UnixStream,
+    mut reader: BufReader<LocalStream>,
+    stream: LocalStream,
     subscription: EventSubscription,
 ) {
     let writer = Arc::new(Mutex::new(stream));

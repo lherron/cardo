@@ -7,6 +7,7 @@ import sys
 
 
 ALLOWED = {
+    "cardo-local": {"socket2", "windows-sys"},
     "cardo-core": {"im", "libc", "windows-sys", "regex", "rpds", "serde", "serde_json"},
     "cardo-execution": {"cardo-core", "serde_json"},
     # cardo-store for the LedgerSource trait a ledger source implements
@@ -15,7 +16,7 @@ ALLOWED = {
     # task_threads/thread_info; `docs/cardo-wire-v3.md` §27).
     "cardo-runtime": {
         "cardo-core", "cardo-execution", "cardo-store", "crossbeam-channel", "libc", "serde", "serde_json",
-        "uuid",
+        "uuid", "cardo-local", "windows-sys",
     },
 }
 

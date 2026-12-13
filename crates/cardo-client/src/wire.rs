@@ -3,15 +3,15 @@
 //! the request itself (§2), and a reader that keeps a partial line across a
 //! read timeout so streams can wait on a deadline.
 
+use cardo_runtime::local::LocalStream;
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub struct Conn {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
+    stream: LocalStream,
+    reader: BufReader<LocalStream>,
     pending: Vec<u8>,
     next_id: u64,
     wait: Duration,
@@ -56,7 +56,7 @@ pub struct Reply {
 
 impl Conn {
     pub fn open(socket: &Path) -> io::Result<Conn> {
-        let stream = UnixStream::connect(socket)?;
+        let stream = LocalStream::connect(socket)?;
         let reader = BufReader::new(stream.try_clone()?);
         Ok(Conn {
             stream,

@@ -192,7 +192,7 @@ pub(crate) fn write_line(writer: &mut Socket, value: &Value) -> std::io::Result<
 /// The next line, polled so that `ended` can end the wait: `Err` once it
 /// holds, `Ok(None)` at EOF or on a failed read.
 pub(crate) fn polled_line(
-    reader: &mut BufReader<impl Read + AsRawFd>,
+    reader: &mut BufReader<impl Read + SocketHandle>,
     ended: &dyn Fn() -> bool,
 ) -> Result<Option<Vec<u8>>, ()> {
     let mut line = Vec::new();
@@ -201,17 +201,35 @@ pub(crate) fn polled_line(
             return Err(());
         }
         if reader.buffer().is_empty() {
+            #[cfg(unix)]
             let mut fd = libc::pollfd {
                 fd: reader.get_ref().as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
             // SAFETY: one live socket descriptor; poll never changes it.
+            #[cfg(unix)]
             let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+            #[cfg(windows)]
+            let ready = {
+                use windows_sys::Win32::Networking::WinSock::*;
+                let mut fd = WSAPOLLFD {
+                    fd: reader.get_ref().as_raw_socket() as usize,
+                    events: POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one initialized descriptor borrowing the live stream.
+                let result = unsafe { WSAPoll(&mut fd, 1, 50) };
+                if result < 0 && unsafe { WSAGetLastError() } == WSAEINTR {
+                    continue;
+                }
+                result
+            };
             if ready == 0 {
                 continue;
             }
             if ready < 0 {
+                #[cfg(unix)]
                 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                     continue;
                 }

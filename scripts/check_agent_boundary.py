@@ -18,7 +18,8 @@ AGENT_CRATES = {
     "cardo-agent-contracts": {"serde", "serde_json"},
     # The journal hashes bounded capture payloads (sha2) into sqlite (rusqlite).
     # Crossbeam supplies selectable bounded event and worker-death channels.
-    "cardo-agent": {"cardo-agent-contracts", "crossbeam-channel", "rusqlite", "serde", "serde_json", "sha2", "uuid"},
+    # cardo-local is the neutral AF_UNIX type.
+    "cardo-agent": {"cardo-local", "cardo-agent-contracts", "crossbeam-channel", "rusqlite", "serde", "serde_json", "sha2", "uuid"},
 }
 KERNEL_CRATES = ("cardo-core", "cardo-execution", "cardo-runtime")
 

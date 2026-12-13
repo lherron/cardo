@@ -511,7 +511,7 @@ enum Subscribe {
 /// A first-request subscribe on `endpoint`: a kernel event stream, a ledger
 /// source or a query stream, translated line by line.
 #[allow(clippy::too_many_arguments)]
-fn subscribe<R: Read + AsRawFd>(
+fn subscribe<R: Read + SocketHandle>(
     owners: &Owners,
     endpoint: &Endpoint,
     op: &str,
@@ -589,7 +589,7 @@ fn subscribe<R: Read + AsRawFd>(
 /// other line refuses `connection_subscribed`. Ends when the client leaves
 /// or the stream's owner is retired.
 fn subscribed_requests(
-    reader: &mut BufReader<impl Read + AsRawFd>,
+    reader: &mut BufReader<impl Read + SocketHandle>,
     writer: &Mutex<Socket>,
     owners: &Owners,
     client: &KernelClient,

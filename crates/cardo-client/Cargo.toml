@@ -11,6 +11,5 @@ publish.workspace = true
 cardo-app = { path = "../cardo-app" }
 cardo-core = { path = "../cardo-core" }
 cardo-runtime = { path = "../cardo-runtime" }
-libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
