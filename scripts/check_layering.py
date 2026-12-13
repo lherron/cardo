@@ -7,7 +7,7 @@ import sys
 
 
 ALLOWED = {
-    "cardo-core": {"im", "regex", "rpds", "serde", "serde_json"},
+    "cardo-core": {"im", "libc", "windows-sys", "regex", "rpds", "serde", "serde_json"},
     "cardo-execution": {"cardo-core", "serde_json"},
     # cardo-store for the LedgerSource trait a ledger source implements
     # (`docs/cardo-wire-v3.md` §13); the runtime opens no database and links no SQLite of its own.

@@ -8,6 +8,7 @@ pub mod graph;
 pub mod graph_data;
 mod keys;
 pub mod persist;
+pub mod platform;
 pub mod registry;
 pub mod schema;
 

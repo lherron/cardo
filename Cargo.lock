@@ -122,10 +122,12 @@ name = "cardo-core"
 version = "0.1.0"
 dependencies = [
  "im",
+ "libc",
  "regex",
  "rpds",
  "serde",
  "serde_json",
+ "windows-sys",
 ]
 
 [[package]]

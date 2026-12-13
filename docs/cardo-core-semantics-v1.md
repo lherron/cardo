@@ -398,8 +398,8 @@ All modes that write use one routine (RULED C-24856):
 1. Write a temporary file in the destination directory.
 2. **Full-sync** the file. On macOS that means `F_FULLFSYNC`; plain `fsync` does not flush the drive cache.
 3. Rename it over the destination.
-4. **Sync the directory**, so the rename itself survives a crash.
-5. Only then acknowledge.
+4. On Unix, **sync the directory** before acknowledging.
+5. On Windows, acknowledge after the flushed file replaces the destination in step 3. Windows omits the directory sync and never emits `DirectorySynced`. This covers process crashes on local NTFS. There is no guarantee for the directory entry under power loss.
 
 A failure before rename leaves the existing destination unchanged. A directory-sync failure after rename may leave changed destination bytes and is reported as uncertain, without a claim of unchanged bytes or a confirmed new saved baseline. Only per-commit mode claims crash durability for every acknowledged commit; explicit save claims it for the save alone. Protocol 3.5 explicit-save baseline, destination lock handoff and guarded lifecycle actions are owned by wire v3 §8.1; they do not add recovery machinery.
 

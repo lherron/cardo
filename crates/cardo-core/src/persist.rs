@@ -220,7 +220,8 @@ impl crate::CommitStore for FileStore {
     }
 }
 
-/// The three crash points of the durable write routine.
+/// Crash points of a durable write. Windows acknowledges at Renamed after flushing
+/// the temporary file. This covers process crashes and excludes power loss.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DurableStep {
@@ -228,13 +229,13 @@ pub enum DurableStep {
     TempSynced,
     /// Renamed over the destination; the directory is not yet synced.
     Renamed,
-    /// The directory is synced; not yet acknowledged.
+    /// Unix only. The directory is synced; not yet acknowledged.
     DirectorySynced,
 }
 
 /// The one durable write routine (spec §8.1). Write a temporary file in the
 /// destination directory, full-sync it (`File::sync_all` is `F_FULLFSYNC` on
-/// Apple platforms), rename it over the destination, sync the directory, and
+/// Apple platforms), rename it over the destination, sync the directory on Unix, and
 /// only then return. A failure before the rename leaves the destination
 /// unchanged and removes the temporary file.
 pub fn write_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -278,8 +279,11 @@ pub fn write_durable_observed(
         return Err(error);
     }
     observe(DurableStep::Renamed);
-    File::open(dir)?.sync_all()?;
-    observe(DurableStep::DirectorySynced);
+    #[cfg(unix)]
+    {
+        File::open(dir)?.sync_all()?;
+        observe(DurableStep::DirectorySynced);
+    }
     Ok(())
 }
 
@@ -413,7 +417,11 @@ pub fn lock_destination(path: &Path) -> io::Result<File> {
 /// exclude each other (unsupported).
 fn lock_path(path: &Path) -> io::Result<File> {
     let identity = normalize_path(path);
-    let lock = match lock_dir() {
+    #[cfg(unix)]
+    let base = crate::platform::user_dir().ok();
+    #[cfg(windows)]
+    let base = Some(crate::platform::user_dir()?);
+    let lock = match base.map(|dir| dir.join("locks")) {
         Some(dir) => {
             fs::create_dir_all(&dir)?;
             sweep_locks_daily(&dir);
@@ -436,18 +444,19 @@ fn lock_path(path: &Path) -> io::Result<File> {
             .write(true)
             .open(&lock)?;
         file.try_lock().map_err(io::Error::other)?;
-        if same_file(&file, &lock) {
+        if same_file(&file, &lock)? {
             return Ok(file);
         }
     }
 }
 
-/// Whether `path` still names the open `file` (same device and inode).
-fn same_file(file: &File, path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (file.metadata(), fs::metadata(path)) {
-        (Ok(held), Ok(named)) => held.dev() == named.dev() && held.ino() == named.ino(),
-        _ => false,
+/// Whether `path` still names the open `file`.
+fn same_file(file: &File, path: &Path) -> io::Result<bool> {
+    let held = crate::platform::file_identity(file)?;
+    match crate::platform::path_identity(path) {
+        Ok(named) => Ok(held == named),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -479,7 +488,10 @@ pub fn sweep_locks(dir: &Path, older_than: std::time::Duration) -> usize {
         let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
             continue;
         };
-        if file.try_lock().is_ok() && same_file(&file, &path) && fs::remove_file(&path).is_ok() {
+        if file.try_lock().is_ok()
+            && same_file(&file, &path).unwrap_or(false)
+            && fs::remove_file(&path).is_ok()
+        {
             removed += 1;
         }
     }
@@ -508,14 +520,6 @@ fn sweep_locks_daily(dir: &Path) {
             .name("cardo-lock-sweep".into())
             .spawn(move || sweep_locks(&dir, 7 * DAY));
     });
-}
-
-/// `~/.cache/cardo/locks`: per user and independent of any app root. Not
-/// macOS's `~/Library/Caches`, which the system may purge while a lock is held.
-fn lock_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(|home| PathBuf::from(home).join(".cache/cardo/locks"))
 }
 
 /// A defined hash, so builds on any Rust version name the same lock.
