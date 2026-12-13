@@ -18,7 +18,7 @@ default:
 verify: check
 
 # Check architecture boundaries, formatting, lints, tests, and dependencies.
-check:
+check: check-windows
     python3 scripts/check_layering.py
     python3 scripts/check_graph_adoption.py
     python3 scripts/check_agent_boundary.py
@@ -164,3 +164,7 @@ redproof-store red_logs="var/cardo-store-red":
 # Point git at the tracked hooks in .githooks (git facts for the Foundry resident)
 install-hooks:
     git config core.hooksPath .githooks
+
+# max3 has cargo-xwin and the cached SDK. build1 does not.
+check-windows:
+    RUSTFLAGS="-D warnings" cargo xwin check --locked --target x86_64-pc-windows-msvc --workspace --lib --bins
