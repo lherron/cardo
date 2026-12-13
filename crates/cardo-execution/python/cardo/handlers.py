@@ -463,10 +463,32 @@ def _defined(entry, definition, where):
     return declaration, bad
 
 
+def _resolved(path):
+    """`path` in one comparable form. On Windows the kernel may hand over
+    an extended-length path (`\\\\?\\C:\\...`, from Rust's canonicalize) and
+    a module's own file may carry 8.3 short names (`PRAESI~1`); realpath
+    keeps an existing extended prefix, so drop that first."""
+    if os.name == "nt":
+        if path.startswith("\\\\?\\UNC\\"):
+            path = "\\\\" + path[8:]
+        elif path.startswith("\\\\?\\") and path[5:6] == ":":
+            path = path[4:]
+    return os.path.realpath(path)
+
+
+def _relative(file, base):
+    """`file` relative to `base` for a violation's location, or `file` as
+    given when the two share no root."""
+    try:
+        return os.path.relpath(_resolved(file), _resolved(base))
+    except ValueError:
+        return file
+
+
 def _declare(entry, directory, base, app=None, definitions=None, reserved=()):
     """One operation's declaration, or its violations."""
     name, function = entry["name"], entry["function"]
-    where = f"{os.path.relpath(entry['file'], base) if entry['file'] else 'operations'}:{function.__name__}"
+    where = f"{_relative(entry['file'], base) if entry['file'] else 'operations'}:{function.__name__}"
     if isinstance(name, str) and name.split(".")[0] in reserved:
         return {"name": name}, [_violation(where, "name_reserved",
             f"interface {name.split('.')[0]!r} is reserved", "choose an unreserved interface")]
