@@ -51,6 +51,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
+name = "bytes"
+version = "1.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
+
+[[package]]
 name = "cardo-agent"
 version = "0.1.0"
 dependencies = [
@@ -145,6 +151,14 @@ name = "cardo-local"
 version = "0.1.0"
 dependencies = [
  "socket2",
+]
+
+[[package]]
+name = "cardo-local-tokio"
+version = "0.1.0"
+dependencies = [
+ "cardo-local",
+ "tokio",
 ]
 
 [[package]]
@@ -820,8 +834,13 @@ version = "1.54.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0c168a474b95bfecfe908a65d4bdffc523144b649a74c09c286afb35d53e0bc"
 dependencies = [
+ "bytes",
+ "libc",
+ "mio",
  "pin-project-lite",
+ "socket2",
  "tokio-macros",
+ "windows-sys",
 ]
 
 [[package]]

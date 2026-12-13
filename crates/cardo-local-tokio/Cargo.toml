@@ -1,0 +1,16 @@
+[package]
+name = "cardo-local-tokio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio = { version = "1", features = ["net", "rt", "io-util"] }
+
+[target.'cfg(windows)'.dependencies]
+cardo-local = { path = "../cardo-local" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time", "io-util"] }
