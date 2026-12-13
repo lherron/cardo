@@ -162,6 +162,8 @@ impl WorkerConfiguration {
             .env("PYTHONUNBUFFERED", "1");
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(windows)]
+        command.env("PYTHONIOENCODING", "utf-8");
         command
     }
 }
@@ -314,30 +316,28 @@ fn transport_failed(message: impl Into<String>, details: Value) -> ExecutionErro
 fn spawn(
     configuration: &WorkerConfiguration,
 ) -> Result<(Child, ChildStdin, BufReader<ChildStdout>), ExecutionError> {
-    if cfg!(windows) {
-        return Err(ExecutionError::new(
-            "unsupported_platform",
-            "workers require Unix",
-        ));
-    }
-    let mut child = configuration
-        .command_for(&configuration.module)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        // stderr is inherited: the worker's diagnostics land on the host's
-        // diagnostic channel, never on the protocol channel.
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| {
-            ExecutionError::with_details(
-                codes::RUNTIME_UNAVAILABLE,
-                format!(
-                    "could not start worker interpreter {}",
-                    configuration.executable
-                ),
-                json!({ "error": e.to_string(), "pythonpath": configuration.python_path }),
-            )
-        })?;
+    let mut child = crate::command::spawn(
+        configuration
+            .command_for(&configuration.module)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // stderr is inherited: the worker's diagnostics land on the host's
+            // diagnostic channel, never on the protocol channel.
+            .stderr(Stdio::inherit()),
+    )
+    .map_err(|e| {
+        if crate::command::containment_failed(&e) {
+            return ExecutionError::new("containment_unavailable", e.to_string());
+        }
+        ExecutionError::with_details(
+            codes::RUNTIME_UNAVAILABLE,
+            format!(
+                "could not start worker interpreter {}",
+                configuration.executable
+            ),
+            json!({ "error": e.to_string(), "pythonpath": configuration.python_path }),
+        )
+    })?;
     let stdin = child.stdin.take().ok_or_else(|| {
         ExecutionError::new(codes::RUNTIME_UNAVAILABLE, "worker stdin unavailable")
     })?;
@@ -860,6 +860,4 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub(crate) fn kill(_: u32) -> bool {
-    false
-}
+pub(crate) use crate::containment::kill;

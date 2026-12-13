@@ -21,6 +21,8 @@
 //! executor thread.
 
 pub mod command;
+#[cfg(windows)]
+mod containment;
 pub mod error;
 pub mod identity;
 pub mod interpreter;

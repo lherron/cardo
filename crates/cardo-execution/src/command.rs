@@ -13,20 +13,49 @@
 //! its group is killed, so nothing it started outlives the call.
 
 use crate::worker::WorkerAbort;
-#[cfg(unix)]
 use crate::worker::kill;
 use std::collections::BTreeMap;
-#[cfg(unix)]
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-#[cfg(unix)]
-use std::process::{Command, Stdio};
-#[cfg(unix)]
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Start a hosted child. Windows containment is mandatory even for probes.
+pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    #[cfg(windows)]
+    return crate::containment::spawn(command);
+    #[cfg(unix)]
+    command.spawn()
+}
+
+/// Distinguish a mandatory containment refusal from an ordinary start error.
+pub fn containment_failed(error: &std::io::Error) -> bool {
+    cfg!(windows) && error.kind() == std::io::ErrorKind::Unsupported
+}
+
+/// Like Command::output for a hosted interpreter or validation command.
+pub fn output(command: &mut Command) -> std::io::Result<Output> {
+    spawn(
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?
+    .wait_with_output()
+}
+
+pub(crate) fn exit_parts(status: &ExitStatus) -> (Option<i32>, Option<i32>) {
+    #[cfg(unix)]
+    return (status.code(), status.signal());
+    #[cfg(windows)]
+    match status.code() {
+        Some(code) if code as u32 == crate::containment::KILLED => (None, Some(9)),
+        code => (code, None),
+    }
+}
 
 /// What to run.
 pub struct CommandSpec {
@@ -60,7 +89,6 @@ pub struct CommandOutput {
 
 /// Runs `spec` to its end. `started` gets the group's abort handle before
 /// any output is read. Fails only when the child could not be started.
-#[cfg(unix)]
 pub fn run(spec: CommandSpec, started: impl FnOnce(WorkerAbort)) -> std::io::Result<CommandOutput> {
     let (program, args) = spec
         .argv
@@ -77,9 +105,10 @@ pub fn run(spec: CommandSpec, started: impl FnOnce(WorkerAbort)) -> std::io::Res
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let mut child = command.spawn()?;
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = spawn(&mut command)?;
     let abort = WorkerAbort { pid: child.id() };
     started(abort);
     let overflowed = Arc::new(AtomicBool::new(false));
@@ -129,7 +158,7 @@ pub fn run(spec: CommandSpec, started: impl FnOnce(WorkerAbort)) -> std::io::Res
     kill(abort.pid);
     let stdout = out.join().unwrap_or_default();
     let stderr = err.join().unwrap_or_default();
-    let exit = match (status.code(), status.signal()) {
+    let exit = match exit_parts(&status) {
         (Some(code), _) => Exit::Code(code),
         (None, Some(signal)) => Exit::Signal(signal),
         (None, None) => Exit::Signal(0),
@@ -140,12 +169,4 @@ pub fn run(spec: CommandSpec, started: impl FnOnce(WorkerAbort)) -> std::io::Res
         overflowed: overflowed.load(Ordering::SeqCst),
         stderr,
     })
-}
-
-#[cfg(windows)]
-pub fn run(_: CommandSpec, _: impl FnOnce(WorkerAbort)) -> std::io::Result<CommandOutput> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "unsupported_platform",
-    ))
 }

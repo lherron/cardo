@@ -3,9 +3,7 @@ use crate::program::{CallError, CallOutcome, ContributionError, Contributions, P
 use crate::worker::{WorkerConfiguration, kill};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{BufRead, BufReader, Read, Write};
-#[cfg(unix)]
-use std::os::unix::process::ExitStatusExt;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -53,8 +51,7 @@ pub(crate) struct Spec {
     pub wake: Arc<dyn Fn() + Send + Sync>,
     pub updated: Arc<dyn Fn() + Send + Sync>,
 }
-/// What the supervising thread waits on. The thread blocks on these and does
-/// not poll: a source wakes it only with a line, its exit, or a stop.
+/// Events between process exit checks.
 enum Message {
     Line(String),
     ReadFailed(String),
@@ -62,10 +59,8 @@ enum Message {
     Stop,
     Calls,
 }
-/// How often a program's exit is checked apart from its closed stdout, for a
-/// program whose pipe outlives it. A healthy program's alive line wakes the
-/// thread this often anyway.
-const PROGRAM_TICK: Duration = Duration::from_secs(1);
+/// Check the root even when descendants hold the pipe open.
+const EXIT_TICK: Duration = Duration::from_secs(1);
 /// The same check while a stop waits out its grace period.
 const STOP_TICK: Duration = Duration::from_millis(50);
 type Done = Box<dyn FnOnce(CallOutcome) + Send>;
@@ -94,13 +89,7 @@ struct Calls {
     queued: VecDeque<Call>,
 }
 fn unavailable(call: Call) {
-    let error = if cfg!(windows) {
-        CallError::Handler(
-            json!({"code":"unsupported_platform","message":"child processes require Unix"}),
-        )
-    } else {
-        CallError::Unavailable
-    };
+    let error = CallError::Unavailable;
     (call.done)(Err(error));
 }
 fn reject_calls(control: &Control) {
@@ -252,9 +241,9 @@ impl Drop for Supervisor {
 
 type StderrReader = JoinHandle<String>;
 
-fn spawn(spec: &Spec, config: &Value) -> Result<(Child, Option<StderrReader>), String> {
+fn spawn(spec: &Spec, config: &Value) -> io::Result<(Child, Option<StderrReader>)> {
     let label = if spec.program { "program" } else { "source" };
-    let line = serde_json::to_string(config).map_err(|e| e.to_string())?;
+    let line = serde_json::to_string(config)?;
     let mut command = spec.worker.command_for(if spec.program {
         &spec.worker.module
     } else {
@@ -269,16 +258,21 @@ fn spawn(spec: &Spec, config: &Value) -> Result<(Child, Option<StderrReader>), S
             .arg("--grace-ms")
             .arg(spec.grace.as_millis().to_string());
     }
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(if spec.program {
             Stdio::piped()
         } else {
             Stdio::inherit()
-        })
-        .spawn()
-        .map_err(|e| format!("{label} start failed: {e}"))?;
+        });
+    let mut child = crate::command::spawn(&mut command).map_err(|error| {
+        if crate::command::containment_failed(&error) {
+            error
+        } else {
+            io::Error::other(format!("{label} start failed: {error}"))
+        }
+    })?;
     let stderr = child
         .stderr
         .take()
@@ -289,7 +283,9 @@ fn spawn(spec: &Spec, config: &Value) -> Result<(Child, Option<StderrReader>), S
         if let Some(stderr) = stderr {
             let _ = stderr.join();
         }
-        return Err(format!("{label} config write failed: {error}"));
+        return Err(io::Error::other(format!(
+            "{label} config write failed: {error}"
+        )));
     }
     Ok((child, stderr))
 }
@@ -328,47 +324,48 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         let _ = sender.send(event);
         (spec.updated)();
     };
-    if cfg!(windows) {
-        emit(Event {
-            state: "refused",
-            pid: None,
-            restarts: attempts,
-            backoff_ms: 0,
-            error: Some("unsupported_platform".into()),
-            reason: Some("unsupported_platform"),
-            started_at: None,
-            exit: None,
-            refusal: Some(
-                json!({"code":"unsupported_platform","message":"child processes require Unix"}),
-            ),
-        });
-        return;
-    }
     while !control.stopped.load(Ordering::SeqCst) {
         reject_calls(&control);
         // No previous child exists here: all paths below reap before returning.
-        let result = (spec.config)(attempts).and_then(|mut config| {
-            if spec.program && !config.is_object() {
-                return Err("program config must be an object".into());
-            }
-            if control.stopped.load(Ordering::SeqCst) {
-                return Err("stopped".into());
-            }
-            let scope = spec.scope.as_ref().map(|scope| scope(&mut config));
-            spawn(&spec, &config).map(|child| (child, scope))
-        });
+        let result = (spec.config)(attempts)
+            .map_err(io::Error::other)
+            .and_then(|mut config| {
+                if spec.program && !config.is_object() {
+                    return Err(io::Error::other("program config must be an object"));
+                }
+                if control.stopped.load(Ordering::SeqCst) {
+                    return Err(io::Error::other("stopped"));
+                }
+                let scope = spec.scope.as_ref().map(|scope| scope(&mut config));
+                spawn(&spec, &config).map(|child| (child, scope))
+            });
         let ((mut child, stderr), scope) = match result {
             Ok(started) => started,
             Err(error) => {
                 if control.stopped.load(Ordering::SeqCst) {
                     break;
                 }
+                if crate::command::containment_failed(&error) {
+                    let error = error.to_string();
+                    emit(Event {
+                        state: "refused",
+                        pid: None,
+                        restarts: attempts,
+                        backoff_ms: 0,
+                        error: Some(error.clone()),
+                        reason: Some("containment_unavailable"),
+                        started_at: None,
+                        exit: None,
+                        refusal: Some(json!({"code":"containment_unavailable","message":error})),
+                    });
+                    return;
+                }
                 emit(Event {
                     state: "restarting",
                     restarts: attempts,
                     pid: None,
                     backoff_ms: delay.as_millis() as u64,
-                    error: Some(error),
+                    error: Some(error.to_string()),
                     reason: Some("start_failed"),
                     started_at: None,
                     exit: None,
@@ -539,13 +536,10 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 }
                 continue;
             }
-            // A source blocks until it speaks, exits or is stopped. A program
-            // also wakes for its deadline and for the exit tick.
-            let message = if spec.program {
-                let mut wait = spec.alive_within.map_or(PROGRAM_TICK, |deadline| {
-                    deadline
-                        .saturating_sub(last_alive.elapsed())
-                        .min(PROGRAM_TICK)
+            // A descendant can keep stdout open after the root exits.
+            let message = {
+                let mut wait = spec.alive_within.map_or(EXIT_TICK, |deadline| {
+                    deadline.saturating_sub(last_alive.elapsed()).min(EXIT_TICK)
                 });
                 if let Some(until) = pending.values().map(|(call, _)| call.until).min() {
                     wait = wait.min(until.saturating_duration_since(Instant::now()));
@@ -555,8 +549,6 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => Some(Message::Closed),
                 }
-            } else {
-                Some(lines.recv().unwrap_or(Message::Closed))
             };
             match message {
                 Some(Message::Line(line)) => {
@@ -685,9 +677,7 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
                 }
                 Some(Message::Stop | Message::Calls) | None => {}
             }
-            if spec.program
-                && let Some(status) = exited(&mut child)
-            {
+            if let Some(status) = exited(&mut child) {
                 break ("exited", Some(status));
             }
             if spec
@@ -734,13 +724,14 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
             delay = Duration::from_secs(1);
         }
         let refused = refusal.is_some();
+        let parts = exit
+            .as_ref()
+            .map(crate::command::exit_parts)
+            .unwrap_or_default();
         let exit = spec.program.then(|| ChildExit {
             pid: child.id(),
-            status: exit.as_ref().ok().and_then(|status| status.code()),
-            #[cfg(windows)]
-            signal: None,
-            #[cfg(unix)]
-            signal: exit.as_ref().ok().and_then(ExitStatusExt::signal),
+            status: parts.0,
+            signal: parts.1,
             stderr_tail: stderr
                 .and_then(|reader| reader.join().ok())
                 .unwrap_or_default(),
