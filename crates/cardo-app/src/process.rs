@@ -9,10 +9,13 @@ use cardo_runtime::wire3::WireServer;
 use crossbeam_channel::Sender;
 use serde_json::Value;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -45,9 +48,12 @@ pub struct Shutdown {
 }
 
 /// The write end of the signal socket pair; the handler's only state.
+#[cfg(unix)]
 static SIGNAL_FD: AtomicI32 = AtomicI32::new(-1);
+#[cfg(unix)]
 static SIGNAL_READER: OnceLock<UnixStream> = OnceLock::new();
 
+#[cfg(unix)]
 extern "C" fn signalled(signal: libc::c_int) {
     let byte = signal as u8;
     // SAFETY: write(2) is async-signal-safe; the fd is a nonblocking socket
@@ -78,6 +84,7 @@ impl Shutdown {
     /// SIGTERM or SIGINT. The handlers are installed when this is called, so
     /// call it before the ready line: a supervisor may signal as soon as it
     /// reads it, and a signal before [`run`] is held until `run` arms.
+    #[cfg(unix)]
     pub fn on_signal() -> Shutdown {
         let reader = SIGNAL_READER.get_or_init(|| {
             let (reader, writer) = UnixStream::pair().expect("signal socket pair");
@@ -115,6 +122,44 @@ impl Shutdown {
         }
     }
 
+    /// Console interrupt and break run on their own OS thread. Close,
+    /// shutdown and logoff keep Windows' default termination behavior.
+    #[cfg(windows)]
+    pub fn on_signal() -> Shutdown {
+        use windows_sys::Win32::System::Console::*;
+        static CHANNEL: OnceLock<(
+            Sender<&'static str>,
+            crossbeam_channel::Receiver<&'static str>,
+        )> = OnceLock::new();
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        unsafe extern "system" fn control(event: u32) -> i32 {
+            let reason = match event {
+                CTRL_C_EVENT => "CTRL_C",
+                CTRL_BREAK_EVENT => "CTRL_BREAK",
+                _ => return 0,
+            };
+            if let Some((tx, _)) = CHANNEL.get() {
+                let _ = tx.try_send(reason);
+            }
+            1
+        }
+        let (_, rx) = CHANNEL.get_or_init(|| crossbeam_channel::bounded(1));
+        INSTALL.call_once(|| {
+            // A detached process may have no console. Wire and EOF still work.
+            unsafe {
+                SetConsoleCtrlHandler(Some(control), 1);
+            }
+        });
+        Shutdown {
+            arm: Box::new(move |fire| {
+                spawn("cardo-app-console", move || {
+                    if let Ok(reason) = rx.recv() {
+                        let _ = fire.send(reason.into());
+                    }
+                });
+            }),
+        }
+    }
     /// Stdin reaching EOF: the host that holds the other end of the pipe
     /// died, and the kernel must not outlive it (foundry's rule). Opt-in: a
     /// host started with stdin on `/dev/null` (loggia's supervisor) would

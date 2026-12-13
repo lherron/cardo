@@ -2,6 +2,9 @@
 //! (`docs/cardo-wire-v3.md` §27). One meter per process, always on: every
 //! span is cumulative since the process started, so each reader can define
 //! a window by diffing two snapshots.
+//!
+//! Windows reports process CPU, peak working set and span CPU. The
+//! per-thread name table (`process.threads`) is absent on Windows.
 
 use crate::clock::now_ms;
 use crate::redproof::broken;
@@ -72,6 +75,7 @@ impl Timer {
     }
 }
 
+#[cfg(unix)]
 fn thread_cpu() -> Option<Duration> {
     // SAFETY: clock_gettime writes only to this initialized timespec.
     let mut time = libc::timespec {
@@ -234,8 +238,13 @@ pub fn snapshot() -> Value {
             })
         })
         .collect();
-    let (cpu_ms, max_rss_kb) = usage();
-    let mut process = json!({"cpu_ms": cpu_ms, "max_rss_kb": max_rss_kb});
+    #[cfg(unix)]
+    let mut process = {
+        let (cpu_ms, max_rss_kb) = usage();
+        json!({"cpu_ms":cpu_ms,"max_rss_kb":max_rss_kb})
+    };
+    #[cfg(windows)]
+    let mut process = windows::usage();
     if let Some(threads) = threads() {
         let threads: Map<String, Value> = threads
             .into_iter()
@@ -253,6 +262,7 @@ pub fn snapshot() -> Value {
 }
 
 /// User plus system CPU of the whole process, and its peak resident set.
+#[cfg(unix)]
 fn usage() -> (u64, u64) {
     // SAFETY: getrusage fills the zeroed struct it is handed.
     let usage = unsafe {
@@ -274,6 +284,7 @@ fn usage() -> (u64, u64) {
 
 /// Each live thread's CPU in ms, summed by name; unnamed threads under
 /// `"unnamed"`.
+#[cfg(unix)]
 fn by_name(threads: impl IntoIterator<Item = (String, u64)>) -> BTreeMap<String, u64> {
     let mut named = BTreeMap::new();
     for (name, cpu_ms) in threads {
@@ -404,4 +415,57 @@ fn process_start_ms() -> Option<u64> {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn process_start_ms() -> Option<u64> {
     None
+}
+
+#[cfg(windows)]
+use windows::thread_cpu;
+
+// Windows reports span CPU and peak working set. No per-thread name table.
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::{ProcessStatus::*, Threading::*},
+    };
+    fn times(thread: bool) -> Option<Duration> {
+        let [mut created, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+        // SAFETY: pseudo handles for this process/thread and four live outputs.
+        let ok = unsafe {
+            if thread {
+                GetThreadTimes(
+                    GetCurrentThread(),
+                    &mut created,
+                    &mut end,
+                    &mut kernel,
+                    &mut user,
+                )
+            } else {
+                GetProcessTimes(
+                    GetCurrentProcess(),
+                    &mut created,
+                    &mut end,
+                    &mut kernel,
+                    &mut user,
+                )
+            }
+        };
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        (ok != 0).then(|| Duration::from_nanos((ticks(kernel) + ticks(user)).saturating_mul(100)))
+    }
+    pub(super) fn thread_cpu() -> Option<Duration> {
+        times(true)
+    }
+    pub(super) fn usage() -> Value {
+        let mut result = json!({});
+        if let Some(cpu) = times(false) {
+            result["cpu_ms"] = json!(cpu.as_millis())
+        }
+        let mut mem = PROCESS_MEMORY_COUNTERS::default();
+        let size = size_of_val(&mem) as u32;
+        if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut mem, size) } != 0 {
+            result["max_rss_kb"] = json!(mem.PeakWorkingSetSize / 1024)
+        }
+        result
+    }
 }
