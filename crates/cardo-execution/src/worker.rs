@@ -24,6 +24,7 @@
 //! Process separation here is a failure boundary, not a security sandbox.
 
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -158,8 +159,9 @@ impl WorkerConfiguration {
         command
             .args(["-m", module])
             .env("PYTHONPATH", &self.python_path)
-            .env("PYTHONUNBUFFERED", "1")
-            .process_group(0);
+            .env("PYTHONUNBUFFERED", "1");
+        #[cfg(unix)]
+        command.process_group(0);
         command
     }
 }
@@ -229,6 +231,7 @@ impl WorkerAbort {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn kill(pid: u32) -> bool {
     use std::ffi::c_int;
 
@@ -311,6 +314,12 @@ fn transport_failed(message: impl Into<String>, details: Value) -> ExecutionErro
 fn spawn(
     configuration: &WorkerConfiguration,
 ) -> Result<(Child, ChildStdin, BufReader<ChildStdout>), ExecutionError> {
+    if cfg!(windows) {
+        return Err(ExecutionError::new(
+            "unsupported_platform",
+            "workers require Unix",
+        ));
+    }
     let mut child = configuration
         .command_for(&configuration.module)
         .stdin(Stdio::piped())
@@ -848,4 +857,9 @@ mod tests {
             codes::INVALID_ARGUMENT
         );
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn kill(_: u32) -> bool {
+    false
 }

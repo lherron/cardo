@@ -145,6 +145,14 @@ const SOCKET_CLASSES: &[&str] = &[
 pub fn conform(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
     Words::parse("conform", words, &[], &[])?.exactly("conform", &[])?;
     let s = Session::open(root, addr)?;
+    if cfg!(windows) {
+        return Err(out::refused(
+            "unsupported_platform",
+            "",
+            "conformance requires Unix",
+            "use a Unix host",
+        ));
+    }
     let target = match addr.app() {
         "cardo-proof" => "cardo",
         "cardo-ui" => "cardo-ui",

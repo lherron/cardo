@@ -121,6 +121,14 @@ pub fn serve(root: &Path, argv: &[String]) -> Result<(), Fail> {
     if !once && (command.is_some() || lock_wait.is_some()) {
         return Err(usage("-- COMMAND and --lock-wait require --once"));
     }
+    if once && cfg!(windows) {
+        return Err(out::refused(
+            "unsupported_platform",
+            "",
+            "serve --once requires Unix",
+            "use a Unix host",
+        ));
+    }
     if once {
         // The command owns stdin for the duration of serve --once.
         args.stop_on_stdin_eof = false;
@@ -139,6 +147,16 @@ pub fn serve(root: &Path, argv: &[String]) -> Result<(), Fail> {
     }
     let app = app.dir(dir);
     let exit = match command {
+        #[cfg(windows)]
+        Some(_) => {
+            return Err(out::refused(
+                "unsupported_platform",
+                "",
+                "foreground requires Unix",
+                "use a Unix host",
+            ));
+        }
+        #[cfg(unix)]
         Some(argv) => crate::foreground::run(
             app,
             argv.to_vec(),

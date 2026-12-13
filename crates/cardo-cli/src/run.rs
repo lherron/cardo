@@ -1,14 +1,15 @@
 //! One script in the operator's pinned interpreter (lattice §5.7).
-use crate::{
-    args::Words,
-    out::{self, Fail},
-};
+use crate::out::{self, Fail};
 use cardo_execution::interpreter;
 use serde_json::json;
+#[cfg(unix)]
 use std::io::Read;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::{net::UnixStream, process::CommandExt};
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
 pub fn python_path() -> Result<(), Fail> {
@@ -30,7 +31,9 @@ pub fn python_path() -> Result<(), Fail> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
+    use crate::args::Words;
     // Everything after the first `--` belongs to the script, flags included.
     let (words, script_args) = match words.iter().position(|word| word == "--") {
         Some(at) => (&words[..at], &words[at + 1..]),
@@ -122,4 +125,14 @@ pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
     } else {
         Err(Fail::Script(status.code().unwrap_or(4).clamp(0, 255) as u8))
     }
+}
+
+#[cfg(windows)]
+pub fn run(_: &Path, _: &[String]) -> Result<(), Fail> {
+    Err(out::refused(
+        "unsupported_platform",
+        "",
+        "cardo run requires Unix",
+        "use a Unix host",
+    ))
 }

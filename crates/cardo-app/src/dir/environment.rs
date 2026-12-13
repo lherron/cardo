@@ -6,6 +6,15 @@ impl Dirs {
     /// Select the directory's environment without changing it. Reloads use
     /// this same hook before replacing their serving generation.
     pub(crate) fn interpreter(&self, dir: &Path) -> Result<Pin, Refused> {
+        if cfg!(windows) {
+            return Err(Refused::one(
+                dir,
+                "",
+                "unsupported_platform",
+                "Python hosting requires Unix".into(),
+                "use a Unix kernel".into(),
+            ));
+        }
         let pin = self.base_interpreter().map_err(|e| {
             Refused::one(
                 dir,

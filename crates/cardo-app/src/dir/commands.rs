@@ -188,7 +188,11 @@ fn run(
     let output = command::run(spec, |abort| ticket.bind(abort)).map_err(|error| {
         refusal(
             operation,
-            "command_failed",
+            if error.kind() == std::io::ErrorKind::Unsupported && cfg!(windows) {
+                "unsupported_platform"
+            } else {
+                "command_failed"
+            },
             format!("the command did not start: {error}"),
             json!({"effect": "none"}),
             "check the binding's executable and cwd exist and the executable is runnable",

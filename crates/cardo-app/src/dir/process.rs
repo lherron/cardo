@@ -413,6 +413,9 @@ impl HandlerProcess {
     }
 }
 
+#[cfg(windows)]
+pub(super) use cardo_core::platform::pid_runs as process_alive;
+#[cfg(unix)]
 pub(super) fn process_alive(pid: u32) -> bool {
     // Observe exit without consuming Child's wait status.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -436,6 +439,13 @@ fn spawn_before(
     launch: &Launch,
     deadline: Option<Instant>,
 ) -> Result<(Running, Loaded), DispatchFailure> {
+    if cfg!(windows) {
+        return Err(refusal(
+            "unsupported_platform",
+            "Python hosting requires Unix",
+            "use a Unix kernel",
+        ));
+    }
     let unavailable = |message: String| {
         refusal(
             "handler_process_failed",

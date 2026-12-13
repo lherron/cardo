@@ -16,6 +16,12 @@ fn refusal(code: &str, message: impl ToString) -> ExecutionError {
     ExecutionError::new(code, message.to_string())
 }
 fn report(executable: &str) -> Result<Value, ExecutionError> {
+    if cfg!(windows) {
+        return Err(refusal(
+            "unsupported_platform",
+            "Python hosting requires Unix",
+        ));
+    }
     let output = crate::worker::component_command(executable).args(["-c",
         "import json,platform,sys; print(json.dumps(dict(python_version=platform.python_version(),python_implementation=platform.python_implementation(),version=list(sys.version_info[:3]))))"])
         .output().map_err(|e| refusal("interpreter_unavailable", format!("{executable}: {e}")))?;

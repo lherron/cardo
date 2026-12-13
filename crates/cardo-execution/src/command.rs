@@ -12,13 +12,20 @@
 //! the caller kills through it. When the child exits, whatever is left in
 //! its group is killed, so nothing it started outlives the call.
 
-use crate::worker::{WorkerAbort, kill};
+use crate::worker::WorkerAbort;
+#[cfg(unix)]
+use crate::worker::kill;
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What to run.
@@ -53,6 +60,7 @@ pub struct CommandOutput {
 
 /// Runs `spec` to its end. `started` gets the group's abort handle before
 /// any output is read. Fails only when the child could not be started.
+#[cfg(unix)]
 pub fn run(spec: CommandSpec, started: impl FnOnce(WorkerAbort)) -> std::io::Result<CommandOutput> {
     let (program, args) = spec
         .argv
@@ -132,4 +140,12 @@ pub fn run(spec: CommandSpec, started: impl FnOnce(WorkerAbort)) -> std::io::Res
         overflowed: overflowed.load(Ordering::SeqCst),
         stderr,
     })
+}
+
+#[cfg(windows)]
+pub fn run(_: CommandSpec, _: impl FnOnce(WorkerAbort)) -> std::io::Result<CommandOutput> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "unsupported_platform",
+    ))
 }

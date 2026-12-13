@@ -13,6 +13,7 @@ mod author;
 mod batch;
 mod deps;
 mod dirs;
+#[cfg(unix)]
 mod foreground;
 mod graphs;
 mod help;

@@ -4,6 +4,7 @@ use crate::worker::{WorkerConfiguration, kill};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -93,7 +94,14 @@ struct Calls {
     queued: VecDeque<Call>,
 }
 fn unavailable(call: Call) {
-    (call.done)(Err(CallError::Unavailable));
+    let error = if cfg!(windows) {
+        CallError::Handler(
+            json!({"code":"unsupported_platform","message":"child processes require Unix"}),
+        )
+    } else {
+        CallError::Unavailable
+    };
+    (call.done)(Err(error));
 }
 fn reject_calls(control: &Control) {
     let queued = std::mem::take(&mut control.calls.lock().unwrap().queued);
@@ -320,6 +328,22 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         let _ = sender.send(event);
         (spec.updated)();
     };
+    if cfg!(windows) {
+        emit(Event {
+            state: "refused",
+            pid: None,
+            restarts: attempts,
+            backoff_ms: 0,
+            error: Some("unsupported_platform".into()),
+            reason: Some("unsupported_platform"),
+            started_at: None,
+            exit: None,
+            refusal: Some(
+                json!({"code":"unsupported_platform","message":"child processes require Unix"}),
+            ),
+        });
+        return;
+    }
     while !control.stopped.load(Ordering::SeqCst) {
         reject_calls(&control);
         // No previous child exists here: all paths below reap before returning.
@@ -713,6 +737,9 @@ fn supervise(spec: Spec, control: Arc<Control>, sender: mpsc::Sender<Event>) {
         let exit = spec.program.then(|| ChildExit {
             pid: child.id(),
             status: exit.as_ref().ok().and_then(|status| status.code()),
+            #[cfg(windows)]
+            signal: None,
+            #[cfg(unix)]
             signal: exit.as_ref().ok().and_then(ExitStatusExt::signal),
             stderr_tail: stderr
                 .and_then(|reader| reader.join().ok())

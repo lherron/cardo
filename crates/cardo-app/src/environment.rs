@@ -62,6 +62,13 @@ pub fn venv(root: &Path, name: &str) -> PathBuf {
 
 /// cardo's own recorded interpreter, also usable from a build tree.
 pub fn pinned() -> Result<Pin, Value> {
+    if cfg!(windows) {
+        return Err(violation(
+            "unsupported_platform",
+            "Python hosting requires Unix",
+            "use a Unix kernel",
+        ));
+    }
     if let (Ok(executable), Some(package)) = (
         std::env::var("CARDO_PYTHON"),
         std::env::var_os("CARDO_PYTHON_PACKAGE"),
@@ -125,6 +132,13 @@ pub fn select(
 
 /// Rebuild in place: pip's entry points contain absolute interpreter paths.
 pub fn install(root: &Path, dir: &Path) -> Result<PathBuf, Value> {
+    if cfg!(windows) {
+        return Err(violation(
+            "unsupported_platform",
+            "Python hosting requires Unix",
+            "use a Unix kernel",
+        ));
+    }
     let dir = fs::canonicalize(dir).map_err(io)?;
     let name = name(&dir)?;
     let _held = lock(root, &name, true)?;
