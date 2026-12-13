@@ -119,6 +119,63 @@ amendments:
         - "crates/cardo-core/src/registry.rs:1481–1496,1537–1555"
         - "docs/cardo-programs-v1.md:28–42,63–75"
 
+  - id: A6
+    decision: APPROVE
+    decided_by: daedalus
+    decided_at: 2026-12-13
+    task: T-16422
+    task_slug: windows-program-host-and-cli
+    submission: EN-86288
+    draft: r2
+    source: wrkq task T-16422 specification
+    task_specification_etag: 6
+    repository_revision_reviewed: d385e33
+    normative_sections: "W2 Goal and product claim, Design, Acceptance, and Explicitly unsupported"
+    scope: >-
+      Extends Python program hosting and Python registry discovery to the
+      W1 native Windows host under cardo.lattice-v1/windows-kernel-host-w1,
+      with managed CPython 3.12 or newer.
+    boundaries:
+      - >-
+        The kernel owns one kill-on-close job per Windows worker, source,
+        program or command tree. The child is contained before executing
+        code. Unavailable containment refuses the spawn. Breakaway is
+        unsupported. Stop, deadline and kernel loss reclaim the contained
+        tree. Normal worker exit also triggers job termination. Windows
+        workers read stdin independently of callbacks, so EOF can end a
+        blocked worker while the kernel is alive. The shared source
+        supervisor observes source process exit independently of stdout
+        EOF and cleans up the tree before restarting on both platforms.
+      - >-
+        cardo.local.connect(path) returns the connected AF_UNIX socket for
+        hosted modules. The wire socket path uses socket I/O and preserves
+        the short-handler reentry refusal and launch credential rules.
+        Windows wire.over refuses with Disconnected and an
+        unsupported_platform message before operating on either descriptor.
+        The G4 descriptor-client leg applies on Unix.
+      - >-
+        The worker request protocol uses UTF-8. Windows Python registry
+        discovery requires both a live recorded PID and a held instance
+        lock. Managed runtime installs retain the existing package swap
+        sequence and refuse with runtime_busy when a Windows rename is
+        blocked by a live process holding package files open.
+    law_disposition: >-
+      Amends the platform scope, process ownership and descriptor-client
+      boundary of cardo.programs-v1. The Windows-wide exclusion in section 7
+      is superseded within W2's stated scope. The approved spec defines the
+      Windows acceptance legs. This records the design approval.
+    verification:
+      method: Reviewed submitted revisions, prior rulings, source and retained socket probe output.
+      gates_run: []
+      evidence:
+        - EN-86288
+        - "wrkq task history 386667"
+        - "crates/cardo-execution/python/cardo/worker.py:44-69"
+        - "crates/cardo-execution/python/cardo/wire.py:154-174,728-758"
+        - "crates/cardo-execution/src/supervisor.rs:518-536,662-692"
+        - "crates/cardo-app/src/record.rs:168-171"
+        - "T-16422 artifact afunix-asyncio.out"
+
 scope: >-
   Approves the submitted Python program hosting design, not its
   implementation. Freezes the program, supervisor, interpreter installation
