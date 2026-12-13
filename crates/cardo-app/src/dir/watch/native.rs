@@ -2,16 +2,15 @@
 //! require a fresh observation after coverage is in place.
 
 use super::{Inbox, Path, PathBuf};
+use cardo_core::platform::{FileIdentity, path_identity};
 use notify::{Config, ErrorKind, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Registration {
     mode: RecursiveMode,
-    device: u64,
-    inode: u64,
+    identity: FileIdentity,
 }
 
 fn registrations(targets: &BTreeSet<PathBuf>) -> BTreeMap<PathBuf, Registration> {
@@ -24,6 +23,9 @@ fn registrations(targets: &BTreeSet<PathBuf>) -> BTreeMap<PathBuf, Registration>
             if !metadata.is_dir() {
                 continue;
             }
+            let Ok(identity) = path_identity(path) else {
+                continue;
+            };
             let mode = if path == target {
                 RecursiveMode::Recursive
             } else {
@@ -36,11 +38,7 @@ fn registrations(targets: &BTreeSet<PathBuf>) -> BTreeMap<PathBuf, Registration>
                         entry.mode = mode;
                     }
                 })
-                .or_insert(Registration {
-                    mode,
-                    device: metadata.dev(),
-                    inode: metadata.ino(),
-                });
+                .or_insert(Registration { mode, identity });
             // A shallow parent watch detects replacement of the target.
             if path != target {
                 break;

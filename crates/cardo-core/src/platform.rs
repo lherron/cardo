@@ -16,16 +16,16 @@ pub struct FileIdentity(u64, u128);
 
 #[cfg(unix)]
 pub fn file_identity(file: &File) -> io::Result<FileIdentity> {
-    identity(file.metadata()?)
+    Ok(identity(file.metadata()?))
 }
 #[cfg(unix)]
 pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
-    identity(path.metadata()?)
+    Ok(identity(path.metadata()?))
 }
 #[cfg(unix)]
-fn identity(m: std::fs::Metadata) -> io::Result<FileIdentity> {
+fn identity(m: std::fs::Metadata) -> FileIdentity {
     use std::os::unix::fs::MetadataExt;
-    Ok(FileIdentity(m.dev(), m.ino().into()))
+    FileIdentity(m.dev(), m.ino().into())
 }
 #[cfg(unix)]
 pub fn user_dir() -> io::Result<PathBuf> {
@@ -55,4 +55,15 @@ pub fn pid_runs(pid: u32) -> bool {
         libc::kill(pid as libc::pid_t, 0) == 0
             || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
+}
+
+/// Home for the default root, redirectable independently of the OS cache.
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+#[cfg(unix)]
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(path)
 }

@@ -2,7 +2,7 @@ use super::*;
 use std::{
     ffi::OsString,
     os::windows::{
-        ffi::OsStringExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     Security::{Authorization::*, *},
     Storage::FileSystem::*,
     System::{Com::CoTaskMemFree, Threading::*},
-    UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
+    UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath},
 };
 
 pub fn file_identity(file: &File) -> io::Result<FileIdentity> {
@@ -35,6 +35,7 @@ pub fn file_identity(file: &File) -> io::Result<FileIdentity> {
         u128::from_ne_bytes(id.FileId.Identifier),
     ))
 }
+
 pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
     file_identity(
         &File::options()
@@ -43,17 +44,23 @@ pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
             .open(path)?,
     )
 }
+
 pub fn user_dir() -> io::Result<PathBuf> {
     let mut buf = null_mut();
     // SAFETY: the shell allocates a terminated UTF-16 string on success.
     unsafe {
-        let hr = SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, null_mut(), &mut buf);
+        let hr = SHGetKnownFolderPath(
+            &FOLDERID_LocalAppData,
+            KF_FLAG_DONT_VERIFY as u32,
+            null_mut(),
+            &mut buf,
+        );
         let result = if hr < 0 {
             Err(io::Error::other(format!("LocalAppData HRESULT {hr:#x}")))
         } else {
             let mut len = 0;
             while *buf.add(len) != 0 {
-                len += 1
+                len += 1;
             }
             Ok(
                 PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(buf, len)))
@@ -64,6 +71,7 @@ pub fn user_dir() -> io::Result<PathBuf> {
         result
     }
 }
+
 fn handle(raw: HANDLE) -> io::Result<OwnedHandle> {
     if raw.is_null() {
         Err(io::Error::last_os_error())
@@ -72,6 +80,7 @@ fn handle(raw: HANDLE) -> io::Result<OwnedHandle> {
         Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
     }
 }
+
 pub fn pid_runs(pid: u32) -> bool {
     unsafe {
         let process = match handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) {
@@ -104,6 +113,7 @@ fn with_user<T>(f: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
         f((*ptr.cast::<TOKEN_USER>()).User.Sid)
     }
 }
+
 fn check(code: u32) -> io::Result<()> {
     if code == 0 {
         Ok(())
@@ -111,6 +121,7 @@ fn check(code: u32) -> io::Result<()> {
         Err(io::Error::from_raw_os_error(code as i32))
     }
 }
+
 // Address the socket reparse point itself.
 fn security_file(path: &Path, access: u32) -> io::Result<File> {
     File::options()
@@ -118,6 +129,7 @@ fn security_file(path: &Path, access: u32) -> io::Result<File> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
 }
+
 pub fn owned_by_me(path: &Path) -> io::Result<bool> {
     let file = security_file(path, READ_CONTROL)?;
     with_user(|user| unsafe {
@@ -138,9 +150,9 @@ pub fn owned_by_me(path: &Path) -> io::Result<bool> {
         Ok(equal)
     })
 }
-/// Replace inherited access with exactly the process user and LocalSystem.
-pub fn restrict_to_owner(path: &Path) -> io::Result<()> {
-    let file = security_file(path, WRITE_DAC)?;
+
+// Keep the token user, SYSTEM SID and ACL alive through the operation.
+fn with_private_acl(f: impl FnOnce(PSID, *mut ACL) -> io::Result<()>) -> io::Result<()> {
     with_user(|user| unsafe {
         let mut system = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
         let mut len = size_of_val(&system) as u32;
@@ -160,6 +172,49 @@ pub fn restrict_to_owner(path: &Path) -> io::Result<()> {
         });
         let mut acl = null_mut();
         check(SetEntriesInAclW(2, entries.as_ptr(), null(), &mut acl))?;
+        let result = f(user, acl);
+        LocalFree(acl.cast());
+        result
+    })
+}
+
+/// Elevated processes can default to the Administrators group as owner.
+/// Supply the user SID and protected ACL at creation, before exposing the name.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
+    if name.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NUL in directory path",
+        ));
+    }
+    name.push(0);
+    with_private_acl(|user, acl| {
+        let mut desc = SECURITY_DESCRIPTOR {
+            Revision: 1,
+            Control: SE_DACL_PRESENT | SE_DACL_PROTECTED,
+            Owner: user,
+            Dacl: acl,
+            ..Default::default()
+        };
+        let attrs = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: (&raw mut desc).cast(),
+            bInheritHandle: 0,
+        };
+        // SAFETY: name is terminated and all descriptor storage lives through creation.
+        if unsafe { CreateDirectoryW(name.as_ptr(), &attrs) } == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// Replace inherited access with exactly the process user and LocalSystem.
+pub fn restrict_to_owner(path: &Path) -> io::Result<()> {
+    let file = security_file(path, WRITE_DAC | READ_CONTROL)?;
+    with_private_acl(|_, acl| unsafe {
         let result = SetSecurityInfo(
             file.as_raw_handle(),
             SE_FILE_OBJECT,
@@ -169,7 +224,6 @@ pub fn restrict_to_owner(path: &Path) -> io::Result<()> {
             acl,
             null(),
         );
-        LocalFree(acl.cast());
         check(result)
     })
 }

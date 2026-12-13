@@ -190,6 +190,16 @@ pub fn kernels_dir(root: &Path) -> PathBuf {
 
 /// The record path for `mount` under `root`.
 pub fn record_path(root: &Path, mount: &str) -> PathBuf {
+    #[cfg(windows)]
+    let mount = mount.chars().fold(String::new(), |mut name, c| {
+        if r#"<>:"/\|?*%"#.contains(c) || c < ' ' {
+            use std::fmt::Write;
+            write!(name, "%{:02X}", c as u32).unwrap();
+        } else {
+            name.push(c)
+        }
+        name
+    });
     kernels_dir(root).join(format!("{mount}.json"))
 }
 
@@ -220,11 +230,7 @@ pub fn lock_path(socket: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-fn pid_runs(pid: u32) -> bool {
-    // SAFETY: signal 0 checks for the process and delivers nothing.
-    let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
-    alive || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
+use cardo_core::platform::pid_runs;
 
 /// Whether another open file holds the flock on `path`. Probing takes the
 /// lock for an instant when it is free and releases it on drop.

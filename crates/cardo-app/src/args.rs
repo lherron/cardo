@@ -4,10 +4,10 @@
 
 use crate::Failure;
 use crate::record::{StartedBy, lock_path, record_path};
+use cardo_core::platform;
 use sha2::{Digest, Sha256};
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 /// What a start was told by its standard arguments.
@@ -155,8 +155,8 @@ impl Paths {
         let mut paths = Self::derive(app, args);
         if paths.needs_short_socket(args)
             && let Ok(root) = paths.root.canonicalize()
+            && let Ok((_, socket)) = short_socket(&root, &mount(app, args.instance.as_deref()))
         {
-            let (_, socket) = short_socket(&root, &mount(app, args.instance.as_deref()));
             paths.set_socket(socket);
         }
         paths
@@ -174,7 +174,8 @@ impl Paths {
                         "use a root that can be created and resolved",
                     )
                 })?;
-            let (dir, socket) = short_socket(&root, &mount(app, args.instance.as_deref()));
+            let (dir, socket) = short_socket(&root, &mount(app, args.instance.as_deref()))
+                .map_err(|e| Failure::new("bind_failed", e.to_string(), "pass --socket PATH"))?;
             prepare_short_dir(&dir).map_err(|error| {
                 Failure::new(
                     "bind_failed",
@@ -192,7 +193,9 @@ impl Paths {
     }
 
     fn needs_short_socket(&self, args: &Args) -> bool {
-        args.socket.is_none() && self.socket.as_os_str().as_encoded_bytes().len() >= 104
+        args.socket.is_none()
+            && self.socket.as_os_str().as_encoded_bytes().len()
+                >= if cfg!(windows) { 108 } else { 104 }
     }
 
     fn set_socket(&mut self, socket: PathBuf) {
@@ -242,34 +245,40 @@ impl Paths {
     }
 }
 
+#[cfg(unix)]
 fn uid() -> u32 {
     // SAFETY: geteuid takes no arguments and cannot fail.
     unsafe { libc::geteuid() }
 }
 
-fn short_socket(root: &Path, mount: &str) -> (PathBuf, PathBuf) {
+fn short_socket(root: &Path, mount: &str) -> io::Result<(PathBuf, PathBuf)> {
     let mut hash = Sha256::new();
     hash.update(root.as_os_str().as_encoded_bytes());
     hash.update([0]);
     hash.update(mount.as_bytes());
     let hash = format!("{:x}", hash.finalize());
+    #[cfg(windows)]
+    let dir = platform::user_dir()?.join("sock");
+    #[cfg(unix)]
     let dir = PathBuf::from(format!("/tmp/cardo-{}", uid()));
     let socket = dir.join(format!("{}.sock", &hash[..16]));
-    (dir, socket)
+    Ok((dir, socket))
 }
 
-fn prepare_short_dir(dir: &Path) -> io::Result<()> {
-    match DirBuilder::new().mode(0o700).create(dir) {
+pub(crate) fn prepare_short_dir(dir: &Path) -> io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match platform::create_private_dir(dir) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             let metadata = fs::symlink_metadata(dir)?;
-            if metadata.is_dir() && metadata.uid() == uid() {
-                Ok(())
+            if metadata.is_dir() && platform::owned_by_me(dir)? {
+                platform::restrict_to_owner(dir)
             } else {
                 Err(io::Error::other(format!(
-                    "{} must be a directory owned by uid {}",
-                    dir.display(),
-                    uid()
+                    "{} must be a directory owned by the current user",
+                    dir.display()
                 )))
             }
         }
@@ -279,8 +288,8 @@ fn prepare_short_dir(dir: &Path) -> io::Result<()> {
 
 /// `~/praesidium/var`.
 pub fn default_root() -> PathBuf {
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-    home.join("praesidium/var")
+    let home = platform::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    home.join("praesidium").join("var")
 }
 
 /// The mount name: `<app>` for the unnamed instance, else `<app>:<instance>`.
