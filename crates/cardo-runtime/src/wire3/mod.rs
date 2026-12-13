@@ -24,11 +24,7 @@ use crate::service::KernelClient;
 use cardo_core::OperationDeclaration;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufReader, Read, Write};
-#[cfg(unix)]
-use std::os::fd::AsRawFd as SocketHandle;
-#[cfg(windows)]
-use std::os::windows::io::AsRawSocket as SocketHandle;
+use std::io::{self, BufReader, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

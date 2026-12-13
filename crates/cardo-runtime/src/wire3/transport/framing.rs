@@ -192,13 +192,16 @@ pub(crate) fn write_line(writer: &mut Socket, value: &Value) -> std::io::Result<
 /// The next line, polled so that `ended` can end the wait: `Err` once it
 /// holds, `Ok(None)` at EOF or on a failed read.
 pub(crate) fn polled_line(
-    reader: &mut BufReader<impl Read + SocketHandle>,
+    reader: &mut BufReader<impl super::Polled>,
     ended: &dyn Fn() -> bool,
 ) -> Result<Option<Vec<u8>>, ()> {
     let mut line = Vec::new();
     loop {
         if ended() {
             return Err(());
+        }
+        if reader.buffer().is_empty() && reader.get_ref().shut() {
+            return Ok(None);
         }
         if reader.buffer().is_empty() {
             #[cfg(unix)]

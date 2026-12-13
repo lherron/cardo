@@ -8,3 +8,4 @@ publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 socket2 = "0.6.7"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO"] }

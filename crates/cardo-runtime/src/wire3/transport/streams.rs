@@ -277,7 +277,7 @@ fn query_render(filter: Filter, hierarchies: Option<Vec<String>>) -> Render {
 
 /// Streams `subscription` through `render` while `requests` answers the
 /// connection's other lines; ends with whatever `requests` returns.
-pub(crate) fn subscribed<R: Read + SocketHandle, T>(
+pub(crate) fn subscribed<R: super::Polled, T>(
     reader: &mut BufReader<R>,
     stream: Socket,
     mut subscription: LiveSubscription,

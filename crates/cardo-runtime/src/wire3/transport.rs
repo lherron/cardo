@@ -354,11 +354,32 @@ impl WireServer {
 /// server's stop all share this one descriptor: a clone is a reference, not
 /// a `dup`, so a connection costs the process exactly one fd.
 #[derive(Clone)]
-pub(crate) struct Socket(Arc<LocalStream>);
+pub(crate) struct Socket(Arc<LocalStream>, Arc<AtomicBool>);
 
 impl Socket {
     pub(crate) fn new(stream: LocalStream) -> Socket {
-        Socket(Arc::new(stream))
+        Socket(Arc::new(stream), Arc::default())
+    }
+
+    /// Shuts the stream down and marks it shut for every clone. A blocked
+    /// read returns on both platforms, but on Windows a socket's own
+    /// shutdown never makes it ready for `WSAPoll`, so [`polled_line`]
+    /// checks the mark instead of waiting for readiness that never comes.
+    pub(crate) fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        self.1.store(true, Ordering::SeqCst);
+        self.0.shutdown(how)
+    }
+}
+
+/// A connection's read side, as [`polled_line`] waits on it.
+pub(crate) trait Polled: Read + SocketHandle {
+    /// Whether this side shut the connection down.
+    fn shut(&self) -> bool;
+}
+
+impl Polled for Socket {
+    fn shut(&self) -> bool {
+        self.1.load(Ordering::SeqCst)
     }
 }
 

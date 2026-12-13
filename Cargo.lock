@@ -151,6 +151,7 @@ name = "cardo-local"
 version = "0.1.0"
 dependencies = [
  "socket2",
+ "windows-sys",
 ]
 
 [[package]]

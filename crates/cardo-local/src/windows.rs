@@ -68,8 +68,21 @@ impl LocalStream {
         socket.connect(&address(path.as_ref())?)?;
         Ok(Self(socket))
     }
+    /// Shuts down like Unix `shutdown(2)`, including its effect on other
+    /// threads: a read or write blocked on this socket returns. Winsock's
+    /// shutdown alone leaves a blocking `recv` waiting, so the socket's
+    /// pending I/O, issued by any thread, is cancelled as well.
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        self.0.shutdown(how)
+        let shut = self.0.shutdown(how);
+        // SAFETY: the handle is this live socket; a null OVERLAPPED cancels
+        // every pending request on it and touches no Rust memory.
+        unsafe {
+            windows_sys::Win32::System::IO::CancelIoEx(
+                self.0.as_raw_socket() as windows_sys::Win32::Foundation::HANDLE,
+                std::ptr::null(),
+            );
+        }
+        shut
     }
     pub fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> {
         self.0.set_read_timeout(d)
