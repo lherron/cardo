@@ -7,13 +7,19 @@ use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
 use std::ptr::null;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE},
     System::{Diagnostics::ToolHelp::*, JobObjects::*, Threading::*},
 };
 
 static JOBS: Mutex<BTreeMap<u32, Arc<OwnedHandle>>> = Mutex::new(BTreeMap::new());
+
+// Cleanup must still reach the registered handles after a thread panics.
+fn jobs() -> MutexGuard<'static, BTreeMap<u32, Arc<OwnedHandle>>> {
+    JOBS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 // Private termination status, converted at the two exit-reporting boundaries.
 pub(crate) const KILLED: u32 = 0xe043_0009;
 
@@ -71,7 +77,7 @@ fn primary_thread(pid: u32) -> io::Result<OwnedHandle> {
 }
 
 pub(crate) fn kill(pid: u32) -> bool {
-    let jobs = JOBS.lock().unwrap();
+    let jobs = jobs();
     jobs.get(&pid)
         .is_some_and(|job| unsafe { TerminateJobObject(job.as_raw_handle(), KILLED) != 0 })
 }
@@ -83,13 +89,13 @@ fn assign(child: &Child, job: Arc<OwnedHandle>) -> io::Result<()> {
     }
     let thread = primary_thread(pid)?;
     let process = child.as_handle().try_clone_to_owned()?;
-    JOBS.lock().unwrap().insert(pid, job.clone());
+    jobs().insert(pid, job.clone());
     let waiter = std::thread::Builder::new().spawn(move || {
         unsafe {
             WaitForSingleObject(process.as_raw_handle(), INFINITE);
             TerminateJobObject(job.as_raw_handle(), KILLED);
         }
-        let mut jobs = JOBS.lock().unwrap();
+        let mut jobs = jobs();
         if jobs
             .get(&pid)
             .is_some_and(|current| Arc::ptr_eq(current, &job))
@@ -98,7 +104,7 @@ fn assign(child: &Child, job: Arc<OwnedHandle>) -> io::Result<()> {
         }
     });
     if let Err(error) = waiter {
-        JOBS.lock().unwrap().remove(&pid);
+        jobs().remove(&pid);
         return Err(error);
     }
     if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {

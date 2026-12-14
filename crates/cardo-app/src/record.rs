@@ -193,8 +193,7 @@ pub fn record_path(root: &Path, mount: &str) -> PathBuf {
     #[cfg(windows)]
     let mount = mount.chars().fold(String::new(), |mut name, c| {
         if r#"<>:"/\|?*%"#.contains(c) || c < ' ' {
-            use std::fmt::Write;
-            write!(name, "%{:02X}", c as u32).unwrap();
+            name.push_str(&format!("%{:02X}", c as u32));
         } else {
             name.push(c)
         }

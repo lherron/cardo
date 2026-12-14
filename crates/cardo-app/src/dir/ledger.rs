@@ -191,7 +191,13 @@ impl Ledgers {
             .path
             .as_ref()
             .map_err(|e| std::io::Error::new(e.kind(), e.to_string()))?;
-        crate::args::prepare_short_dir(path.parent().unwrap())?;
+        let dir = path.parent().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "ledger socket has no parent",
+            )
+        })?;
+        crate::args::prepare_short_dir(dir)?;
         let listener = LocalListener::bind(path)?;
         let cleanup = |_: &std::io::Error| {
             let _ = std::fs::remove_file(path);
