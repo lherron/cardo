@@ -193,9 +193,7 @@ impl Paths {
     }
 
     fn needs_short_socket(&self, args: &Args) -> bool {
-        args.socket.is_none()
-            && self.socket.as_os_str().as_encoded_bytes().len()
-                >= if cfg!(windows) { 108 } else { 104 }
+        args.socket.is_none() && !socket_path_fits(&self.socket)
     }
 
     fn set_socket(&mut self, socket: PathBuf) {
@@ -251,7 +249,12 @@ fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn short_socket(root: &Path, mount: &str) -> io::Result<(PathBuf, PathBuf)> {
+/// Whether an AF_UNIX address holds `path`.
+pub(crate) fn socket_path_fits(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().len() < if cfg!(windows) { 108 } else { 104 }
+}
+
+pub(crate) fn short_socket(root: &Path, mount: &str) -> io::Result<(PathBuf, PathBuf)> {
     let mut hash = Sha256::new();
     hash.update(root.as_os_str().as_encoded_bytes());
     hash.update([0]);

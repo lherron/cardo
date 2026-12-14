@@ -679,6 +679,8 @@ impl Dirs {
         for handler in handlers {
             handler.stop();
         }
+        // Its socket's path is reused, so it goes before the instance lock.
+        self.ledgers.close();
     }
 }
 

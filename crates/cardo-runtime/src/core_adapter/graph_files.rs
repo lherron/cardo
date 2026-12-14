@@ -107,9 +107,11 @@ pub(super) fn normalize(path: &Path) -> PathBuf {
 
 /// Takes `identity`'s lock, or reuses the handle `held` already owns.
 /// `create` makes the directory, as opening a graph's store does; a save
-/// destination's directory must already exist.
+/// destination's directory must already exist. `locks` is where lock files
+/// live, the user's shared directory by default.
 pub(super) fn acquire(
     held: &Locks,
+    locks: Option<&Path>,
     identity: &Path,
     given: &Path,
     create: bool,
@@ -118,9 +120,9 @@ pub(super) fn acquire(
         return Ok(handle.clone());
     }
     let locked = if create {
-        persist::lock_graph_file(identity)
+        persist::lock_graph_file(identity, locks)
     } else {
-        persist::lock_destination(identity)
+        persist::lock_destination(identity, locks)
     };
     locked.map(Arc::new).map_err(|e| {
         let message = format!("{}: {e}", given.display());
@@ -192,6 +194,12 @@ where
         self.graphs_directory = Some(path.into());
     }
 
+    /// Keep this owner's graph locks in `path`, not the user's shared
+    /// directory. Processes that use another directory are not excluded.
+    pub fn graph_locks(&mut self, path: impl Into<PathBuf>) {
+        self.graph_locks = Some(path.into());
+    }
+
     /// The locks an opening graph needs, reusing any `held` by the graph it
     /// replaces. Dropping the answer releases only what it newly took.
     fn lock_graph_files(
@@ -227,7 +235,10 @@ where
         }
         let mut locks = Locks::new();
         for (identity, given) in paths {
-            locks.insert(identity.clone(), acquire(held, &identity, &given, true)?);
+            locks.insert(
+                identity.clone(),
+                acquire(held, self.graph_locks.as_deref(), &identity, &given, true)?,
+            );
         }
         Ok((locks, managed))
     }
@@ -627,7 +638,13 @@ where
         let backing = self.backings.get_mut(&id).expect("matched above");
         // The destination is owned before anything is written; the
         // old handles stay held until the save is acknowledged.
-        let handle = acquire(&backing.locks, &target.identity, &target.given, false)?;
+        let handle = acquire(
+            &backing.locks,
+            self.graph_locks.as_deref(),
+            &target.identity,
+            &target.given,
+            false,
+        )?;
         let graph = self
             .graphs
             .get(&id)

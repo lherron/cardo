@@ -194,8 +194,11 @@ impl Modules {
         openings.limits = config.limits;
         openings.dirs = config.dirs.clone();
         let calls = crate::calls::Calls::default();
-        let ledgers =
-            crate::dir::ledger::Ledgers::new(keys.clone(), openings.ledger_sources.clone());
+        let ledgers = crate::dir::ledger::Ledgers::new(
+            keys.clone(),
+            openings.ledger_sources.clone(),
+            config.setup.socket.as_deref(),
+        );
         let mut dirs = Dirs::new(
             &config.setup.mount,
             &config.own_dirs,

@@ -382,16 +382,18 @@ impl<'de> Visitor<'de> for ExactVisitor {
 
 /// A cooperating open/move lock outside the saved file (which is replaced
 /// atomically on every save). Hold the returned file for the whole use.
-pub fn lock_graph_file(path: &Path) -> io::Result<File> {
+/// `locks` is the directory of lock files, the user's shared one by default:
+/// two callers exclude each other only when they use the same directory.
+pub fn lock_graph_file(path: &Path, locks: Option<&Path>) -> io::Result<File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    lock_path(path)
+    lock_path(path, locks)
 }
 
 /// `lock_graph_file` for a save destination: its directory must exist,
 /// as the write would need it to, and is never created.
-pub fn lock_destination(path: &Path) -> io::Result<File> {
+pub fn lock_destination(path: &Path, locks: Option<&Path>) -> io::Result<File> {
     let parent = normalize_path(path)
         .parent()
         .map(Path::to_path_buf)
@@ -402,26 +404,31 @@ pub fn lock_destination(path: &Path) -> io::Result<File> {
             format!("{}: no such directory", parent.display()),
         ));
     }
-    lock_path(path)
+    lock_path(path, locks)
 }
 
 /// The lock for a graph file is `<lock dir>/<fnv-1a 64 of its normalized
-/// path>.lock`, so every process of the user (any kernel, any root, the
-/// CLI) finds the same lock for the same file and nothing is left beside
-/// it. The lock file outlives the lock, and [`sweep_locks`] removes ones
+/// path>.lock`. The default directory is the user's, so every process of the
+/// user (any kernel, any root, the CLI) finds the same lock for the same file
+/// and nothing is left beside it. The lock file outlives the lock, and [`sweep_locks`] removes ones
 /// nobody holds once they are a week old. A lock is taken only when the path
 /// still names the file that was locked: a sweep may unlink a file between
 /// another process's open and its lock, and that process then retries on a
 /// fresh file rather than holding an orphaned inode. Without HOME the lock
 /// falls back to `<path>.lock`; a process with HOME and one without do not
 /// exclude each other (unsupported).
-fn lock_path(path: &Path) -> io::Result<File> {
+fn lock_path(path: &Path, locks: Option<&Path>) -> io::Result<File> {
     let identity = normalize_path(path);
-    #[cfg(unix)]
-    let base = crate::platform::user_dir().ok();
-    #[cfg(windows)]
-    let base = Some(crate::platform::user_dir()?);
-    let lock = match base.map(|dir| dir.join("locks")) {
+    let dir = match locks {
+        Some(dir) => Some(dir.to_path_buf()),
+        #[cfg(unix)]
+        None => crate::platform::user_dir()
+            .ok()
+            .map(|dir| dir.join("locks")),
+        #[cfg(windows)]
+        None => Some(crate::platform::user_dir()?.join("locks")),
+    };
+    let lock = match dir {
         Some(dir) => {
             fs::create_dir_all(&dir)?;
             sweep_locks_daily(&dir);

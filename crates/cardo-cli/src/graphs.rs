@@ -189,7 +189,7 @@ pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
     let _locks = paths
         .into_iter()
         .map(|path| {
-            cardo_core::persist::lock_graph_file(path).map_err(|e| {
+            cardo_core::persist::lock_graph_file(path, None).map_err(|e| {
                 Fail::Refused(refusal(
                     "graph_open",
                     "graph",

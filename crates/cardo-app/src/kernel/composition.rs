@@ -100,6 +100,9 @@ where
     }
     adapter.owner_name(name);
     adapter.graphs_directory(setup.graphs.clone());
+    if let Some(locks) = &shared.graph_locks {
+        adapter.graph_locks(locks);
+    }
     shared.attach_registry(&mut adapter, &bundle, openings.limits.worker_call)?;
     for (type_name, from_version, migrate) in openings.migrations {
         adapter.migration_step(
@@ -436,6 +439,7 @@ pub(super) struct AppShared {
     routed: bool,
     limits: Limits,
     build_directories: Vec<PathBuf>,
+    graph_locks: Option<PathBuf>,
     ledger_sources: cardo_runtime::ledger::LedgerSources,
     long: Vec<crate::Long>,
     stopped: std::sync::atomic::AtomicBool,
@@ -483,6 +487,7 @@ impl AppShared {
             routed,
             limits,
             build_directories: openings.dirs.clone(),
+            graph_locks: openings.graph_locks.clone(),
             ledger_sources: openings.ledger_sources.clone(),
             long,
             stopped: std::sync::atomic::AtomicBool::new(false),

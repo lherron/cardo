@@ -173,6 +173,7 @@ where
     args: Option<Args>,
     argv: Vec<String>,
     watchdog: Duration,
+    private_graph_locks: bool,
 }
 
 /// The bound on teardown, as Arris uses.
@@ -191,6 +192,7 @@ impl App<CoreRules> {
             args: None,
             argv: Vec::new(),
             watchdog: WATCHDOG,
+            private_graph_locks: false,
         }
     }
 
@@ -246,6 +248,18 @@ where
         self
     }
 
+    /// Keeps graph file locks under this app's root, in `run/cardo/locks`,
+    /// for an app that must create nothing outside its root. By default they
+    /// live in the user's shared directory (`~/.cache/cardo/locks`), where
+    /// every kernel of the user and `cardo graphs move` find them. Kernels of
+    /// this root still exclude each other; one of another root, or
+    /// `cardo graphs move`, does not see these locks, so use this only when
+    /// nothing else opens the app's graph files.
+    pub fn private_graph_locks(mut self) -> Self {
+        self.private_graph_locks = true;
+        self
+    }
+
     /// Names the host build in the record and `kernel.status`.
     pub fn build(mut self, identity: &str) -> Self {
         self.build = Some(identity.into());
@@ -271,6 +285,7 @@ where
             args: self.args,
             argv: self.argv,
             watchdog: self.watchdog,
+            private_graph_locks: self.private_graph_locks,
         }
     }
 

@@ -192,6 +192,7 @@ where
     /// Each open graph's persistence mode, saved baseline and owned locks.
     backings: BTreeMap<String, graph_files::Backing>,
     graphs_directory: Option<PathBuf>,
+    graph_locks: Option<PathBuf>,
     derived: Option<Box<dyn crate::derived::DerivedWork<D>>>,
     provider_reads: Option<
         Arc<
@@ -402,6 +403,7 @@ where
             graphs: BTreeMap::new(),
             backings: BTreeMap::new(),
             graphs_directory: None,
+            graph_locks: None,
             derived: None,
             provider_reads: None,
             migrations: BTreeMap::new(),

@@ -213,6 +213,8 @@ where
     pub(crate) module_watch_interval: Duration,
     pub(crate) own_dirs: Vec<PathBuf>,
     pub(crate) own_requirements: Option<PathBuf>,
+    /// Where graph locks live; the user's shared directory when unset.
+    pub(crate) graph_locks: Option<PathBuf>,
     /// Kernel variables a module's command bindings may name (§3.5.1).
     pub(crate) command_vars: std::collections::BTreeMap<String, String>,
     pub(crate) migrations: Vec<(String, Option<u64>, Migration)>,
@@ -295,6 +297,7 @@ where
             module_watch_interval: crate::dir::DEFAULT_MODULE_WATCH_INTERVAL,
             own_dirs: Vec::new(),
             own_requirements: None,
+            graph_locks: None,
             command_vars: Default::default(),
             migrations: Vec::new(),
             compose: Vec::new(),
@@ -350,6 +353,7 @@ where
             module_watch_interval: self.module_watch_interval,
             own_dirs: self.own_dirs,
             own_requirements: self.own_requirements,
+            graph_locks: self.graph_locks,
             command_vars: self.command_vars,
             migrations: self.migrations,
             compose: Vec::new(),
@@ -390,6 +394,11 @@ where
 
     pub fn graph(&mut self, spec: GraphSpec) {
         self.graphs.push(spec);
+    }
+
+    /// Keeps graph locks in `path` (see [`crate::App::private_graph_locks`]).
+    pub fn graph_locks(&mut self, path: impl Into<PathBuf>) {
+        self.graph_locks = Some(path.into());
     }
 
     /// Watches an explicit directory of own modules.

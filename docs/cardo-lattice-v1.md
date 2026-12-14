@@ -902,6 +902,7 @@ A source-free `none` or pathless `explicit_save` opening creates no backing file
 | Migrations | `.migration`, `.migration_from` | One payload rewrite per type/version step (§3.9). | `migrations/*.py` with `@migration`. |
 | Modules | `.module(path)` (earlier `.dir(path)`) | Startup load; `kernel.load`/`unload`/`reload` at run time. | `cardo serve DIR`, or `cardo <mount> load DIR`. |
 | Own modules | `.own_module(path)` (earlier `.own_dir(path)`) | Lists product packages without loading (§3.13). | Listing is Rust-only; `cardo check DIR --app NAME` checks declarations offline. |
+| Graph locks | `.private_graph_locks()` | Keeps graph file locks in `<root>/run/cardo/locks`, not `~/.cache/cardo/locks`, for an app that creates nothing outside its root. Product-sized (voxelworld's player build). Other roots and `cardo graphs move` do not see these locks. | Rust-only: where a shipped binary may write is its builder's decision, and a module runs inside that kernel unchanged. |
 | Own requirements | `.own_requirements(path)` | Installer records beside the shipped interpreter (§3.7.1). | Installer-owned for product packages; portable modules use `cardo deps install DIR`. |
 | Python | `.python(Pin)` | Interpreter pin used by processes and long calls. | Use the serving binary's installed pin; declare third-party packages in `requirements.txt`. |
 | Handlers | `.handlers(iter)` | GraphHandler, Unfenced and Long; one binding per operation. Graph writes return edits, never commit directly. | `operations/*.py`, `@operation`; `ctx.registry` also works without a graph. |
@@ -1051,7 +1052,7 @@ The host writes one JSON configuration line to the program's stdin at launch.
 | `dir` | Module root path. |
 | `directory` | Module name. |
 | `program` | Program file stem, or `entry:<entry>` for the manifest entry. |
-| `ledgers` | An object with the ledger service's `socket` and the module name in `directory`. |
+| `ledgers` | An object with the ledger service's `socket` (`<kernel socket>.ledger`, or a short path when that is too long) and the module name in `directory`. |
 | `app` | Owning kernel name for an own module, or null for a portable module. |
 | `definitions` | Interface declarations keyed by operation name. |
 | `reserved` | Reserved interface names. |

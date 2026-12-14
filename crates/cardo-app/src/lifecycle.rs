@@ -77,6 +77,7 @@ where
             main_thread,
             argv,
             watchdog,
+            private_graph_locks,
             ..
         } = self;
         let Mode {
@@ -271,6 +272,9 @@ where
                     ));
                 }
             }
+        }
+        if private_graph_locks {
+            openings.graph_locks(paths.root.join("run/cardo/locks"));
         }
         let store = openings.store.clone();
         let setup = Setup {

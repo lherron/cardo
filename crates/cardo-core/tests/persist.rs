@@ -361,18 +361,18 @@ fn a_graph_lock_leaves_nothing_beside_the_graph_and_excludes_every_spelling() {
     let graph = real.join("drawing.arris.json");
     fs::write(&graph, "{}").unwrap();
 
-    let held = persist::lock_graph_file(&graph).unwrap();
+    let held = persist::lock_graph_file(&graph, None).unwrap();
     let beside: Vec<_> = fs::read_dir(&real)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(beside, vec![std::ffi::OsString::from("drawing.arris.json")]);
-    assert!(persist::lock_graph_file(&graph).is_err());
-    assert!(persist::lock_destination(&alias.join("drawing.arris.json")).is_err());
+    assert!(persist::lock_graph_file(&graph, None).is_err());
+    assert!(persist::lock_destination(&alias.join("drawing.arris.json"), None).is_err());
     drop(held);
-    assert!(persist::lock_destination(&alias.join("drawing.arris.json")).is_ok());
+    assert!(persist::lock_destination(&alias.join("drawing.arris.json"), None).is_ok());
     // A destination whose directory is missing still refuses, as the write would.
-    assert!(persist::lock_destination(&dir.join("missing/x.json")).is_err());
+    assert!(persist::lock_destination(&dir.join("missing/x.json"), None).is_err());
 }
 
 /// A lock file nobody holds is swept once it is old enough; a held one and a

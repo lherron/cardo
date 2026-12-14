@@ -26,6 +26,8 @@ struct State {
 pub(crate) struct Ledgers {
     state: Arc<State>,
     path: std::io::Result<PathBuf>,
+    /// The path is in the per-user directory of short sockets.
+    short: bool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -164,13 +166,27 @@ fn describe(schema: &Value, path: &str, bad: &mut Vec<Value>, root: bool) {
     }
 }
 impl Ledgers {
-    pub(crate) fn new(open: Open, sources: LedgerSources) -> Self {
-        // Workers capture this endpoint before activation. Only a module
-        // declaring ledgers needs a usable user directory or a listener.
-        let path = cardo_core::platform::user_dir().map(|dir| {
-            dir.join("sock")
-                .join(format!("ledger-{}.sock", uuid::Uuid::new_v4().simple()))
+    /// The service listens at `<kernel socket>.ledger`. Whoever holds the
+    /// kernel socket's instance lock owns that path too, so a socket left by
+    /// a killed process is replaced at the next start, not added to. The
+    /// short directory serves a path too long for a socket address, and a
+    /// host that serves no socket.
+    pub(crate) fn new(open: Open, sources: LedgerSources, kernel: Option<&Path>) -> Self {
+        let beside = kernel.map(|socket| {
+            let mut path = socket.as_os_str().to_owned();
+            path.push(".ledger");
+            PathBuf::from(path)
         });
+        // Workers capture this endpoint before activation. Only a module
+        // declaring ledgers needs a usable directory or a listener.
+        let (path, short) = match beside {
+            Some(path) if crate::args::socket_path_fits(&path) => (Ok(path), false),
+            long => {
+                let seed = long.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string().into());
+                let path = crate::args::short_socket(&seed, "ledger").map(|(_, path)| path);
+                (path, true)
+            }
+        };
         let state = Arc::new(State {
             open,
             sources,
@@ -178,6 +194,7 @@ impl Ledgers {
         });
         Self {
             path,
+            short,
             state,
             thread: Mutex::default(),
         }
@@ -197,7 +214,15 @@ impl Ledgers {
                 "ledger socket has no parent",
             )
         })?;
-        crate::args::prepare_short_dir(dir)?;
+        if self.short {
+            crate::args::prepare_short_dir(dir)?;
+        } else {
+            std::fs::create_dir_all(dir)?;
+        }
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
         let listener = LocalListener::bind(path)?;
         let cleanup = |_: &std::io::Error| {
             let _ = std::fs::remove_file(path);
@@ -231,6 +256,19 @@ impl Ledgers {
             .inspect_err(cleanup)?;
         *slot = Some(thread);
         Ok(())
+    }
+    /// Ends the service and removes its socket. Later calls do nothing.
+    pub(super) fn close(&self) {
+        let Some(thread) = lock(&self.thread).take() else {
+            return;
+        };
+        let Ok(path) = &self.path else { return };
+        // Wake the blocking listener without a timer; an empty request ends it.
+        if let Ok(stream) = LocalStream::connect(path) {
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+        let _ = thread.join();
+        let _ = std::fs::remove_file(path);
     }
     pub(super) fn config(&self, name: &str) -> Value {
         json!({"socket":self.path.as_ref().ok(),"directory":name})
@@ -367,16 +405,7 @@ impl Ledgers {
 }
 impl Drop for Ledgers {
     fn drop(&mut self) {
-        let Some(thread) = lock(&self.thread).take() else {
-            return;
-        };
-        let Ok(path) = &self.path else { return };
-        // Wake the blocking listener without a timer; an empty request ends it.
-        if let Ok(stream) = LocalStream::connect(path) {
-            let _ = stream.shutdown(std::net::Shutdown::Write);
-        }
-        let _ = thread.join();
-        let _ = std::fs::remove_file(path);
+        self.close();
     }
 }
 impl State {

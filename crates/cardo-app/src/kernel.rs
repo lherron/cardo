@@ -192,7 +192,11 @@ impl Kernel {
                 .take()
                 .unwrap_or_else(|| Python::Installed(crate::process::program())),
             calls.clone(),
-            crate::dir::ledger::Ledgers::new(open.clone(), openings.ledger_sources.clone()),
+            crate::dir::ledger::Ledgers::new(
+                open.clone(),
+                openings.ledger_sources.clone(),
+                setup.socket.as_deref(),
+            ),
         );
         dirs.own_requirements = openings.own_requirements.take();
         dirs.vars = std::mem::take(&mut openings.command_vars);
