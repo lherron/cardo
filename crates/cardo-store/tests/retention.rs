@@ -44,10 +44,13 @@ fn delete_chunked_stops_on_a_short_chunk_and_shrinks_an_overlong_one() {
     append(&conn, 23);
 
     let mut sizes = Vec::new();
-    let total = delete_chunked(&mut conn, 8, Duration::from_millis(5), |tx, chunk| {
+    // Wide enough that only the first chunk, held past it on purpose, overruns:
+    // a commit on a loaded Windows machine can take several milliseconds.
+    let max_hold = Duration::from_millis(250);
+    let total = delete_chunked(&mut conn, 8, max_hold, |tx, chunk| {
         sizes.push(chunk);
         if sizes.len() == 1 {
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(max_hold + Duration::from_millis(50));
         }
         Ok(tx.execute(
             "DELETE FROM rows WHERE seq IN (SELECT seq FROM rows ORDER BY seq LIMIT ?1)",

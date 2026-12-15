@@ -263,14 +263,24 @@ fn spawn<T: Send + 'static>(
         .expect("spawn a cardo-app thread")
 }
 
-/// The binary's file name, for messages.
+/// The binary's file name, without `.exe` on Windows: the name in messages,
+/// and the product whose `<prefix>/lib/<name>` holds its pinned interpreter
+/// (`cardo.exe` installs beside `lib/cardo`).
 pub(crate) fn program() -> String {
     std::env::args_os()
         .next()
         .map(PathBuf::from)
         .and_then(|path| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
+            let exe = cfg!(windows)
+                && path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+            let name = if exe {
+                path.file_stem()
+            } else {
+                path.file_name()
+            };
+            name.map(|name| name.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| "cardo-app".into())
 }
