@@ -161,7 +161,7 @@ fn a_turn_submitted_through_the_executor_is_current_for_the_configured_host() {
             panic!("the executor's turn must be current for the configured host: {other:?}")
         }
     }
-    std::fs::remove_dir_all(pair.root).unwrap();
+    crate::remove_scratch_dir(pair.root);
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn stop_and_steer_through_either_handle_fence_both_routes() {
         }
     }
     assert_eq!(pair.configured.slot_holder(), None);
-    std::fs::remove_dir_all(pair.root).unwrap();
+    crate::remove_scratch_dir(pair.root);
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn ordinary_call_proceeds_while_configured_mcp_holds_its_authorization() {
     condition.notify_all();
     let (_executor, record) = ordinary.join().unwrap();
     assert_eq!(record.unwrap().status, ActionStatus::Delivered);
-    std::fs::remove_dir_all(root).unwrap();
+    crate::remove_scratch_dir(root);
 }
 
 #[test]
@@ -308,7 +308,7 @@ fn configured_admission_authorizes_while_ordinary_provider_is_in_flight() {
     condition.notify_all();
     let (_executor, ordinary_record) = ordinary.join().unwrap();
     assert_eq!(ordinary_record.unwrap().status, ActionStatus::Delivered);
-    std::fs::remove_dir_all(root).unwrap();
+    crate::remove_scratch_dir(root);
 }
 
 /// Contract section 7 orders proposals, provider results and model events by
@@ -411,7 +411,7 @@ fn both_routes_publish_into_one_durable_event_sequence() {
         "a durable event was replaced: {appended} transitions produced {} surviving events",
         sequences.len()
     );
-    std::fs::remove_dir_all(root).unwrap();
+    crate::remove_scratch_dir(root);
 }
 
 /// The derived constructor takes no run root, so "a joined host on another
@@ -445,7 +445,7 @@ fn a_derived_host_cannot_address_another_journal() {
     ));
     assert!(Arc::ptr_eq(&another.journal, &pair.executor.journal));
     release(&pair);
-    std::fs::remove_dir_all(pair.root).unwrap();
+    crate::remove_scratch_dir(pair.root);
 }
 
 #[test]
@@ -477,5 +477,5 @@ fn a_direct_caller_after_a_resident_stop_is_unchanged() {
         other => panic!("a resident caller must be fenced by the stop: {other:?}"),
     }
     release(&pair);
-    std::fs::remove_dir_all(pair.root).unwrap();
+    crate::remove_scratch_dir(pair.root);
 }

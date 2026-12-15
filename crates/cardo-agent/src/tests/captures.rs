@@ -65,7 +65,7 @@ fn an_observed_effect_sets_only_the_fact_its_effect_kind_declares() {
         .unwrap();
         let record = host.invoke(proposal(), DeliveryDirective::Deliver).unwrap();
         assert!(record.provider_outcome.as_ref().unwrap().effect_observed);
-        fs::remove_dir_all(path).unwrap();
+        crate::remove_scratch_dir(path);
         record.facts
     }
     let external = facts_for(EffectKind::ExternalEffect);
@@ -158,7 +158,7 @@ fn oversized_invalid_effect_is_captured_once_and_its_effect_fact_survives() {
     let store = SqliteActionStore::open(&path);
     assert!(store.capture_bytes().unwrap() <= CAPTURE_TOTAL_LIMIT);
     assert!(store.stats().used_bytes <= ACTION_JOURNAL_LIMIT);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn effect_larger_than_a_capture_is_truthfully_omitted() {
             .as_deref(),
         Some("omitted_over_capture_limit")
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn transformed_decision_is_bounded_on_disk_but_dispatches_the_original_value() {
         rows.iter()
             .all(|row| row.len() as u64 <= INLINE_PAYLOAD_LIMIT)
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 // cardo-agent v1 §3.5: each record carries its own transition log, version,
@@ -346,7 +346,7 @@ fn reopen_rebuilds_a_known_projection_from_the_rehydrated_capture() {
     assert_eq!(projected.disposition, "captured");
     assert_eq!(projected.sha256, original.sha256);
     assert_eq!(projected.original_bytes, original.original_bytes);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn reopen_projects_an_inline_known_output_unchanged() {
         reopened.delivered_projection.unwrap().value,
         json!({"name":"x".repeat(16)})
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn reopen_gives_an_omitted_known_output_the_capture_omitted_projection() {
         "effect_known_capture_omitted"
     );
     assert!(reopened.facts.externally_effected);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 // cardo-agent v1 §3.5: a known outcome whose capture is gone is projected as
@@ -394,5 +394,5 @@ fn reopen_projects_a_known_output_whose_capture_is_missing_as_omitted() {
         "effect_known_capture_omitted"
     );
     assert!(reopened.facts.externally_effected);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }

@@ -77,7 +77,7 @@ fn steering_change_during_rule_is_caught_by_predispatch_recheck() {
     let record = invocation.join().unwrap();
     assert_eq!(record.status, ActionStatus::Refused);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn replacement_resident_captures_the_current_generation_from_the_host_handle() {
         .unwrap();
     assert_eq!(delivered.status, ActionStatus::Delivered);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn turns_are_fifo_with_only_the_head_running() {
         host.inspect(&second.turn_id).unwrap().state,
         TurnState::Queued
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn active_turn_transitions_preserve_terminal_inspection_and_promote_one_successo
         host.inspect(&third.turn_id).unwrap().state,
         TurnState::Queued
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn queued_and_invalid_turn_transitions_do_not_advance_the_fifo() {
         host.inspect(&second.turn_id).unwrap().state,
         TurnState::Queued
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn stopped_turn_is_terminalized_before_the_successor_runs() {
         host.inspect(&second.turn_id).unwrap().state,
         TurnState::Running
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn stop_fences_resident_dispatch_but_not_a_direct_caller() {
         json!({"name":"note"})
     );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 /// Steers the host from inside the provider call: the resident caller's
@@ -414,5 +414,5 @@ fn retired_steering_suppresses_a_resident_callers_late_result() {
         direct.delivered_projection.unwrap().value,
         json!({"name":"note"})
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }

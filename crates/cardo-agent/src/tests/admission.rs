@@ -38,7 +38,7 @@ fn transformed_unknown_field_is_refused_before_provider() {
             ActionStatus::Refused
         ]
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]

@@ -169,11 +169,14 @@ fn a_killed_write_reopens_as_the_old_or_the_new_revision() {
     let seed = cardo_core::graph_data::GraphData::from_nodes("crash-doc", 1, [seed]).unwrap();
     persist::save(&seed, &path, &format()).unwrap();
 
-    for (step, advances) in [
+    let steps = [
         ("temp_synced", false),
         ("renamed", true),
+        // Only Unix syncs the directory after the rename (persist.rs).
+        #[cfg(unix)]
         ("directory_synced", true),
-    ] {
+    ];
+    for (step, advances) in steps {
         for _ in 0..ROUNDS {
             let (before, _) = reopen(&path);
             kill_at(step, &path);

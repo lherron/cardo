@@ -117,8 +117,14 @@ fn a_path_out_of_the_state_root_is_refused_before_the_open() {
 #[test]
 fn a_uri_special_character_stays_part_of_the_filename() {
     let root = state_root("uri");
-    std::fs::copy(root.join("state.sqlite"), root.join("a?b#c%d.sqlite")).unwrap();
-    let mut store = open_readonly(&root, Path::new("a?b#c%d.sqlite"), OpenOptions::test()).unwrap();
+    // `?` cannot appear in a Windows filename; `#` and `%` can.
+    let name = if cfg!(windows) {
+        "a#b%c.sqlite"
+    } else {
+        "a?b#c%d.sqlite"
+    };
+    std::fs::copy(root.join("state.sqlite"), root.join(name)).unwrap();
+    let mut store = open_readonly(&root, Path::new(name), OpenOptions::test()).unwrap();
     assert_eq!(states(&mut store).unwrap(), ["live", "done"]);
 }
 
@@ -232,6 +238,7 @@ fn a_live_root_is_refused_under_test_isolation() {
         ..OpenOptions::test()
     };
     assert!(open_readonly(&root, Path::new("state.sqlite"), fixture).is_ok());
+    drop(store);
     std::fs::remove_dir_all(&root).unwrap();
 }
 

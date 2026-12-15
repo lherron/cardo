@@ -523,3 +523,16 @@ fn fresh_turn_id() -> HostResult<TurnId> {
 }
 #[cfg(test)]
 mod tests;
+
+/// Removes a test's scratch directory. On Windows the journal's SQLite
+/// handle stays open until the test's host drops at the end of its scope,
+/// and an open file cannot be deleted, so there removal is best effort;
+/// the directories are uniquely named, so a leftover never collides.
+#[cfg(test)]
+pub(crate) fn remove_scratch_dir(path: impl AsRef<Path>) {
+    let removed = std::fs::remove_dir_all(path);
+    #[cfg(unix)]
+    removed.unwrap();
+    #[cfg(windows)]
+    drop(removed);
+}

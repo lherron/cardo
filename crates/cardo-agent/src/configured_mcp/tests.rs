@@ -202,7 +202,7 @@ fn a_refused_admission_takes_no_slot_and_prepares_no_dispatch() {
         statuses(&host, &action_id),
         vec![ActionStatus::Proposed, ActionStatus::Refused]
     );
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 // cardo-agent v1 §3.4/§3.5: a retired configured action is unknown, like
@@ -243,7 +243,7 @@ fn a_retired_configured_action_is_unknown() {
         "unknown_action"
     );
     assert!(reopened.inspect(&never).unwrap().is_none());
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn a_deferral_owns_no_slot_and_only_a_host_resume_readmits_it() {
         "resume must rerun the pre-dispatch fences, saw {repeated:?}"
     );
     assert_eq!(authorization.action_id, action_id);
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 // Spec §3.2: a store error mid-dispatch costs that action only. Its
@@ -330,7 +330,7 @@ fn a_store_error_mid_dispatch_frees_the_serial_slot() {
     ));
     assert!(started.elapsed() < SLOT_WAIT / 2);
     assert_eq!(host.journal().stats().replacements.len(), 1);
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -355,7 +355,7 @@ fn a_dispatch_authorization_is_spent_exactly_once() {
         ActionStatus::Running,
         "the refused second consume must not move the record"
     );
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn a_transform_is_revalidated_and_is_what_consume_hands_the_transport() {
         panic!("expected ready");
     };
     assert_eq!(final_input, json!({"name":"transformed"}));
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -408,7 +408,7 @@ fn consume_refuses_behind_a_stop_fence_and_performs_no_dispatch() {
         None,
         "a refused consume releases the slot"
     );
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -460,7 +460,7 @@ fn completion_is_durable_before_delivery_and_delivery_names_the_acked_sequence()
             ActionStatus::Delivered,
         ]
     );
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -486,7 +486,7 @@ fn completion_after_resident_stop_records_the_effect_but_suppresses_success() {
     assert_eq!(record.status, ActionStatus::DeliveryPending);
     assert!(record.facts.externally_effected);
     assert_eq!(host.slot_holder(), None);
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -519,7 +519,7 @@ fn a_transport_failure_is_uncertain_never_delivered_and_reconciles_by_receipt() 
     let reconciled = host.reconcile(&ack.action_id).unwrap();
     assert_eq!(reconciled.status, ActionStatus::OutcomeKnown);
     assert!(reconciled.facts.externally_effected);
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -575,7 +575,7 @@ fn reopen_marks_a_running_dispatch_uncertain_without_replay() {
         reopened.reconcile(&action_id).unwrap().status,
         ActionStatus::OutcomeKnown
     );
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -618,8 +618,8 @@ fn abandoning_before_consume_records_no_effect_and_after_consume_records_uncerta
         "uncertain"
     );
     assert_eq!(after.slot_holder(), None);
-    std::fs::remove_dir_all(before_path).unwrap();
-    std::fs::remove_dir_all(after_path).unwrap();
+    crate::remove_scratch_dir(before_path);
+    crate::remove_scratch_dir(after_path);
 }
 
 #[test]
@@ -661,5 +661,5 @@ fn a_second_admission_waits_for_the_serial_slot_the_first_call_holds() {
     };
     assert_ne!(next.action_id, authorization.action_id);
     assert_eq!(host.slot_holder(), Some(next.action_id));
-    std::fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }

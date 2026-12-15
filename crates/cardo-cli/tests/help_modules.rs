@@ -2,6 +2,8 @@
 //! cut from the topic's own text and run by bash against a scratch kernel
 //! started with a modules directory, from an empty directory to a call,
 //! and every `# → OUTPUT` line it shows is a line the call printed.
+//! The examples are POSIX shell, so this runs on Unix only.
+#![cfg(unix)]
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

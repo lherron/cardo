@@ -43,7 +43,7 @@ fn defer_reopens_and_only_host_resume_dispatches() {
         .unwrap();
     assert_eq!(delivered.status, ActionStatus::Delivered);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn delivery_retry_never_reinvokes_provider() {
     assert_eq!(delivered.status, ActionStatus::Delivered);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(delivered.delivery_attempts[1].scheduled_delay_ms, Some(100));
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn running_reopens_as_uncertain_without_replay() {
     let records = reopened.reopen().unwrap();
     assert_eq!(records[0].status, ActionStatus::OutcomeUncertain);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 struct RecoveryProvider {
@@ -200,7 +200,7 @@ fn confirmed_reconciliation_enters_delivery_pending_and_redelivers_without_reinv
             ActionStatus::OutcomeUncertain,
         ]
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn uncertain_reconciliation_appends_its_evidence_durably() {
     assert_eq!(durable.record_version, reconciled.record_version);
     assert_eq!(durable.reconciliation, reconciled.reconciliation);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 // cardo-agent v1 §3.5 (F8): reconciliation sets the fact the descriptor's
@@ -329,6 +329,6 @@ fn reconciled_effect_sets_the_fact_its_effect_kind_declares() {
             expected,
             "{effect_kind:?}"
         );
-        fs::remove_dir_all(path).unwrap();
+        crate::remove_scratch_dir(path);
     }
 }

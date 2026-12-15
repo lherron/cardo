@@ -39,7 +39,7 @@ fn a_correlation_lives_exactly_as_long_as_its_record() {
         store.lookup_correlation(&correlation("c1")).unwrap(),
         Some(second)
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn a_correlation_part_over_one_kib_is_refused_before_the_first_append() {
         record("caller:a", crate::now_ms(), 0, Some(correlation(&exact))),
         ActionStatus::Proposed,
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 // Spec §3.1: past 90% of the cap a pass takes from the largest holder,
@@ -198,5 +198,5 @@ fn pressure_takes_from_the_largest_holder_and_never_from_in_flight() {
     assert_eq!(stats.evictions.deferred, 2);
     assert_eq!(stats.evictions.outcome_uncertain, 1);
     assert_eq!((stats.in_flight, stats.parked, stats.finished), (5, 1, 0));
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }

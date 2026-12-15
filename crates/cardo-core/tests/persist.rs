@@ -415,5 +415,11 @@ fn a_lock_sweep_removes_only_old_locks_nobody_holds() {
     assert!(held_path.exists(), "a held lock stays");
     assert!(young.exists(), "a young lock stays");
     assert!(other.exists(), "only .lock files are swept");
-    assert!(held.try_lock().is_ok(), "the holder still holds its lock");
+    // A second open of the file cannot take it. (Re-locking the holder's own
+    // handle is no test: Windows refuses it, Unix allows it.)
+    assert!(
+        fs::File::open(&held_path).unwrap().try_lock().is_err(),
+        "the holder still holds its lock"
+    );
+    drop(held);
 }

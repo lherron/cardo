@@ -125,7 +125,9 @@ impl Conn {
                 }
                 None => None,
             };
-            self.stream.set_read_timeout(wait)?;
+            // On the reader's own handle: on Windows a cloned socket does not
+            // share the original's receive timeout.
+            self.reader.get_ref().set_read_timeout(wait)?;
             let before = self.pending.len();
             match self.reader.read_until(b'\n', &mut self.pending) {
                 Ok(0) if self.pending.len() == before => {

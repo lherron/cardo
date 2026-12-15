@@ -42,7 +42,7 @@ fn event_pressure_coalesces_with_durable_gap_and_terminal() {
             .iter()
             .any(|event| matches!(event, HostEvent::Gap { .. }))
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 struct UniqueOversizedEffectProvider(AtomicUsize);
@@ -99,7 +99,7 @@ fn each_record_carries_its_own_transition_log() {
     assert_eq!(reopened.history(&record.action_id).unwrap(), log);
     let never = ActionId::parse("action:never-known").unwrap();
     assert!(reopened.history(&never).unwrap().is_empty());
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 // cardo-agent v1 §3.4: a finished or DeliveryPending record is retired a week
@@ -153,7 +153,7 @@ fn an_aged_captured_action_is_unknown_and_its_capture_goes_with_it() {
     assert_eq!(stats.evictions.age, 1);
     assert_eq!(stats.evictions.delivery_pending, 1);
     assert_eq!(stats.parked, 1);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 // cardo-agent v1 §3.5: the host-event journal is a ring of the newest events,
@@ -190,5 +190,5 @@ fn the_host_event_journal_keeps_the_newest_events_and_continues_its_sequence() {
     assert_eq!(kept, (16..=25).collect::<Vec<_>>());
     drop(store);
     assert_eq!(SqliteActionStore::open(&path).next_event_sequence(), 26);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }

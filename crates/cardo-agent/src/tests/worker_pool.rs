@@ -122,7 +122,7 @@ fn bounded_pool_keeps_controls_responsive_and_permits_recycle() {
         assert_eq!(receipt.wait().unwrap().status, ActionStatus::Delivered);
     }
     assert_eq!(recycled.wait().unwrap().status, ActionStatus::Delivered);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 /// A held provider with a counted release gate.  Each released provider call
@@ -287,7 +287,7 @@ fn dropping_waiters_keeps_accepted_commands_at_capacity_until_terminal() {
     }
     drop(client);
     std::thread::sleep(Duration::from_millis(50));
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -372,7 +372,7 @@ fn last_client_shutdown_joins_workers_without_replacement() {
         HOST_SERVICE_WORKERS,
         "orderly close never replaces a normal receiver-close worker"
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 /// A provider that stalls one named action while letting all others through,
@@ -464,7 +464,7 @@ fn independent_work_completes_while_one_dispatch_is_held() {
     condition.notify_all();
     assert_eq!(held.wait().unwrap().status, ActionStatus::Delivered);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 /// A provider that panics a bounded number of times before succeeding, so
@@ -543,7 +543,7 @@ fn provider_panic_terminalizes_uncertain_and_stays_reconcilable() {
     let reconciled = host.reconcile_uncertain(&record.action_id).unwrap();
     assert_eq!(reconciled.status, ActionStatus::OutcomeUncertain);
     assert!(reconciled.reconciliation.is_some());
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -566,7 +566,7 @@ fn panicking_service_worker_survives_and_later_work_succeeds() {
         .unwrap();
     assert_eq!(recovered.wait().unwrap().status, ActionStatus::Delivered);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -608,7 +608,7 @@ fn lost_worker_resolves_waiter_honestly_and_pool_recovers() {
         .unwrap();
     assert_eq!(recovered.wait().unwrap().status, ActionStatus::Delivered);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -663,5 +663,5 @@ fn worker_loss_during_last_client_shutdown_still_resolves_honestly() {
         HOST_COMMAND_CAPACITY,
         "worker-loss resolution releases the command permit exactly once"
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }

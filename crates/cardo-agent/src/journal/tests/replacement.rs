@@ -74,7 +74,7 @@ fn a_store_error_replaces_the_file_and_the_next_call_proceeds() {
         std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
         fs::set_permissions(&host, permissions).unwrap();
     }
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 // Spec §3.2/§3.7: at start, an unopenable file or one in another format is
@@ -130,7 +130,7 @@ fn a_corrupt_or_old_format_file_is_set_aside_at_start() {
             .replacements
             .is_empty()
     );
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
 
 #[test]
@@ -156,5 +156,5 @@ fn only_the_newest_three_broken_files_are_kept() {
         .count();
     assert_eq!(broken, BROKEN_KEPT);
     assert_eq!(store.stats().replacements.len(), 5);
-    fs::remove_dir_all(path).unwrap();
+    crate::remove_scratch_dir(path);
 }
