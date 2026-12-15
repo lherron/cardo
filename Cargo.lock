@@ -84,6 +84,7 @@ version = "0.1.0"
 dependencies = [
  "cardo-core",
  "cardo-execution",
+ "cardo-local",
  "cardo-runtime",
  "cardo-store",
  "crossbeam-channel",
@@ -105,6 +106,7 @@ dependencies = [
  "cardo-client",
  "cardo-core",
  "cardo-execution",
+ "cardo-local",
  "cardo-runtime",
  "crossbeam-channel",
  "libc",
@@ -171,6 +173,7 @@ dependencies = [
  "cardo-app",
  "cardo-core",
  "cardo-execution",
+ "cardo-local",
  "cardo-runtime",
  "cardo-store",
  "crossbeam-channel",
@@ -201,6 +204,7 @@ name = "cardo-runtime-tokio"
 version = "0.1.0"
 dependencies = [
  "cardo-core",
+ "cardo-local",
  "cardo-runtime",
  "cardo-store",
  "crossbeam-channel",

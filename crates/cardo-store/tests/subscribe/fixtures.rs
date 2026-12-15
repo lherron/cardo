@@ -213,11 +213,13 @@ pub(super) fn spec(consumer: &str) -> Cursored {
     }
 }
 
-/// Dies by SIGKILL, as a crash would.
+/// Dies by SIGKILL (on Windows, `taskkill /F`), as a crash would.
 fn sigkill_self() -> ! {
-    let _ = Command::new("kill")
-        .args(["-KILL", &std::process::id().to_string()])
-        .status();
+    let pid = std::process::id().to_string();
+    #[cfg(unix)]
+    let _ = Command::new("kill").args(["-KILL", &pid]).status();
+    #[cfg(windows)]
+    let _ = Command::new("taskkill").args(["/F", "/PID", &pid]).status();
     loop {
         std::thread::sleep(Duration::from_secs(1));
     }

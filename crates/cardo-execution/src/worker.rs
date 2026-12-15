@@ -812,6 +812,9 @@ pub fn component_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+#[cfg(windows)]
+pub(crate) use crate::containment::kill;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -864,6 +867,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(windows)]
-pub(crate) use crate::containment::kill;

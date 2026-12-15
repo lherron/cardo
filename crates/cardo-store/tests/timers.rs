@@ -2,7 +2,6 @@ use cardo_store::timers::{self, Driver, Fire, Scheduler, Timer};
 use cardo_store::{Migration, Migrations, Mode, Step, schema};
 use rusqlite::{Connection, OpenFlags, params};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -152,7 +151,10 @@ fn kill_after(mode: &str, path: &Path, line: &str) {
     assert_eq!(lines.next().as_deref(), Some(line), "{mode} child");
     child.kill().unwrap();
     let status = child.wait().unwrap();
-    assert_eq!(status.signal(), Some(9), "{mode} child died by SIGKILL");
+    assert!(
+        died_by_kill(status),
+        "{mode} child died by SIGKILL: {status}"
+    );
 }
 
 /// Runs a `fire` child to exit and returns how many timers it fired.
@@ -479,4 +481,14 @@ fn every_call_refuses_schema_behind_until_the_set_is_applied() {
         .collect();
     expected.push(("product".into(), 1));
     assert_eq!(ledger, expected);
+}
+
+/// A forced kill: SIGKILL on Unix; on Windows, TerminateProcess with exit
+/// code 1 (`Child::kill`, `taskkill /F`).
+fn died_by_kill(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    let killed = std::os::unix::process::ExitStatusExt::signal(&status) == Some(9);
+    #[cfg(windows)]
+    let killed = status.code() == Some(1);
+    killed
 }

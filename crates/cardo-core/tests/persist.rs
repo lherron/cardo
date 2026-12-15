@@ -8,7 +8,6 @@ use cardo_core::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -259,11 +258,16 @@ fn a_failed_write_leaves_the_destination_unchanged() {
     assert_eq!(fs::read(blocked.join("inside")).unwrap(), b"kept");
 
     // Temp creation failure (the write-error path, as disk full takes).
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
-    let refused = write_durable(&path, b"new");
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(refused.is_err());
-    assert_eq!(fs::read(&path).unwrap(), b"old");
+    // A mode-0555 directory refuses new files only under Unix permissions.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let refused = write_durable(&path, b"new");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(refused.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
 
     let mut names: Vec<_> = fs::read_dir(&dir)
         .unwrap()
@@ -350,14 +354,19 @@ fn per_commit_writes_before_the_swap_and_refuses_on_failure() {
 
 /// A graph's lock lives in cardo's per-user lock directory, keyed by the
 /// normalized path, so opening a graph leaves nothing beside it, and two
-/// spellings of one file (here through a symlinked directory) share it.
+/// spellings of one file (here through a symlinked directory; on Windows,
+/// whose symlinks need privilege, the directory's name in another case) share it.
 #[test]
 fn a_graph_lock_leaves_nothing_beside_the_graph_and_excludes_every_spelling() {
     let dir = dir();
     let real = dir.join("real");
     fs::create_dir_all(&real).unwrap();
+    #[cfg(unix)]
     let alias = dir.join("alias");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&real, &alias).unwrap();
+    #[cfg(windows)]
+    let alias = dir.join("REAL");
     let graph = real.join("drawing.arris.json");
     fs::write(&graph, "{}").unwrap();
 

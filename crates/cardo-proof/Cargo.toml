@@ -29,3 +29,6 @@ im.workspace = true
 nonvisual-domain = { path = "../nonvisual-domain" }
 rusqlite.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+cardo-local = { path = "../cardo-local" }

@@ -9,7 +9,6 @@ use cardo_core::{
     Registry,
 };
 use serde_json::json;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -138,7 +137,10 @@ fn kill_at(step: &str, path: &Path) {
     };
     child.kill().unwrap();
     let status = child.wait().unwrap();
-    assert_eq!(status.signal(), Some(9), "{paused}: child ended by SIGKILL");
+    assert!(
+        died_by_kill(status),
+        "{paused}: child ended by SIGKILL: {status}"
+    );
     fs::remove_file(&marker).unwrap();
     eprintln!(
         "child {} paused at {paused} -> SIGKILL ({status})",
@@ -192,4 +194,14 @@ fn a_killed_write_reopens_as_the_old_or_the_new_revision() {
     // The leftover temp from a kill before rename is removed by the next write.
     persist::save(&persist::load(&path, &format()).unwrap(), &path, &format()).unwrap();
     assert_eq!(temps(&dir), 0);
+}
+
+/// A forced kill: SIGKILL on Unix; on Windows, TerminateProcess with exit
+/// code 1 (`Child::kill`, `taskkill /F`).
+fn died_by_kill(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    let killed = std::os::unix::process::ExitStatusExt::signal(&status) == Some(9);
+    #[cfg(windows)]
+    let killed = status.code() == Some(1);
+    killed
 }

@@ -45,7 +45,7 @@ def closure(root_id: str, nodes: dict) -> set[str]:
 
 def check_graph(errors: list[str]) -> None:
     data = json.loads(
-        subprocess.check_output(["cargo", "metadata", "--format-version", "1"], cwd=ROOT, text=True)
+        subprocess.check_output(["cargo", "metadata", "--format-version", "1"], cwd=ROOT, encoding="utf-8")
     )
     packages = {package["id"]: package for package in data["packages"]}
     by_name = {package["name"]: package for package in data["packages"] if package["source"] is None}
@@ -76,7 +76,7 @@ def check_graph(errors: list[str]) -> None:
 def check_sources(errors: list[str]) -> None:
     for crate in AGENT_CRATES:
         for path in sorted((ROOT / "crates" / crate).rglob("*.rs")):
-            for number, line in enumerate(path.read_text().splitlines(), 1):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 code = line.split("//", 1)[0]
                 match = FORBIDDEN_PATH.search(code)
                 if match:

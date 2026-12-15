@@ -9,6 +9,11 @@
 rbuild := `command -v rbuild || echo scripts/rbuild-local.sh`
 mac_debug := "target/aarch64-apple-darwin/debug"
 mac_release := "target/aarch64-apple-darwin/release"
+# Where the install recipes put binaries: ~/.cargo, with forward slashes so
+# the recipe shell (Git Bash on Windows) reads the path as written.
+cargo_prefix := replace(home_directory(), '\', '/') / ".cargo"
+# The four named lints are present in the extracted Arris source; all others remain denied.
+clippy_allow := "-A clippy::large_enum_variant -A clippy::type_complexity -A clippy::single_match -A clippy::cloned_ref_to_slice_refs"
 
 # List available recipes.
 default:
@@ -18,17 +23,39 @@ default:
 verify: check
 
 # Check architecture boundaries, formatting, lints, tests, and dependencies.
-check: check-windows
-    python3 scripts/check_layering.py
-    python3 scripts/check_graph_adoption.py
-    python3 scripts/check_agent_boundary.py
-    cargo fmt --check
-    # The four named lints are present in the extracted Arris source; all others remain denied.
-    {{rbuild}} cargo clippy --workspace --all-targets -- -D warnings -A clippy::large_enum_variant -A clippy::type_complexity -A clippy::single_match -A clippy::cloned_ref_to_slice_refs
+[unix]
+check: check-windows _check-source
+    {{rbuild}} cargo clippy --workspace --all-targets -- -D warnings {{clippy_allow}}
     # nextest runs the test binaries at once (cargo test runs them one after
     # another); it skips doc tests, so cargo test --doc runs those.
     {{rbuild}} bash -c 'export CARDO_PROOF_PYTHON="$(command -v python3)" CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"; cargo nextest run --workspace --locked && exec cargo test --doc --workspace --locked'
     cargo machete
+
+# The same gate built and run natively on a Windows node (alphawin), with
+# no rbuild or cargo-xwin: clippy and the tests already cover the MSVC target.
+# Needs the MSVC Build Tools, cargo-nextest and cargo-machete (AGENTS.md).
+
+# Check architecture boundaries, formatting, lints, tests, and dependencies.
+[windows]
+check: _check-source
+    cargo clippy --workspace --all-targets -- -D warnings {{clippy_allow}}
+    # The proof hosts start the real interpreter, not uv's python3 trampoline,
+    # and take Windows paths.
+    export CARDO_PROOF_PYTHON="$(python3 -c 'import sys; print(sys.executable)')" CARDO_PROOF_PACKAGE_DIR="$(cygpath -w "$PWD/crates/cardo-execution/python")"; cargo nextest run --workspace --locked && cargo test --doc --workspace --locked
+    cargo machete
+
+# Architecture boundaries and formatting: no build, the same on every platform.
+_check-source:
+    python3 scripts/check_layering.py
+    python3 scripts/check_graph_adoption.py
+    python3 scripts/check_agent_boundary.py
+    cargo fmt --check
+
+# `cardo --version` names the lattice tag; rbuild's build host has the
+# commit but not the tags, so the tag goes with the tree (build.rs).
+_lattice-describe:
+    printf '%s\n%s\n' "$(git describe --tags --match 'lattice-v*' 2>/dev/null || echo unknown)" "$(git rev-parse HEAD)" > crates/cardo-cli/lattice-describe.new
+    cmp -s crates/cardo-cli/lattice-describe.new crates/cardo-cli/lattice-describe && rm crates/cardo-cli/lattice-describe.new || mv crates/cardo-cli/lattice-describe.new crates/cardo-cli/lattice-describe
 
 # Install what this repo ships: the cardo CLI, the proof driver, and
 # cardo-ui, the UI kernel Loggia starts from ~/.cargo/bin. A running
@@ -43,11 +70,8 @@ install: install-cli install-proof install-ui
 # and `cardo serve DIR`'s pinned interpreter (T-13541).
 
 # Install the CLI, Python interpreter environment, and wire conformance suite.
-install-cli prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
-    # `cardo --version` names the lattice tag; rbuild's build host has the
-    # commit but not the tags, so the tag goes with the tree (build.rs).
-    printf '%s\n%s\n' "$(git describe --tags --match 'lattice-v*' 2>/dev/null || echo unknown)" "$(git rev-parse HEAD)" > crates/cardo-cli/lattice-describe.new
-    cmp -s crates/cardo-cli/lattice-describe.new crates/cardo-cli/lattice-describe && rm crates/cardo-cli/lattice-describe.new || mv crates/cardo-cli/lattice-describe.new crates/cardo-cli/lattice-describe
+[unix]
+install-cli prefix=cargo_prefix python=`command -v python3`: _lattice-describe
     {{rbuild}} --mac --pull {{mac_release}}/cardo cargo build --release --locked -p cardo-cli
     install -d {{prefix}}/bin {{prefix}}/lib/cardo/conformance
     install -m 0755 {{mac_release}}/cardo {{prefix}}/bin/cardo
@@ -58,13 +82,26 @@ install-cli prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
     # The suite reads its version from the workspace manifest above it.
     install -m 0644 Cargo.toml {{prefix}}/lib/cardo/Cargo.toml
 
+# Windows builds here; the interpreter pin is the real python.exe behind uv's
+# python3 trampoline. A running cardo.exe holds its file: stop it first.
+
+# Install the CLI, Python interpreter environment, and wire conformance suite.
+[windows]
+install-cli prefix=cargo_prefix python=`python3 -c 'import sys; print(sys.executable)'`: _lattice-describe
+    cargo build --release --locked -p cardo-cli
+    install -d '{{prefix}}/bin' '{{prefix}}/lib/cardo/conformance'
+    install -m 0755 target/release/cardo.exe '{{prefix}}/bin/cardo.exe'
+    '{{prefix}}/bin/cardo.exe' install-python '{{prefix}}/lib/cardo' '{{python}}'
+    install -m 0644 conformance/*.py '{{prefix}}/lib/cardo/conformance/'
+    install -m 0644 Cargo.toml '{{prefix}}/lib/cardo/Cargo.toml'
+
 # Bring this node's checkout to origin/main and reinstall the CLI (T-13600).
 # A node's Mable seat runs it when cardo's pin moves for the products (`just
 # node-update ~/.local` to install elsewhere; arguments are positional); nothing
 # triggers it automatically. Refuses a dirty tree and a main that has diverged.
 
 # Fast-forward this node to origin/main and reinstall the CLI.
-node-update prefix=(env_var('HOME') / ".cargo"):
+node-update prefix=cargo_prefix:
     #!/usr/bin/env bash
     set -euo pipefail
     if [ -n "$(git status --porcelain)" ]; then
@@ -79,17 +116,34 @@ node-update prefix=(env_var('HOME') / ".cargo"):
     echo "node-update: installed cardo $(git log -1 --oneline) at {{prefix}}/bin/cardo"
 
 # Install the end-to-end proof driver (T-08887); run it as `cardo-proof [--out DIR]`.
-install-proof prefix=(env_var('HOME') / ".cargo") python=`command -v python3`:
+[unix]
+install-proof prefix=cargo_prefix python=`command -v python3`:
     {{rbuild}} --mac --pull {{mac_release}}/cardo-proof cargo build --release --locked -p cardo-proof
     install -d {{prefix}}/bin
     install -m 0755 {{mac_release}}/cardo-proof {{prefix}}/bin/cardo-proof
     {{prefix}}/bin/cardo-proof install-python {{prefix}}/lib/cardo-proof {{python}}
 
+# Install the end-to-end proof driver (T-08887); run it as `cardo-proof [--out DIR]`.
+[windows]
+install-proof prefix=cargo_prefix python=`python3 -c 'import sys; print(sys.executable)'`:
+    cargo build --release --locked -p cardo-proof
+    install -d '{{prefix}}/bin'
+    install -m 0755 target/release/cardo-proof.exe '{{prefix}}/bin/cardo-proof.exe'
+    '{{prefix}}/bin/cardo-proof.exe' install-python '{{prefix}}/lib/cardo-proof' '{{python}}'
+
 # Install the protocol 3 UI reference app beside cardo-proof.
-install-ui prefix=(env_var('HOME') / ".cargo"):
+[unix]
+install-ui prefix=cargo_prefix:
     {{rbuild}} --mac --pull {{mac_release}}/cardo-ui cargo build --release --locked -p cardo-ui
     install -d {{prefix}}/bin
     install -m 0755 {{mac_release}}/cardo-ui {{prefix}}/bin/cardo-ui
+
+# Install the protocol 3 UI reference app beside cardo-proof.
+[windows]
+install-ui prefix=cargo_prefix:
+    cargo build --release --locked -p cardo-ui
+    install -d '{{prefix}}/bin'
+    install -m 0755 target/release/cardo-ui.exe '{{prefix}}/bin/cardo-ui.exe'
 
 # Grade the reference hosts on protocol 3 (docs/cardo-wire-v3.md) and the
 # cardo-agent effect wire (docs/cardo-agent-v1.md §3.6). Each red leg

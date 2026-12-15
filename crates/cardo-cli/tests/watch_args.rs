@@ -5,10 +5,10 @@
 //! socket's single-instance lock, and a listener that records the one
 //! request it is sent and answers it with a snapshot.
 use cardo_app::record::{lock_path, record_path};
+use cardo_local::LocalListener;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -31,7 +31,7 @@ fn fake_kernel(name: &str) -> (PathBuf, File, mpsc::Receiver<Value>) {
         .to_string(),
     )
     .unwrap();
-    let listener = UnixListener::bind(&socket).unwrap();
+    let listener = LocalListener::bind(&socket).unwrap();
     let (seen, requests) = mpsc::channel();
     // One thread per connection: the CLI's session holds its own
     // connection open while `watch` subscribes on another.

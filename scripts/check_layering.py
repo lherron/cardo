@@ -24,7 +24,7 @@ ALLOWED = {
 def main() -> int:
     metadata = json.loads(
         subprocess.check_output(
-            ["cargo", "metadata", "--no-deps", "--format-version", "1"], text=True
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"], encoding="utf-8"
         )
     )
     packages = {package["name"]: package for package in metadata["packages"]}

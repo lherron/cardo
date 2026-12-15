@@ -50,26 +50,30 @@ fn a_store_error_replaces_the_file_and_the_next_call_proceeds() {
     assert_eq!(count, 1, "the set-aside file stays readable");
 
     // No file can be created in the directory: the store moves to
-    // memory and keeps taking writes.
-    let host = path.join("host");
-    let mut permissions = fs::metadata(&host).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o555);
-    fs::set_permissions(&host, permissions.clone()).unwrap();
-    store.break_for_test();
-    assert!(store.append(record("caller:a", now, 0, None)).is_err());
-    let in_memory = put(
-        &mut store,
-        record("caller:a", now, 0, None),
-        ActionStatus::Refused,
-    );
-    assert!(store.inspect(&in_memory).unwrap().is_some());
-    let stats = store.stats();
-    assert_eq!(stats.durability, JournalDurability::Memory);
-    assert_eq!(stats.cap_bytes, MEMORY_JOURNAL_LIMIT);
-    assert_eq!(stats.replacements.len(), 2);
-    assert_eq!(stats.replacements[1].set_aside, None);
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-    fs::set_permissions(&host, permissions).unwrap();
+    // memory and keeps taking writes. Mode 0555 refuses new files only
+    // under Unix permissions.
+    #[cfg(unix)]
+    {
+        let host = path.join("host");
+        let mut permissions = fs::metadata(&host).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o555);
+        fs::set_permissions(&host, permissions.clone()).unwrap();
+        store.break_for_test();
+        assert!(store.append(record("caller:a", now, 0, None)).is_err());
+        let in_memory = put(
+            &mut store,
+            record("caller:a", now, 0, None),
+            ActionStatus::Refused,
+        );
+        assert!(store.inspect(&in_memory).unwrap().is_some());
+        let stats = store.stats();
+        assert_eq!(stats.durability, JournalDurability::Memory);
+        assert_eq!(stats.cap_bytes, MEMORY_JOURNAL_LIMIT);
+        assert_eq!(stats.replacements.len(), 2);
+        assert_eq!(stats.replacements[1].set_aside, None);
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        fs::set_permissions(&host, permissions).unwrap();
+    }
     fs::remove_dir_all(path).unwrap();
 }
 

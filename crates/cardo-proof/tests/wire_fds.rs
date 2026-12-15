@@ -2,6 +2,7 @@
 //! back when the connection ends, with no further accept (T-12170). Counts
 //! the descriptors of a real `cardo-proof serve` child, single-owner and
 //! routed, across every way a connection is held or let go.
+#![cfg(unix)]
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};

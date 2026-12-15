@@ -4,12 +4,12 @@
 
 use cardo_app::record::State;
 use cardo_app::{App, Call, Context, Failure, Service, Unfenced};
+use cardo_local::LocalStream;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 
 fn call(socket: &std::path::Path, op: &str, args: Value) -> Value {
-    let mut stream = UnixStream::connect(socket).expect("connect");
+    let mut stream = LocalStream::connect(socket).expect("connect");
     writeln!(stream, "{}", json!({"id": 1, "op": op, "args": args})).unwrap();
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).unwrap();

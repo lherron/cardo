@@ -400,8 +400,8 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
     owner.join().expect("owner joins");
 }
 
-/// A graph whose save path is spelled through a symlinked root, under a
-/// directory its open creates, saves to its own backing without refusing
+/// A graph whose save path is spelled through a symlinked root (on Windows,
+/// the root's name in another case), under a directory its open creates, saves to its own backing without refusing
 /// its own lock (wire v3 §8.1.2: one normalized identity, no self-conflict).
 #[test]
 fn explicit_save_under_aliased_root_saves_to_own_backing() {
@@ -410,8 +410,12 @@ fn explicit_save_under_aliased_root_saves_to_own_backing() {
         .unwrap()
         .join(format!("cardo-alias-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&real).unwrap();
+    #[cfg(unix)]
     let alias = real.with_extension("alias");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&real, &alias).unwrap();
+    #[cfg(windows)]
+    let alias = real.with_file_name(real.file_name().unwrap().to_string_lossy().to_uppercase());
     let path = alias.join("owners/a/world.doms.json");
     let adapter = CoreAdapter::<CoreRules>::new(
         || CoreRules,

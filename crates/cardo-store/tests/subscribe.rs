@@ -22,7 +22,6 @@ use cardo_store::{Cursor, Mode, schema};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -129,10 +128,9 @@ fn f0_a_sigkilled_child_mid_batch_is_redelivered_exactly_once() {
     let path = store_path(&dir);
     let (conn, hub) = history(&dir, 60);
     let status = run_child("f0-kill", &dir);
-    assert_eq!(
-        status.signal(),
-        Some(9),
-        "the child died by SIGKILL mid-batch"
+    assert!(
+        died_by_kill(status),
+        "the child died by SIGKILL mid-batch: {status}"
     );
     // Two batches committed before the kill; the third rolled back with it.
     assert_eq!(handled_seqs(&conn, "projector").len(), 20);
@@ -623,10 +621,9 @@ fn f1_kill_after_perform_redelivers_without_a_second_attempt() {
     let seqs = existing(&conn, ORDERS, 0);
     let killed = key(&conn, seqs[0]);
     let status = run_child("f1-land-then-die", &dir);
-    assert_eq!(
-        status.signal(),
-        Some(9),
-        "the child died by SIGKILL after its perform"
+    assert!(
+        died_by_kill(status),
+        "the child died by SIGKILL after its perform: {status}"
     );
     assert_eq!(effects(&target, &killed), 1);
     let handle = external_in_process(&dir, &hub, vec![]);
@@ -653,10 +650,9 @@ fn f1_kill_before_perform_performs_once() {
     let (conn, hub) = history(&dir, 3);
     let killed = key(&conn, existing(&conn, ORDERS, 0)[0]);
     let status = run_child("f1-die-before", &dir);
-    assert_eq!(
-        status.signal(),
-        Some(9),
-        "the child died by SIGKILL before its perform"
+    assert!(
+        died_by_kill(status),
+        "the child died by SIGKILL before its perform: {status}"
     );
     assert_eq!(intent_state(&conn, &killed), Some(IntentState::InFlight));
     assert_eq!(attempts(&target, &killed), 0);
@@ -703,10 +699,9 @@ fn f1_reconciler_killed_between_rearm_and_perform_performs_at_most_once_more() {
     let (conn, hub) = history(&dir, 1);
     let lost = key(&conn, existing(&conn, ORDERS, 0)[0]);
     let status = run_child("f1-reconciler-dies", &dir);
-    assert_eq!(
-        status.signal(),
-        Some(9),
-        "the child died by SIGKILL in its reconciler"
+    assert!(
+        died_by_kill(status),
+        "the child died by SIGKILL in its reconciler: {status}"
     );
     let before = attempts(&target, &lost);
     assert_eq!((before, effects(&target, &lost)), (1, 0));
@@ -723,4 +718,14 @@ fn f1_reconciler_killed_between_rearm_and_perform_performs_at_most_once_more() {
         "F1 fourth run: the next pass finds the row in flight and performs at most once more"
     );
     assert_eq!(handle.stop().uncertain.redone, 1);
+}
+
+/// A forced kill: SIGKILL on Unix; on Windows, TerminateProcess with exit
+/// code 1 (`Child::kill`, `taskkill /F`).
+fn died_by_kill(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    let killed = std::os::unix::process::ExitStatusExt::signal(&status) == Some(9);
+    #[cfg(windows)]
+    let killed = status.code() == Some(1);
+    killed
 }

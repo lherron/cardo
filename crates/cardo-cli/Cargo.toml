@@ -22,3 +22,6 @@ serde.workspace = true
 rusqlite.workspace = true
 crossbeam-channel.workspace = true
 libc = "0.2"
+
+[dev-dependencies]
+cardo-local = { path = "../cardo-local" }

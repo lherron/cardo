@@ -481,7 +481,7 @@ fn a_wire_task_stops_from_async_code_and_closes_its_connections() {
     runtime().block_on(async {
         let task = spawn_wire(server);
         let mut subscribed =
-            BufReader::new(std::os::unix::net::UnixStream::connect(&socket).expect("connect"));
+            BufReader::new(cardo_local::LocalStream::connect(&socket).expect("connect"));
         writeln!(
             subscribed.get_mut(),
             "{}",

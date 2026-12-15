@@ -8,17 +8,17 @@ core = Path("crates/cardo-core/src")
 nonvisual_src = Path("crates/nonvisual-domain/src")
 # Production code only: the execution tests take revisions as parameters.
 nonvisual = "\n".join(
-    path.read_text().split("#[cfg(test)]")[0] for path in sorted(nonvisual_src.rglob("*.rs"))
+    path.read_text(encoding="utf-8").split("#[cfg(test)]")[0] for path in sorted(nonvisual_src.rglob("*.rs"))
 )
 errors = []
 for path in core.rglob("*.rs"):
-    if re.search(r"pub\s+trait\s+DomainModel\b|struct\s+(Document|Graph)\s*<\s*\w+\s*:\s*DomainModel", path.read_text()):
+    if re.search(r"pub\s+trait\s+DomainModel\b|struct\s+(Document|Graph)\s*<\s*\w+\s*:\s*DomainModel", path.read_text(encoding="utf-8")):
         errors.append(f"legacy core graph model in {path}")
 # The Graph guard is the one owner of a graph's data, and only it installs.
-guard = (core / "graph.rs").read_text()
+guard = (core / "graph.rs").read_text(encoding="utf-8")
 if not re.search(r"pub\s+struct\s+Graph<D: Rules>\s*\{[^}]*\bgraph_data:\s*GraphData,", guard):
     errors.append("cardo-core Graph guard does not own a GraphData")
-if re.search(r"pub\s+fn\s+(install|restore)\b", (core / "graph_data.rs").read_text()):
+if re.search(r"pub\s+fn\s+(install|restore)\b", (core / "graph_data.rs").read_text(encoding="utf-8")):
     errors.append("graph data swap is public; only the Graph guard may install")
 
 # Nonvisual is cardo Rules over Graph<NonvisualRules>, and it keeps no
@@ -46,7 +46,7 @@ AGENT_TOOL_SCHEMAS = {Path("crates/cardo-proof/src/agent_serve.rs")}
 for path in sorted(Path("crates").glob("*/src/**/*.rs")):
     if path.parts[1].startswith("cardo-agent") or path in AGENT_TOOL_SCHEMAS:
         continue
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     if re.search(r'"oneOf"|"additionalProperties"|validate_result_against_schema', text):
         errors.append(f"second (JSON Schema) schema system in {path}")
 

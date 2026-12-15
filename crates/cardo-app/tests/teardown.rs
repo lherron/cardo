@@ -2,6 +2,7 @@
 //! itself as a host serving a real socket, and the parent SIGTERMs it.
 //! A clean owner exits 0 and leaves no socket; an owner whose lifecycle
 //! join never returns trips the watchdog and exits 1 naming the reason.
+#![cfg(unix)]
 
 use cardo_app::parts::{Idle, Limits, NoWork};
 use cardo_app::process::{Shutdown, ready_line};

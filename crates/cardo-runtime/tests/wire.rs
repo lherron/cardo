@@ -4,6 +4,7 @@ use cardo_core::graph::{CoreEdit, CoreRules, Rules};
 use cardo_core::graph_data::{Candidate, Changes, GraphData};
 use cardo_core::schema::{ObjectSchema, Schema};
 use cardo_core::{Format, OperationDeclaration, OperationKind, ProviderDeclarations};
+use cardo_local::LocalStream;
 use cardo_runtime::core_adapter::{CoreAdapter, OperationBinding, OperationResult};
 use cardo_runtime::service::*;
 use cardo_runtime::wire3 as wire;
@@ -12,7 +13,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::num::NonZeroUsize;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -214,7 +214,7 @@ fn host() -> (RuntimeOwner, KernelClient) {
     (owner, client)
 }
 
-fn ask(connection: &mut BufReader<UnixStream>, op: &str, args: Value) -> Value {
+fn ask(connection: &mut BufReader<LocalStream>, op: &str, args: Value) -> Value {
     let line = json!({"id": op, "op": op, "args": args});
     writeln!(connection.get_mut(), "{line}").expect("write request");
     let mut answer = String::new();
@@ -232,7 +232,7 @@ fn a_hooked_op_without_a_target_runs_at_current_and_nothing_else_changes() {
         .expect("bind")
         .with_current(|op| (op == "demo.hooked").then(|| "one".to_string()));
     std::thread::spawn(move || server.run());
-    let mut connection = BufReader::new(UnixStream::connect(&socket).expect("connect"));
+    let mut connection = BufReader::new(LocalStream::connect(&socket).expect("connect"));
 
     // The hook fills in the target the client left out.
     let answer = ask(&mut connection, "demo.hooked", json!({}));
@@ -268,10 +268,10 @@ fn a_stop_closes_the_socket_and_every_connection_and_run_returns() {
     let run = std::thread::spawn(move || server.run());
 
     // One idle connection and one subscribed connection are both open.
-    let mut idle = BufReader::new(UnixStream::connect(&socket).expect("connect"));
+    let mut idle = BufReader::new(LocalStream::connect(&socket).expect("connect"));
     let answer = ask(&mut idle, "demo.hooked", json!({}));
     assert_eq!(answer["ok"], json!(true), "{answer}");
-    let mut subscribed = BufReader::new(UnixStream::connect(&socket).expect("connect"));
+    let mut subscribed = BufReader::new(LocalStream::connect(&socket).expect("connect"));
     let answer = ask(&mut subscribed, "events.subscribe", json!({}));
     assert_eq!(answer["ok"], json!(true), "{answer}");
 
@@ -285,7 +285,7 @@ fn a_stop_closes_the_socket_and_every_connection_and_run_returns() {
         assert_eq!(connection.read_line(&mut rest).expect("read"), 0, "{rest}");
     }
     assert!(!socket.exists(), "socket file left behind");
-    assert!(UnixStream::connect(&socket).is_err());
+    assert!(LocalStream::connect(&socket).is_err());
     drop(owner);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -303,7 +303,7 @@ fn owner_panic_child() {
     let socket = std::path::Path::new(&dir).join("s.sock");
     let server = wire::bind(client, "demo", &socket).expect("bind protocol 3");
     std::thread::spawn(move || server.run());
-    let mut connection = BufReader::new(UnixStream::connect(&socket).expect("connect"));
+    let mut connection = BufReader::new(LocalStream::connect(&socket).expect("connect"));
     let value = ask(&mut connection, "graph.inspect", json!({"graph": "one"}));
     let args = json!({"target":{"fence":value["result"]["fence"]}});
     writeln!(
@@ -382,13 +382,13 @@ fn malformed_wire_input_never_panics() {
     let server = wire::bind(client.clone(), "demo", &socket).expect("bind");
     std::thread::spawn(move || server.run());
 
-    let mut connection = BufReader::new(UnixStream::connect(&socket).expect("connect"));
+    let mut connection = BufReader::new(LocalStream::connect(&socket).expect("connect"));
     let catalogue = ask(&mut connection, "registry.discover", json!({}));
     let lines = fuzz_lines(&client, &catalogue["result"]);
     assert!(lines.len() > 2000, "{} lines", lines.len());
     for line in &lines {
         restore(&client);
-        let stream = UnixStream::connect(&socket).expect("connect");
+        let stream = LocalStream::connect(&socket).expect("connect");
         stream
             .set_read_timeout(Some(Duration::from_secs(30)))
             .expect("read timeout");
@@ -626,6 +626,7 @@ fn fuzz_lines(client: &KernelClient, discovery: &Value) -> Vec<Vec<u8>> {
 
 /// A kernel socket is owner-only whatever the process umask (Foundry
 /// stage B, T-13727): no group or other bits.
+#[cfg(unix)]
 #[test]
 fn a_kernel_socket_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;

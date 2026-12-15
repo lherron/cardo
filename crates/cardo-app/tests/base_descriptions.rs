@@ -8,12 +8,12 @@ use cardo_app::derived::{ExecutionDomain, RegistryView};
 use cardo_app::{App, StoreMigrations};
 use cardo_core::{Graph, ProviderDeclarations, Refusal};
 use cardo_execution::{ExecutionError, worker::WorkerBackend};
+use cardo_local::LocalStream;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 
 fn discover(socket: &std::path::Path) -> Value {
-    let mut stream = UnixStream::connect(socket).expect("connect");
+    let mut stream = LocalStream::connect(socket).expect("connect");
     writeln!(
         stream,
         "{}",

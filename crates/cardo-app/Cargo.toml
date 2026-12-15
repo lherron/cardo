@@ -21,6 +21,7 @@ sha2.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+cardo-local = { path = "../cardo-local" }
 ui-domain = { path = "../ui-domain" }
 
 [target.'cfg(windows)'.dependencies]

@@ -4,6 +4,7 @@
 
 use cardo_core::Format;
 use cardo_core::graph::{CoreEdit, CoreRules};
+use cardo_local::LocalStream;
 use cardo_runtime::core_adapter::CoreAdapter;
 use cardo_runtime::ledger::LedgerSources;
 use cardo_runtime::service::*;
@@ -15,7 +16,6 @@ use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::num::NonZeroUsize;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -147,8 +147,8 @@ impl Served {
             .unwrap()
     }
 
-    fn subscribe(&self, args: Value) -> (BufReader<UnixStream>, Value) {
-        let mut stream = BufReader::new(UnixStream::connect(&self.socket).unwrap());
+    fn subscribe(&self, args: Value) -> (BufReader<LocalStream>, Value) {
+        let mut stream = BufReader::new(LocalStream::connect(&self.socket).unwrap());
         stream
             .get_ref()
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -162,7 +162,7 @@ impl Served {
 }
 
 /// The next line, or `None` at EOF.
-fn next(stream: &mut BufReader<UnixStream>) -> Option<Value> {
+fn next(stream: &mut BufReader<LocalStream>) -> Option<Value> {
     let mut line = String::new();
     match stream.read_line(&mut line).expect("read a line") {
         0 => None,
@@ -170,7 +170,7 @@ fn next(stream: &mut BufReader<UnixStream>) -> Option<Value> {
     }
 }
 
-fn event(stream: &mut BufReader<UnixStream>) -> Value {
+fn event(stream: &mut BufReader<LocalStream>) -> Value {
     next(stream).expect("an event line")["event"].clone()
 }
 
