@@ -243,6 +243,12 @@ where
             ));
         }
         logger.route_runtime();
+        // Only for a process this app owns, never one that embeds a test host.
+        if process.is_some()
+            && let Some((from, to)) = crate::process::raise_open_file_limit()
+        {
+            logger.info("open_file_limit.raised", json!({"from": from, "to": to}));
+        }
         logger.info(
             "kernel.starting",
             json!({"mount": mount, "pid": std::process::id(), "socket": paths.socket}),

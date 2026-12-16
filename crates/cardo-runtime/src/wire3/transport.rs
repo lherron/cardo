@@ -204,6 +204,9 @@ pub struct WireStop {
 struct Stopping {
     requested: AtomicBool,
     socket: PathBuf,
+    /// Each live connection's socket, by accept order; the connection
+    /// removes its own entry when it ends.
+    open: Arc<Mutex<BTreeMap<u64, Socket>>>,
 }
 
 impl WireStop {
@@ -211,10 +214,21 @@ impl WireStop {
     /// connection, joins their threads and then returns `Ok`; join the
     /// thread that called `run` to wait for that. A blocked `accept` wakes
     /// for neither `O_NONBLOCK` nor `shutdown` on macOS, so this connects
-    /// once to the socket to wake it.
+    /// once to the socket to wake it. With no descriptor left for that, it
+    /// closes the open connections first and tries until one frees.
     pub fn stop(&self) {
-        if !self.stopping.requested.swap(true, Ordering::SeqCst) {
-            let _ = LocalStream::connect(&self.stopping.socket);
+        if self.stopping.requested.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let give_up = std::time::Instant::now() + Duration::from_secs(2);
+        while let Err(failure) = LocalStream::connect(&self.stopping.socket)
+            && cardo_local::out_of_descriptors(&failure)
+            && std::time::Instant::now() < give_up
+        {
+            for socket in lock(&self.stopping.open).values() {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -244,6 +258,7 @@ pub(crate) fn socket_server(
         stop: Arc::new(Stopping {
             requested: AtomicBool::new(false),
             socket: socket.to_path_buf(),
+            open: Arc::default(),
         }),
     })
 }
@@ -294,29 +309,33 @@ impl WireServer {
 
     /// Accepts connections, one thread each, until the listener fails or
     /// [`WireStop::stop`] is called. A failed connection drops only that
-    /// connection; a transient accept failure is skipped; any other listener
-    /// error is returned. On a stop, every open connection is shut down and
+    /// connection; a transient accept failure is skipped; out of descriptors,
+    /// new connections wait until one frees; any other listener error is
+    /// returned. On a stop, every open connection is shut down and
     /// its thread joined before `run` returns.
     pub fn run(self) -> io::Result<()> {
-        // Each live connection's socket, by accept order; the connection
-        // removes its own entry when it ends.
-        let open: Arc<Mutex<BTreeMap<u64, Socket>>> = Arc::default();
+        let open = self.stop.open.clone();
         let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
+        let mut retry = cardo_local::AcceptRetry::default();
         for (accepted, stream) in (0u64..).zip(self.listener.incoming()) {
             if self.stop.requested.load(Ordering::SeqCst) {
                 break;
             }
             let stream = match stream {
                 Ok(stream) => stream,
-                Err(failure)
-                    if matches!(
-                        failure.kind(),
-                        io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
+                Err(failure) => {
+                    let warn = |failure: &io::Error| {
+                        crate::perf::emit_log(json!({
+                            "ts": crate::clock::format_rfc3339(crate::clock::millis(std::time::SystemTime::now())),
+                            "level": "warn", "component": "rpc", "event": "rpc.accept_waiting",
+                            "data": {"listener": "operation", "message": failure.to_string()}
+                        }));
+                    };
+                    if retry.after(&self.listener, &failure, warn) {
+                        continue;
+                    }
+                    return Err(failure);
                 }
-                Err(failure) => return Err(failure),
             };
             let endpoint = self.client.clone().map(|client| Endpoint {
                 client,

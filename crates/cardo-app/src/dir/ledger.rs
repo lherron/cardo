@@ -232,9 +232,26 @@ impl Ledgers {
         let thread = std::thread::Builder::new()
             .name("cardo-directory-ledgers".into())
             .spawn(move || {
+                let mut retry = cardo_runtime::local::AcceptRetry::default();
                 for stream in listener.incoming() {
-                    let Ok(mut stream) = stream else {
-                        break;
+                    let mut stream = match stream {
+                        Ok(stream) => stream,
+                        Err(failure) => {
+                            let log = |event: &str, failure: &std::io::Error| {
+                                cardo_runtime::perf::emit_log(json!({
+                                    "ts": crate::log::now(), "level": "warn",
+                                    "component": "modules", "event": event,
+                                    "data": {"message": failure.to_string()}
+                                }));
+                            };
+                            if retry.after(&listener, &failure, |failure| {
+                                log("ledger.accept_waiting", failure)
+                            }) {
+                                continue;
+                            }
+                            log("ledger.accept_failed", &failure);
+                            break;
+                        }
                     };
                     let mut line = String::new();
                     if BufReader::new(&mut stream).read_line(&mut line).is_err() {
@@ -264,10 +281,11 @@ impl Ledgers {
         };
         let Ok(path) = &self.path else { return };
         // Wake the blocking listener without a timer; an empty request ends it.
+        // A listener this cannot reach is left to end with the process.
         if let Ok(stream) = LocalStream::connect(path) {
             let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = thread.join();
         }
-        let _ = thread.join();
         let _ = std::fs::remove_file(path);
     }
     pub(super) fn config(&self, name: &str) -> Value {

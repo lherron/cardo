@@ -77,20 +77,26 @@ pub fn bind(
 }
 
 impl AgentWireServer {
-    /// Accepts connections, one thread each, until the listener fails.
+    /// Accepts connections, one thread each, until the listener fails. Out of
+    /// descriptors, new connections wait until one frees.
     pub fn run(self) -> io::Result<()> {
+        let mut retry = cardo_local::AcceptRetry::default();
         for stream in self.listener.incoming() {
             let stream = match stream {
                 Ok(stream) => stream,
-                Err(failure)
-                    if matches!(
-                        failure.kind(),
-                        io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
+                Err(failure) => {
+                    let warn = |failure: &io::Error| {
+                        emit_log(json!({
+                            "ts": log_timestamp(),
+                            "level": "warn", "component": "rpc", "event": "rpc.accept_waiting",
+                            "data": {"listener": "effect", "message": failure.to_string()}
+                        }));
+                    };
+                    if retry.after(&self.listener, &failure, warn) {
+                        continue;
+                    }
+                    return Err(failure);
                 }
-                Err(failure) => return Err(failure),
             };
             let hosts = self.hosts.clone();
             std::thread::spawn(move || connection(stream, &hosts));

@@ -41,6 +41,39 @@ pub(crate) fn write_ready_line(mut output: impl Write, socket: &Path, extra: Val
         .expect("write the ready line");
 }
 
+/// Raises the soft open-file limit toward the hard one, answering the two
+/// values when it moved. Every client connection holds a descriptor, and
+/// launchd starts a process at 256. macOS refuses a value above
+/// `kern.maxfilesperproc`, so this steps down until one holds. Child
+/// processes inherit the raised limit.
+#[cfg(unix)]
+pub(crate) fn raise_open_file_limit() -> Option<(u64, u64)> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes only the rlimit it is given.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return None;
+    }
+    let before = limit.rlim_cur;
+    for target in [65536, 10240] {
+        limit.rlim_cur = limit.rlim_max.min(target);
+        if limit.rlim_cur <= before {
+            return None;
+        }
+        // SAFETY: setrlimit only reads the rlimit it is given.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } == 0 {
+            return Some((before, limit.rlim_cur));
+        }
+    }
+    None
+}
+#[cfg(windows)]
+pub(crate) fn raise_open_file_limit() -> Option<(u64, u64)> {
+    None
+}
+
 /// One thing that ends [`run`]. Each fires at most once; the first to fire
 /// wins and names the reason teardown logs.
 pub struct Shutdown {
