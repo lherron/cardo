@@ -201,7 +201,7 @@ Two properties are not wire properties and are covered by Rust tests in `cardo-a
 
 ## 4. Foundry adoption
 
-Foundry retired its effect-wire integration and now sends keyed writes through its Cardo kernel. Foundry's `architecture/contracts/foundry-on-lattice-v1.md` documents the receipts and recovery rationale under “Durable write receipts.”
+Foundry retired its effect-wire integration and now sends keyed writes through its Cardo kernel.
 
 ### 4.4 Delivery and surfacing
 
