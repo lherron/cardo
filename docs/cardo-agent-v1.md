@@ -37,7 +37,7 @@ cardo runs no agent. These crates govern the *effects* of agent tool calls.
 - **Callers.** Wire v1 serves **direct callers only** (`CallerContext::is_direct()`). A proposal carrying any resident identity (actor, instance, assignment, turn or call id) refuses `resident_caller_in_process_only`.
   - Resident callers, with their stop, steering, instance and turn fences, stay in-process Rust.
   - So the wire has no `host.instance` or `host.stop`.
-- **Out of file descriptors.** As on the cardo wire (`cardo-wire-v3.md` §1.1), the server stays up and new connections wait. A connection here holds two descriptors, so one accepted on the last is closed.
+- **Out of file descriptors.** As on the cardo wire (`cardo-wire-v3.md` §1), the server stays up and new connections wait. A connection here holds two descriptors, so one accepted on the last is closed.
 - **Concurrency.** Route-host actions run concurrently on the worker pool (`HOST_SERVICE_WORKERS`, 8). Delegated actions follow §3.3a.
 
 ### 3.2 Durable correlation
