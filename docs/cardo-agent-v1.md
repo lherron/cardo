@@ -218,8 +218,8 @@ Foundry reuses the call's correlation key on a resend. A stored receipt returns 
 ## 6. Rulings on contract drift (Lance, 2026-09-30)
 
 - **X2.** Route-host actions run concurrently on the worker pool; delegated actions follow §3.3a (§3.1).
-- **X1, X3.** Arris rulings: attached-client requests are allow-and-log, and detach settles outstanding approvals in the Codex proxy. They are recorded in arris `architecture/contracts/codex-prototype-v1.md` §6.0 and `architecture/proposals/codex-app-server-child.md`.
+- **X1, X3.** Arris rulings: attached-client requests are allow-and-log, and detach settles outstanding approvals in the Codex proxy. They are recorded in arris `architecture/contracts/codex-prototype-v1.md` §6.0 and `architecture/contracts/codex-app-server-child.md`.
 
 ## 7. Arris Codex placement
 
-The design is arris `architecture/proposals/codex-app-server-child.md`. The Codex adapter is a resident, in-process caller of `cardo-agent`, and its recovery states are §3.5. Arris records no cardo `Correlation` (§3.2): no Arris code calls `invoke_correlated` or `admit_correlated`.
+The design is arris `architecture/contracts/codex-app-server-child.md`. The Codex adapter is a resident, in-process caller of `cardo-agent`, and its recovery states are §3.5. Arris records no cardo `Correlation` (§3.2): no Arris code calls `invoke_correlated` or `admit_correlated`.
