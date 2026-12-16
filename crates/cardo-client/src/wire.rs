@@ -190,20 +190,11 @@ impl Conn {
     }
 }
 
-/// Who is calling, for the kernel's `rpc.request` lines: the caller the
-/// environment names (`PRAESIDIUM_CALLER`, then `ASP_HANDLE`), when it is
-/// a valid caller (`docs/cardo-wire-v3.md` §1). It never changes what the
-/// kernel does.
+/// Who is calling, for the kernel's `rpc.request` lines, resolved in the
+/// wire's order (`docs/cardo-wire-v3.md` §1). An unknown caller is left off.
+/// It never changes what the kernel does.
 fn caller() -> Option<String> {
-    ["PRAESIDIUM_CALLER", "ASP_HANDLE"]
-        .iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find(|caller| {
-            (1..=128).contains(&caller.len())
-                && caller
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._:@/+-".contains(c))
-        })
+    Some(cardo_runtime::resolve_caller()).filter(|caller| caller != "unknown")
 }
 
 /// A reply line as a [`Reply`], or its error object.

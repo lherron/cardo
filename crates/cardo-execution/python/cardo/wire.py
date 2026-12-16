@@ -292,6 +292,11 @@ def _configure_launch(config):
     _launch_credential = (os.path.normcase(os.path.abspath(socket)), credential) if socket and credential else None
 
 
+def _valid_caller(value):
+    return (isinstance(value, str) and 1 <= len(value) <= 128
+            and all(c.isascii() and (c.isalnum() or c in "._:@/+-") for c in value))
+
+
 def _labels(client, caller):
     """The attribution fields a request carries. The kernel logs a caller it
     cannot accept as `invalid`, so a bad one is refused here instead."""
@@ -301,8 +306,7 @@ def _labels(client, caller):
             raise ValueError(f"client must be a non-empty string: {client!r}")
         labels["client"] = client
     if caller is not None:
-        if not (isinstance(caller, str) and 1 <= len(caller) <= 128
-                and all(c.isascii() and (c.isalnum() or c in "._:@/+-") for c in caller)):
+        if not _valid_caller(caller):
             raise ValueError(f"caller must be 1 to 128 of A-Z a-z 0-9 . _ : @ / + -: {caller!r}")
         labels["caller"] = caller
     return labels

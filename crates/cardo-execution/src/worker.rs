@@ -784,14 +784,17 @@ pub fn valid_caller(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._:@/+-".contains(&byte))
 }
 
-/// Resolve attribution once when a client is constructed.
+/// Who this process calls as: its component, `PRAESIDIUM_CALLER`,
+/// `ASP_HANDLE`, then `tty` or `unknown`. An environment value outside the
+/// caller grammar is passed over.
 pub fn resolve_caller() -> String {
     use std::io::IsTerminal;
+    let named = |name| std::env::var(name).ok().filter(|value| valid_caller(value));
     COMPONENT
         .get()
         .cloned()
-        .or_else(|| std::env::var("PRAESIDIUM_CALLER").ok())
-        .or_else(|| std::env::var("ASP_HANDLE").ok())
+        .or_else(|| named("PRAESIDIUM_CALLER"))
+        .or_else(|| named("ASP_HANDLE"))
         .unwrap_or_else(|| {
             if std::io::stdin().is_terminal() {
                 "tty"

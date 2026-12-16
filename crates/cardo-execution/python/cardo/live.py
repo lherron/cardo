@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from types import SimpleNamespace
 
 from cardo import wire, _registry
@@ -92,16 +93,25 @@ class _Arguments(dict):
         self.target = target
 
 
+def _resolve_caller():
+    """Who this process calls as, in the wire's order; None when unknown."""
+    for name in ('PRAESIDIUM_CALLER', 'ASP_HANDLE'):
+        if wire._valid_caller(os.environ.get(name)):
+            return os.environ[name]
+    return 'tty' if sys.stdin is not None and not sys.stdin.closed and sys.stdin.isatty() else None
+
+
 class Client(wire.Client):
     """Live catalogue and error classes; one thread, no automatic call retry.
 
     call answers result; reply answers the full envelope (fence, receipt,
     generation). last_reply retains it as well. Pass a read’s fence as
     args["fence"]; a declared args["target"] remains operation input. Reuse a read's fence only on that same app.
+    An omitted caller comes from the environment, as the cardo CLI's does.
     """
     def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None, graph=None, transcript=None, protocol=None, table=_DEFAULT_TABLE):
         self._classes = _default_errors.copy() if table is _DEFAULT_TABLE else _error_classes(table)
-        super().__init__(wire._Opener(str(socket)), program=program, timeout=timeout, client=client, caller=caller, transcript=transcript or os.environ.get('CARDO_RUN_TRANSCRIPT'))
+        super().__init__(wire._Opener(str(socket)), program=program, timeout=timeout, client=client, caller=_resolve_caller() if caller is None else caller, transcript=transcript or os.environ.get('CARDO_RUN_TRANSCRIPT'))
         self.protocol = protocol
         self.owner = owner
         self.graph = graph
