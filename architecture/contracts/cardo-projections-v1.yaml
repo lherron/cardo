@@ -210,7 +210,7 @@ as_built_review:
         - crates/cardo-runtime/src/core_adapter.rs
         - crates/cardo-runtime/src/core_adapter/ingest.rs
         - crates/cardo-runtime/src/ingest.rs
-        - HRC docs/proposals/hrc-rust-migration.md r2.2 section 3
+        - HRC docs/proposals/hrc-rust-migration.md r2.2 section 3 at 0894ed1e
         - https://www.sqlite.org/c3ref/progress_handler.html
         - https://www.sqlite.org/c3ref/open.html
         - EN-32436

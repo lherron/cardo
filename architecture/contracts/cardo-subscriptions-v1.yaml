@@ -206,7 +206,7 @@ as_built_review:
         - docs/explorations/pre-hrc-cardo-gaps.md r6
         - architecture/contracts/cardo-ecosystem-v1.yaml r5.1
         - crates/cardo-store/src/lib.rs
-        - HRC docs/proposals/hrc-rust-migration.md r2.2
+        - HRC docs/proposals/hrc-rust-migration.md r2.2 at 0894ed1e
         - HRC packages/hrc-store-sqlite/src/lifecycle-append-hub.ts
         - EN-32353
         - EN-32356

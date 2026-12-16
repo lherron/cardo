@@ -159,7 +159,7 @@ amendments:
   - date: 2026-11-02
     task: T-12361
     campaign: P-00919
-    record: hrc-runtime/docs/proposals/praesidium-kernel.md r1.9
+    record: hrc-runtime/docs/proposals/praesidium-kernel.md r1.9 at 3fb6575b
     note: >-
       HRC's projection moved to the praesidium kernel's praesidium document,
       types seat, runtime and generation, on var/run/praesidium/kernel.sock.
