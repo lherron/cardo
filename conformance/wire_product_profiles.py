@@ -276,7 +276,7 @@ def neutral_host(run, *flags):
     graded = run.report.host_record("graded") or {}
     pin = graded.get("cardo")
     if pin is None and graded.get("socket"):
-        pin = _serving_record(graded["socket"]).get("cardo")
+        pin = serving_record(graded["socket"]).get("cardo")
         run.report.host("graded", cardo=pin)
     check(isinstance(pin, str) and pin, "the graded host reports its Cardo revision (kernel.status record)", graded)
     with tempfile.TemporaryDirectory(prefix="nh-", dir="/tmp") as work:
@@ -284,7 +284,7 @@ def neutral_host(run, *flags):
         upstream = os.path.join(work, "h.sock")
         host = reference.serve_host([binary, "serve", "--socket", upstream, *flags], os.path.join(work, "host.log"))
         try:
-            record = _serving_record(upstream)
+            record = serving_record(upstream)
             attestation = {"cardo": record.get("cardo"), "protocol": record.get("protocol"), "state": record.get("state")}
             run.report.host("neutral", binary=binary, attestation=attestation, normal_release=False)
             check(record.get("state") == "serving", "the neutral host's record is serving", attestation)
@@ -302,8 +302,9 @@ def neutral_host(run, *flags):
             host.kill()
 
 
-def _serving_record(path):
-    """The host's own registry record, from kernel.status (cardo-app's App)."""
+def serving_record(path):
+    """The host's own registry record, from kernel.status (cardo-app's App).
+    Product profiles use it to report the cardo revision a host serves."""
     wire = Wire(path)
     try:
         response = wire.call("kernel.status")
@@ -312,3 +313,7 @@ def _serving_record(path):
     record = (response.get("result") or {}).get("record") if response.get("ok") else None
     check(isinstance(record, dict), "the host reports its serving record through kernel.status", response)
     return record
+
+
+# The name product profiles imported before it was public (lattice-v1.26 to v1.40).
+_serving_record = serving_record
