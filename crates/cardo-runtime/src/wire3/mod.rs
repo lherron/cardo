@@ -490,9 +490,9 @@ impl AdmissionIndex {
                 let route = index.owner.entry(name.to_owned()).or_default();
                 let writes = entry["effect"] == "write";
                 route.writes |= writes;
-                route.fenced_write |= writes && entry["fences"] != "none";
-                route.graph_read |=
-                    from_provider && entry["effect"] == "read" && entry["fences_on"] == "document";
+                let provider_graph = from_provider && entry["fences_on"] == "document";
+                route.fenced_write |= provider_graph && writes && entry["kind"] != "ingest";
+                route.graph_read |= provider_graph && entry["effect"] == "read";
             }
             for replaced in entry["replaces"]
                 .as_array()

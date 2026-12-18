@@ -23,7 +23,10 @@ pub(crate) fn overview(s: &mut Session, _: &[String]) -> Result<(), Fail> {
         .filter(is_extension)
         .filter_map(|op| {
             let name = op["name"].as_str()?;
-            let fence = if op["fences_on"] == "graph" {
+            let fence = if op["fences_on"] == "graph"
+                && op["effect"] == "write"
+                && op["kind"] != "ingest"
+            {
                 " --fence TOKEN"
             } else {
                 ""

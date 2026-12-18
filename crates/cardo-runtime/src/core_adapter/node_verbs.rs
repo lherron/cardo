@@ -20,7 +20,7 @@ pub(super) const VERBS: &[&str] = &[
     "node.unlink",
 ];
 
-pub(super) fn is_verb(operation: &str) -> bool {
+pub(crate) fn is_verb(operation: &str) -> bool {
     VERBS.contains(&operation)
 }
 

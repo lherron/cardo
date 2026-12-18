@@ -29,6 +29,7 @@ use cardo_core::{Context, Fence, ProviderDeclarations, Refusal, Registry, Target
 use cardo_execution::source::SourceProcess;
 use cardo_execution::worker::{WorkerAbort, WorkerBackend, WorkerConfiguration, WorkerRuntime};
 use crossbeam_channel::{Receiver, Sender};
+pub(crate) use node_verbs::is_verb as is_node_verb;
 pub(crate) use refusals::{OUTPUT_VIOLATIONS, input_refused};
 pub use refusals::{activation_rooted, output_refused, refused};
 use refusals::{

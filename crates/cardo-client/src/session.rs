@@ -167,11 +167,12 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn target_input(declaration: &Value) -> bool {
+        declaration["provider"] != "cardo" && declaration["input"]["fields"].get("target").is_some()
+    }
+
     pub fn check_target_input(&self, declaration: &Value) -> Result<(), Fail> {
-        if !self.envelope_fence()
-            && declaration["provider"] != "cardo"
-            && declaration["input"]["fields"].get("target").is_some()
-        {
+        if !self.envelope_fence() && Self::target_input(declaration) {
             return Err(Fail::refused(refusal(
                 "protocol_mismatch",
                 "protocol",

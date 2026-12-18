@@ -335,12 +335,6 @@ fn readback_out(readback: &mut Value) {
     }
 }
 
-fn is_receipt(value: &Value) -> bool {
-    ["receipt_id", "revision_after", "document_id", "fence"]
-        .iter()
-        .all(|key| value.get(key).is_some())
-}
-
 fn receipt_out(receipt: &mut Value) {
     graph_key(receipt);
     if let Some(operation) = receipt.get("operation").and_then(Value::as_str) {
@@ -371,7 +365,9 @@ pub(super) fn reply_out(op: &str, mut reply: Value) -> Value {
 }
 
 fn result_out(op: &str, result: &mut Value) {
-    if is_receipt(result) {
+    // Node edits and history commands return the receipt itself. Provider
+    // output is opaque, even when it has the same fields.
+    if crate::core_adapter::is_node_verb(op) || matches!(op, "document.undo" | "document.redo") {
         return receipt_out(result);
     }
     match op {

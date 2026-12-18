@@ -539,7 +539,9 @@ pub fn prepare_call<'a>(
     s.check_lifecycle(
         name,
         args,
-        fenced || args.contains_key("fence") || args.contains_key("target"),
+        fenced
+            || args.contains_key("fence")
+            || (!Session::target_input(&declaration) && args.contains_key("target")),
     )?;
     Ok(PreparedCall {
         name,
@@ -570,6 +572,7 @@ pub fn execute_call(
             .or_else(|| fence.map(|f| f.graph.clone()))
             .or_else(|| {
                 args.get("target")
+                    .filter(|_| !Session::target_input(&declaration))
                     .and_then(|target| target["fence"]["graph"].as_str())
                     .map(str::to_owned)
             });
@@ -579,12 +582,10 @@ pub fn execute_call(
         };
         if let Some(fence) = fence {
             fence.check(&s.addr.mount, owner.as_deref(), &graph)?;
-            if declaration["fences"] != "none" {
-                if s.envelope_fence() {
-                    target = Some(fence.target());
-                } else {
-                    args.insert("target".into(), fence.target());
-                }
+            if s.envelope_fence() {
+                target = Some(fence.target());
+            } else {
+                args.insert("target".into(), fence.target());
             }
         }
         args.insert("graph".into(), json!(graph));
