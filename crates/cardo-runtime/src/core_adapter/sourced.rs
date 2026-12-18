@@ -13,10 +13,13 @@
 //! - **Its reads are its premise.** A write handler's reply names the
 //!   nodes it read (`reads`, node and absent predicates); with the
 //!   caller's node-scoped reads, when the caller sent one, they are the
-//!   node-scoped fence its edits are staged under. A node it read that
-//!   another client changed meanwhile refuses `stale_read`; a change to
-//!   any other node rebases (wire v3 §5). The caller's own fence is checked
-//!   when the call is dispatched.
+//!   node-scoped fence its edits are staged under. Asked by `record_scans`,
+//!   it also names the types it queried (`scans`), and the kernel keeps the
+//!   snapshot it was given. A node it read that another client changed
+//!   meanwhile, or any node of a scanned type created, removed or changed
+//!   between the snapshot and the stage, refuses `stale_read`; a change to
+//!   any other node rebases (wire v3 §5, lattice §3.3). The caller's own
+//!   fence is checked when the call is dispatched.
 //! - **Its edits use one vocabulary.** Core edits use `stage_core`;
 //!   app edits pass as one ordered list to the host decoder and use
 //!   ordinary staging. Both paths use the same premise and checks.
@@ -28,11 +31,14 @@ use super::node_verbs;
 use super::{CoreAdapter, LaneWork, Pending, WorkerCall, failure, input_refused, refused, rooted};
 use crate::service::*;
 use cardo_core::graph::{Origin, Rules};
+use cardo_core::graph_data::{GraphData, Node};
 use cardo_core::{
-    Fence, NodeScopedFence, ReadPredicate, Schema, Target, WholeGraphFence, decode_core_edit,
+    Fence, NodeScopedFence, ReadPredicate, Refusal, Schema, Target, WholeGraphFence,
+    decode_core_edit,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Answers the worker for a provider at `registry.enable` or
@@ -60,6 +66,10 @@ struct OnGraph {
     /// The caller's node-scoped reads, part of the proposal's premise.
     reads: Vec<ReadPredicate>,
     write: bool,
+    /// The graph the handler was given, kept for a write so the types it
+    /// scanned can be compared with the live graph at staging. Its maps are
+    /// persistent: keeping it shares structure and copies nothing.
+    snapshot: Option<GraphData>,
 }
 
 /// A write handler's proposal waiting for its graph's lane.
@@ -70,6 +80,11 @@ pub(super) struct Proposal {
     operation: String,
     cause: Option<Value>,
     value: Value,
+    /// The registry generation the handler ran under: a proposal that
+    /// waited for the lane across a reload commits nothing (lattice §3.6).
+    generation: u64,
+    /// The types the handler scanned and the snapshot it scanned them in.
+    scanned: Option<(Scans, GraphData)>,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +95,33 @@ struct Reply {
     edits: Option<Value>,
     #[serde(default)]
     reads: Vec<ReadPredicate>,
+    /// Present only when the kernel asked for it (`record_scans`); absent
+    /// from an older worker, which keeps point-read semantics. A present
+    /// member must be a well-formed scan: `null` refuses.
+    #[serde(default, deserialize_with = "present_scans")]
+    scans: Option<Scans>,
+}
+
+/// The collections a write handler read: every type when `all`, else
+/// `types`. Internal to the handler reply, never a wire read predicate.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Scans {
+    all: bool,
+    types: BTreeSet<String>,
+}
+
+fn present_scans<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Scans>, D::Error> {
+    // An object only: a derived struct would also take a positional array.
+    let value = Value::deserialize(d)?;
+    if !value.is_object() {
+        return Err(serde::de::Error::custom("scans is an object"));
+    }
+    let scans = Scans::deserialize(value).map_err(serde::de::Error::custom)?;
+    if !scans.all && scans.types.is_empty() {
+        return Err(serde::de::Error::custom("scans names no type"));
+    }
+    Ok(Some(scans))
 }
 
 impl<D: Rules + Send + 'static> CoreAdapter<D>
@@ -157,13 +199,16 @@ where
                 Target::Fence(Fence::NodeScoped(fence)) => fence.reads.clone(),
                 _ => Vec::new(),
             };
-            let fence = self.graph(&id)?.fence();
+            let doc = self.graph(&id)?;
+            let fence = doc.fence();
+            let snapshot = write.then(|| doc.graph_data().clone());
             Some(OnGraph {
                 id,
                 session: fence.session.clone(),
                 fence,
                 reads,
                 write,
+                snapshot,
             })
         };
         declaration
@@ -184,6 +229,11 @@ where
         };
         input["caller"] = json!(caller);
         input["owner"] = json!(self.owner_name);
+        if graph.as_ref().is_some_and(|on| on.write) {
+            // Ask for the types the handler scans. A worker that predates
+            // this ignores the key and answers point reads alone.
+            input["record_scans"] = json!(true);
+        }
         let mut report = self.worker_request(
             command_id,
             &provider,
@@ -219,6 +269,12 @@ where
             .output
             .check(&reply.value, "output")
             .map_err(|v| super::invalid_handler_output(v, sourced.write))?;
+        if reply.scans.is_some() && !sourced.graph.as_ref().is_some_and(|on| on.write) {
+            return Err(failure(
+                "worker_result_invalid",
+                "scans answers a write on a graph, and only when asked",
+            ));
+        }
         let on = match sourced.graph {
             None => return Ok(answered(reply.value, None)),
             Some(on) if !on.write => return Ok(answered(reply.value, Some(on.fence))),
@@ -258,6 +314,8 @@ where
             operation: sourced.operation,
             cause: sourced.cause,
             value: reply.value,
+            generation: sourced.generation,
+            scanned: reply.scans.zip(on.snapshot),
         };
         if self.lanes.blocks(&proposal.graph_id, command_id) {
             let graph_id = proposal.graph_id.clone();
@@ -353,9 +411,22 @@ where
             operation,
             cause,
             value,
+            generation,
+            scanned,
         } = proposal;
+        // A proposal that waited for the lane may have crossed a reload.
+        if generation != self.registry.generation() {
+            return Err(failure(
+                "registry_generation_moved",
+                "provider generation changed during operation",
+            ));
+        }
+        self.check_target(&graph_id, &target)?;
         let context = self.context();
         let doc = self.graph(&graph_id)?;
+        if let Some((scans, snapshot)) = &scanned {
+            check_scans(scans, snapshot, doc.graph_data()).map_err(refused)?;
+        }
         let edits = self.decode_proposal(wire, doc.graph_data(), &context)?;
         let origin = Origin::new(&operation, "runtime").with_cause(cause);
         let stage = crate::guard::guarded(&operation, || match edits {
@@ -365,6 +436,57 @@ where
         .map_err(|panic| panic.refusal(&operation, crate::guard::graph_call_effect()))?
         .map_err(refused)?;
         self.commit_stage(command_id, &graph_id, stage, Some(value))
+    }
+}
+
+/// Endpoint comparison of a handler's scanned types: refuses `stale_read`
+/// when a node of a scanned type was created, removed, replaced, retyped or
+/// changed between the snapshot and now, inside its filter or not
+/// (semantics §4.1 `all(T)`, applied conservatively). No history: a node
+/// created and removed again in between is no change.
+fn check_scans(scans: &Scans, then: &GraphData, now: &GraphData) -> Result<(), Refusal> {
+    let (then, now) = (then.nodes(), now.nodes());
+    if then.ptr_eq(now) {
+        return Ok(());
+    }
+    let scanned = |node: &Node| scans.all || scans.types.contains(&node.type_name);
+    let stale = |node: &Node, what: &str| {
+        Err(Refusal::Guard {
+            rule: "stale_read",
+            message: if scans.all {
+                format!(
+                    "the handler queried every type, and node {:?} ({}) {what} since its snapshot",
+                    node.id, node.type_name
+                )
+            } else {
+                format!(
+                    "the handler queried type {:?}, and node {:?} {what} since its snapshot",
+                    node.type_name, node.id
+                )
+            },
+        })
+    };
+    let mut old = then.iter().filter(|(_, n)| scanned(n)).peekable();
+    let mut new = now.iter().filter(|(_, n)| scanned(n)).peekable();
+    loop {
+        match (old.peek(), new.peek()) {
+            (None, None) => return Ok(()),
+            (Some((_, o)), None) => return stale(o, "was removed"),
+            (None, Some((_, n))) => return stale(n, "was created"),
+            (Some((oid, o)), Some((nid, n))) => match oid.cmp(nid) {
+                std::cmp::Ordering::Less => return stale(o, "was removed"),
+                std::cmp::Ordering::Greater => return stale(n, "was created"),
+                std::cmp::Ordering::Equal => {
+                    if !Arc::ptr_eq(o, n)
+                        && (o.updated_revision != n.updated_revision || o.type_name != n.type_name)
+                    {
+                        return stale(n, "changed");
+                    }
+                    old.next();
+                    new.next();
+                }
+            },
+        }
     }
 }
 

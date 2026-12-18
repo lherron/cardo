@@ -169,9 +169,11 @@ class Graph:
     redo_depth}`` at the snapshot's session and revision (protocol 3.7), or
     None when the snapshot carries no observation; it is no reservation, so
     an undo still presents a fence. Every node it hands out is
-    recorded; the reads are the premise of what the handler proposes, so a
-    node it read that another client changes before the commit refuses the
-    call `stale_read`."""
+    recorded, and so is every type it queries, whatever the query returned;
+    they are the premise of what the handler proposes. A node it read that
+    another client changes before the commit, or any node of a queried type
+    that another client creates, removes or changes, inside the filter or
+    not, refuses the call `stale_read` (lattice §3.3)."""
 
     def __init__(self, snapshot, registry=None):
         self.registry = registry if registry is not None else _freeze({"generation":0,"providers":{}})
@@ -183,6 +185,8 @@ class Graph:
         self.history = None if history is None else _freeze(history)
         self._nodes = {wire["id"]: wire for wire in snapshot["nodes"]}
         self._reads = {}
+        self._scans = set()
+        self._scan_all = False
 
     def _read(self, wire):
         self._reads[wire["id"]] = {"kind": "node", "id": wire["id"],
@@ -202,7 +206,13 @@ class Graph:
         `where`, in id order. `where` maps a dotted payload path (or
         `domain.<attr>`, `id`, `type`, `revision`) to a value, which matches
         by equality, or to one operator: `{"gt": 3}`, with eq, ne, gt, gte,
-        lt, lte, in and exists. Each node returned is recorded as read."""
+        lt, lte, in and exists. Each node returned is recorded as read, and
+        the type (every type when None) as queried, even when nothing
+        matches."""
+        if type is None:
+            self._scan_all = True
+        else:
+            self._scans.add(type)
         rows = []
         for id in sorted(self._nodes):
             wire = self._nodes[id]
@@ -215,7 +225,7 @@ class Graph:
         return rows
 
     def nodes(self, type=None):
-        """Every node of `type`, recorded as read."""
+        """Every node of `type`, recorded as read, as `query` does."""
         return self.query(type)
 
     def new_id(self, type):
@@ -232,6 +242,12 @@ class Graph:
 
     def reads(self):
         return list(self._reads.values())
+
+    def scans(self):
+        """The types queried, for the kernel that asked; None when none."""
+        if not self._scan_all and not self._scans:
+            return None
+        return {"all": self._scan_all, "types": sorted(self._scans)}
 
 
 def _edit(edit):
@@ -758,7 +774,13 @@ class _Process:
             return {"value": result}
         if not isinstance(result, Proposal):
             result = Proposal([], result)
-        return {"value": result.value, "edits": result.edits, "reads": graph.reads()}
+        reply = {"value": result.value, "edits": result.edits, "reads": graph.reads()}
+        # Only a kernel that asks understands scans; an older one refuses
+        # any member it does not know.
+        scans = graph.scans() if args.get("record_scans") is True else None
+        if scans is not None:
+            reply["scans"] = scans
+        return reply
 
 
 def _invoke(function, arguments):

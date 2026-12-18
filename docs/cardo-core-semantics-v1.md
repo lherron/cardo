@@ -253,7 +253,7 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 | load / reset | same (or the loaded id) | **new** | **restored from the saved graph** |
 | save | same | same | same |
 
-- **Node-scoped fence (RULED C-24855, C-24856).** A write that accepts a node-scoped fence presents the graph identity, session and `reads`. `reads` is a set of **read predicates** stating every premise the writer based its edit on, including premises about absence and collections. **Built: `node` and `absent`.** The `key`, `children` and `all` predicates, the two revisions they need and automatic read recording are specified but not built (§12):
+- **Node-scoped fence (RULED C-24855, C-24856).** A write that accepts a node-scoped fence presents the graph identity, session and `reads`. `reads` is a set of **read predicates** stating every premise the writer based its edit on, including premises about absence and collections. **Built: `node` and `absent`.** The `key`, `children` and `all` predicates and the two revisions they need are specified but not built, and automatic read recording is built only for Python write handlers (below; §12):
 
   | Predicate | Holds when |
   |---|---|
@@ -265,7 +265,7 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 
   - The deferred collection predicates would require a **children-revision** per parent per hierarchy (bumped when membership or order changes) and a **type-revision** per node type (bumped when a node of that type is created, changed or deleted).
   - The write is refused as stale if any predicate no longer holds.
-  - Automatic read recording would collect predicates from program snapshots. Today callers supply their own predicates on operations that accept a node-scoped fence.
+  - Automatic read recording is built for Python write handlers only (lattice §3.3): their point reads become `node`/`absent` predicates, and each type they query is held as an internal `all(T)` premise. That premise is checked at stage by comparing the handler's snapshot with the live nodes of that type, not by a type-revision. It is not a wire predicate. Other callers supply their own predicates on operations that accept a node-scoped fence.
   - Commits to unrelated nodes (an ingest adapter's observations, or another client editing a different box) no longer invalidate it.
   - The whole-graph fence stays the default. Program operations, undo and redo take only a whole-graph fence and refuse a node-scoped one `invalid_argument`; Rust-bound operations and the `node.*` operations accept it.
   - Rules `validate` still runs on the whole candidate, so cross-node rules hold regardless of how narrow the fence is.
@@ -461,7 +461,7 @@ Thresholds on this fixture (not enforced by a gate): one-node stage + commit <16
 
 | Not built | Spec | Until |
 |---|---|---|
-| The `key`, `children` and `all` read predicates, children- and type-revisions, automatic read recording, and rebase for stages with program checks | §4.1, §4.2 | a decisions writer that contends |
+| The `key`, `children` and `all` read predicates as wire predicates, children- and type-revisions, automatic read recording outside Python handlers (lattice §3.3), and rebase for stages with program checks | §4.1, §4.2 | a decisions writer that contends |
 | Write-lane bounds: capacity, wait deadline, fairness (Daedalus F3) | §4.3 | a real backlog |
 | A store other than a file. `CommitStore` is the interface; `FileStore` is its only implementation | §8.1 | a product needs one |
 | Trials (retained stages, re-stage on apply). Removed 2026-09-25 by Lance's ruling; no consumer | — | a consumer needs evaluate-before-commit |
