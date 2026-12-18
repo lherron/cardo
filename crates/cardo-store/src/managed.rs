@@ -63,15 +63,23 @@ impl Store {
         if let Some(migrations) = migrations {
             migrations.migrate(&mut conn, Mode::Apply)?;
         }
-        // Only wire calls carry this marker. Subscription intents retain their
-        // own recovery policy and are never changed by kernel startup.
+        // Only complete wire-call rows (all origin columns NULL, JSON boolean
+        // `cardo_call: true`, and JSON string `command`) belong to kernel
+        // startup recovery (`docs/cardo-store-v1.md` §3).
         if crate::redproof::broken("forget_call_rows") {
             conn.execute(
-                "DELETE FROM cardo_idempotency WHERE json_extract(correlation, '$.cardo_call') = 1",
+                &format!("DELETE FROM cardo_idempotency WHERE {WIRE_ROW_SQL}"),
                 [],
             )?;
         }
-        conn.execute("UPDATE cardo_idempotency SET state='uncertain', reason='kernel stopped before outcome' WHERE state='in_flight' AND json_extract(correlation, '$.cardo_call') = 1", [])?;
+        conn.execute(
+            &format!(
+                "UPDATE cardo_idempotency
+                 SET state='uncertain', reason='kernel stopped before outcome'
+                 WHERE state='in_flight' AND {WIRE_ROW_SQL}"
+            ),
+            [],
+        )?;
         Ok(Self(
             Arc::new(Inner {
                 path: path.into(),
@@ -141,6 +149,42 @@ impl Store {
     }
 }
 
+/// SQL predicate matching the reserved persisted wire-call signature
+/// (`docs/cardo-store-v1.md` §3): all three origin columns NULL, plus JSON
+/// boolean `cardo_call: true` and JSON string `command`.
+pub(crate) const WIRE_ROW_SQL: &str = "source IS NULL AND incarnation IS NULL AND seq IS NULL
+    AND json_type(correlation, '$.cardo_call') = 'true'
+    AND json_type(correlation, '$.command') = 'text'";
+
+enum Slot {
+    Empty,
+    Wire { state: String, command: String },
+    Foreign,
+}
+
+fn inspect_slot(tx: &Transaction<'_>, scope: &str, key: &str) -> Result<Slot> {
+    use rusqlite::OptionalExtension;
+    crate::schema::require(tx, crate::schema::CURSORS)?;
+    let sql = format!(
+        "SELECT state,
+                CASE WHEN {WIRE_ROW_SQL} THEN json_extract(correlation, '$.command') ELSE NULL END
+         FROM cardo_idempotency
+         WHERE scope = ?1 AND key = ?2"
+    );
+    Ok(
+        match tx
+            .query_row(&sql, rusqlite::params![scope, key], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .optional()?
+        {
+            None => Slot::Empty,
+            Some((state, Some(command))) => Slot::Wire { state, command },
+            Some((_, None)) => Slot::Foreign,
+        },
+    )
+}
+
 /// The durable call table's answer, with an opaque serialized outcome.
 pub enum CallClaim {
     Perform,
@@ -158,8 +202,11 @@ impl Store {
     ) -> Result<CallClaim> {
         use crate::idempotency as intent;
         self.bookkeeping(|conn| {
-            intent::prune(conn, scope, horizon, 256)?;
+            intent::prune_selected(conn, scope, intent::PruneSelector::WireCall, horizon, 256)?;
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if matches!(inspect_slot(&tx, scope, key)?, Slot::Foreign) {
+                return Ok(CallClaim::Uncertain);
+            }
             let found = intent::claim(
                 &tx,
                 scope,
@@ -191,13 +238,28 @@ impl Store {
         use crate::idempotency as intent;
         self.bookkeeping(|conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            if let Some(row) = intent::get(&tx, scope, key)?
-                && row.state == intent::IntentState::InFlight && row.correlation["command"] == command {
-                    match state {
-                        "done" => intent::complete(&tx, scope, key, outcome)?,
-                        "uncertain" => { tx.execute("UPDATE cardo_idempotency SET state='uncertain', reason='call outcome unknown' WHERE scope=?1 AND key=?2", [scope, key])?; }
-                        _ => { tx.execute("DELETE FROM cardo_idempotency WHERE scope=?1 AND key=?2", [scope, key])?; }
+            if let Slot::Wire {
+                state: row_state,
+                command: row_command,
+            } = inspect_slot(&tx, scope, key)?
+                && row_state == intent::IntentState::InFlight.as_str()
+                && row_command == command
+            {
+                match state {
+                    "done" => intent::complete(&tx, scope, key, outcome)?,
+                    "uncertain" => {
+                        tx.execute(
+                            "UPDATE cardo_idempotency SET state='uncertain', reason='call outcome unknown' WHERE scope=?1 AND key=?2",
+                            [scope, key],
+                        )?;
                     }
+                    _ => {
+                        tx.execute(
+                            "DELETE FROM cardo_idempotency WHERE scope=?1 AND key=?2",
+                            [scope, key],
+                        )?;
+                    }
+                }
             }
             tx.commit()?;
             Ok(())

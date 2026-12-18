@@ -148,10 +148,19 @@ impl<H: ExternalHandler + 'static> ExternalEffects<H> {
     }
 
     fn count_open(&self, core: &Core) {
+        let source = core.source.source();
         if let Ok(open) =
             idempotency::open(&core.store, &core.spec.consumer, IntentState::Uncertain)
         {
-            core.update(|status| status.uncertain.open = open.len() as u64);
+            let owned = open
+                .into_iter()
+                .filter(|row| {
+                    row.origin
+                        .as_ref()
+                        .is_some_and(|origin| origin.source == source)
+                })
+                .count() as u64;
+            core.update(|status| status.uncertain.open = owned);
         }
     }
 
@@ -261,8 +270,28 @@ impl<H: ExternalHandler + 'static> Effects for ExternalEffects<H> {
                 plans.push(Plan::Perform { key, intent });
                 continue;
             }
+            let source = core.source.source();
+            if let Some(existing) = idempotency::get(&tx, &core.spec.consumer, &key)?
+                && existing
+                    .origin
+                    .as_ref()
+                    .map(|origin| origin.source.as_str())
+                    != Some(source)
+            {
+                let owner = match existing.origin.as_ref() {
+                    Some(origin) => format!("source {:?}", origin.source),
+                    None => "a foreign non-ledger claim".to_owned(),
+                };
+                return Err(Fault::new(
+                    "intent_state",
+                    format!(
+                        "key {key:?} in scope {:?} is owned by {owner} (state {}), not source {source:?}",
+                        core.spec.consumer, existing.state
+                    ),
+                ));
+            }
             let origin = Origin {
-                source: core.source.source().to_owned(),
+                source: source.to_owned(),
                 at,
             };
             let stored = correlation(correlation_, &intent)?;
@@ -332,18 +361,25 @@ impl<H: ExternalHandler + 'static> Effects for ExternalEffects<H> {
         let scope = core.spec.consumer.clone();
         let source = core.source.source().to_owned();
         let cursor = core.position.cursor.clone();
-        let mut rows = idempotency::open(&core.store, &scope, IntentState::Uncertain)?;
-        // An in_flight row behind the cursor was left by a crashed reconcile
-        // pass or passed over by skip_through; one at or above it belongs to
-        // the next batch.
+        let mut rows: Vec<Row> = idempotency::open(&core.store, &scope, IntentState::Uncertain)?
+            .into_iter()
+            .filter(|row| {
+                row.origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.source == source)
+            })
+            .collect();
+        // A same-source in_flight row behind the cursor (or from a past
+        // incarnation) was left by a crashed reconcile pass or passed over by
+        // skip_through; one at or above it belongs to the next batch.
         rows.extend(
             idempotency::open(&core.store, &scope, IntentState::InFlight)?
                 .into_iter()
                 .filter(|row| {
-                    row.origin.as_ref().is_none_or(|origin| {
-                        origin.source != source
-                            || origin.at.incarnation != cursor.incarnation
-                            || origin.at.seq <= cursor.seq
+                    row.origin.as_ref().is_some_and(|origin| {
+                        origin.source == source
+                            && (origin.at.incarnation != cursor.incarnation
+                                || origin.at.seq <= cursor.seq)
                     })
                 }),
         );

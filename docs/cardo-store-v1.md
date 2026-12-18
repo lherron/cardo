@@ -56,15 +56,34 @@ Concurrent migrators recheck the prefix under the write lock.
 ## 3. Durable call keys
 
 Owner and unfenced operations use one `cardo_idempotency` table, keyed by
-operation scope and caller key. The key is the identity; request contents are
-not compared. A claim and attempt commit before dispatch. A successful outcome
-is stored before answering. Repeats return it without dispatch, even across
-restart. A live claim refuses `idempotency_in_flight`. At startup, unfinished
-wire-call rows become uncertain; repeats refuse `idempotency_uncertain` and
-never dispatch. Subscription intents carry no wire-call marker and keep their
-own recovery policy. Refusals that landed nothing release the key; unknown
-effects retain it. Done rows expire after the declared horizon, measured from
-settlement using database time; open and uncertain rows never expire.
+operation scope and caller key. One shared `(scope, key)` remains one identity;
+request contents are not compared. A claim and attempt commit before dispatch.
+A successful outcome is stored before answering. Repeats return it without
+dispatch, even across restart. A live claim refuses `idempotency_in_flight`.
+Wire calls reserve one persisted row signature database-wide across every scope,
+including scopes without a registered wire operation: all three origin columns
+(`source`, `incarnation`, `seq`) are `NULL`, and `correlation` carries both JSON
+boolean `cardo_call: true` and a JSON string `command` (matched consistently
+with SQLite `json_type` for `true` and `text`, never numeric `1`). A marker
+alone is insufficient, and a ledger-origin row never matches, even with both
+fields. Startup recovery, wire-specific horizon pruning, call replay, settlement
+(with matching `command`), and the `forget_call_rows` redproof break each
+require that complete wire signature. At startup, unfinished wire-call rows
+become uncertain; repeats refuse `idempotency_uncertain` and never dispatch.
+Subscription intents carry a ledger origin and keep their own recovery policy
+([subscriptions §5.5](cardo-subscriptions-v1.md#55-external-mode)). When a
+foreign row in any state occupies `(scope, key)`, `claim_call` checks ownership
+inside its immediate transaction before consuming a key-only claim and returns
+`Uncertain` without dispatch, mutation or result replay, even if the foreign
+result decodes as a wire outcome; `settle_call` on a foreign row is a no-op.
+Raw non-ledger C4 callers must leave the `(cardo_call: true, command: <string>)`
+pair reserved in every scope, including when patching `correlation`; pre-existing
+raw non-ledger rows carrying the complete pair are indistinguishable from wire
+rows and retain wire recovery behavior without backfill or historical rewrite.
+Refusals that landed nothing release the key; unknown effects retain it. Done
+wire rows expire after the declared horizon, measured from settlement using
+database time and pruned only for wire-signature rows; open and uncertain rows
+never expire.
 Operations enabled later use the same shared lazy opener. With no eager
 store configuration, the database opens on the first module ledger
 validation or durable key claim. Parts composers

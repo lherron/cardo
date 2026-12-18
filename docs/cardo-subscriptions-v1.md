@@ -204,7 +204,7 @@ Why no replay can reclaim a pruned ledger key:
 
 Open rows (`in_flight`, `uncertain`) are never pruned. They leave only through `complete` or `expire`.
 
-**The key is the identity** (ruled in T-07407). Claiming a reused key returns its existing state. A completed key returns the stored result. In external mode an in-flight key goes to evidence before any further perform (§5.5). Claim uses the key without comparing request contents or storing a request hash. A key derived from a source event is stable across replays and restarts and includes the ledger incarnation, because a replaced ledger may reuse seqs.
+**The key is the identity** (ruled in T-07407). One shared `(scope, key)` remains one identity across `cardo_idempotency`. Claiming a reused key returns its existing state. A completed key returns the stored result. In external mode an in-flight key goes to evidence before any further perform (§5.5). Claim uses the key without comparing request contents or storing a request hash. A key derived from a source event is stable across replays and restarts and includes the ledger incarnation, because a replaced ledger may reuse seqs. Raw C4 `claim`, `open`, `prune`, `prune_ledger_keys` and transition semantics are unchanged. Managed wire calls reserve the non-ledger signature of all three origin columns `NULL` together with JSON boolean `cardo_call: true` and a JSON string `command` database-wide across every scope (`cardo-store-v1.md` §3); raw non-ledger clients must leave that pair reserved in every scope, including when calling `correlate`. Existing raw non-ledger rows with the complete pair are indistinguishable from wire rows and retain wire recovery behavior without historical rewrite.
 
 ## 5. S3: cursored subscriptions
 
@@ -341,9 +341,9 @@ pub enum Intend<I> { Skip, Effect { key: String, correlation: Value, intent: I }
 pub enum Evidence { Landed(Value), NotWritten, Unknown(String) }
 ```
 
-The C4 scope is the consumer name. `correlation` is a JSON object, and each intent is stored in its row's `correlation` under `intent`.
+The C4 scope is the consumer name. `correlation` is a JSON object, and each intent is stored in its row's `correlation` under `intent`. A driver owns only rows of its consumer that carry a complete ledger origin (`source`, `incarnation`, `seq` all present) for its own `source`; a ledger row never matches the wire-call signature (`cardo-store-v1.md` §3), even if its `correlation` carries `cardo_call` or `command`.
 
-**Phase 1** (one transaction): for each row in the batch, the driver calls `intend`, then `claim` with the row as the key's origin:
+**Phase 1** (one transaction): for each row in the batch, the driver calls `intend`, then checks ownership of `(consumer, key)` inside the write transaction before using key-only `claim` results. If `(consumer, key)` is already occupied by a foreign row (a wire call, a non-ledger or partial-origin row, or another source's ledger row, in any state), Phase 1 faults with `intent_state` and a collision diagnostic in `last_error` and backs off, rolling back the entire transaction with no claims committed, no cursor advance, and no `evidence` or `perform` for that batch. A foreign row is never treated as fresh. Same-owner replay stays key-only and calls `claim` with the row as the key's origin:
 
 | Claim | The row becomes |
 |---|---|
@@ -367,7 +367,7 @@ Every `perform`, in phase 2 or in the reconciler, is preceded by a committed `be
 
 The effect never comes before its intent, and the cursor never comes before the effect's settlement. The cursor stays at or below an `in_flight` row's event until that row settles, so a crash anywhere leaves either an `in_flight` row that replay finds and checks for evidence, or a settlement that advances.
 
-**Reconciler.** With external mode, the driver also runs a reconcile pass every `reconcile_every`, between batches. It covers the rows behind the cursor: `uncertain` rows, and `in_flight` rows that a crashed reconcile pass left behind or that `skip_through` passed over. Each row goes through `evidence` first:
+**Reconciler.** With external mode, the driver also runs a reconcile pass every `reconcile_every`, between batches. `status.uncertain.open` counts only this driver's own `uncertain` rows (same consumer and complete ledger origin for this `source`). Reconciliation and intent decoding likewise examine only rows owned by `(consumer, source)`: this driver's own `uncertain` rows, plus same-source past-incarnation `in_flight` rows and same-source current-incarnation `in_flight` rows through the cursor (left by a crashed reconcile pass or passed over by `skip_through`), leaving ahead-of-cursor rows to the batch. Each row goes through `evidence` first:
 - `Landed`: `complete`.
 - `NotWritten`: `rearm` (an `uncertain` row becomes `in_flight`) and `begin_attempt` in one transaction, then `perform`. `Landed` completes the row. `Unknown` settles it `uncertain` again with the `settle_by` it already had, so every uncertain intent still ends. `NotWritten` leaves it `in_flight` for the next pass. The redo is out of order and counted as `redone` in status. A crash at any point leaves the row `in_flight` and behind the cursor, which is exactly what the next pass picks up.
 - `Unknown` on an `in_flight` row: `uncertain`, with `settle_by = now + uncertain_ttl`.

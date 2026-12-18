@@ -281,21 +281,47 @@ pub fn open(conn: &Connection, scope: &str, state: IntentState) -> Result<Vec<Ro
     Ok(rows)
 }
 
+/// Fixed internal row selectors shared by [`prune`] and managed wire-call pruning.
+pub(crate) enum PruneSelector {
+    NonLedger,
+    WireCall,
+}
+
+impl PruneSelector {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::NonLedger => "source IS NULL",
+            Self::WireCall => crate::managed::WIRE_ROW_SQL,
+        }
+    }
+}
+
 /// Removes terminal keys of `scope` that no ledger event derived and that
 /// settled at least `horizon` ago, the replay lifetime the scope promises.
 /// Runs through [`delete_chunked`]; the connection must be in autocommit.
 pub fn prune(conn: &mut Connection, scope: &str, horizon: Duration, chunk: usize) -> Result<usize> {
+    prune_selected(conn, scope, PruneSelector::NonLedger, horizon, chunk)
+}
+
+pub(crate) fn prune_selected(
+    conn: &mut Connection,
+    scope: &str,
+    selector: PruneSelector,
+    horizon: Duration,
+    chunk: usize,
+) -> Result<usize> {
     require(conn, CURSORS)?;
     let horizon = format!("-{} seconds", horizon.as_secs_f64());
+    let sql = format!(
+        "DELETE FROM cardo_idempotency WHERE rowid IN (
+             SELECT rowid FROM cardo_idempotency
+             WHERE scope = ?1 AND {} AND state IN ('done', 'expired')
+               AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?2)
+             LIMIT ?3)",
+        selector.sql()
+    );
     delete_chunked(conn, chunk, PRUNE_HOLD, |tx, chunk| {
-        Ok(tx.execute(
-            "DELETE FROM cardo_idempotency WHERE rowid IN (
-                 SELECT rowid FROM cardo_idempotency
-                 WHERE scope = ?1 AND source IS NULL AND state IN ('done', 'expired')
-                   AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?2)
-                 LIMIT ?3)",
-            params![scope, horizon, chunk as i64],
-        )?)
+        Ok(tx.execute(&sql, params![scope, horizon, chunk as i64])?)
     })
 }
 
