@@ -278,10 +278,14 @@ def node_verbs(run):
               "node.link carries the order in an ordered hierarchy", _nodes(run, doc)[2]["c-1"])
         _verb_refused(run, doc, "node.link", {"id": "c-1", "hierarchy": "wiresuite.cascade", "parent": "p-1"},
                       "order_missing", "node.link without an order in an authored-order hierarchy")
-        if p.verb_type != "leaf":
-            # A node is linked in every hierarchy, so a probe root: false type
-            # lives only where the probe's are the only hierarchies; cardo-ui
-            # proved root_not_allowed on its own tree above.
+        # A node is linked in every hierarchy, so a probe root: false type lives
+        # only where the probe's are the only hierarchies. cardo-ui proved
+        # root_not_allowed on its own tree above.
+        others = sorted(set(_named(result["hierarchies"])) - set(_named(PROBE["hierarchies"])))
+        if others and p.verb_type != "leaf":
+            print(f"N/A   {p.name} node_verbs root_not_allowed: the host declares hierarchies of its own: "
+                  f"{', '.join(others)}")
+        elif not others:
             _verb(run, doc, "node.set", {"id": "l-1", "type": "wiresuite.leaf", "payload": {"label": "l"}, "links": {
                 "wiresuite.tree": {"parent": "p-1"}, "wiresuite.cascade": {"parent": "p-1", "order": "b"}}})
             _verb_refused(run, doc, "node.unlink", {"id": "l-1", "hierarchy": "wiresuite.tree"}, "root_not_allowed",
