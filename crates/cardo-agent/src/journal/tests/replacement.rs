@@ -51,13 +51,20 @@ fn a_store_error_replaces_the_file_and_the_next_call_proceeds() {
 
     // No file can be created in the directory: the store moves to
     // memory and keeps taking writes. Mode 0555 refuses new files only
-    // under Unix permissions.
+    // under Unix permissions, and never to root (a container's usual user).
     #[cfg(unix)]
     {
         let host = path.join("host");
         let mut permissions = fs::metadata(&host).unwrap().permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o555);
         fs::set_permissions(&host, permissions.clone()).unwrap();
+        let probe = host.join("probe");
+        if fs::write(&probe, b"").is_ok() {
+            eprintln!("skipped the memory fallback: this user ignores directory modes");
+            fs::remove_file(probe).unwrap();
+            crate::remove_scratch_dir(path);
+            return;
+        }
         store.break_for_test();
         assert!(store.append(record("caller:a", now, 0, None)).is_err());
         let in_memory = put(

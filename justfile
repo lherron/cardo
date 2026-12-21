@@ -59,7 +59,7 @@ _lattice-describe:
 
 # Install what this repo ships: the cardo CLI, the proof driver, and
 # cardo-ui, the UI kernel Loggia starts from ~/.cargo/bin. A running
-# cardo-ui keeps its old binary until `cardo cardo-ui kernel stop`, after
+# cardo-ui keeps its old binary until `cardo cardo-ui stop`, after
 # which Loggia's supervisor restarts it on the new one.
 
 # Install the CLI, proof driver, and UI reference host.
