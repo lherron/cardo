@@ -258,15 +258,21 @@ fn a_failed_write_leaves_the_destination_unchanged() {
     assert_eq!(fs::read(blocked.join("inside")).unwrap(), b"kept");
 
     // Temp creation failure (the write-error path, as disk full takes).
-    // A mode-0555 directory refuses new files only under Unix permissions.
+    // A mode-0555 directory refuses new files only under Unix permissions,
+    // and never to root (a container's usual user), so root skips the check.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
-        let refused = write_durable(&path, b"new");
+        let probe = dir.join("probe");
+        if fs::write(&probe, b"").is_ok() {
+            eprintln!("skipped the temp-creation failure: this user ignores directory modes");
+            fs::remove_file(probe).unwrap();
+        } else {
+            assert!(write_durable(&path, b"new").is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"old");
+        }
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(refused.is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"old");
     }
 
     let mut names: Vec<_> = fs::read_dir(&dir)
