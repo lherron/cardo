@@ -225,9 +225,12 @@ fn race(after_chunks: usize) {
                     if index == after_chunks && index < CHUNKS {
                         // Inside chunk `index`'s transaction: the registrar
                         // starts and blocks on the write lock, then gets it
-                        // in the pause after this commit.
+                        // in the pause after this commit, which lasts as
+                        // long as this transaction was held. SQLite's
+                        // busy-handler backoff reaches tens of milliseconds
+                        // per retry, so the pause must outlast several.
                         go.send(()).unwrap();
-                        std::thread::sleep(Duration::from_millis(60));
+                        std::thread::sleep(Duration::from_millis(250));
                     }
                 })
             })
