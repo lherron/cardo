@@ -2,13 +2,13 @@
 """Black-box conformance for the Cardo protocol 3 Unix socket.
 
     wire_suite.py --target cardo|cardo-ui --socket PATH --workdir DIR [--class NAME]
-    wire_suite.py --target praesidium --workdir DIR [--socket PATH]
+    wire_suite.py --target live --socket PATH --workdir DIR [--class NAME]
     wire_suite.py --profile PATH --socket PATH --workdir DIR
     wire_suite.py ... --prove-red [--log-dir DIR]
 
 A product may load its own file exporting Profile(workdir), or import grade
-and supply its own profile and process lifecycle. The praesidium target is a
-read-only probe of the installed kernel. See praesidium_live.py for coverage.
+and supply its own profile and process lifecycle. The live target is a
+read-only probe of a running kernel. See live.py for coverage.
 --prove-red runs the corresponding breaks and requires a class assertion to
 fail. The suite exits nonzero on a failed grade.
 """
@@ -22,7 +22,7 @@ import time
 import traceback
 
 import harness
-import praesidium_live
+import live
 from harness import Red, check, wait_for
 
 from wire_actions import held_answers, held_ops, idempotency, idempotent_ops
@@ -67,8 +67,8 @@ from wire_transport import ATTRIBUTION, PROTOCOL_MINOR, Stream, V, Vocab, Wire, 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
-# Product runners may register their own projection cell here.
-aspd_projection = None
+# Product runners register their own cells as module globals named in their
+# Profile.CELLS before calling main().
 
 
 CLASSES = [envelope, discovery, fence, revision, atomicity, persistence, generation]
@@ -260,10 +260,10 @@ def slots(args, profile, workdir):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subject = parser.add_mutually_exclusive_group(required=True)
-    subject.add_argument("--target", choices=["cardo", "cardo-ui", "praesidium"])
+    subject.add_argument("--target", choices=["cardo", "cardo-ui", "live"])
     subject.add_argument("--profile", help="Python file exporting Profile(workdir)")
     parser.add_argument("--socket", dest="sockets", action="append", default=[],
-                        help="the host's socket (praesidium defaults to the installed local kernel); repeat it "
+                        help="the host's socket; repeat it "
                              "to grade across several hosts of one build and flags, each socket in its own "
                              "directory: each host runs its share of the classes one at a time")
     parser.add_argument("--workdir", required=True)
@@ -281,10 +281,12 @@ def main():
         parser.error("each --socket needs its own directory (the red leg's break proxies listen beside it)")
     os.makedirs(args.workdir, exist_ok=True)
     workdir = os.path.realpath(args.workdir)
-    if args.target == "praesidium":
+    if args.target == "live":
         if args.prove_red:
             parser.error("the live read-only suite has no scratch mutation/break fixture")
-        return praesidium_live.grade(args)
+        if len(args.sockets) != 1:
+            parser.error("--target live grades one kernel: pass one --socket PATH")
+        return live.grade(args)
     if not args.socket:
         parser.error("a served profile needs --socket")
     if args.profile:

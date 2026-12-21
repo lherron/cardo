@@ -127,9 +127,9 @@ fn main() {
     }
 }
 
+/// `./cardo-proof-out` in the working directory.
 fn default_out() -> PathBuf {
-    let home = std::env::var_os("HOME").expect("HOME is set");
-    PathBuf::from(home).join("praesidium/var/wrkq-artifacts/T-08887")
+    PathBuf::from("cardo-proof-out")
 }
 
 // --- runtime composition ---------------------------------------------------

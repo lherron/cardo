@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """D5 black-box gates. Owns an isolated reference host; writes JSON evidence.
 
-Run on build1: python3 conformance/thin_receipts.py --out DIR [--gate N]
+Run: python3 conformance/thin_receipts.py --out DIR [--gate N]
 Performance is opt-in (--gate 4); --seconds 620 proves ten real minutes.
 Scratch hosts/data stay outside the artifact directory.
 """
@@ -186,29 +186,29 @@ def gate_reset(wire, socket, root, args):
         nonlocal cursor
         oracle.advance(label)
         for step in oracle.steps[len(states):]:
-            if 'ingest-cursor:wrkp' in step['deleted']:
+            if 'ingest-cursor:feed' in step['deleted']:
                 cursor = None
             event = oracle.events.of('receipt')[len(states)][1]
             for node in authored(event):
-                if node['id'] == 'ingest-cursor:wrkp':
+                if node['id'] == 'ingest-cursor:feed':
                     cursor = node
             states.append(cursor is None)
-        check(cursor == inspect(wire, doc).get('ingest-cursor:wrkp'), 'cached cursor matches inspection after ' + label)
-    ing.attach(doc, 'wrkp', path, pause_ms=300)
-    ing.quiet(doc, 'wrkp')
+        check(cursor == inspect(wire, doc).get('ingest-cursor:feed'), 'cached cursor matches inspection after ' + label)
+    ing.attach(doc, 'feed', path, pause_ms=300)
+    ing.quiet(doc, 'feed')
     consume('bootstrap')
     ing.append(path, up('a', 2))
-    ing.wake(doc, 'wrkp')
-    ing.quiet(doc, 'wrkp')
+    ing.wake(doc, 'feed')
+    ing.quiet(doc, 'feed')
     consume('live')
     check(states[-1] is False, 'live is not bootstrapping')
     # A truncated provider cursor causes reset; the next bootstrap is nonempty.
     with open(path, 'w') as handle:
         handle.write(json.dumps(up('b', 3)) + '\n')
-    ing.wake(doc, 'wrkp')
+    ing.wake(doc, 'feed')
     wait_for(lambda: len(oracle.events.of('receipt')) > oracle.count, 15, 'provider reset receipt arrives')
     consume('reset')
-    ing.quiet(doc, 'wrkp')
+    ing.quiet(doc, 'feed')
     consume('rebuild')
     check(any(states[i:i+3] == [False, True, False] for i in range(len(states)-2)),
           'cursor bootstrapping transitions false -> true -> false', states)

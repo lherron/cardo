@@ -136,8 +136,7 @@ impl Transcript {
                     .map(|(key, value)| {
                         let value = match (key.as_str(), value) {
                             ("session" | "session_token", Value::String(session)) => {
-                                let next = format!("<session-{}>", self.sessions.len() + 1);
-                                Value::String(self.sessions.entry(session).or_insert(next).clone())
+                                Value::String(self.session(session))
                             }
                             (_, value) => self.normalize(value),
                         };
@@ -149,10 +148,36 @@ impl Transcript {
                 Value::Array(items.into_iter().map(|v| self.normalize(v)).collect())
             }
             Value::String(text) => {
-                Value::String(text.replace(&*self.out.to_string_lossy(), "<out>"))
+                let text = text.replace(&*self.out.to_string_lossy(), "<out>");
+                Value::String(self.debug_sessions(text))
             }
             other => other,
         }
+    }
+
+    /// The placeholder for a session token, numbered in order of appearance.
+    fn session(&mut self, session: String) -> String {
+        let next = format!("<session-{}>", self.sessions.len() + 1);
+        self.sessions.entry(session).or_insert(next).clone()
+    }
+
+    /// Replaces the session tokens a Debug-formatted outcome carries
+    /// (`session: "s-…"`) with their placeholders.
+    fn debug_sessions(&mut self, text: String) -> String {
+        const MARK: &str = "session: \"";
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(MARK) {
+            let start = at + MARK.len();
+            let Some(len) = rest[start..].find('"') else {
+                break;
+            };
+            out.push_str(&rest[..start]);
+            out.push_str(&self.session(rest[start..start + len].to_string()));
+            rest = &rest[start + len..];
+        }
+        out.push_str(rest);
+        out
     }
 
     fn finish(self) -> usize {
@@ -462,6 +487,9 @@ pub(super) fn run(out: PathBuf) {
     std::fs::remove_file(&crash_path).expect("remove crash document");
 
     drop((receipts, owner));
+    // The worker's bytecode cache stamps the source's write time; drop it so
+    // a rerun writes the same output directory.
+    let _ = std::fs::remove_dir_all(worker_dir.join("__pycache__"));
     let lines = t.finish();
     println!(
         "cardo-proof: all legs held; {lines} transcript lines in {}",

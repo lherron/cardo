@@ -270,7 +270,7 @@ fn spawn_service_worker(
     let (death_tx, death_rx) = crossbeam_channel::bounded::<()>(0);
     worker_spawns.fetch_add(1, Ordering::Relaxed);
     let join = thread::Builder::new()
-        .name(format!("arris-host-worker-{id}"))
+        .name(format!("cardo-agent-worker-{id}"))
         .spawn(move || {
             let _death = death_tx;
             loop {
@@ -455,7 +455,7 @@ pub fn start_host_service(executor: HostExecutor) -> HostClient {
         ));
     }
     let supervisor = thread::Builder::new()
-        .name("arris-host-supervisor".into())
+        .name("cardo-agent-supervisor".into())
         .spawn({
             let queue = Arc::clone(&queue);
             let shared = Arc::clone(&shared);

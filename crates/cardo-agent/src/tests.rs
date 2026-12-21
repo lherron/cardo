@@ -79,7 +79,7 @@ impl ResultProjector for Projector {
 }
 
 fn root(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("arris-host-{name}-{}", Uuid::new_v4()));
+    let path = std::env::temp_dir().join(format!("cardo-agent-{name}-{}", Uuid::new_v4()));
     fs::create_dir_all(&path).unwrap();
     path
 }

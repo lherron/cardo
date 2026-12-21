@@ -27,14 +27,14 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 /// `cardo --version`: the lattice tag this build is, from `git describe`.
-/// A build host that has the commit but not the tags (rbuild's mirror)
+/// A build host that has the commit but not the tags (a remote build mirror)
 /// reads `lattice-describe`, which `just install-cli` writes beside this
 /// file, when it names the same commit. Outside a checkout the tag is
 /// `unknown`.
 fn version() {
     let stamp = Path::new("lattice-describe");
     println!("cargo:rerun-if-changed=lattice-describe");
-    // A local checkout moves through its refs; rbuild's mirror rewrites a
+    // A local checkout moves through its refs; a remote build mirror rewrites a
     // detached HEAD on every sync, which must not rebuild every time.
     if let Some(head) = git(&["symbolic-ref", "-q", "HEAD"]) {
         for path in ["HEAD", head.as_str(), "packed-refs", "refs/tags"] {
